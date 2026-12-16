@@ -1,0 +1,73 @@
+//! IDesktopWallpaper adapter. Caller initializes COM on its core thread.
+use lively_models::{WallpaperArrangement, WallpaperScaler};
+use windows::{
+    Win32::{System::Com::*, UI::Shell::*},
+    core::{PCWSTR, PWSTR},
+};
+pub struct PictureWallpaper {
+    desktop: IDesktopWallpaper,
+}
+impl PictureWallpaper {
+    /// Reads only; creating this adapter does not change the desktop picture.
+    pub fn new() -> windows::core::Result<Self> {
+        // SAFETY: Caller owns the thread's COM apartment; the interface is reference counted.
+        Ok(Self {
+            // SAFETY: Caller owns this thread's COM apartment; the interface is reference counted.
+            desktop: unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)? },
+        })
+    }
+    pub fn current(&self, device: &str) -> windows::core::Result<String> {
+        let id = wide(device);
+        // SAFETY: id is NUL terminated and lives through the synchronous call.
+        let text = unsafe { self.desktop.GetWallpaper(PCWSTR(id.as_ptr()))? };
+        let owned = ComString(text);
+        // SAFETY: GetWallpaper returns an allocated NUL-terminated string, held by owned.
+        unsafe { Ok(owned.0.to_string()?) }
+    }
+    /// Explicit mutation, never called by automated tests.
+    pub fn set(
+        &self,
+        device: &str,
+        path: &str,
+        arrangement: WallpaperArrangement,
+        scaler: WallpaperScaler,
+    ) -> windows::core::Result<()> {
+        let id = wide(device);
+        let path = wide(path);
+        let position = if arrangement == WallpaperArrangement::span {
+            DWPOS_SPAN
+        } else if scaler == WallpaperScaler::none {
+            DWPOS_CENTER
+        } else if scaler == WallpaperScaler::fill {
+            DWPOS_STRETCH
+        } else if scaler == WallpaperScaler::uniform {
+            DWPOS_FIT
+        } else {
+            DWPOS_FILL
+        };
+        // SAFETY: Explicit setter passes valid NUL-terminated strings. Null monitor means all monitors for span mode.
+        unsafe {
+            self.desktop.SetPosition(position)?;
+            self.desktop.SetWallpaper(
+                if arrangement == WallpaperArrangement::span {
+                    PCWSTR::null()
+                } else {
+                    PCWSTR(id.as_ptr())
+                },
+                PCWSTR(path.as_ptr()),
+            )
+        }
+    }
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+struct ComString(PWSTR);
+impl Drop for ComString {
+    fn drop(&mut self) {
+        // SAFETY: IDesktopWallpaper allocated this string using the COM task allocator.
+        unsafe {
+            CoTaskMemFree(Some(self.0.0.cast()));
+        }
+    }
+}

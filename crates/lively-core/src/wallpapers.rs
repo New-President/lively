@@ -1,0 +1,1176 @@
+//! Main-thread wallpaper state and DesktopLayer orchestration.
+use crate::plugins::Backend;
+use clap::Parser;
+use lively_common::factories::WallpaperLibraryFactory;
+use lively_desktop::contract::*;
+use lively_models::*;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+use tokio::sync::mpsc::UnboundedSender;
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+
+pub struct Running {
+    pub backend: Backend,
+    pub pid: Option<u32>,
+    pub volume: i32,
+    pub id: WallpaperId,
+    pub model: LibraryModel,
+    pub display: DisplayMonitor,
+    pub property: String,
+    pub ready: bool,
+    pub paused: bool,
+    pub hardware: bool,
+    pub audio: bool,
+    pub now_playing: bool,
+    pub window: Option<HWND>,
+    /// A secondary instance in duplicate mode stays silent.
+    pub muted: bool,
+}
+impl Running {
+    fn category(&self) -> WallpaperType {
+        self.model
+            .lively_info
+            .as_ref()
+            .map(|i| i.kind)
+            .unwrap_or_default()
+    }
+    fn audible(&self, volume: i32) -> i32 {
+        if self.muted { 0 } else { volume }
+    }
+}
+/// A wallpaper that was told to close and has not been confirmed gone.
+struct Closing {
+    surface: WallpaperId,
+    backend: Backend,
+    device_id: Option<String>,
+    folder: Option<String>,
+    category: i32,
+    /// The close failed or timed out; asking again sends it again.
+    failed: bool,
+}
+/// What a close request can select by.
+pub struct Subject<'a> {
+    pub device_id: Option<&'a str>,
+    pub folder: Option<&'a str>,
+    pub category: i32,
+}
+pub struct Wallpapers {
+    pub running: BTreeMap<String, Running>,
+    pub displays: Vec<DisplayMonitor>,
+    pub layer: Box<dyn DesktopLayer>,
+    sender: UnboundedSender<Value>,
+    pub native_sender: Option<UnboundedSender<crate::native_players::Command>>,
+    web_pid: Option<u32>,
+    closing: BTreeMap<String, Closing>,
+    requested: BTreeSet<String>,
+    results: Vec<(String, Result<(), String>)>,
+    /// Duplicate instances still have to be started from the same position.
+    sync_pending: bool,
+    next: u64,
+    no_desktop: bool,
+}
+impl Wallpapers {
+    pub fn new(
+        displays: Vec<DisplayMonitor>,
+        layer: Box<dyn DesktopLayer>,
+        sender: UnboundedSender<Value>,
+    ) -> Self {
+        Self {
+            running: BTreeMap::new(),
+            displays,
+            layer,
+            sender,
+            native_sender: None,
+            web_pid: None,
+            closing: Default::default(),
+            requested: Default::default(),
+            results: Default::default(),
+            sync_pending: false,
+            next: 0,
+            no_desktop: true,
+        }
+    }
+    /// A second engine sharing the players needs ids of its own.
+    pub fn start_ids_at(&mut self, first: u64) {
+        self.next = first;
+    }
+    fn send(&self, value: Value) -> anyhow::Result<()> {
+        self.sender
+            .send(value)
+            .map_err(|_| anyhow::anyhow!("web host stopped"))
+    }
+    fn dispatch(&self, id: &str, message: Value) -> anyhow::Result<()> {
+        let backend = self
+            .running
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("wallpaper not found"))?
+            .backend;
+        dispatch(
+            &self.sender,
+            self.native_sender.as_ref(),
+            backend,
+            id,
+            message,
+        )
+    }
+    pub fn set(
+        &mut self,
+        paths: &lively_common::CommonPaths,
+        settings: &SettingsModel,
+        folder: &Path,
+        monitor: &str,
+        no_desktop: bool,
+    ) -> anyhow::Result<()> {
+        self.no_desktop = no_desktop;
+        let factory = WallpaperLibraryFactory {
+            paths: paths.clone(),
+        };
+        let model = factory.create_from_directory(folder)?;
+        let info = model
+            .lively_info
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing wallpaper metadata"))?;
+        let backend = crate::plugins::select(
+            info.kind,
+            settings,
+            lively_common::platform::system::package_full_name()?.is_some(),
+            no_desktop,
+        )?;
+        let mut base_options = if backend == Backend::Web {
+            let mut options = web_options(info.arguments.as_deref().unwrap_or_default())?;
+            options.wallpaper_url = model.file_path.clone();
+            options.validate()?;
+            options
+        } else {
+            lively_player_web::StartArgs::try_parse_from(["player"])?
+        };
+        base_options.wallpaper_url = model.file_path.clone();
+        if !matches!(info.kind, WallpaperType::url | WallpaperType::videostream) {
+            anyhow::ensure!(
+                model
+                    .file_path
+                    .as_ref()
+                    .is_some_and(|file| Path::new(file).is_file()),
+                "WallpaperFile: wallpaper file not found"
+            );
+        }
+        // Validate the selected plugin before replacing any currently running wallpaper.
+        if backend != Backend::Web && backend != Backend::PictureApi {
+            crate::native_factory::launch(
+                backend,
+                &model,
+                settings,
+                paths,
+                None,
+                Rectangle::new(0, 0, 320, 240),
+                no_desktop,
+            )?;
+            anyhow::ensure!(self.native_sender.is_some(), "native manager stopped");
+        }
+        let targets: Vec<_> = if settings.wallpaper_arrangement == WallpaperArrangement::duplicate {
+            self.displays.clone()
+        } else {
+            vec![
+                // Upstream falls back to the primary display for an unknown id.
+                self.displays
+                    .iter()
+                    .find(|d| d.device_id.as_deref() == Some(monitor))
+                    .or_else(|| self.displays.iter().find(|d| d.is_primary))
+                    .or_else(|| self.displays.first())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("display not found"))?,
+            ]
+        };
+        if settings.wallpaper_arrangement != WallpaperArrangement::per {
+            self.close_all()?;
+        }
+        for display in targets {
+            let old: Vec<_> = self
+                .running
+                .iter()
+                .filter(|(_, r)| r.display.device_id == display.device_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in old {
+                self.close(&id)?;
+            }
+            self.next += 1;
+            let id = self.next.to_string();
+            let property_dir = Path::new(
+                settings
+                    .wallpaper_dir
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("library path missing"))?,
+            )
+            .join("SaveData/wpdata")
+            .join(
+                folder
+                    .file_name()
+                    .ok_or_else(|| anyhow::anyhow!("wallpaper folder has no name"))?,
+            )
+            .join(
+                if settings.wallpaper_arrangement == WallpaperArrangement::span {
+                    "span".to_owned()
+                } else if settings.wallpaper_arrangement == WallpaperArrangement::duplicate {
+                    "duplicate".to_owned()
+                } else {
+                    display.index.to_string()
+                },
+            );
+            std::fs::create_dir_all(&property_dir)?;
+            let property = property_dir.join("LivelyProperties.json");
+            if !property.exists()
+                && let Some(source) = model
+                    .lively_property_path
+                    .as_ref()
+                    .filter(|p| Path::new(p).is_file())
+            {
+                std::fs::copy(source, &property)?;
+            }
+            let bounds = if settings.wallpaper_arrangement == WallpaperArrangement::span {
+                lively_desktop::display::virtual_bounds(&self.displays)
+                    .ok_or_else(|| anyhow::anyhow!("no displays"))?
+            } else {
+                display.bounds
+            };
+            let mut options = base_options.clone();
+            options.multi = false;
+            options.wallpaper_url = model.file_path.clone();
+            options.wallpaper_type = if info.kind == WallpaperType::url {
+                "online"
+            } else {
+                "local"
+            }
+            .into();
+            options.wallpaper_property = property
+                .is_file()
+                .then(|| property.to_string_lossy().into_owned());
+            options.wallpaper_display = display.device_id.clone();
+            options.wallpaper_geometry = format!("{}x{}", bounds.width, bounds.height);
+            options.wallpaper_user_data =
+                Some(paths.temp_webview2_dir.to_string_lossy().into_owned());
+            let muted = settings.wallpaper_arrangement == WallpaperArrangement::duplicate
+                && !display.is_primary
+                && !matches!(
+                    backend,
+                    Backend::Application | Backend::PictureApi | Backend::Vlc
+                );
+            options.wallpaper_volume = if muted {
+                0
+            } else {
+                settings.audio_volume_global
+            };
+            options.wallpaper_audio |= info.kind == WallpaperType::webaudio;
+            options.show = no_desktop;
+            options.window_x = bounds.x;
+            if let Some(port) = settings.web_debug_port.as_ref().filter(|s| !s.is_empty()) {
+                options.wallpaper_debug = Some(port.clone());
+            }
+            if options.wallpaper_color_scheme == "Auto" {
+                options.wallpaper_color_scheme = match settings.application_theme.0 {
+                    1 => "Light",
+                    2 => "Dark",
+                    _ => "Auto",
+                }
+                .into();
+            }
+            options.validate()?;
+            if backend == Backend::Web {
+                self.send(json!({"id":id,"create":options}))?;
+            } else if backend == Backend::PictureApi {
+                crate::native_factory::set_picture(&display, &model, settings)?;
+            } else {
+                let launch = crate::native_factory::launch(
+                    backend,
+                    &model,
+                    settings,
+                    paths,
+                    property.is_file().then_some(property.as_path()),
+                    bounds,
+                    no_desktop,
+                )?;
+                self.native_sender
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("native manager stopped"))?
+                    .send(crate::native_players::Command::Launch {
+                        id: id.clone(),
+                        launch,
+                    })
+                    .map_err(|_| anyhow::anyhow!("native manager stopped"))?;
+            }
+            self.running.insert(
+                id,
+                Running {
+                    backend,
+                    pid: if backend == Backend::Web {
+                        self.web_pid
+                    } else {
+                        None
+                    },
+                    volume: settings.audio_volume_global,
+                    id: WallpaperId(self.next),
+                    model: model.clone(),
+                    display,
+                    property: property.to_string_lossy().into_owned(),
+                    ready: backend == Backend::PictureApi,
+                    paused: false,
+                    hardware: backend == Backend::Web && options.wallpaper_system_information,
+                    audio: backend == Backend::Web
+                        && (options.wallpaper_audio || info.kind == WallpaperType::webaudio),
+                    now_playing: backend == Backend::Web && options.wallpaper_system_nowplaying,
+                    window: None,
+                    muted,
+                },
+            );
+        }
+        self.sync_pending = settings.wallpaper_arrangement == WallpaperArrangement::duplicate
+            && self.running.len() > 1;
+        Ok(())
+    }
+    /// Tell one wallpaper to close. It leaves the running list at once; its window stays
+    /// attached until the player confirms that it is gone.
+    pub fn close(&mut self, id: &str) -> anyhow::Result<()> {
+        let Some(running) = self.running.get(id) else {
+            return Ok(());
+        };
+        let entry = Closing {
+            surface: running.id,
+            backend: running.backend,
+            device_id: running.display.device_id.clone(),
+            folder: running.model.lively_info_folder_path.clone(),
+            category: running.category().0,
+            failed: false,
+        };
+        self.dispatch(id, json!({"Type":5}))?;
+        if entry.backend == Backend::PictureApi {
+            self.layer.detach(entry.surface);
+        } else {
+            self.closing.insert(id.into(), entry);
+        }
+        self.running.remove(id);
+        Ok(())
+    }
+    pub fn close_all(&mut self) -> anyhow::Result<()> {
+        let ids: Vec<_> = self.running.keys().cloned().collect();
+        for id in ids {
+            self.close(&id)?;
+        }
+        Ok(())
+    }
+    /// Close what matches on behalf of a caller that waits for it, including closes that are
+    /// still unconfirmed. [`Self::take_close_requests`] lists what to wait for.
+    pub fn request_close(&mut self, matches: impl Fn(&Subject<'_>) -> bool) -> anyhow::Result<()> {
+        let ids: Vec<_> = self
+            .running
+            .iter()
+            .filter(|(_, r)| {
+                matches(&Subject {
+                    device_id: r.display.device_id.as_deref(),
+                    folder: r.model.lively_info_folder_path.as_deref(),
+                    category: r.category().0,
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let pending: Vec<_> = self
+            .closing
+            .iter()
+            .filter(|(_, c)| {
+                matches(&Subject {
+                    device_id: c.device_id.as_deref(),
+                    folder: c.folder.as_deref(),
+                    category: c.category,
+                })
+            })
+            .map(|(id, c)| (id.clone(), c.backend, c.failed))
+            .collect();
+        for (id, backend, failed) in pending {
+            if failed {
+                dispatch(
+                    &self.sender,
+                    self.native_sender.as_ref(),
+                    backend,
+                    &id,
+                    json!({"Type":5}),
+                )?;
+                if let Some(entry) = self.closing.get_mut(&id) {
+                    entry.failed = false;
+                }
+            }
+            self.requested.insert(id);
+        }
+        for id in ids {
+            self.close(&id)?;
+            if self.closing.contains_key(&id) {
+                self.requested.insert(id);
+            }
+        }
+        Ok(())
+    }
+    pub fn take_close_requests(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.requested)
+    }
+    /// Outcomes of closes reported since the last call.
+    pub fn take_close_results(&mut self) -> Vec<(String, Result<(), String>)> {
+        std::mem::take(&mut self.results)
+    }
+    /// Seek in percent. Only mpv can seek; web and libVLC wallpapers can only start over.
+    pub fn seek(&self, ids: &[String], position: f32, relative: bool) -> anyhow::Result<()> {
+        for id in ids {
+            let Some(running) = self.running.get(id) else {
+                continue;
+            };
+            match running.backend {
+                Backend::Mpv if running.category() != WallpaperType::picture => {
+                    self.native_sender
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("native manager stopped"))?
+                        .send(crate::native_players::Command::Seek {
+                            id: id.clone(),
+                            position,
+                            relative,
+                        })
+                        .map_err(|_| anyhow::anyhow!("native manager stopped"))?;
+                }
+                Backend::Web | Backend::LibVlc if position == 0.0 && !relative => {
+                    self.dispatch(id, json!({"Type":4}))?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    pub fn screenshot_target(
+        &self,
+        monitor: &str,
+        arrangement: WallpaperArrangement,
+    ) -> anyhow::Result<String> {
+        self.running
+            .iter()
+            .find(|(_, r)| {
+                arrangement != WallpaperArrangement::per
+                    || monitor.is_empty()
+                    || r.display.device_id.as_deref() == Some(monitor)
+            })
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| anyhow::anyhow!("wallpaper not found"))
+    }
+    pub fn screenshot(&self, id: &str, path: &str) -> anyhow::Result<()> {
+        let format = match Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "jpg" | "jpeg" => 0,
+            "webp" => 2,
+            "bmp" => 3,
+            _ => 1,
+        };
+        anyhow::ensure!(
+            self.running
+                .get(id)
+                .is_none_or(|r| r.backend != Backend::PictureApi),
+            "the system picture wallpaper has no window to capture"
+        );
+        self.dispatch(
+            id,
+            json!({"Type":6,"Format":format,"FilePath":path,"Delay":0}),
+        )
+    }
+    pub fn message(&mut self, monitor: &str, folder: &str, msg: Value) -> anyhow::Result<()> {
+        let sender = self.sender.clone();
+        let native = self.native_sender.clone();
+        let mut persisted = std::collections::BTreeSet::new();
+        for (id, running) in &mut self.running {
+            if (monitor.is_empty() || running.display.device_id.as_deref() == Some(monitor))
+                && (folder.is_empty()
+                    || running.model.lively_info_folder_path.as_deref() == Some(folder))
+            {
+                if persisted.insert(running.property.clone()) {
+                    persist_property(Path::new(&running.property), &msg)?;
+                }
+                match msg["Type"].as_i64() {
+                    Some(7) => running.paused = true,
+                    Some(8) => running.paused = false,
+                    Some(9) => running.volume = msg["Volume"].as_i64().unwrap_or(0) as i32,
+                    _ => {}
+                }
+                let mut msg = msg.clone();
+                if msg["Type"].as_i64() == Some(9) {
+                    msg["Volume"] = running.audible(running.volume).into();
+                }
+                if !running.ready && matches!(msg["Type"].as_i64(), Some(7 | 8)) {
+                    continue;
+                }
+                dispatch(&sender, native.as_ref(), running.backend, id, msg)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn event(
+        &mut self,
+        event: Value,
+        arrangement: WallpaperArrangement,
+    ) -> anyhow::Result<bool> {
+        let span_bounds = self.span_bounds(arrangement);
+        if let Some(id) = event["id"].as_str() {
+            if event["closed"].as_bool() == Some(true) {
+                let fault = event["fault"].as_str();
+                if let Some(entry) = self.closing.remove(id) {
+                    self.layer.detach(entry.surface);
+                    self.results.push((
+                        id.into(),
+                        fault.map_or(Ok(()), |fault| Err(fault.to_owned())),
+                    ));
+                }
+                if let Some(fault) = fault {
+                    anyhow::bail!("{fault}");
+                }
+                return Ok(false);
+            }
+            let teardown_error = event.pointer("/msg/Type").and_then(Value::as_i64) == Some(1)
+                && event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1)
+                && self
+                    .closing
+                    .get(id)
+                    .is_some_and(|c| c.backend == Backend::Web);
+            let failure = event["close_failed"].as_str().or_else(|| {
+                teardown_error.then(|| {
+                    event
+                        .pointer("/msg/Message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("player teardown failed")
+                })
+            });
+            if let Some(failure) = failure {
+                if let Some(entry) = self.closing.get_mut(id) {
+                    entry.failed = true;
+                    self.results.push((id.into(), Err(failure.to_owned())));
+                    anyhow::bail!("{failure}");
+                }
+                return Ok(false);
+            }
+            if event["gave_up"].as_bool() == Some(true) {
+                let Some(running) = self.running.remove(id) else {
+                    return Ok(false);
+                };
+                self.layer.detach(running.id);
+                return Ok(true);
+            }
+        }
+        if event.get("host_exit").and_then(Value::as_bool) == Some(true) {
+            self.web_pid = None;
+            for running in self
+                .running
+                .values_mut()
+                .filter(|r| r.backend == Backend::Web)
+            {
+                running.pid = None;
+                running.ready = false;
+                running.window = None;
+            }
+            return Ok(true);
+        }
+        if let Some(pid) = event["player_started"].as_u64() {
+            if let Some(id) = event["id"].as_str() {
+                if let Some(r) = self.running.get_mut(id) {
+                    r.pid = Some(pid as u32);
+                }
+            } else {
+                self.web_pid = Some(pid as u32);
+                for r in self
+                    .running
+                    .values_mut()
+                    .filter(|r| r.backend == Backend::Web)
+                {
+                    r.pid = Some(pid as u32);
+                }
+            }
+        }
+        let sender = self.sender.clone();
+        let native = self.native_sender.clone();
+        let Some(id) = event["id"].as_str() else {
+            return Ok(false);
+        };
+        let Some(running) = self.running.get_mut(id) else {
+            return Ok(false);
+        };
+        if event["instance_exit"].as_bool() == Some(true) {
+            running.ready = false;
+            running.window = None;
+            running.pid = None;
+            return Ok(true);
+        }
+        match event.pointer("/msg/Type").and_then(Value::as_i64) {
+            Some(0) => {
+                let handle = event
+                    .pointer("/msg/Hwnd")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("player omitted window handle"))?;
+                if running.backend == Backend::Application {
+                    lively_common::platform::borderless_style(HWND(handle as *mut _))?;
+                    lively_common::platform::remove_from_taskbar(HWND(handle as *mut _))?;
+                }
+                running.window = Some(HWND(handle as *mut _));
+                let mut display = running.display.clone();
+                if let Some(bounds) = span_bounds {
+                    display.bounds = bounds;
+                }
+                let info = running
+                    .model
+                    .lively_info
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
+                self.layer.attach(
+                    WallpaperSurface {
+                        id: running.id,
+                        window: HWND(handle as *mut _),
+                        input: matches!(running.backend, Backend::Web | Backend::Application)
+                            .then_some(HWND(handle as *mut _)),
+                        category: info.kind,
+                        display,
+                        pid: None,
+                    },
+                    arrangement,
+                )?;
+                Ok(false)
+            }
+            Some(2) => {
+                anyhow::ensure!(
+                    event.pointer("/msg/Success").and_then(Value::as_bool) != Some(false),
+                    "PlayerLoadFailed: native player could not load wallpaper"
+                );
+                running.ready = true;
+                // A restarted player starts from its launch options; bring it up to date.
+                dispatch(
+                    &sender,
+                    native.as_ref(),
+                    running.backend,
+                    id,
+                    json!({"Type":9,"Volume":running.audible(running.volume)}),
+                )?;
+                if running.paused {
+                    dispatch(
+                        &sender,
+                        native.as_ref(),
+                        running.backend,
+                        id,
+                        json!({"Type":7}),
+                    )?;
+                }
+                if self.sync_pending && self.running.values().all(|r| r.ready) {
+                    self.sync_pending = false;
+                    let ids: Vec<_> = self.running.keys().cloned().collect();
+                    self.seek(&ids, 0.0, false)?;
+                }
+                Ok(true)
+            }
+            Some(1) if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1) => {
+                anyhow::bail!(
+                    "{}",
+                    event
+                        .pointer("/msg/Message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("web player failed")
+                )
+            }
+            _ => Ok(false),
+        }
+    }
+    pub fn layouts(&self) -> Vec<WallpaperLayoutModel> {
+        self.running
+            .values()
+            .map(|r| WallpaperLayoutModel {
+                display: Some(r.display.clone()),
+                lively_info_path: r.model.lively_info_folder_path.clone(),
+                ..Default::default()
+            })
+            .collect()
+    }
+    pub fn surfaces(&self) -> Vec<WallpaperSurface> {
+        self.running
+            .values()
+            .filter(|r| r.ready && !r.paused)
+            .filter_map(|r| {
+                r.window.map(|window| WallpaperSurface {
+                    id: r.id,
+                    window,
+                    input: matches!(r.backend, Backend::Web | Backend::Application).then(|| {
+                        lively_common::platform::last_child_window(window).unwrap_or(window)
+                    }),
+                    category: r
+                        .model
+                        .lively_info
+                        .as_ref()
+                        .map(|i| i.kind)
+                        .unwrap_or_default(),
+                    display: r.display.clone(),
+                    pid: Some(lively_common::platform::window_pid(window)),
+                })
+            })
+            .collect()
+    }
+    /// The stand-in layer places windows itself, so it needs the combined bounds for span.
+    fn span_bounds(&self, arrangement: WallpaperArrangement) -> Option<Rectangle> {
+        (self.no_desktop && arrangement == WallpaperArrangement::span)
+            .then(|| lively_desktop::display::virtual_bounds(&self.displays))
+            .flatten()
+    }
+    /// Apply the saved layout at start-up.
+    pub fn restore(
+        &mut self,
+        layouts: &[WallpaperLayoutModel],
+        paths: &lively_common::CommonPaths,
+        settings: &SettingsModel,
+        no_desktop: bool,
+    ) -> Vec<String> {
+        let targets: Vec<(&str, String)> = match settings.wallpaper_arrangement {
+            WallpaperArrangement::per => layouts
+                .iter()
+                .filter_map(|layout| {
+                    let device = layout.display.as_ref()?.device_id.as_deref()?;
+                    // Disconnected displays are restored when they come back.
+                    if !self
+                        .displays
+                        .iter()
+                        .any(|d| d.device_id.as_deref() == Some(device))
+                    {
+                        return None;
+                    }
+                    Some((layout.lively_info_path.as_deref()?, device.to_owned()))
+                })
+                .collect(),
+            // Span and duplicate have one wallpaper; upstream takes the first entry.
+            _ => layouts
+                .first()
+                .and_then(|layout| layout.lively_info_path.as_deref())
+                .map(|folder| (folder, String::new()))
+                .into_iter()
+                .collect(),
+        };
+        targets
+            .into_iter()
+            .filter_map(|(folder, monitor)| {
+                self.set(paths, settings, Path::new(folder), &monitor, no_desktop)
+                    .err()
+                    .map(|error| format!("{folder}: {error}"))
+            })
+            .collect()
+    }
+    pub fn update_displays(
+        &mut self,
+        next: Vec<DisplayMonitor>,
+        desired: &[WallpaperLayoutModel],
+        paths: &lively_common::CommonPaths,
+        settings: &SettingsModel,
+    ) -> Vec<String> {
+        if self.displays == next {
+            return vec![];
+        }
+        self.displays = next;
+        let mut errors = Vec::new();
+        let arrangement = settings.wallpaper_arrangement;
+        let primary = self
+            .displays
+            .iter()
+            .find(|d| d.is_primary)
+            .or_else(|| self.displays.first())
+            .cloned();
+        let connected = |displays: &[DisplayMonitor], device: &Option<String>| {
+            displays.iter().any(|d| d.device_id == *device)
+        };
+        // One span wallpaper covers whatever is connected, so it is only moved.
+        if arrangement != WallpaperArrangement::span {
+            let missing: Vec<_> = self
+                .running
+                .iter()
+                .filter(|(_, r)| !connected(&self.displays, &r.display.device_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in missing {
+                if let Err(error) = self.close(&id) {
+                    errors.push(error.to_string());
+                }
+            }
+        }
+        let span_bounds = self.span_bounds(arrangement);
+        for running in self.running.values_mut() {
+            let current = self
+                .displays
+                .iter()
+                .find(|d| d.device_id == running.display.device_id)
+                .or(primary.as_ref());
+            let Some(current) = current else {
+                continue;
+            };
+            running.display = current.clone();
+            let Some(window) = running.window else {
+                continue;
+            };
+            let mut display = current.clone();
+            if let Some(bounds) = span_bounds {
+                display.bounds = bounds;
+            }
+            let surface = WallpaperSurface {
+                id: running.id,
+                window,
+                input: matches!(running.backend, Backend::Web | Backend::Application)
+                    .then(|| lively_common::platform::last_child_window(window).unwrap_or(window)),
+                category: running.category(),
+                display,
+                pid: Some(lively_common::platform::window_pid(window)),
+            };
+            if let Err(error) = self.layer.attach(surface, arrangement) {
+                errors.push(error.to_string());
+            }
+        }
+        let wanted: Vec<(String, String)> = if arrangement == WallpaperArrangement::per {
+            desired
+                .iter()
+                .filter_map(|layout| {
+                    let device = &layout.display.as_ref()?.device_id;
+                    let free = connected(&self.displays, device)
+                        && !self
+                            .running
+                            .values()
+                            .any(|r| r.display.device_id == *device);
+                    if !free {
+                        return None;
+                    }
+                    Some((
+                        layout.lively_info_path.clone()?,
+                        device.clone().unwrap_or_default(),
+                    ))
+                })
+                .collect()
+        } else {
+            // As upstream, setting the wallpaper again covers a newly connected display.
+            let short = if arrangement == WallpaperArrangement::duplicate {
+                self.running.len() < self.displays.len()
+            } else {
+                self.running.is_empty()
+            };
+            let folder = self
+                .running
+                .values()
+                .next()
+                .and_then(|r| r.model.lively_info_folder_path.clone())
+                .or_else(|| {
+                    desired
+                        .first()
+                        .and_then(|layout| layout.lively_info_path.clone())
+                });
+            primary
+                .filter(|_| short)
+                .and_then(|primary| Some((folder?, primary.device_id.unwrap_or_default())))
+                .into_iter()
+                .collect()
+        };
+        for (folder, monitor) in wanted {
+            if let Err(error) = self.set(
+                paths,
+                settings,
+                Path::new(&folder),
+                &monitor,
+                self.no_desktop,
+            ) {
+                errors.push(error.to_string());
+            }
+        }
+        errors
+    }
+}
+
+fn dispatch(
+    web: &UnboundedSender<Value>,
+    native: Option<&UnboundedSender<crate::native_players::Command>>,
+    backend: Backend,
+    id: &str,
+    message: Value,
+) -> anyhow::Result<()> {
+    if backend == Backend::Web {
+        web.send(json!({"id":id,"msg":message}))
+            .map_err(|_| anyhow::anyhow!("web host stopped"))?;
+    } else if backend != Backend::PictureApi {
+        native
+            .ok_or_else(|| anyhow::anyhow!("native manager stopped"))?
+            .send(crate::native_players::Command::Message {
+                id: id.into(),
+                message: serde_json::from_value(message)?,
+            })
+            .map_err(|_| anyhow::anyhow!("native manager stopped"))?;
+    }
+    Ok(())
+}
+
+fn web_options(metadata: &str) -> anyhow::Result<lively_player_web::StartArgs> {
+    let tokens = split_arguments(metadata)?;
+    let mut args = vec!["player".to_owned()];
+    let mut index = 0;
+    let mut pause_media = false;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        let key = token.split_once('=').map(|(key, _)| key).unwrap_or(token);
+        let key = if key.starts_with("--")
+            && !key.starts_with("--wallpaper-")
+            && !matches!(
+                key,
+                "--fps"
+                    | "--browser-flags"
+                    | "--show"
+                    | "--window-x"
+                    | "--measure-frames"
+                    | "--multi"
+            ) {
+            format!("--wallpaper-{}", &key[2..])
+        } else {
+            key.to_owned()
+        };
+        if key == "--wallpaper-pause-media" {
+            pause_media = true;
+        }
+        if key == "--browser-flags" && !token.contains('=') && index + 1 < tokens.len() {
+            index += 1;
+            args.push(format!("{key}={}", tokens[index]));
+        } else if let Some((_, value)) = token.split_once('=') {
+            args.push(format!("{key}={value}"));
+        } else {
+            args.push(key);
+        }
+        index += 1;
+    }
+    let mut options = lively_player_web::StartArgs::try_parse_from(args)?;
+    if !pause_media {
+        options.wallpaper_pause_media = true;
+    }
+    Ok(options)
+}
+
+fn persist_property(path: &Path, message: &Value) -> anyhow::Result<()> {
+    let Some(kind) = message["Type"].as_i64() else {
+        return Ok(());
+    };
+    if !(12..=19).contains(&kind) || kind == 16 || !path.is_file() {
+        return Ok(());
+    }
+    let Some(name) = message["Name"].as_str() else {
+        return Ok(());
+    };
+    let Some(value) = message.get("Value") else {
+        return Ok(());
+    };
+    let mut properties: Value = lively_common::JsonStorage::load(path)?;
+    if let Some(control) = properties.get_mut(name) {
+        // A folder dropdown is sent the path but stores the file name.
+        control["value"] = match (kind, value.as_str()) {
+            (15, Some(path)) => Path::new(path)
+                .file_name()
+                .map_or_else(|| value.clone(), |name| name.to_string_lossy().into()),
+            _ => value.clone(),
+        };
+        lively_common::JsonStorage::store(path, &properties)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn split_arguments(arguments: &str) -> anyhow::Result<Vec<String>> {
+    use windows::{
+        Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW},
+        core::HSTRING,
+    };
+    if arguments.is_empty() {
+        return Ok(vec![]);
+    }
+    let text = HSTRING::from(format!("player {arguments}"));
+    // SAFETY: command text is terminated; Windows owns the returned array until LocalFree below.
+    unsafe {
+        let mut count = 0;
+        let pointer = CommandLineToArgvW(&text, &mut count);
+        anyhow::ensure!(!pointer.is_null(), "invalid wallpaper command line");
+        let result = std::slice::from_raw_parts(pointer, count as usize)
+            .iter()
+            .skip(1)
+            .map(|s| s.to_string())
+            .collect::<Result<Vec<_>, _>>();
+        let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(pointer.cast())));
+        Ok(result?)
+    }
+}
+/// Ordinary windows at the bottom of the z-order. Does not discover or message Explorer.
+pub struct WindowLayer;
+impl DesktopLayer for WindowLayer {
+    fn attach(
+        &mut self,
+        surface: WallpaperSurface,
+        _: WallpaperArrangement,
+    ) -> Result<(), LayerError> {
+        let r = surface.display.bounds;
+        // SAFETY: the HWND belongs to the player's instance; only its own placement is changed.
+        unsafe {
+            SetWindowPos(
+                surface.window,
+                Some(HWND_BOTTOM),
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        }
+        .map_err(|e| LayerError::Win32 {
+            call: "SetWindowPos",
+            code: e.code().0,
+        })
+    }
+    fn detach(&mut self, _: WallpaperId) {}
+    fn relayout(&mut self, _: WallpaperArrangement) -> Result<(), LayerError> {
+        Ok(())
+    }
+}
+
+/// Retains native Explorer lifecycle access while implementing the stable contract.
+pub struct SharedLayer(pub std::rc::Rc<std::cell::RefCell<lively_desktop::layer::WinDesktopLayer>>);
+impl DesktopLayer for SharedLayer {
+    fn attach(
+        &mut self,
+        surface: WallpaperSurface,
+        arrangement: WallpaperArrangement,
+    ) -> Result<(), LayerError> {
+        self.0.borrow_mut().attach(surface, arrangement)
+    }
+    fn detach(&mut self, id: WallpaperId) {
+        self.0.borrow_mut().detach(id);
+    }
+    fn relayout(&mut self, arrangement: WallpaperArrangement) -> Result<(), LayerError> {
+        self.0.borrow_mut().relayout(arrangement)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+    #[test]
+    fn experiments_remain_off_without_metadata() {
+        let options = web_options("").unwrap();
+        assert!(options.fps.is_none());
+        assert!(options.browser_flags.is_empty());
+        assert!(options.wallpaper_scale.is_none());
+    }
+    #[derive(Clone, Default)]
+    struct Layer(Rc<RefCell<Vec<WallpaperId>>>);
+    impl DesktopLayer for Layer {
+        fn attach(
+            &mut self,
+            surface: WallpaperSurface,
+            _: WallpaperArrangement,
+        ) -> Result<(), LayerError> {
+            self.0.borrow_mut().push(surface.id);
+            Ok(())
+        }
+        fn detach(&mut self, id: WallpaperId) {
+            self.0.borrow_mut().retain(|running| *running != id);
+        }
+        fn relayout(&mut self, _: WallpaperArrangement) -> Result<(), LayerError> {
+            Ok(())
+        }
+    }
+    fn display(index: i32) -> DisplayMonitor {
+        DisplayMonitor {
+            device_id: Some(format!("test-{index}")),
+            index,
+            is_primary: index == 1,
+            bounds: Rectangle::new((index - 1) * 400, 0, 400, 300),
+            ..Default::default()
+        }
+    }
+    #[test]
+    // RPC-12, RPC-13, RPC-15, RPC-18, START-17: real library metadata, fake DesktopLayer.
+    fn duplicate_instances_attach_message_close_and_layout_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(folder.join("LivelyInfo.json"),&json!({"Type":1,"FileName":"index.html","Arguments":r#"--system-information true --fps 30 --browser-flags "--use-angle=d3d11 --disable-gpu-vsync" --scale 1.25 --color-scheme Light --pause-event true --pause-media false --debug 9223"#})).unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_arrangement: WallpaperArrangement::duplicate,
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let layer = Layer::default();
+        let attached = layer.0.clone();
+        let mut wallpapers = Wallpapers::new(vec![display(1), display(2)], Box::new(layer), sender);
+        wallpapers
+            .set(&paths, &settings, &folder, "test-1", true)
+            .unwrap();
+        assert_eq!(wallpapers.running.len(), 2);
+        let first = receiver.try_recv().unwrap();
+        let second = receiver.try_recv().unwrap();
+        assert_ne!(first["id"], second["id"]);
+        assert_eq!(first["create"]["fps"], 30);
+        assert_eq!(
+            first["create"]["browser_flags"],
+            "--use-angle=d3d11 --disable-gpu-vsync"
+        );
+        assert_eq!(first["create"]["wallpaper_scale"], 1.25);
+        assert_eq!(first["create"]["wallpaper_color_scheme"], "Light");
+        assert_eq!(first["create"]["wallpaper_debug"], "9223");
+        assert_eq!(first["create"]["wallpaper_pause_media"], false);
+        assert_eq!(first["create"]["wallpaper_pause_event"], true);
+        for id in ["1", "2"] {
+            wallpapers
+                .event(
+                    json!({"id":id,"msg":{"Type":0,"Hwnd":100}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+            assert!(
+                wallpapers
+                    .event(
+                        json!({"id":id,"msg":{"Type":2}}),
+                        settings.wallpaper_arrangement
+                    )
+                    .unwrap()
+            );
+        }
+        assert_eq!(attached.borrow().len(), 2);
+        assert!(wallpapers.running.values().all(|r| r.hardware && r.ready));
+        wallpapers.message("test-1", "", json!({"Type":7})).unwrap();
+        assert!(wallpapers.running["1"].paused);
+        assert!(!wallpapers.running["2"].paused);
+        let layouts = wallpapers.layouts();
+        lively_common::JsonStorage::store(&paths.wallpaper_layout_path, &layouts).unwrap();
+        let loaded: Vec<WallpaperLayoutModel> =
+            lively_common::JsonStorage::load(&paths.wallpaper_layout_path).unwrap();
+        assert_eq!(loaded, layouts);
+        wallpapers.close("1").unwrap();
+        assert!(wallpapers.running.contains_key("2"));
+        assert_eq!(
+            attached.borrow().len(),
+            2,
+            "still on screen until confirmed"
+        );
+        wallpapers
+            .event(
+                json!({"id":"1","closed":true}),
+                settings.wallpaper_arrangement,
+            )
+            .unwrap();
+        assert_eq!(attached.borrow().len(), 1);
+        wallpapers.close_all().unwrap();
+        wallpapers
+            .event(
+                json!({"id":"2","closed":true}),
+                settings.wallpaper_arrangement,
+            )
+            .unwrap();
+        assert!(attached.borrow().is_empty());
+    }
+}

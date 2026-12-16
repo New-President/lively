@@ -1,0 +1,152 @@
+// The typed cards of the five settings pages. `kind` follows
+// settings_controls::Kind: 0 toggle, 1 choice, 2 slider, 3 folder, 4 check,
+// 5 action, 6 info, 7 group header.
+import { Button, CheckBox, ComboBox, Slider, Switch, ScrollView, Palette } from "std-widgets.slint";
+
+export struct SettingRow {
+    key: string,
+    kind: int,
+    label: string,
+    description: string,
+    value: string,
+    action: string,
+    checked: bool,
+    number: int,
+    items: [string],
+    index: int,
+    enabled: bool,
+}
+
+export component Card inherits Rectangle {
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 6px;
+    background: Palette.alternate-background;
+}
+
+component Caption inherits VerticalLayout {
+    in property <string> title;
+    in property <string> description;
+    horizontal-stretch: 1;
+    alignment: center;
+    spacing: 4px;
+    Text { text: root.title; wrap: word-wrap; }
+    if root.description != "": Text {
+        text: root.description;
+        font-size: 12px;
+        wrap: word-wrap;
+        opacity: 0.75;
+    }
+}
+
+export component SettingList inherits ScrollView {
+    in property <[SettingRow]> rows;
+    in property <bool> busy;
+    in property <string> page;
+    // Each page starts at its top; edits keep the position.
+    changed page => { self.content-y = 0px; }
+    callback edit(string, string);
+    callback activate(string);
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 6px;
+        padding-right: 16px;
+        padding-bottom: 8px;
+        for row in root.rows: VerticalLayout {
+            if row.kind == 7: VerticalLayout {
+                padding-top: 12px;
+                padding-bottom: 2px;
+                Text { text: row.label; font-weight: 600; wrap: word-wrap; }
+            }
+            if row.kind == 4: Card {
+                HorizontalLayout {
+                    padding: 10px;
+                    CheckBox {
+                        text: row.label;
+                        checked: row.checked;
+                        enabled: row.enabled && !root.busy;
+                        accessible-label: row.label;
+                        toggled => { root.edit(row.key, self.checked ? "true" : "false"); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if row.kind != 4 && row.kind != 7: Card {
+                opacity: row.enabled || row.kind == 3 ? 1 : 0.55;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 16px;
+                    min-height: 56px;
+                    Caption {
+                        title: row.label;
+                        description: row.kind == 3 && row.value != "" ? row.description + "\n" + row.value : row.description;
+                    }
+                    if row.kind == 0: VerticalLayout {
+                        alignment: center;
+                        Switch {
+                            checked: row.checked;
+                            enabled: row.enabled && !root.busy;
+                            accessible-label: row.label;
+                            toggled => { root.edit(row.key, self.checked ? "true" : "false"); }
+                        }
+                    }
+                    if row.kind == 1: VerticalLayout {
+                        alignment: center;
+                        ComboBox {
+                            width: 280px;
+                            model: row.items;
+                            current-index: row.index;
+                            enabled: row.enabled && !root.busy;
+                            accessible-label: row.label;
+                            selected => { root.edit(row.key, "" + self.current-index); }
+                        }
+                    }
+                    if row.kind == 2: HorizontalLayout {
+                        width: 270px;
+                        spacing: 8px;
+                        slider := Slider {
+                            minimum: 0;
+                            maximum: 100;
+                            value: row.number;
+                            enabled: row.enabled && !root.busy;
+                            accessible-label: row.label;
+                            released(value) => { root.edit(row.key, "" + round(value)); }
+                        }
+                        Text {
+                            text: round(slider.value);
+                            width: 32px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if row.kind == 3: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Button {
+                            text: row.action;
+                            enabled: !root.busy;
+                            accessible-label: row.action + " " + row.label;
+                            clicked => { root.activate(row.key + ":change"); }
+                        }
+                        Button {
+                            icon: @image-url("open.svg");
+                            colorize-icon: true;
+                            accessible-label: row.value;
+                            clicked => { root.activate(row.key + ":open"); }
+                        }
+                    }
+                    if (row.kind == 5 || row.kind == 6) && row.action != "": VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: row.action;
+                            enabled: !root.busy;
+                            accessible-label: row.action + " " + row.label;
+                            clicked => { root.activate(row.key); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

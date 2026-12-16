@@ -1,0 +1,69 @@
+{
+  "speed": {
+    "text": "Speed",
+    "type": "slider",
+    "help": null,
+    "min": 0.0,
+    "max": 10.0,
+    "value": 4.0,
+    "step": 1.0,
+    "future": true
+  },
+  "enabled": {
+    "text": null,
+    "type": "checkbox",
+    "help": null,
+    "value": true
+  },
+  "file": {
+    "text": "Image",
+    "type": "folderDropdown",
+    "help": null,
+    "value": null,
+    "folder": "images",
+    "filter": "*.jpg"
+  },
+  "quality": {
+    "text": "Quality",
+    "type": "dropdown",
+    "help": null,
+    "value": 1,
+    "items": [
+      "Low",
+      "High"
+    ]
+  },
+  "scale": {
+    "text": null,
+    "type": "scalerDropdown",
+    "help": null,
+    "value": 0,
+    "items": [
+      "Fill"
+    ]
+  },
+  "caption": {
+    "text": null,
+    "type": "textbox",
+    "help": null,
+    "value": "hello"
+  },
+  "color": {
+    "text": null,
+    "type": "color",
+    "help": null,
+    "value": "#fff"
+  },
+  "about": {
+    "text": null,
+    "type": "label",
+    "help": null,
+    "value": "About"
+  },
+  "reset": {
+    "text": null,
+    "type": "button",
+    "help": null,
+    "value": "Reset"
+  }
+}

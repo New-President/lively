@@ -1,0 +1,180 @@
+//! Resource loading is dispatched on the existing worker, including OS language lookup.
+use crate::{Resources, UiError};
+use lively_common::localization::LANGUAGES;
+
+pub fn resolve_culture(language: &str, preferred: &[String]) -> String {
+    let candidate = if language.is_empty() {
+        preferred.first().map_or("en-US", String::as_str)
+    } else {
+        language
+    };
+    LANGUAGES
+        .iter()
+        .find(|(_, code)| code.eq_ignore_ascii_case(candidate))
+        .map_or("en-US", |(_, code)| *code)
+        .into()
+}
+
+/// The culture of wallpaper texts. Unlike the window's texts they may exist in
+/// any language, so an unset language is the one of Windows.
+pub fn metadata_culture(language: &str) -> String {
+    if !language.is_empty() {
+        return language.into();
+    }
+    preferred_ui_languages()
+        .ok()
+        .and_then(|preferred| preferred.into_iter().next())
+        .unwrap_or_else(|| "en-US".into())
+}
+
+pub fn load(language: &str) -> Result<Resources, UiError> {
+    let culture = resolve_culture(language, &preferred_ui_languages()?);
+    Resources::load(&crate::resource_directory()?, &culture)
+}
+
+#[cfg(windows)]
+pub fn preferred_ui_languages() -> Result<Vec<String>, UiError> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserPreferredUILanguages(
+            flags: u32,
+            count: *mut u32,
+            buffer: *mut u16,
+            length: *mut u32,
+        ) -> i32;
+    }
+    let (mut count, mut length) = (0, 0);
+    // SAFETY: first call queries the size; all output pointers are valid.
+    if unsafe { GetUserPreferredUILanguages(8, &mut count, std::ptr::null_mut(), &mut length) } == 0
+    {
+        return Err(UiError(std::io::Error::last_os_error().to_string()));
+    }
+    let mut buffer = vec![0u16; length as usize];
+    // SAFETY: buffer is allocated for the requested UTF-16 MULTI_SZ length.
+    if unsafe { GetUserPreferredUILanguages(8, &mut count, buffer.as_mut_ptr(), &mut length) } == 0
+    {
+        return Err(UiError(std::io::Error::last_os_error().to_string()));
+    }
+    Ok(buffer
+        .split(|c| *c == 0)
+        .filter(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect())
+}
+#[cfg(not(windows))]
+pub fn preferred_ui_languages() -> Result<Vec<String>, UiError> {
+    Ok(vec!["en-US".into()])
+}
+
+/// Page ids used by the window and the upstream resource that names each.
+pub const NAV: &[(&str, &str)] = &[
+    ("Library", "TitleLibrary"),
+    ("Gallery", "TitleGallery"),
+    ("General", "TitleGeneral"),
+    ("Performance", "TitlePerformance"),
+    ("Wallpaper", "TitleWallpaper.Content"),
+    ("Screensaver", "TitleScreensaver.Content"),
+    ("System", "System.Text"),
+    ("Updates", "TitleUpdates"),
+    ("About", "About.Label"),
+    ("Help", "Help.Label"),
+];
+
+/// Every fixed string of the window: the field of `UiText` in `ui/text.slint`
+/// and its upstream resource. A key that starts with `=` is literal text that
+/// upstream itself leaves untranslated.
+pub const TEXTS: &[(&str, &str)] = &[
+    ("app_rules", "AppRules.Header"),
+    ("app_rules_description", "DescriptionAppRules"),
+    ("choose_application", "TitleChooseApplication.Text"),
+    ("music_exclusion", "AppMusicExclusion.Header"),
+    (
+        "music_exclusion_description",
+        "AppMusicExclusion.Description",
+    ),
+    ("restart", "RestartCommand.Content"),
+    ("restart_required", "WallpaperRestartRequiredNotify.Message"),
+    ("remove", "TextRemove"),
+    ("back", "TextBack"),
+    ("refresh", "TextGo"),
+    ("metadata_title", "Title.Text"),
+    ("metadata_author", "Author.Text"),
+    ("metadata_description", "Description.Text"),
+    ("metadata_website", "Website.Header"),
+    ("save", "TextSave.Content"),
+    ("edit_metadata", "EditWallpaper.Text"),
+    ("please_wait", "PleaseWait.Text"),
+    ("project_confirm", "DescriptionConfirmProjectDirectory.Text"),
+    ("all_files", "TextAllFiles"),
+    ("restoring", "DescriptionRestoringWallpaper"),
+    ("search", "SearchBox.PlaceholderText"),
+    ("add_wallpaper", "AddWallpaperDrop.Text"),
+    ("control_panel", "ControlPanel.Title"),
+    ("set", "SetWallpaper.Text"),
+    ("customise", "Customise.Text"),
+    ("customise_title", "TitleCustomise.Content"),
+    ("preview", "PreviewWallpaper.Text"),
+    ("delete", "DeleteWallpaper.Text"),
+    ("share", "TextShare.Text"),
+    ("cancel", "Cancel.Content"),
+    ("open", "TextOpen.Content"),
+    ("browse", "TextBrowse"),
+    ("add", "TextAdd"),
+    ("browse_title", "AddWallpaperFileBrowse.Header"),
+    ("browse_description", "AddWallpaperFileBrowse.Description"),
+    ("url_title", "EnterUrl.Header"),
+    ("url_description", "EnterUrl.Description"),
+    ("screen", "TextScreen"),
+    ("layout_description", "WallpaperLayout.Description"),
+    ("per_screen", "WallpaperLayoutPerScreen.Text"),
+    ("span", "WallpaperLayoutSpan.Text"),
+    ("duplicate", "WallpaperLayoutDuplicate.Text"),
+    ("pick_screen", "WallpaperLayoutScreenPicker.Content"),
+    ("choose_display", "DescriptionScreenLayout"),
+    ("screensaver_type", "Screensaver.Header"),
+    ("screensaver_type_description", "Screensaver.Description"),
+    ("screensaver_same", "ScreensaverModeSameWallpaper.Text"),
+    (
+        "screensaver_custom",
+        "ScreensaverModeDifferentWallpaper.Text",
+    ),
+    ("screensaver", "TitleScreensaver.Content"),
+    ("wallpaper", "TitleWallpaper.Content"),
+    ("volume", "Audio.Header"),
+    ("close_wallpapers", "TextCloseWallpapers"),
+    ("color", "AppThemeColor.Header"),
+    ("restore_default", "=Restore default"),
+    ("about", "AboutMe.Text"),
+    ("license", "LicenseLink.Content"),
+    ("privacy", "PrivacyPolicyLink.Content"),
+    ("attribution", "AttributionLink.Content"),
+    ("website", "Website.Header"),
+    ("website_description", "Website.Description"),
+    ("documentation", "Documentation.Header"),
+    ("documentation_description", "Documentation.Description"),
+    ("community", "Community.Header"),
+    ("community_description", "Community.Description"),
+    ("report_bug", "ReportBug.Header"),
+    ("report_bug_description", "ReportBug.Description"),
+    ("source_code", "SourceCode.Header"),
+    ("check_update", "TextUpdateCheck.Content"),
+    ("install_update", "TextInstall.Content"),
+    ("delete_title", "TitleDeleteConfirmation"),
+    ("delete_description", "DescriptionDeleteConfirmationLibrary"),
+    ("share_title", "TitleShareWallpaper.Text"),
+    ("export", "ExportWallpaperZip.Text"),
+    ("upload", "ExportWallpaperGallery.Text"),
+    ("copy_link", "ExportWallpaperLink.Text"),
+    ("sign_in", "GalleryAccountLogin.Content"),
+    ("coming_soon", "ComingSoon.Text"),
+    ("update_completed", "UpdateCompleted.Text"),
+    ("whats_new", "UpdateWhatsNew.Text"),
+];
+
+/// The text of one `TEXTS` key.
+pub fn text<'a>(resources: &'a Resources, key: &'a str) -> &'a str {
+    match key.strip_prefix('=') {
+        Some(literal) => literal,
+        None => resources.get(key),
+    }
+}

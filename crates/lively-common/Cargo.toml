@@ -1,0 +1,33 @@
+[package]
+name = "lively-common"
+description = "Paths, storage, archives, links, window helpers and logging shared by every Lively process."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lively-models.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+indexmap = { version = "2", features = ["serde"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
+url = "2"
+sha1 = "0.10"
+base64 = "0.22"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tracing-appender = "0.2"
+glob = "0.3"
+jpeg-encoder = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio"] }
+

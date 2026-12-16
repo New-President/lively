@@ -1,0 +1,351 @@
+{"args":["--help"],"result":{"ok":false,"errors":["HelpVerbRequested"],"text":"\u000a  app            (Default Verb) Application controls.\u000a\u000a  setwp          Apply wallpaper.\u000a\u000a  setprop        Customise wallpaper.\u000a\u000a  closewp        Close wallpaper.\u000a\u000a  screensaver    Screen saver control.\u000a\u000a  seekwp         Set wallpaper playback position.\u000a\u000a  screenshot     Take wallpaper screenshot.\u000a\u000a  help           Display more information on a specific command.\u000a\u000a  version        Display version information.\u000a\u000a"}}
+{"args":["help"],"result":{"ok":false,"errors":["HelpVerbRequested"],"text":"\u000a  app            (Default Verb) Application controls.\u000a\u000a  setwp          Apply wallpaper.\u000a\u000a  setprop        Customise wallpaper.\u000a\u000a  closewp        Close wallpaper.\u000a\u000a  screensaver    Screen saver control.\u000a\u000a  seekwp         Set wallpaper playback position.\u000a\u000a  screenshot     Take wallpaper screenshot.\u000a\u000a  help           Display more information on a specific command.\u000a\u000a  version        Display version information.\u000a\u000a"}}
+{"args":["help","bogus"],"result":{"ok":false,"errors":["HelpVerbRequested"],"text":"\u000a  app            (Default Verb) Application controls.\u000a\u000a  setwp          Apply wallpaper.\u000a\u000a  setprop        Customise wallpaper.\u000a\u000a  closewp        Close wallpaper.\u000a\u000a  screensaver    Screen saver control.\u000a\u000a  seekwp         Set wallpaper playback position.\u000a\u000a  screenshot     Take wallpaper screenshot.\u000a\u000a  help           Display more information on a specific command.\u000a\u000a  version        Display version information.\u000a\u000a"}}
+{"args":["version"],"result":{"ok":false,"errors":["VersionRequested"],"text":""}}
+{"args":["help","app"],"result":{"ok":false,"errors":["HelpVerbRequested:app"],"text":"\u000a  --showApp      Open app window (true/false).\u000a\u000a  --showIcons    Desktop icons visibility (true/false).\u000a\u000a  --volume       Wallpaper audio level (0-100) or +/- for increment/decrement\u000a                 resp.\u000a\u000a  --play         Wallpaper playback state (true/false).\u000a\u000a  --startup      Start with Windows (true/false).\u000a\u000a  --shutdown     Quit application.\u000a\u000a  --restart      Quit and relaunch application.\u000a\u000a  --layout       Set wallpaper placement method (per, span or duplicate).\u000a\u000a  --help         Display this help screen.\u000a\u000a  --version      Display version information.\u000a\u000a"}}
+{"args":["help","setwp"],"result":{"ok":false,"errors":["HelpVerbRequested:setwp"],"text":"\u000a  --file       Required. Directory containing LivelyInfo.json project file or\u000a               path to media file.\u000a               Special parameter(s):\u000a               random\u000a\u000a  --monitor    Index of the monitor to load the wallpaper on (optional).\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["help","setprop"],"result":{"ok":false,"errors":["HelpVerbRequested:setprop"],"text":"\u000a  --property    Required. syntax: keyvalue=value\u000a\u000a  --monitor     Index of the monitor to apply the wallpaper customisation.\u000a\u000a  --help        Display this help screen.\u000a\u000a  --version     Display version information.\u000a\u000a"}}
+{"args":["help","closewp"],"result":{"ok":false,"errors":["HelpVerbRequested:closewp"],"text":"\u000a  --monitor    Required. Index of the monitor to close wallpaper, if -1 all\u000a               running wallpapers are closed.\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["help","screensaver"],"result":{"ok":false,"errors":["HelpVerbRequested:screensaver"],"text":"\u000a  --preview          Show the ss in the ss selection dialog box, number\u000a                     represents the handle to the parent's window.\u000a\u000a  --configure        Show the ss configuration dialog box.\u000a\u000a  --show             Show the ss full-screen, false cancels running ss.\u000a\u000a  --showExclusive    Show the ss full-screen and avoid running wallpaper (if not\u000a                     running already.) To be used on app startup.\u000a\u000a  --fadeIn           Show fade-in transition at the start.\u000a\u000a  --help             Display this help screen.\u000a\u000a  --version          Display version information.\u000a\u000a"}}
+{"args":["help","seekwp"],"result":{"ok":false,"errors":["HelpVerbRequested:seekwp"],"text":"\u000a  --value      Required. Seek percentage, optionally add +/- to seek from\u000a               current position.\u000a\u000a  --monitor    Index of the monitor to load the wallpaper on (optional).\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["help","screenshot"],"result":{"ok":false,"errors":["HelpVerbRequested:screenshot"],"text":"\u000a  --file       Required. Save filepath (.jpg)\u000a\u000a  --monitor    Index of the monitor to capture screenshot.\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["closewp"],"result":{"ok":false,"errors":["MissingRequiredOption:monitor"],"text":"\u000aERROR(S):\u000a  Required option 'monitor' is missing.\u000a\u000a  --monitor    Required. Index of the monitor to close wallpaper, if -1 all\u000a               running wallpapers are closed.\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["closewp","--monitor","abc"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:monitor"],"text":"\u000aERROR(S):\u000a  Option 'monitor' is defined with a bad format.\u000a  Required option 'monitor' is missing.\u000a\u000a  --monitor    Required. Index of the monitor to close wallpaper, if -1 all\u000a               running wallpapers are closed.\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["app","--bogus","1","-x"],"result":{"ok":false,"errors":["UnknownOption:bogus","UnknownOption:x"],"text":"\u000aERROR(S):\u000a  Option 'bogus' is unknown.\u000a  Option 'x' is unknown.\u000a\u000a  --showApp      Open app window (true/false).\u000a\u000a  --showIcons    Desktop icons visibility (true/false).\u000a\u000a  --volume       Wallpaper audio level (0-100) or +/- for increment/decrement\u000a                 resp.\u000a\u000a  --play         Wallpaper playback state (true/false).\u000a\u000a  --startup      Start with Windows (true/false).\u000a\u000a  --shutdown     Quit application.\u000a\u000a  --restart      Quit and relaunch application.\u000a\u000a  --layout       Set wallpaper placement method (per, span or duplicate).\u000a\u000a  --help         Display this help screen.\u000a\u000a  --version      Display version information.\u000a\u000a"}}
+{"args":["--a=1"],"result":{"ok":false,"errors":["BadFormatToken:--a=1"],"text":"\u000aERROR(S):\u000a  Token '--a=1' is not recognized.\u000a\u000a  --showApp      Open app window (true/false).\u000a\u000a  --showIcons    Desktop icons visibility (true/false).\u000a\u000a  --volume       Wallpaper audio level (0-100) or +/- for increment/decrement\u000a                 resp.\u000a\u000a  --play         Wallpaper playback state (true/false).\u000a\u000a  --startup      Start with Windows (true/false).\u000a\u000a  --shutdown     Quit application.\u000a\u000a  --restart      Quit and relaunch application.\u000a\u000a  --layout       Set wallpaper placement method (per, span or duplicate).\u000a\u000a  --help         Display this help screen.\u000a\u000a  --version      Display version information.\u000a\u000a"}}
+{"args":["setwp","--file="],"result":{"ok":false,"errors":["BadFormatToken:--file=","MissingRequiredOption:file"],"text":"\u000aERROR(S):\u000a  Token '--file=' is not recognized.\u000a  Required option 'file' is missing.\u000a\u000a  --file       Required. Directory containing LivelyInfo.json project file or\u000a               path to media file.\u000a               Special parameter(s):\u000a               random\u000a\u000a  --monitor    Index of the monitor to load the wallpaper on (optional).\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["app","--showApp","true","--showApp","false"],"result":{"ok":false,"errors":["RepeatedOption:showApp"],"text":"\u000aERROR(S):\u000a  Option 'showApp' is defined multiple times.\u000a\u000a  --showApp      Open app window (true/false).\u000a\u000a  --showIcons    Desktop icons visibility (true/false).\u000a\u000a  --volume       Wallpaper audio level (0-100) or +/- for increment/decrement\u000a                 resp.\u000a\u000a  --play         Wallpaper playback state (true/false).\u000a\u000a  --startup      Start with Windows (true/false).\u000a\u000a  --shutdown     Quit application.\u000a\u000a  --restart      Quit and relaunch application.\u000a\u000a  --layout       Set wallpaper placement method (per, span or duplicate).\u000a\u000a  --help         Display this help screen.\u000a\u000a  --version      Display version information.\u000a\u000a"}}
+{"args":["setwp","--file","a","--help"],"result":{"ok":false,"errors":["UnknownOption:help"],"text":"\u000a  --file       Required. Directory containing LivelyInfo.json project file or\u000a               path to media file.\u000a               Special parameter(s):\u000a               random\u000a\u000a  --monitor    Index of the monitor to load the wallpaper on (optional).\u000a\u000a  --help       Display this help screen.\u000a\u000a  --version    Display version information.\u000a\u000a"}}
+{"args":["setprop","help","--configure","--help"],"result":{"ok":false,"errors":["UnknownOption:configure","UnknownOption:help","MissingRequiredOption:property"],"text":"\u000aERROR(S):\u000a  Option 'configure' is unknown.\u000a  Required option 'property' is missing.\u000a\u000a  --property    Required. syntax: keyvalue=value\u000a\u000a  --monitor     Index of the monitor to apply the wallpaper customisation.\u000a\u000a  --help        Display this help screen.\u000a\u000a  --version     Display version information.\u000a\u000a"}}
+{"args":["app","--bogus","--bogus"],"result":{"ok":false,"errors":["UnknownOption:bogus"],"text":"\u000aERROR(S):\u000a  Option 'bogus' is unknown.\u000a\u000a  --showApp      Open app window (true/false).\u000a\u000a  --showIcons    Desktop icons visibility (true/false).\u000a\u000a  --volume       Wallpaper audio level (0-100) or +/- for increment/decrement\u000a                 resp.\u000a\u000a  --play         Wallpaper playback state (true/false).\u000a\u000a  --startup      Start with Windows (true/false).\u000a\u000a  --shutdown     Quit application.\u000a\u000a  --restart      Quit and relaunch application.\u000a\u000a  --layout       Set wallpaper placement method (per, span or duplicate).\u000a\u000a  --help         Display this help screen.\u000a\u000a  --version      Display version information.\u000a\u000a"}}
+{"args":["app","--very-long-unknown-option-name-that-goes-on-and-on-past-the-width-of-the-console-window-abcdefgh"],"result":{"ok":false,"errors":["UnknownOption:very-long-unknown-option-name-that-goes-on-and-on-past-the-width-of-the-console-window-abcdefgh"],"text":"\u000aERROR(S):\u000a  Option\u000a  'very-long-unknown-option-name-that-goes-on-and-on-past-the-width-of-the-conso\u000a  le-window-abcdefgh' is unknown.\u000a\u000a  --showApp      Open app window (true/false).\u000a\u000a  --showIcons    Desktop icons visibility (true/false).\u000a\u000a  --volume       Wallpaper audio level (0-100) or +/- for increment/decrement\u000a                 resp.\u000a\u000a  --play         Wallpaper playback state (true/false).\u000a\u000a  --startup      Start with Windows (true/false).\u000a\u000a  --shutdown     Quit application.\u000a\u000a  --restart      Quit and relaunch application.\u000a\u000a  --layout       Set wallpaper placement method (per, span or duplicate).\u000a\u000a  --help         Display this help screen.\u000a\u000a  --version      Display version information.\u000a\u000a"}}
+{"args":[],"result":{"ok":true,"verb":"app"}}
+{"args":["app"],"result":{"ok":true,"verb":"app"}}
+{"args":["foo","bar"],"result":{"ok":true,"verb":"app"}}
+{"args":["--"],"result":{"ok":true,"verb":"app"}}
+{"args":["--volume"],"result":{"ok":true,"verb":"app"}}
+{"args":["--volume","--play","true"],"result":{"ok":true,"verb":"app","volume":"play"}}
+{"args":["setwp","--file","--monitor","1"],"result":{"ok":true,"verb":"setwp","file":"monitor"}}
+{"args":["--volume","-10"],"result":{"ok":true,"verb":"app","volume":"-10"}}
+{"args":["--volume","+10"],"result":{"ok":true,"verb":"app","volume":"+10"}}
+{"args":["--volume=-10"],"result":{"ok":true,"verb":"app","volume":"-10"}}
+{"args":["--volume","-.5"],"result":{"ok":false,"errors":["UnknownOption:."]}}
+{"args":["--volume","-Infinity"],"result":{"ok":false,"errors":["UnknownOption:I"]}}
+{"args":["--showApp","1"],"result":{"ok":false,"errors":["BadFormatConversion:showApp"]}}
+{"args":["--showapp","true"],"result":{"ok":false,"errors":["UnknownOption:showapp"]}}
+{"args":["CLOSEWP","--monitor","1"],"result":{"ok":false,"errors":["UnknownOption:monitor"]}}
+{"args":["--showApp","--play","true"],"result":{"ok":false,"errors":["BadFormatConversion:showApp"]}}
+{"args":["closewp","--monitor","-1"],"result":{"ok":true,"verb":"closewp","monitor":-1}}
+{"args":["closewp","--monitor=-1"],"result":{"ok":true,"verb":"closewp","monitor":-1}}
+{"args":["closewp","--monitor"," +3 "],"result":{"ok":true,"verb":"closewp","monitor":3}}
+{"args":["closewp","--monitor","2147483648"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["seekwp","--value","+10"],"result":{"ok":true,"verb":"seekwp","value":"+10"}}
+{"args":["seekwp","--value","-10","--monitor","1"],"result":{"ok":true,"verb":"seekwp","value":"-10","monitor":1}}
+{"args":["setprop","--property=text=a=b"],"result":{"ok":true,"verb":"setprop","property":"text=a=b"}}
+{"args":["setwp","--file",""],"result":{"ok":true,"verb":"setwp","file":""}}
+{"args":["setwp","--file","a","--monitor","1.5"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["screensaver","--show","true","--fadeIn","false"],"result":{"ok":true,"verb":"screensaver","show":true,"fadeIn":false}}
+{"args":["screensaver","--preview","1311234","--configure","true"],"result":{"ok":true,"verb":"screensaver","preview":1311234,"configure":true}}
+{"args":["screensaver","--showExclusive","true"],"result":{"ok":true,"verb":"screensaver","showExclusive":true}}
+{"args":["screenshot","--file","a","--monitor","2"],"result":{"ok":true,"verb":"screenshot","file":"a","monitor":2}}
+{"args":["closewp","--version"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["app","--layout","TRUE"],"result":{"ok":true,"verb":"app","layout":"TRUE"}}
+{"args":["--showIcons=abc","--play","-abc","--showApp","150","--shutdown=abc"],"result":{"ok":false,"errors":["UnknownOption:a","BadFormatConversion:showApp","BadFormatConversion:showIcons","BadFormatConversion:play","BadFormatConversion:shutdown"]}}
+{"args":["seekwp","--fadeIn","-2147483649","--value=-5.5","--showIcons=-1","per","setwp"],"result":{"ok":false,"errors":["UnknownOption:fadeIn","UnknownOption:showIcons"]}}
+{"args":["app","--volume=50","--layout","-","--restart=2147483648"],"result":{"ok":false,"errors":["BadFormatConversion:restart"]}}
+{"args":["screenshot","--showapp","--file","50","--file","-abc"],"result":{"ok":false,"errors":["UnknownOption:showapp","UnknownOption:a","RepeatedOption:file"]}}
+{"args":["seekwp","a=b","--showApp","xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","-1"],"result":{"ok":false,"errors":["UnknownOption:showApp","MissingRequiredOption:value"]}}
+{"args":["--restart","--show","0","--startup"],"result":{"ok":false,"errors":["UnknownOption:show","BadFormatConversion:restart"]}}
+{"args":["setprop","--property= 7 ","--monitor","","--monitor","--"],"result":{"ok":false,"errors":["BadFormatToken:--property= 7 ","BadFormatConversion:monitor","MissingRequiredOption:property"]}}
+{"args":["app","1.5","--startup","1.5","--showExclusive="],"result":{"ok":false,"errors":["BadFormatToken:--showExclusive=","BadFormatConversion:startup"]}}
+{"args":["closewp","span","--ab= 1","1","--preview","--configure","--help"],"result":{"ok":false,"errors":["BadFormatToken:--ab= 1","UnknownOption:preview","UnknownOption:configure","UnknownOption:help","MissingRequiredOption:monitor"]}}
+{"args":["closewp","--version","--","--showExclusive","--showExclusive=0x10"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["screenshot","--property","--showExclusive","--file=","2147483648","app"],"result":{"ok":false,"errors":["BadFormatToken:--file=","UnknownOption:property","UnknownOption:showExclusive","MissingRequiredOption:file"]}}
+{"args":["setprop","--preview","--property","--ab= 1","--shutdown"],"result":{"ok":false,"errors":["BadFormatToken:--ab= 1","UnknownOption:preview","UnknownOption:shutdown","MissingRequiredOption:property"]}}
+{"args":["seekwp","--monitor=2147483647","--monitor=-5.5"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["seekwp","--monitor=-x","--monitor=2147483648"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["setwp","--preview"," 7 ","-10","--value","--volume=a\n"],"result":{"ok":false,"errors":["UnknownOption:preview","UnknownOption:value","UnknownOption:volume","MissingRequiredOption:file"]}}
+{"args":["app","--play","help","--"],"result":{"ok":false,"errors":["BadFormatConversion:play"]}}
+{"args":["--showIcons","--","--showApp","--restart","--shutdown=-2147483649"],"result":{"ok":false,"errors":["BadFormatConversion:showIcons","BadFormatConversion:restart"]}}
+{"args":["app","--restart","--volume=="],"result":{"ok":false,"errors":["BadFormatConversion:restart"]}}
+{"args":["setprop","--property","-abc","-"],"result":{"ok":false,"errors":["UnknownOption:a"]}}
+{"args":["screenshot","setwp","per","per","--layout=","-10","--restart"],"result":{"ok":false,"errors":["BadFormatToken:--layout=","UnknownOption:restart","MissingRequiredOption:file"]}}
+{"args":["closewp","--restart"],"result":{"ok":false,"errors":["UnknownOption:restart","MissingRequiredOption:monitor"]}}
+{"args":["screenshot","true","","--showApp= 7 ","--show"],"result":{"ok":false,"errors":["BadFormatToken:--showApp= 7 ","UnknownOption:show","MissingRequiredOption:file"]}}
+{"args":["closewp","--file=","per","C:\\a b\\c.mp4","-"],"result":{"ok":false,"errors":["BadFormatToken:--file=","MissingRequiredOption:monitor"]}}
+{"args":["--play","-abc","--bogus=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"],"result":{"ok":false,"errors":["UnknownOption:a","UnknownOption:bogus","BadFormatConversion:play"]}}
+{"args":["seekwp","--value=--","--monitor","150"],"result":{"ok":true,"verb":"seekwp","value":"--","monitor":150}}
+{"args":["screensaver","--monitor","--version","-","--volume","été","--monitor"],"result":{"ok":false,"errors":["UnknownOption:monitor","UnknownOption:version","UnknownOption:volume"]}}
+{"args":["setprop","--property"," 7 ","--monitor=+10","--property","-5.5"],"result":{"ok":false,"errors":["RepeatedOption:property"]}}
+{"args":["closewp","2147483648","0x10","--layout"],"result":{"ok":false,"errors":["UnknownOption:layout","MissingRequiredOption:monitor"]}}
+{"args":["--play= True ","--showApp","yes","--startup"," True ","--restart= 7 "],"result":{"ok":false,"errors":["BadFormatToken:--play= True ","BadFormatToken:--restart= 7 ","BadFormatConversion:showApp"]}}
+{"args":["seekwp","--monitor=50","--value","","--monitor","-.5","--monitor","--"],"result":{"ok":false,"errors":["UnknownOption:.","RepeatedOption:monitor"]}}
+{"args":["seekwp","--value","--monitor","-","--monitor","-"],"result":{"ok":true,"verb":"seekwp","value":"monitor"}}
+{"args":["setprop","--restart","--showIcons","--configure"],"result":{"ok":false,"errors":["UnknownOption:restart","UnknownOption:showIcons","UnknownOption:configure","MissingRequiredOption:property"]}}
+{"args":["closewp","--monitor=-5.5","--monitor"," 7 "],"result":{"ok":false,"errors":["RepeatedOption:monitor"]}}
+{"args":["2147483648","--startup=-10","--property=-x","--layout","--shutdown"],"result":{"ok":false,"errors":["UnknownOption:property","BadFormatConversion:startup"]}}
+{"args":["abc","a\nb","--play","--showIcons","--version"],"result":{"ok":false,"errors":["UnknownOption:version","BadFormatConversion:play"]}}
+{"args":["--help","0","true","--property=a=b","--value","-10"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["setwp","--monitor","-x","--monitor","yes"],"result":{"ok":false,"errors":["UnknownOption:x","BadFormatConversion:monitor","MissingRequiredOption:file"]}}
+{"args":["setprop","--property","--monitor","false","--property","false","--monitor=-.5"],"result":{"ok":false,"errors":["RepeatedOption:property"]}}
+{"args":["--showApp","--=x","--showExclusive","--showApp"],"result":{"ok":false,"errors":["UnknownOption:=x","UnknownOption:showExclusive","BadFormatConversion:showApp"]}}
+{"args":["yes","--value","-1","--startup"],"result":{"ok":false,"errors":["UnknownOption:value"]}}
+{"args":["--layout=--","--shutdown","50","--play","1"],"result":{"ok":false,"errors":["BadFormatConversion:play","BadFormatConversion:shutdown"]}}
+{"args":["setprop","--","--version","--restart"],"result":{"ok":false,"errors":["UnknownOption:version","UnknownOption:restart","MissingRequiredOption:property"]}}
+{"args":["screenshot","--file","2147483648","--monitor=-x"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["closewp","--monitor"," 7 "],"result":{"ok":true,"verb":"closewp","monitor":7}}
+{"args":["--version","--file="],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["setwp"," True ","--restart"],"result":{"ok":false,"errors":["UnknownOption:restart","MissingRequiredOption:file"]}}
+{"args":["closewp","--property","-2147483649","yes","reload","1.5","--file"],"result":{"ok":false,"errors":["UnknownOption:property","UnknownOption:file","MissingRequiredOption:monitor"]}}
+{"args":["screensaver","version","--value","--preview","--volume","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ","TRUE"],"result":{"ok":false,"errors":["UnknownOption:value","UnknownOption:volume","BadFormatConversion:preview"]}}
+{"args":["closewp","--file= z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z ","--preview","--","--preview","--property","--fadeIn"],"result":{"ok":false,"errors":["BadFormatToken:--file= z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z ","UnknownOption:preview","UnknownOption:property","UnknownOption:fadeIn","MissingRequiredOption:monitor"]}}
+{"args":["setprop","C:\\a b\\c.mp4","--configure"],"result":{"ok":false,"errors":["UnknownOption:configure","MissingRequiredOption:property"]}}
+{"args":["seekwp","--value","50","--value","1","--monitor","-"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:value"]}}
+{"args":["screenshot","--monitor"," True ","--file","150"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["setwp","--value","--fadeIn"," True ","2147483648","--showIcons"],"result":{"ok":false,"errors":["UnknownOption:value","UnknownOption:fadeIn","UnknownOption:showIcons","MissingRequiredOption:file"]}}
+{"args":["bogus","--property","--showIcons=-1","random","--fadeIn","--showApp","--showApp"],"result":{"ok":false,"errors":["UnknownOption:property","UnknownOption:fadeIn","BadFormatConversion:showApp","BadFormatConversion:showIcons"]}}
+{"args":["setprop","--property=2147483647","--property","2147483648","--monitor","-1","--property=1"],"result":{"ok":false,"errors":["RepeatedOption:property"]}}
+{"args":["screensaver","--preview=-","--preview","yes","--configure","abc","--preview=yes"],"result":{"ok":false,"errors":["BadFormatConversion:preview","BadFormatConversion:configure"]}}
+{"args":["seekwp","--monitor","50","--value","-10","--monitor","-abc"],"result":{"ok":false,"errors":["UnknownOption:a","BadFormatConversion:monitor"]}}
+{"args":["seekwp","--monitor=50","--value","","--monitor=-2147483649"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["--volume=a\n","yes","2147483648","--showApp","150","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "],"result":{"ok":false,"errors":["BadFormatConversion:showApp"]}}
+{"args":["screensaver","--configure","-5.5","--fadeIn","2147483648","--showExclusive","--","--show=-"],"result":{"ok":false,"errors":["BadFormatConversion:configure","BadFormatConversion:showExclusive","BadFormatConversion:fadeIn"]}}
+{"args":["a=b","--show","-5.5","--showExclusive"],"result":{"ok":false,"errors":["UnknownOption:show","UnknownOption:showExclusive"]}}
+{"args":["App","-.5"],"result":{"ok":false,"errors":["UnknownOption:."]}}
+{"args":["screensaver","--volume=a\nb","--value","--a="],"result":{"ok":false,"errors":["BadFormatToken:--volume=a\u000ab","BadFormatToken:--a=","UnknownOption:value"]}}
+{"args":["closewp","--show","--file","true","50"],"result":{"ok":false,"errors":["UnknownOption:show","UnknownOption:file","MissingRequiredOption:monitor"]}}
+{"args":["screenshot","--layout","--volume=a\nb","--restart","--showExclusive","--play"],"result":{"ok":false,"errors":["BadFormatToken:--volume=a\u000ab","UnknownOption:layout","UnknownOption:restart","UnknownOption:showExclusive","UnknownOption:play","MissingRequiredOption:file"]}}
+{"args":["setprop","--monitor","abc","--property"," True ","--monitor","abc"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["--version","version","--configure"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["screensaver","--fadeIn","1","--bogus=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","--fadeIn"],"result":{"ok":false,"errors":["UnknownOption:bogus","BadFormatConversion:fadeIn"]}}
+{"args":["seekwp","--monitor","2147483647","--monitor","-abc"],"result":{"ok":false,"errors":["UnknownOption:a","BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["--shutdown","--shutdown","--shutdown"],"result":{"ok":false,"errors":["BadFormatConversion:shutdown"]}}
+{"args":["-a","1.5","help","random"],"result":{"ok":false,"errors":["UnknownOption:a"]}}
+{"args":["closewp","--monitor","-abc","--monitor"," 7 ","--monitor=1"],"result":{"ok":false,"errors":["UnknownOption:a","RepeatedOption:monitor"]}}
+{"args":["app","--shutdown","--startup","2147483647","--showIcons","1","--showIcons","--"],"result":{"ok":false,"errors":["BadFormatConversion:shutdown"]}}
+{"args":["screenshot","--file"," True ","--file","true","--file=--","--file= True "],"result":{"ok":false,"errors":["BadFormatToken:--file= True ","RepeatedOption:file"]}}
+{"args":["screensaver","random","--value","--shutdown","--property=a=b=c"],"result":{"ok":false,"errors":["UnknownOption:value","UnknownOption:shutdown","UnknownOption:property"]}}
+{"args":["setprop","--showIcons","--=x","--play=abc","--preview"],"result":{"ok":false,"errors":["UnknownOption:showIcons","UnknownOption:=x","UnknownOption:play","UnknownOption:preview","MissingRequiredOption:property"]}}
+{"args":["closewp","--monitor=-","--monitor","-2147483649","--monitor=-10"],"result":{"ok":false,"errors":["RepeatedOption:monitor"]}}
+{"args":["app","--showApp","--play=--version","help","--ab"],"result":{"ok":false,"errors":["UnknownOption:ab","BadFormatConversion:showApp"]}}
+{"args":["version","-5.5"," True ","--volume=a\n","--file","--value"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["--configure","--showApp","--monitor","--startup","-2147483649","TRUE"],"result":{"ok":false,"errors":["UnknownOption:configure","UnknownOption:monitor","BadFormatConversion:showApp"]}}
+{"args":["seekwp","--value","-10","--value=150"],"result":{"ok":false,"errors":["RepeatedOption:value"]}}
+{"args":["setwp","--monitor"," True ","--monitor","--monitor","-1","--monitor"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:file"]}}
+{"args":["screensaver","--preview=-abc","--a=","--monitor=-1"],"result":{"ok":false,"errors":["BadFormatToken:--a=","UnknownOption:monitor","BadFormatConversion:preview"]}}
+{"args":["seekwp","--value=--"],"result":{"ok":true,"verb":"seekwp","value":"--"}}
+{"args":["setprop","--monitor","","--property","150"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["seekwp","--monitor","2147483648","--value"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["version","-abc","--help","--showIcons","-.5"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["--version","--showIcons","été","--file= z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z ","false","--preview","-showApp"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["setwp","--configure","--preview","C:\\a b\\c.mp4","--configure"],"result":{"ok":false,"errors":["UnknownOption:configure","UnknownOption:preview","MissingRequiredOption:file"]}}
+{"args":["-abc","version","--startup","random"],"result":{"ok":false,"errors":["UnknownOption:a","BadFormatConversion:startup"]}}
+{"args":["seekwp","--preview","150"," True ","version","--","a=b"],"result":{"ok":false,"errors":["UnknownOption:preview","MissingRequiredOption:value"]}}
+{"args":["screenshot","--file","abc","--a=","--monitor"," True ","--monitor= 7 "],"result":{"ok":false,"errors":["BadFormatToken:--a=","BadFormatToken:--monitor= 7 ","BadFormatConversion:monitor"]}}
+{"args":["screensaver","--show","","--showExclusive","-5.5"],"result":{"ok":false,"errors":["BadFormatConversion:show","BadFormatConversion:showExclusive"]}}
+{"args":["setwp","abc"," 7 "],"result":{"ok":false,"errors":["MissingRequiredOption:file"]}}
+{"args":["setwp","--monitor","C:\\a b\\c.mp4","--monitor=-1"],"result":{"ok":false,"errors":["MissingRequiredOption:file","RepeatedOption:monitor"]}}
+{"args":["closewp","--shutdown=0","-","per"],"result":{"ok":false,"errors":["UnknownOption:shutdown","MissingRequiredOption:monitor"]}}
+{"args":["2147483647","--showExclusive=-2147483649","-abc","-2147483649"],"result":{"ok":false,"errors":["UnknownOption:showExclusive","UnknownOption:a"]}}
+{"args":["setprop","--property","true","--monitor"," 7 ","--property","150","--monitor"],"result":{"ok":false,"errors":["RepeatedOption:property","RepeatedOption:monitor"]}}
+{"args":["--help","--showExclusive","--file","2147483648","--showIcons"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["version","--showIcons","--Volume","+10","--monitor"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["seekwp","--value","-1"],"result":{"ok":true,"verb":"seekwp","value":"-1"}}
+{"args":["closewp","--monitor","-.5","--monitor","--monitor"],"result":{"ok":false,"errors":["UnknownOption:.","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["+10","","per","--fadeIn","C:\\a b\\c.mp4","--showapp"],"result":{"ok":false,"errors":["UnknownOption:fadeIn","UnknownOption:showapp"]}}
+{"args":["setprop","--property","--property=-10","--property","-x"],"result":{"ok":false,"errors":["UnknownOption:x","RepeatedOption:property"]}}
+{"args":["setprop","--property","false","--property"," True ","--monitor=yes","--property","false"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:property"]}}
+{"args":["setwp","--monitor=false","--monitor","150"],"result":{"ok":false,"errors":["MissingRequiredOption:file","RepeatedOption:monitor"]}}
+{"args":["seekwp","--file","reload","--very-long-unknown-option-name-that-goes-on-and-on-past-the-width-of-the-console-window-abcdefgh"],"result":{"ok":false,"errors":["UnknownOption:file","UnknownOption:very-long-unknown-option-name-that-goes-on-and-on-past-the-width-of-the-console-window-abcdefgh","MissingRequiredOption:value"]}}
+{"args":["seekwp","1","--layout","été"],"result":{"ok":false,"errors":["UnknownOption:layout","MissingRequiredOption:value"]}}
+{"args":["setwp","--file","150","-abc","--monitor","0"],"result":{"ok":false,"errors":["UnknownOption:a"]}}
+{"args":["closewp","--monitor","","--monitor=0","--monitor=-10"],"result":{"ok":false,"errors":["RepeatedOption:monitor"]}}
+{"args":["closewp","--monitor","--startup","true","--configure"],"result":{"ok":false,"errors":["UnknownOption:startup","UnknownOption:configure","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["screensaver","--ab= 1","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ","--volume="],"result":{"ok":false,"errors":["BadFormatToken:--ab= 1","BadFormatToken:--volume="]}}
+{"args":["--startup","50","--volume","--shutdown","--layout"],"result":{"ok":false,"errors":["BadFormatConversion:startup"]}}
+{"args":["help","--=x","--ab= 1"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["app","--restart","true","--play","--showApp","-1"],"result":{"ok":false,"errors":["BadFormatConversion:play"]}}
+{"args":["app","--layout=50","--shutdown","yes"],"result":{"ok":false,"errors":["BadFormatConversion:shutdown"]}}
+{"args":["closewp","--monitor"," 7 ","--monitor=-1"],"result":{"ok":false,"errors":["RepeatedOption:monitor"]}}
+{"args":["screensaver","--fadeIn","--showExclusive=TRUE"],"result":{"ok":false,"errors":["BadFormatConversion:fadeIn"]}}
+{"args":["screenshot","--file","1","--file","-x"],"result":{"ok":false,"errors":["UnknownOption:x","RepeatedOption:file"]}}
+{"args":["screensaver","--volume=a\n","--configure","abc","--showExclusive","-2147483649","--fadeIn","true"],"result":{"ok":false,"errors":["UnknownOption:volume","BadFormatConversion:configure","BadFormatConversion:showExclusive"]}}
+{"args":["--volume==5","--showApp","--startup=-5.5","-a","--version","--showIcons"],"result":{"ok":false,"errors":["UnknownOption:a","UnknownOption:version","BadFormatConversion:showApp"]}}
+{"args":["seekwp","--show","--fadeIn","--monitor","--showApp=true"],"result":{"ok":false,"errors":["UnknownOption:show","UnknownOption:fadeIn","UnknownOption:showApp","BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["setprop","--property= 7 ","-showApp","--monitor","--monitor=150"],"result":{"ok":false,"errors":["BadFormatToken:--property= 7 ","UnknownOption:s","BadFormatConversion:monitor","MissingRequiredOption:property"]}}
+{"args":["app","--help"],"result":{"ok":false,"errors":["HelpRequested"]}}
+{"args":["screensaver","--fadeIn","true","--show","2147483647","--preview=yes"],"result":{"ok":false,"errors":["BadFormatConversion:preview","BadFormatConversion:show"]}}
+{"args":["--startup"," True ","a\nb"],"result":{"ok":true,"verb":"app","startup":true}}
+{"args":["version","--preview","--version","-x"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["screensaver","--show","--showExclusive","--show","-.5","--configure","TRUE"],"result":{"ok":false,"errors":["UnknownOption:.","BadFormatConversion:show"]}}
+{"args":["--shutdown","--volume","--shutdown","--volume=a\n","été"],"result":{"ok":false,"errors":["BadFormatConversion:shutdown"]}}
+{"args":["--fadeIn=word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ","help","--showIcons"],"result":{"ok":false,"errors":["UnknownOption:fadeIn"]}}
+{"args":["seekwp","--ab=","--value","--monitor","-5.5"],"result":{"ok":false,"errors":["BadFormatToken:--ab="]}}
+{"args":["screenshot","--file=+10","--monitor","TRUE"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["app","--restart","random","--value","--property","reload"],"result":{"ok":false,"errors":["UnknownOption:value","UnknownOption:property","BadFormatConversion:restart"]}}
+{"args":["app","--ab","--layout=150","--showIcons","2147483647"],"result":{"ok":false,"errors":["UnknownOption:ab","BadFormatConversion:showIcons"]}}
+{"args":["--play","-","-10","-","--showIcons","version"],"result":{"ok":false,"errors":["BadFormatConversion:showIcons","BadFormatConversion:play"]}}
+{"args":["--showIcons","--showApp","false","--","--shutdown"],"result":{"ok":false,"errors":["BadFormatConversion:showIcons"]}}
+{"args":["setwp","--file=","--monitor"," True ","--file","--file","-1"],"result":{"ok":false,"errors":["BadFormatToken:--file=","BadFormatConversion:monitor","RepeatedOption:file"]}}
+{"args":["closewp","--file","-showApp","--help","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "],"result":{"ok":false,"errors":["UnknownOption:file","UnknownOption:s","UnknownOption:help","MissingRequiredOption:monitor"]}}
+{"args":["screenshot","--Volume","--monitor=+10","--file=-","--monitor"," True "],"result":{"ok":false,"errors":["UnknownOption:Volume","BadFormatConversion:monitor"]}}
+{"args":["-5.5","--version","abc","--version"],"result":{"ok":false,"errors":["UnknownOption:version"]}}
+{"args":["yes","--preview","--configure","0x10","--play","-showApp"],"result":{"ok":false,"errors":["UnknownOption:preview","UnknownOption:configure","UnknownOption:s","BadFormatConversion:play"]}}
+{"args":["closewp","--monitor","","--monitor","--"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["setprop","--monitor=abc","--property","1"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["--showIcons=-"],"result":{"ok":false,"errors":["BadFormatConversion:showIcons"]}}
+{"args":["--property","--restart","--layout"],"result":{"ok":false,"errors":["UnknownOption:property","BadFormatConversion:restart"]}}
+{"args":["closewp","--monitor","--","--monitor","--monitor=yes"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["--fadeIn","--value","--fadeIn","--preview","été"],"result":{"ok":false,"errors":["UnknownOption:fadeIn","UnknownOption:value","UnknownOption:preview"]}}
+{"args":["bogus","version","-1","","--showIcons"],"result":{"ok":true,"verb":"app"}}
+{"args":["seekwp","--monitor","-5.5","--value"," 7 ","--value=yes","--monitor","0"],"result":{"ok":false,"errors":["RepeatedOption:monitor","RepeatedOption:value"]}}
+{"args":["closewp","--monitor= false","--monitor","--=","--monitor","-ébc"],"result":{"ok":false,"errors":["UnknownOption:=","UnknownOption:\u00e9","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["screenshot","--monitor","--monitor=1\n","--file","--file=\n","--monitor"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:file"]}}
+{"args":["screensaver","per","--property=version","--startup","--showApp","a=b","-10"],"result":{"ok":false,"errors":["UnknownOption:property","UnknownOption:startup","UnknownOption:showApp"]}}
+{"args":["setprop","","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ","\u000b7","--fadeIn","--restart= true","--="],"result":{"ok":false,"errors":["UnknownOption:fadeIn","UnknownOption:restart","UnknownOption:=","MissingRequiredOption:property"]}}
+{"args":["closewp","--monitor","\u000b7","--monitor"],"result":{"ok":false,"errors":["RepeatedOption:monitor"]}}
+{"args":["closewp","--volume=a\n","--monitor=\t5\t"],"result":{"ok":false,"errors":["UnknownOption:volume"]}}
+{"args":["seekwp","--value","--x y=1","--value","true "],"result":{"ok":false,"errors":["UnknownOption:x y","RepeatedOption:value"]}}
+{"args":["closewp","--😀=1","0x10","--file=","--help"],"result":{"ok":false,"errors":["BadFormatToken:--file=","UnknownOption:\ud83d\ude00","UnknownOption:help","MissingRequiredOption:monitor"]}}
+{"args":["--version","--play","--volume","version","--layout=--monitor=1\n","--volume==5"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["closewp","--monitor=--monitor=1\n","--monitor= 1","--monitor=5\r\n","--monitor","--file=\n"],"result":{"ok":false,"errors":["UnknownOption:file","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["--fadeIn=help","--monitor=True\u0000"],"result":{"ok":false,"errors":["UnknownOption:fadeIn","UnknownOption:monitor"]}}
+{"args":["seekwp","--value","--😀=1","--monitor=-½","--value","5\r\n"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00","BadFormatConversion:monitor","RepeatedOption:value"]}}
+{"args":["screensaver","--fadeIn=-½","--fadeIn","--x y=1","--preview= false","--fadeIn=+"],"result":{"ok":false,"errors":["UnknownOption:x y","BadFormatConversion:preview","BadFormatConversion:fadeIn"]}}
+{"args":["screensaver","--configure=--file=x\n\n","--preview=--😀x=1","--showExclusive= 1","--showExclusive=True\u0000"],"result":{"ok":false,"errors":["BadFormatToken:--configure=--file=x\u000a\u000a","BadFormatConversion:preview","RepeatedOption:showExclusive"]}}
+{"args":["screenshot","--monitor= true","--file","\u000b7","--monitor","--😀=1"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00","RepeatedOption:monitor"]}}
+{"args":["--configure=random","-","-showApp"," 7 "],"result":{"ok":false,"errors":["UnknownOption:configure","UnknownOption:s"]}}
+{"args":["seekwp","--shutdown","-ébc","--","--volume=-2147483649"],"result":{"ok":false,"errors":["UnknownOption:shutdown","UnknownOption:\u00e9","UnknownOption:volume","MissingRequiredOption:value"]}}
+{"args":["app","\ttrue\t","--preview","1.5","0","--shutdown"],"result":{"ok":false,"errors":["UnknownOption:preview"]}}
+{"args":["screensaver","--show= false","--showExclusive","--fadeIn","--preview","5\r\n"],"result":{"ok":false,"errors":["BadFormatConversion:showExclusive"]}}
+{"args":["--shutdown=-1","setwp","--showExclusive=+10","--showExclusive"],"result":{"ok":false,"errors":["UnknownOption:showExclusive","BadFormatConversion:shutdown"]}}
+{"args":["True\u0000","-5.5","-showApp","\u000b7"],"result":{"ok":false,"errors":["UnknownOption:s"]}}
+{"args":["setprop","--monitor"," 1","--property","--😀=1","--property","--😀=1"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00","BadFormatConversion:monitor","RepeatedOption:property"]}}
+{"args":["screenshot","50","-10"],"result":{"ok":false,"errors":["MissingRequiredOption:file"]}}
+{"args":["--monitor","--property=150","--a=1","false","-5.5","--monitor=-1"],"result":{"ok":false,"errors":["BadFormatToken:--a=1","UnknownOption:monitor","UnknownOption:property"]}}
+{"args":["closewp","--restart","setwp"],"result":{"ok":false,"errors":["UnknownOption:restart","MissingRequiredOption:monitor"]}}
+{"args":["setprop","--property","--monitor"],"result":{"ok":true,"verb":"setprop","property":"monitor"}}
+{"args":["seekwp","--value","--value","\t5\t","--monitor","-0"],"result":{"ok":false,"errors":["RepeatedOption:value"]}}
+{"args":["--help","--monitor","--restart"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["screensaver","--configure","--😀=1","--showExclusive","--monitor=1\n","--fadeIn= false","--configure=-½"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00","UnknownOption:monitor","BadFormatConversion:configure","BadFormatConversion:showExclusive"]}}
+{"args":["seekwp","--value=007","--monitor= false","--monitor=--😀x=1"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["--configure","--preview=-5.5","\ttrue\t","--volume","--showIcons=+10","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "],"result":{"ok":false,"errors":["UnknownOption:configure","UnknownOption:preview"]}}
+{"args":["app","--showIcons=-½","--shutdown","-0","--volume=--file=x\n\n","--restart"," 1"],"result":{"ok":false,"errors":["BadFormatToken:--volume=--file=x\u000a\u000a","BadFormatConversion:showIcons","BadFormatConversion:shutdown","BadFormatConversion:restart"]}}
+{"args":["--layout","--restart","été","007","--="],"result":{"ok":false,"errors":["UnknownOption:="]}}
+{"args":["--restart=++5"],"result":{"ok":false,"errors":["BadFormatConversion:restart"]}}
+{"args":["--play=5\r\n","--shutdown","😀"],"result":{"ok":false,"errors":["BadFormatConversion:play","BadFormatConversion:shutdown"]}}
+{"args":["help","span","--file","abc","--showExclusive","span","--restart"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["screensaver","--monitor","--shutdown","--layout=--monitor=1\n","--shutdown"],"result":{"ok":false,"errors":["UnknownOption:monitor","UnknownOption:shutdown","UnknownOption:layout"]}}
+{"args":["--help","C:\\a b\\c.mp4","--shutdown","--value","--file","--startup=setwp","--😀x=1"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["setwp","--monitor=++5","--file=True\u0000","--file","+"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:file"]}}
+{"args":["setwp","--monitor","\ttrue\t","--file=--="],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["--help","007","--configure","--="],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["closewp","--monitor","-0","--monitor","-ébc","--monitor=-ébc","--file="],"result":{"ok":false,"errors":["BadFormatToken:--file=","UnknownOption:\u00e9","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["screenshot","--monitor=--😀=1","--monitor","--file=x\n\n","--file","--monitor=1\n"],"result":{"ok":false,"errors":["BadFormatToken:--file=x\u000a\u000a","MissingRequiredOption:file","RepeatedOption:monitor"]}}
+{"args":["closewp","--monitor","--=","--monitor","--file=\n","--monitor","+"],"result":{"ok":false,"errors":["UnknownOption:=","UnknownOption:file","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["setprop","reload","--layout"],"result":{"ok":false,"errors":["UnknownOption:layout","MissingRequiredOption:property"]}}
+{"args":["screensaver","false","50","--preview","--monitor","1e3","reload"],"result":{"ok":false,"errors":["UnknownOption:monitor","BadFormatConversion:preview"]}}
+{"args":["app","--file","--showApp","--layout"],"result":{"ok":false,"errors":["UnknownOption:file","BadFormatConversion:showApp"]}}
+{"args":["--help","--shutdown","--volume","\ttrue\t"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["closewp","--fadeIn","--property","--preview","help","--shutdown"],"result":{"ok":false,"errors":["UnknownOption:fadeIn","UnknownOption:property","UnknownOption:preview","UnknownOption:shutdown","MissingRequiredOption:monitor"]}}
+{"args":["screensaver","-x","--showExclusive=0","-x","--restart","abc","--showApp"],"result":{"ok":false,"errors":["UnknownOption:x","UnknownOption:restart","UnknownOption:showApp","BadFormatConversion:showExclusive"]}}
+{"args":["app","yes"],"result":{"ok":true,"verb":"app"}}
+{"args":["setwp","--monitor","007","--monitor","-½","--monitor","--file=\n","--file","-0"],"result":{"ok":false,"errors":["UnknownOption:\u00bd","BadFormatConversion:monitor","RepeatedOption:file"]}}
+{"args":["screenshot","--property","--showExclusive","2147483648"],"result":{"ok":false,"errors":["UnknownOption:property","UnknownOption:showExclusive","MissingRequiredOption:file"]}}
+{"args":["--help","50","--monitor","--","--ab= 1"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["screensaver","--bogus=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","--showExclusive","😀","--fadeIn","--configure=--file=\n"],"result":{"ok":false,"errors":["UnknownOption:bogus","BadFormatConversion:showExclusive","BadFormatConversion:fadeIn"]}}
+{"args":["--version","--startup","--showIcons","--Volume"," True "],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["setprop","--property","--monitor","true ","--property","😀","--monitor=--="],"result":{"ok":false,"errors":["RepeatedOption:property"]}}
+{"args":["bogus","5\r\n","--shutdown","--property"],"result":{"ok":false,"errors":["UnknownOption:property"]}}
+{"args":["screensaver","--showExclusive=\ttrue\t","--showExclusive","-0","--show=--file=\n","--fadeIn","+"],"result":{"ok":false,"errors":["BadFormatConversion:show","BadFormatConversion:showExclusive","BadFormatConversion:fadeIn"]}}
+{"args":["bogus","5\r\n"],"result":{"ok":true,"verb":"app"}}
+{"args":["closewp","a=b","true","--showIcons"],"result":{"ok":false,"errors":["UnknownOption:showIcons","MissingRequiredOption:monitor"]}}
+{"args":["app","--volume"],"result":{"ok":true,"verb":"app"}}
+{"args":["--file","--fadeIn","--ab= 1","007"],"result":{"ok":false,"errors":["BadFormatToken:--ab= 1","UnknownOption:file","UnknownOption:fadeIn"]}}
+{"args":["screenshot","--monitor=--😀=1","--monitor","True\u0000","-showApp","--file","--="],"result":{"ok":false,"errors":["UnknownOption:s","UnknownOption:=","BadFormatConversion:monitor","MissingRequiredOption:file"]}}
+{"args":["--startup","--😀=1","--restart"," true"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00","BadFormatConversion:startup"]}}
+{"args":["--property","--showIcons=2147483648","--play","word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "],"result":{"ok":false,"errors":["UnknownOption:property","BadFormatConversion:showIcons","BadFormatConversion:play"]}}
+{"args":["screenshot","--showIcons","C:\\a b\\c.mp4","--value","\u000b7"," 1","--configure"],"result":{"ok":false,"errors":["UnknownOption:showIcons","UnknownOption:value","UnknownOption:configure","MissingRequiredOption:file"]}}
+{"args":["setwp","--monitor","-ébc","--monitor","1e3","--file","\t5\t"],"result":{"ok":false,"errors":["UnknownOption:\u00e9","BadFormatConversion:monitor"]}}
+{"args":["app","--volume= false","--showIcons","--😀=1","--showApp"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00","BadFormatConversion:showIcons"]}}
+{"args":["screenshot","--monitor=--😀=1","--file"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:file"]}}
+{"args":["seekwp","--startup","--showExclusive","-0","--file=","--value"],"result":{"ok":false,"errors":["BadFormatToken:--file=","UnknownOption:startup","UnknownOption:showExclusive","MissingRequiredOption:value"]}}
+{"args":["setprop","--monitor","--property=007","--property=true ","--monitor","\u000b7"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:property"]}}
+{"args":["app","--shutdown","--help","--monitor","--fadeIn"],"result":{"ok":false,"errors":["UnknownOption:help","UnknownOption:monitor","UnknownOption:fadeIn"]}}
+{"args":["closewp","--monitor","5\r\n"],"result":{"ok":true,"verb":"closewp","monitor":5}}
+{"args":["screenshot","--file=\t5\t","--monitor","--=","--file","--file=x\n\n"],"result":{"ok":false,"errors":["BadFormatToken:--file=x\u000a\u000a","UnknownOption:=","BadFormatConversion:monitor","RepeatedOption:file"]}}
+{"args":["screensaver","--ab=","--show","007","--preview","--x y=1","--fadeIn"," false"],"result":{"ok":false,"errors":["BadFormatToken:--ab=","UnknownOption:x y","BadFormatConversion:show"]}}
+{"args":["setprop","--property=\ttrue\t","--property"],"result":{"ok":false,"errors":["RepeatedOption:property"]}}
+{"args":["app","--file","--x y=1","--showIcons","--file"],"result":{"ok":false,"errors":["UnknownOption:file","UnknownOption:x y"]}}
+{"args":["screenshot","--monitor","--😀x=1","--file","\u000b7","--monitor=True\u0000"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00x","BadFormatConversion:monitor"]}}
+{"args":["closewp","--monitor"," false","--monitor","1e3"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["screenshot","--showExclusive","--show=C:\\a b\\c.mp4","--monitor=1\n","-é"],"result":{"ok":false,"errors":["UnknownOption:showExclusive","UnknownOption:show","UnknownOption:\u00e9","MissingRequiredOption:file"]}}
+{"args":["setprop","--value","--monitor","--shutdown","--a=1"],"result":{"ok":false,"errors":["BadFormatToken:--a=1","UnknownOption:value","UnknownOption:shutdown","MissingRequiredOption:property"]}}
+{"args":["screensaver","--preview","-½","--showExclusive","\u000b7"],"result":{"ok":false,"errors":["UnknownOption:\u00bd","BadFormatConversion:preview"]}}
+{"args":["--version","1","--property","--showApp","--show","--showIcons","--restart"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["setwp","+","--startup"," 1","--configure"],"result":{"ok":false,"errors":["UnknownOption:startup","UnknownOption:configure","MissingRequiredOption:file"]}}
+{"args":["setprop","--monitor=-ébc","--monitor","True\u0000","--monitor=--😀=1","--property=--😀x=1"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["screensaver","--=x","--showIcons"],"result":{"ok":false,"errors":["UnknownOption:=x","UnknownOption:showIcons"]}}
+{"args":["screensaver","--showExclusive","\u000b7","--showExclusive","--file=x\n\n"],"result":{"ok":false,"errors":["BadFormatToken:--file=x\u000a\u000a","BadFormatConversion:showExclusive"]}}
+{"args":["screenshot","--preview","--showApp","--preview","--monitor=1\n","-a"],"result":{"ok":false,"errors":["UnknownOption:preview","UnknownOption:showApp","UnknownOption:a","MissingRequiredOption:file"]}}
+{"args":["--help","--restart","--","C:\\a b\\c.mp4"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["app","per","1e3","--value=\t5\t","--=","--shutdown","--volume"],"result":{"ok":false,"errors":["UnknownOption:value","UnknownOption:=","BadFormatConversion:shutdown"]}}
+{"args":["--bogus","--monitor","--volume","--layout","150"],"result":{"ok":false,"errors":["UnknownOption:bogus","UnknownOption:monitor"]}}
+{"args":["setprop","--layout","abc","--play","--ab","reload"],"result":{"ok":false,"errors":["UnknownOption:layout","UnknownOption:play","UnknownOption:ab","MissingRequiredOption:property"]}}
+{"args":["closewp","--monitor","007","--monitor","5\r\n","--monitor"],"result":{"ok":false,"errors":["RepeatedOption:monitor"]}}
+{"args":["App","--property","😀"],"result":{"ok":false,"errors":["UnknownOption:property"]}}
+{"args":["closewp","--monitor","--=","--monitor","1e3","--monitor","--monitor=--monitor=1\n"],"result":{"ok":false,"errors":["UnknownOption:=","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["screensaver","--show","\u000b7","--preview","+","--show=\u000b7"],"result":{"ok":false,"errors":["BadFormatConversion:preview","BadFormatConversion:show"]}}
+{"args":["+","--showIcons","app","--play"],"result":{"ok":false,"errors":["BadFormatConversion:showIcons"]}}
+{"args":["setprop","--property","--file=x\n\n","--property","-ébc","--property","--monitor=1\n"],"result":{"ok":false,"errors":["BadFormatToken:--file=x\u000a\u000a","UnknownOption:\u00e9","RepeatedOption:property"]}}
+{"args":["screenshot","--file","--file=-0","--monitor"," false","--file"],"result":{"ok":false,"errors":["RepeatedOption:file"]}}
+{"args":["setprop","--monitor","--property=--x y=1","--property","--x y=1","--property","+"],"result":{"ok":false,"errors":["UnknownOption:x y","BadFormatConversion:monitor","MissingRequiredOption:property"]}}
+{"args":["closewp","--monitor","\ttrue\t","--monitor=true "],"result":{"ok":false,"errors":["BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["--volume","5\r\n","--showapp"],"result":{"ok":false,"errors":["UnknownOption:showapp"]}}
+{"args":["setprop","--monitor","5\r\n","--a=1"],"result":{"ok":false,"errors":["BadFormatToken:--a=1","MissingRequiredOption:property"]}}
+{"args":["setwp","--file","5\r\n","--file=\ttrue\t","--monitor","++5"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:file"]}}
+{"args":["setprop","2147483648"],"result":{"ok":false,"errors":["MissingRequiredOption:property"]}}
+{"args":["screensaver","150","\u000b7","--😀x=1","2147483648","\t5\t"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00x"]}}
+{"args":["app","--showApp","--x y=1","--a="],"result":{"ok":false,"errors":["BadFormatToken:--a=","UnknownOption:x y","BadFormatConversion:showApp"]}}
+{"args":["seekwp","help"],"result":{"ok":false,"errors":["MissingRequiredOption:value"]}}
+{"args":["--help","--fadeIn=-","--help","--layout"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["screensaver","--file=\n","help","+10"," 1","--showApp"],"result":{"ok":false,"errors":["UnknownOption:file","UnknownOption:showApp"]}}
+{"args":["screensaver","random","reload","2147483647"],"result":{"ok":true,"verb":"screensaver"}}
+{"args":["setwp","--file","--file=\n"],"result":{"ok":false,"errors":["RepeatedOption:file"]}}
+{"args":["setprop","--monitor","-ébc","--monitor","--monitor=1\n","--monitor","--file=x\n\n"],"result":{"ok":false,"errors":["BadFormatToken:--file=x\u000a\u000a","UnknownOption:\u00e9","BadFormatConversion:monitor","MissingRequiredOption:property"]}}
+{"args":["seekwp","--value=😀","--monitor","\ttrue\t"],"result":{"ok":false,"errors":["BadFormatConversion:monitor"]}}
+{"args":["--play=++5"],"result":{"ok":false,"errors":["BadFormatConversion:play"]}}
+{"args":["-showApp","-showApp"],"result":{"ok":false,"errors":["UnknownOption:s"]}}
+{"args":["App","-a","--showIcons","--monitor","--play","--monitor=--"],"result":{"ok":false,"errors":["UnknownOption:a","UnknownOption:monitor","BadFormatConversion:showIcons"]}}
+{"args":["screensaver","--configure","--monitor=1\n","--show","1e3"],"result":{"ok":false,"errors":["UnknownOption:monitor","BadFormatConversion:configure","BadFormatConversion:show"]}}
+{"args":["setwp","--file","--file=x\n\n","--file=True\u0000","--file=😀","--file","007"],"result":{"ok":false,"errors":["BadFormatToken:--file=x\u000a\u000a","RepeatedOption:file"]}}
+{"args":["--help","--volume","--fadeIn","\t5\t","app"],"result":{"ok":false,"errors":["HelpVerbRequested"]}}
+{"args":["App","50","--help","--play","reload","--","-ébc"],"result":{"ok":false,"errors":["UnknownOption:help","UnknownOption:\u00e9","BadFormatConversion:play"]}}
+{"args":["App","-2147483649","--startup"," True ","--property","--startup"],"result":{"ok":false,"errors":["UnknownOption:property","RepeatedOption:startup"]}}
+{"args":["setwp","--volume","--"],"result":{"ok":false,"errors":["UnknownOption:volume","MissingRequiredOption:file"]}}
+{"args":["closewp","--monitor=007"],"result":{"ok":true,"verb":"closewp","monitor":7}}
+{"args":["screenshot","--file","--monitor"," 1"],"result":{"ok":true,"verb":"screenshot","file":"monitor"}}
+{"args":["seekwp","--monitor"," true","--value=+","--value","true "],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:value"]}}
+{"args":["setprop","--monitor=-ébc","--property=007","--property","1e3"],"result":{"ok":false,"errors":["BadFormatConversion:monitor","RepeatedOption:property"]}}
+{"args":["screensaver","5\r\n","--ab= 1","--layout"],"result":{"ok":false,"errors":["BadFormatToken:--ab= 1","UnknownOption:layout"]}}
+{"args":["screensaver","--showApp","--restart","--file=","--file"],"result":{"ok":false,"errors":["BadFormatToken:--file=","UnknownOption:showApp","UnknownOption:restart","UnknownOption:file"]}}
+{"args":["seekwp","--value","5\r\n","--monitor","--😀x=1","--monitor"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00x","RepeatedOption:monitor"]}}
+{"args":["version"," True ","--property","-ébc","--volume==5","abc"],"result":{"ok":false,"errors":["VersionRequested"]}}
+{"args":["setwp","--monitor","--monitor","-½","--monitor","\ttrue\t"],"result":{"ok":false,"errors":["UnknownOption:\u00bd","BadFormatConversion:monitor","MissingRequiredOption:file"]}}
+{"args":["setwp","--monitor","-ébc","--file","--x y=1","--monitor=007","--file=😀"],"result":{"ok":false,"errors":["UnknownOption:\u00e9","UnknownOption:x y","RepeatedOption:monitor","RepeatedOption:file"]}}
+{"args":["seekwp","--monitor=-0"],"result":{"ok":false,"errors":["MissingRequiredOption:value"]}}
+{"args":["App","--monitor","--showApp","--property","--monitor","--=","--configure"],"result":{"ok":false,"errors":["UnknownOption:monitor","UnknownOption:property","UnknownOption:=","UnknownOption:configure"]}}
+{"args":["--property","setwp","--file","-10"," false"],"result":{"ok":false,"errors":["UnknownOption:property","UnknownOption:file"]}}
+{"args":["--restart","--showApp","--monitor= True ","random","--="],"result":{"ok":false,"errors":["BadFormatToken:--monitor= True ","UnknownOption:=","BadFormatConversion:restart"]}}
+{"args":["screensaver","--show","--file=\n","--bogus","--preview","--😀=1","--preview=++5"],"result":{"ok":false,"errors":["UnknownOption:file","UnknownOption:bogus","UnknownOption:\ud83d\ude00","BadFormatConversion:preview","BadFormatConversion:show"]}}
+{"args":["setprop","--property","--😀x=1","--monitor","--=","--property=5\r\n","--property","1e3"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00x","UnknownOption:=","BadFormatConversion:monitor","RepeatedOption:property"]}}
+{"args":["closewp","+","-ébc","--shutdown","--showApp"],"result":{"ok":false,"errors":["UnknownOption:\u00e9","UnknownOption:shutdown","UnknownOption:showApp","MissingRequiredOption:monitor"]}}
+{"args":["--startup","-0","--shutdown"],"result":{"ok":false,"errors":["BadFormatConversion:startup"]}}
+{"args":["closewp","--monitor","--monitor","True\u0000","--monitor","--monitor","--😀x=1"],"result":{"ok":false,"errors":["UnknownOption:\ud83d\ude00x","RepeatedOption:monitor"]}}
+{"args":["--restart","--showIcons","--version"],"result":{"ok":false,"errors":["UnknownOption:version","BadFormatConversion:restart"]}}
+{"args":["closewp","--monitor=--monitor=1\n","--volume=a\nb"],"result":{"ok":false,"errors":["BadFormatToken:--volume=a\u000ab","BadFormatConversion:monitor","MissingRequiredOption:monitor"]}}
+{"args":["--property","--Volume","--play","--showApp=","--help"],"result":{"ok":false,"errors":["BadFormatToken:--showApp=","UnknownOption:property","UnknownOption:Volume","UnknownOption:help"]}}
+{"args":["seekwp","--monitor","--x y=1","--monitor","\ttrue\t","--monitor=True\u0000"],"result":{"ok":false,"errors":["UnknownOption:x y","BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["--layout","--monitor","--show","--showExclusive","--volume=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],"result":{"ok":false,"errors":["UnknownOption:monitor","UnknownOption:show","UnknownOption:showExclusive"]}}
+{"args":["seekwp","--monitor","--=","--value=5\r\n","--value"],"result":{"ok":false,"errors":["UnknownOption:=","BadFormatConversion:monitor","MissingRequiredOption:value"]}}
+{"args":["closewp","--monitor=++5","--monitor"," true","--a=","--monitor=5\r\n"],"result":{"ok":false,"errors":["BadFormatToken:--a=","RepeatedOption:monitor"]}}

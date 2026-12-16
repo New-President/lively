@@ -1,0 +1,28 @@
+[package]
+name = "lively-sysinfo"
+description = "Hardware usage, audio spectrum and now-playing sources."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+
+rustfft = "6"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif"] }
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Threading", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Foundation", "Win32_Security", "Win32_System_Com_StructuredStorage", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Variant", "Win32_System_SystemInformation", "Win32_Devices_FunctionDiscovery", "Win32_System_Wmi", "Win32_System_Ole", "Win32_System_Rpc", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+windows-core = "0.62"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+serde_json.workspace = true
+windows = { version = "0.62", features = ["Win32_System_Performance"] }
+

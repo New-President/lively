@@ -1,0 +1,25 @@
+[package]
+name = "lively-player-web"
+description = "WebView2 wallpaper host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+[lints]
+workspace = true
+[dependencies]
+lively-models.workspace = true
+lively-common.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+webview2-com.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Shell"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+[dev-dependencies]
+tempfile.workspace = true
+
+

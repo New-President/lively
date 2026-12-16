@@ -1,0 +1,264 @@
+//! `Services/RunnerService.cs`: the UI is an owned child with an explicit stdin bridge,
+//! opened only on demand.
+use crate::player_host::Job;
+use lively_models::{DisplayMonitor, Rectangle};
+use std::{
+    io::Write,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+};
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    System::Threading::*,
+    UI::WindowsAndMessaging::*,
+};
+/// How long a UI asked to close may take before it is ended.
+const CLOSE_LIMIT_MS: u32 = 3500;
+const RESTART_LIMIT_MS: u32 = 500;
+
+/// A remembered window that no display shows any more moves to the primary display.
+pub fn on_screen(rectangle: Rectangle, displays: &[DisplayMonitor]) -> Rectangle {
+    let overlaps = |area: Rectangle| {
+        rectangle.x < area.x + area.width
+            && area.x < rectangle.x + rectangle.width
+            && rectangle.y < area.y + area.height
+            && area.y < rectangle.y + rectangle.height
+    };
+    if displays.iter().any(|d| overlaps(d.working_area)) {
+        return rectangle;
+    }
+    match displays.iter().find(|d| d.is_primary).or(displays.first()) {
+        Some(primary) => Rectangle::new(
+            primary.bounds.x + 50,
+            primary.bounds.y + 50,
+            rectangle.width,
+            rectangle.height,
+        ),
+        None => rectangle,
+    }
+}
+
+/// End the process if it is still there after `limit_ms`, without holding up the caller.
+fn end_after(pid: u32, limit_ms: u32) -> anyhow::Result<std::thread::JoinHandle<()>> {
+    // SAFETY: the caller still holds the child, so the pid cannot have been reused. The handle
+    // is closed by the thread, which is its only user.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)? };
+    let raw = process.0 as isize;
+    Ok(std::thread::spawn(move || {
+        let process = HANDLE(raw as *mut _);
+        // SAFETY: the handle opened above, used and closed here only.
+        unsafe {
+            if WaitForSingleObject(process, limit_ms).0 != 0 {
+                let _ = TerminateProcess(process, 1);
+            }
+            let _ = CloseHandle(process);
+        }
+    }))
+}
+
+/// Whether this process runs as administrator, which the UI may not survive.
+pub fn elevated() -> bool {
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    let mut token = HANDLE::default();
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut length = 0;
+    // SAFETY: the current process pseudo handle, a writable structure of the stated size,
+    // and the token is closed below.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let read = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut length,
+        );
+        let _ = CloseHandle(token);
+        read.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+pub struct Runner {
+    child: Option<Child>,
+    job: Option<Job>,
+    pipe: String,
+    data: PathBuf,
+    rectangle: Option<Rectangle>,
+    /// Kept by the host so a remembered position can be checked.
+    pub displays: Vec<DisplayMonitor>,
+}
+impl Runner {
+    pub fn new(pipe: String, data: PathBuf) -> Self {
+        Self {
+            child: None,
+            job: None,
+            pipe,
+            data,
+            rectangle: None,
+            displays: Vec::new(),
+        }
+    }
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+    pub fn alive(&mut self) -> anyhow::Result<bool> {
+        self.reap()?;
+        Ok(self.child.is_some())
+    }
+    fn reap(&mut self) -> anyhow::Result<()> {
+        if let Some(child) = self.child.as_mut()
+            && child.try_wait()?.is_some()
+        {
+            self.child = None;
+            self.job = None;
+        }
+        Ok(())
+    }
+    pub fn show(&mut self, args: &[String]) -> anyhow::Result<()> {
+        self.reap()?;
+        if self.child.is_some() {
+            self.send("WM SHOW")?;
+            return Ok(());
+        }
+        let path = std::env::var_os("LIVELY_UI")
+            .map(PathBuf::from)
+            .unwrap_or(std::env::current_exe()?.with_file_name("Lively.UI.exe"));
+        let job = Job::new()?;
+        let mut child = Command::new(path)
+            .args(args)
+            .env("LIVELY_UI_TEST_PIPE", &self.pipe)
+            .env("LIVELY_DATA_DIR", &self.data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        if let Err(error) = job.assign_std(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        self.child = Some(child);
+        self.job = Some(job);
+        if let Some(rectangle) = self.rectangle.map(|r| on_screen(r, &self.displays)) {
+            self.send(&format!(
+                "WM RECT {} {} {} {}",
+                rectangle.x, rectangle.y, rectangle.width, rectangle.height
+            ))?;
+        }
+        Ok(())
+    }
+    /// A tray request: tell the running UI, or start it with the matching arguments.
+    pub fn request(&mut self, launch_args: &[&str], running_line: &str) -> anyhow::Result<()> {
+        self.reap()?;
+        if self.child.is_some() {
+            return self.send(running_line);
+        }
+        let args: Vec<String> = launch_args.iter().map(|&a| a.to_owned()).collect();
+        self.show(&args)
+    }
+    /// Whether the UI has a window on screen.
+    pub fn visible(&self) -> bool {
+        self.pid()
+            .is_some_and(|pid| matches!(lively_common::platform::process_window(pid), Ok(Some(_))))
+    }
+    pub fn send(&mut self, line: &str) -> anyhow::Result<()> {
+        self.reap()?;
+        if let Some(child) = self.child.as_mut() {
+            let input = child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("UI stdin unavailable"))?;
+            writeln!(input, "{line}")?;
+            input.flush()?;
+        }
+        Ok(())
+    }
+    pub fn save_rectangle(&mut self) -> anyhow::Result<()> {
+        if let Some(pid) = self.pid()
+            && let Some(window) = lively_common::platform::process_window(pid)?
+        {
+            self.rectangle = Some(lively_common::platform::window_rect(window)?);
+        }
+        Ok(())
+    }
+    /// Ask the window to close; a UI that has not left within the limit is ended.
+    pub fn close(&mut self) -> anyhow::Result<()> {
+        self.ask_to_close(CLOSE_LIMIT_MS).map(drop)
+    }
+    fn ask_to_close(
+        &mut self,
+        limit_ms: u32,
+    ) -> anyhow::Result<Option<std::thread::JoinHandle<()>>> {
+        self.reap()?;
+        self.save_rectangle()?;
+        let Some(pid) = self.pid() else {
+            return Ok(None);
+        };
+        if let Some(window) = lively_common::platform::process_window(pid)? {
+            // SAFETY: this HWND belongs to the owned UI PID, discovered on the main thread.
+            unsafe {
+                PostMessageW(
+                    Some(window),
+                    WM_CLOSE,
+                    Default::default(),
+                    Default::default(),
+                )?;
+            }
+        }
+        end_after(pid, limit_ms).map(Some)
+    }
+    pub fn restart(&mut self, args: &[String]) -> anyhow::Result<()> {
+        self.reap()?;
+        if let Some(waiting) = self.ask_to_close(RESTART_LIMIT_MS)? {
+            let _ = waiting.join();
+        }
+        self.stop();
+        self.show(args)
+    }
+    fn stop(&mut self) {
+        self.job.take();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+impl Drop for Runner {
+    fn drop(&mut self) {
+        // A UI with a window gets the chance to save before it is ended.
+        if let Some(pid) = self.pid()
+            && matches!(lively_common::platform::process_window(pid), Ok(Some(_)))
+            && let Ok(Some(waiting)) = self.ask_to_close(CLOSE_LIMIT_MS)
+        {
+            let _ = waiting.join();
+        }
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    // RUN-04: a remembered position outside every display moves to the primary one.
+    fn lost_window_returns_to_the_primary_display() {
+        let display = |x: i32, is_primary| DisplayMonitor {
+            is_primary,
+            bounds: Rectangle::new(x, 0, 1000, 800),
+            working_area: Rectangle::new(x, 0, 1000, 760),
+            ..Default::default()
+        };
+        let displays = [display(-1000, false), display(0, true)];
+        let kept = Rectangle::new(-900, 100, 500, 400);
+        assert_eq!(on_screen(kept, &displays), kept);
+        let lost = Rectangle::new(2500, 100, 500, 400);
+        assert_eq!(
+            on_screen(lost, &displays),
+            Rectangle::new(50, 50, 500, 400)
+        );
+        assert_eq!(on_screen(lost, &[]), lost);
+    }
+}

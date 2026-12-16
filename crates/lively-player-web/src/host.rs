@@ -1,0 +1,1365 @@
+use crate::*;
+use anyhow::{Context, Result, anyhow};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Write},
+    path::Path,
+    sync::mpsc,
+};
+use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
+use windows::{
+    Win32::{Foundation::*, System::Com::*, UI::WindowsAndMessaging::*},
+    core::{HSTRING, Interface, PCWSTR, w},
+};
+thread_local! {
+    static CONTROLLERS: std::cell::RefCell<HashMap<isize, ICoreWebView2Controller>> = Default::default();
+    static MIRRORS: std::cell::RefCell<HashMap<isize, isize>> = Default::default();
+}
+fn wide(s: &str) -> HSTRING {
+    HSTRING::from(s)
+}
+fn emit(id: &Option<String>, v: Value) {
+    let v = match id {
+        Some(id) => json!({"id":id,"msg":v}),
+        None => v,
+    };
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+}
+fn error(id: &Option<String>, e: impl std::fmt::Display) {
+    emit(id, json!({"Type":1,"Category":1,"Message":e.to_string()}));
+}
+fn emit_closed(id: &str, unknown: bool) {
+    let value = if unknown {
+        json!({"id":id,"closed":true,"unknown":true})
+    } else {
+        json!({"id":id,"closed":true})
+    };
+    let _ = writeln!(io::stdout().lock(), "{value}");
+}
+struct Window(HWND);
+impl Window {
+    fn close(&mut self) -> Result<()> {
+        if !self.0.is_invalid() {
+            // SAFETY: owned window on its creating UI thread; clear only after success.
+            unsafe {
+                DestroyWindow(self.0)?;
+            }
+            self.0 = HWND::default();
+        }
+        Ok(())
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: owned window, dropped on its creating UI thread.
+        unsafe {
+            if !self.0.is_invalid() {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+}
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: balances the successful CoInitializeEx in run.
+        unsafe { CoUninitialize() }
+    }
+}
+struct Player {
+    ready: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    controller: ICoreWebView2Controller,
+    web: ICoreWebView2,
+    window: Window,
+    args: StartArgs,
+    paused: bool,
+    loaded: bool,
+    pending: Vec<IpcMessage>,
+    track: Option<Value>,
+    deferred: Vec<String>,
+    restore_pending: bool,
+}
+impl Player {
+    fn close(&mut self) -> Result<()> {
+        CONTROLLERS.with(|map| {
+            map.borrow_mut().remove(&(self.window.0.0 as isize));
+        });
+        // SAFETY: closes the controller on its owning STA before destroying the window.
+        unsafe {
+            self.controller.Close()?;
+        }
+        self.window.close()
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        CONTROLLERS.with(|map| {
+            map.borrow_mut().remove(&(self.window.0.0 as isize));
+        });
+        // SAFETY: controller belongs to this STA and closes before its parent window.
+        unsafe {
+            let _ = self.controller.Close();
+        }
+    }
+}
+extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_SIZE {
+        let controller = CONTROLLERS.with(|map| map.borrow().get(&(h.0 as isize)).cloned());
+        let mirror_thumb = MIRRORS.with(|map| map.borrow().get(&(h.0 as isize)).copied());
+        if controller.is_some() || mirror_thumb.is_some() {
+            // SAFETY: callbacks, controllers, and thumbnails live on this same UI thread; rect is writable.
+            unsafe {
+                let mut rect = RECT::default();
+                if GetClientRect(h, &mut rect).is_ok() {
+                    if let Some(c) = controller {
+                        let _ = c.SetBounds(rect);
+                    }
+                    if let Some(thumb) = mirror_thumb
+                        && rect.right > rect.left
+                        && rect.bottom > rect.top
+                    {
+                        use windows::Win32::Graphics::Dwm::*;
+                        let _ = DwmUpdateThumbnailProperties(
+                            thumb,
+                            &DWM_THUMBNAIL_PROPERTIES {
+                                dwFlags: DWM_TNP_RECTDESTINATION,
+                                rcDestination: rect,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if m == WM_DPICHANGED && l.0 != 0 {
+        let tracked = CONTROLLERS.with(|map| map.borrow().contains_key(&(h.0 as isize)))
+            || MIRRORS.with(|map| map.borrow().contains_key(&(h.0 as isize)));
+        if tracked {
+            // SAFETY: Windows passes a valid system-suggested RECT* in lParam for WM_DPICHANGED.
+            unsafe {
+                let suggested = *(l.0 as *const RECT);
+                let cx = suggested.right - suggested.left;
+                let cy = suggested.bottom - suggested.top;
+                if cx > 0 && cy > 0 {
+                    let _ = SetWindowPos(
+                        h,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        cx,
+                        cy,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+    if m == WM_ERASEBKGND {
+        use windows::Win32::Graphics::Gdi::*;
+        // SAFETY: WM_ERASEBKGND supplies a live HDC; brush and RECT are locally owned.
+        unsafe {
+            let color = GetWindowLongPtrW(h, GWLP_USERDATA) as u32;
+            let brush = CreateSolidBrush(COLORREF(color));
+            if !brush.is_invalid() {
+                let mut rect = RECT::default();
+                let _ = GetClientRect(h, &mut rect);
+                FillRect(HDC(w.0 as _), &rect, brush);
+                let _ = DeleteObject(brush.into());
+                return LRESULT(1);
+            }
+        }
+    }
+    // SAFETY: forwards the unchanged window message to the system procedure.
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+fn eval(web: &ICoreWebView2, code: &str) -> Result<String> {
+    let web = web.clone();
+    let code = code.to_owned();
+    let (tx, rx) = mpsc::channel();
+    ExecuteScriptCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| {
+            // SAFETY: called on the owning STA with live strings and callback.
+            unsafe {
+                web.ExecuteScript(&wide(&code), &handler)
+                    .map_err(Into::into)
+            }
+        }),
+        Box::new(move |hr, result| {
+            let _ = tx.send(hr.map(|_| result));
+            Ok(())
+        }),
+    )?;
+    Ok(rx.recv()??)
+}
+fn devtools(web: &ICoreWebView2, method: &str, params: &str) -> Result<String> {
+    let web = web.clone();
+    let method = method.to_owned();
+    let params = params.to_owned();
+    let (tx, rx) = mpsc::channel();
+    CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| {
+            // SAFETY: all COM values are STA-local and inputs remain live through the call.
+            unsafe {
+                web.CallDevToolsProtocolMethod(&wide(&method), &wide(&params), &handler)
+                    .map_err(Into::into)
+            }
+        }),
+        Box::new(move |hr, result| {
+            let _ = tx.send(hr.map(|_| result));
+            Ok(())
+        }),
+    )?;
+    Ok(rx.recv()??)
+}
+fn suspend(web: &ICoreWebView2) -> Result<()> {
+    let web = web.cast::<ICoreWebView2_3>()?;
+    let (tx, rx) = mpsc::channel();
+    TrySuspendCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| {
+            // SAFETY: suspension and its completion callback run on the owning STA.
+            unsafe { web.TrySuspend(&handler).map_err(Into::into) }
+        }),
+        Box::new(move |hr, success| {
+            let _ = tx.send(hr.map(|_| success));
+            Ok(())
+        }),
+    )?;
+    if !rx.recv()?? {
+        return Err(anyhow!("WebView2 refused TrySuspend"));
+    }
+    Ok(())
+}
+fn environment(args: &StartArgs) -> Result<ICoreWebView2Environment> {
+    let options = CoreWebView2EnvironmentOptions::default();
+    let flags = browser_arguments(&args.browser_flags);
+    // SAFETY: options are not shared and remain on this STA.
+    unsafe { options.set_additional_browser_arguments(flags) };
+    let options: ICoreWebView2EnvironmentOptions = options.into();
+    let root = args
+        .wallpaper_user_data
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("lively-web-{}", std::process::id())));
+    let folder = wide(&root.to_string_lossy());
+    let (tx, rx) = mpsc::channel();
+    CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| {
+            // SAFETY: valid options, folder and completion handler on the initialized STA.
+            unsafe {
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    &folder,
+                    &options,
+                    &handler,
+                )
+                .map_err(Into::into)
+            }
+        }),
+        Box::new(move |hr, env| {
+            let _ =
+                tx.send(hr.and_then(|_| env.ok_or_else(|| windows::core::Error::from(E_POINTER))));
+            Ok(())
+        }),
+    )?;
+    Ok(rx.recv()??)
+}
+impl Player {
+    fn create(args: StartArgs, env: ICoreWebView2Environment, id: Option<String>) -> Result<Self> {
+        args.validate()?;
+        let (w, h) = args.size()?;
+        // SAFETY: creates a nonactivating top-level window on the initialized UI thread.
+        let window = Window(unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("LivelyRustWeb"),
+                w!("Lively Web"),
+                WS_POPUP,
+                -9999,
+                0,
+                w,
+                h,
+                None,
+                None,
+                None,
+                None,
+            )?
+        });
+        let theme = match args.wallpaper_color_scheme.to_ascii_lowercase().as_str() {
+            "light" => lively_models::AppTheme::Light,
+            "dark" => lively_models::AppTheme::Dark,
+            _ => lively_common::platform::system::windows_theme(),
+        };
+        let color = if theme == lively_models::AppTheme::Light {
+            0xf0f0f0
+        } else {
+            0x1e1e1e
+        };
+        // SAFETY: this window's user-data slot is reserved for its RGB background color.
+        unsafe {
+            SetWindowLongPtrW(window.0, GWLP_USERDATA, color);
+        }
+        let hwnd = window.0;
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| {
+                // SAFETY: environment and parent are live on this STA.
+                unsafe {
+                    env.CreateCoreWebView2Controller(hwnd, &handler)
+                        .map_err(Into::into)
+                }
+            }),
+            Box::new(move |hr, c| {
+                let _ = tx
+                    .send(hr.and_then(|_| c.ok_or_else(|| windows::core::Error::from(E_POINTER))));
+                Ok(())
+            }),
+        )?;
+        let controller = rx.recv()??;
+        // SAFETY: controller and all interfaces are used only on their owning STA.
+        let web = unsafe {
+            controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            })?;
+            controller.SetIsVisible(true)?;
+            controller.CoreWebView2()?
+        };
+        let player = Self {
+            ready: Default::default(),
+            controller,
+            web,
+            window,
+            args,
+            paused: false,
+            loaded: false,
+            pending: Vec::new(),
+            track: None,
+            deferred: Vec::new(),
+            restore_pending: false,
+        };
+        CONTROLLERS.with(|map| {
+            map.borrow_mut()
+                .insert(player.window.0.0 as isize, player.controller.clone());
+        });
+        player.setup(id)?;
+        Ok(player)
+    }
+    fn restore(&self) -> Result<()> {
+        if let Some(path) = &self.args.wallpaper_property {
+            if path.is_empty() {
+                return Ok(());
+            }
+            let properties = serde_json::from_slice(&std::fs::read(path)?)?;
+            let mut scripts = Vec::new();
+            lively_common::properties::apply_properties(&properties, self.root(), |key, value| {
+                scripts.push(script("livelyPropertyListener", &[json!(key), value]));
+                Ok(())
+            })?;
+            for code in scripts {
+                eval(&self.web, &code)?;
+            }
+        }
+        Ok(())
+    }
+    fn root(&self) -> &Path {
+        Path::new(self.args.wallpaper_url.as_deref().unwrap_or(""))
+            .parent()
+            .unwrap_or(Path::new(""))
+    }
+    fn setup(&self, id: Option<String>) -> Result<()> {
+        // SAFETY: configuration and event registration stay on this WebView's STA.
+        unsafe {
+            self.web
+                .cast::<ICoreWebView2_8>()?
+                .SetIsMuted(self.args.wallpaper_volume == 0)?;
+            self.controller
+                .cast::<ICoreWebView2Controller2>()?
+                .SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                    A: 0,
+                    R: 0,
+                    G: 0,
+                    B: 0,
+                })?;
+            if let Some(scale) = self.args.wallpaper_scale {
+                let c = self.controller.cast::<ICoreWebView2Controller3>()?;
+                c.SetShouldDetectMonitorScaleChanges(false)?;
+                c.SetRasterizationScale(scale)?;
+            }
+            let scheme = match self
+                .args
+                .wallpaper_color_scheme
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "dark" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+                "light" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+                _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+            };
+            self.web
+                .cast::<ICoreWebView2_13>()?
+                .Profile()?
+                .SetPreferredColorScheme(scheme)?;
+            let settings = self.web.Settings()?;
+            settings.SetAreDevToolsEnabled(self.args.wallpaper_debug.is_some())?;
+            settings.SetAreDefaultContextMenusEnabled(self.args.wallpaper_debug.is_some())?;
+            settings
+                .cast::<ICoreWebView2Settings3>()?
+                .SetAreBrowserAcceleratorKeysEnabled(self.args.wallpaper_debug.is_some())?;
+            if self.args.wallpaper_debug.is_some() {
+                self.web.OpenDevToolsWindow()?;
+            }
+            let mut token = 0;
+            let hwnd = self.window.0.0 as usize;
+            self.web.add_DocumentTitleChanged(
+                &DocumentTitleChangedEventHandler::create(Box::new(move |web, _| {
+                    if let Some(web) = web {
+                        let mut title = windows::core::PWSTR::null();
+                        web.DocumentTitle(&mut title)?;
+                        let title = CoTaskMemPWSTR::from(title);
+                        SetWindowTextW(HWND(hwnd as _), *title.as_ref().as_pcwstr())?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            self.web.add_NewWindowRequested(
+                &NewWindowRequestedEventHandler::create(Box::new(|_, e| {
+                    if let Some(e) = e {
+                        e.SetHandled(true)?;
+                        let mut initiated = windows::core::BOOL::default();
+                        e.IsUserInitiated(&mut initiated)?;
+                        if initiated.as_bool() {
+                            let mut uri = windows::core::PWSTR::null();
+                            e.Uri(&mut uri)?;
+                            let uri = CoTaskMemPWSTR::from(uri).to_string();
+                            match lively_common::links::sanitize_url(&uri)
+                                .and_then(|url| lively_common::platform::open_browser(&url))
+                            {
+                                Ok(()) => {}
+                                Err(err) => error(&None, err),
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            self.web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(|_, e| {
+                    if let Some(e) = e {
+                        e.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let report = id.clone();
+            self.web.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                    error(&report, "WebView2 process failed");
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let c = self.controller.cast::<ICoreWebView2Controller2>()?;
+            let ready = self.ready.clone();
+            let report = id.clone();
+            self.web.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    c.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                        A: 255,
+                        R: 255,
+                        G: 255,
+                        B: 255,
+                    })?;
+                    let mut success = windows::core::BOOL::default();
+                    if let Some(args) = args {
+                        args.IsSuccess(&mut success)?;
+                        if !success.as_bool() {
+                            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                            args.WebErrorStatus(&mut status)?;
+                            error(&report, format!("WebView navigation failed: {status:?}"));
+                        }
+                    }
+                    ready.set(Some(success.as_bool()));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            if self.args.fps.is_some() || self.args.measure_frames {
+                let code = include_str!("frames.js")
+                    .replace("__FPS__", &self.args.fps.unwrap_or(0).to_string())
+                    .replace(
+                        "__MEASURE__",
+                        if self.args.measure_frames {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    );
+                let web = self.web.clone();
+                AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+                    Box::new(move |h| {
+                        web.AddScriptToExecuteOnDocumentCreated(&wide(&code), &h)
+                            .map_err(Into::into)
+                    }),
+                    Box::new(|hr, _| hr),
+                )?;
+            }
+            let url = self.args.wallpaper_url.as_deref().context("missing URL")?;
+            if self.args.wallpaper_type == "local" {
+                let file = std::path::absolute(Path::new(url))?;
+                let host = format!(
+                    "{}.localhost",
+                    lively_common::links::stable_host_name(Path::new(url))
+                );
+                self.web
+                    .cast::<ICoreWebView2_3>()?
+                    .SetVirtualHostNameToFolderMapping(
+                        &wide(&host),
+                        &wide(&file.parent().context("no directory")?.to_string_lossy()),
+                        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                    )?;
+                self.web.Navigate(&wide(&format!(
+                    "https://{host}/{}",
+                    file.file_name().context("no filename")?.to_string_lossy()
+                )))?;
+            } else {
+                let target = if let Some(shader) = lively_common::links::shadertoy_id(url) {
+                    format!(
+                        "https://www.shadertoy.com/embed/{shader}?gui=false&t=10&paused=false&muted=true"
+                    )
+                } else if let Some(video) = lively_common::links::youtube_id(url) {
+                    self.web.AddWebResourceRequestedFilter(
+                        w!("*youtube.com/*"),
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    )?;
+                    self.web.add_WebResourceRequested(
+                        &WebResourceRequestedEventHandler::create(Box::new(|_, e| {
+                            if let Some(e) = e {
+                                let headers = e.Request()?.Headers()?;
+                                let mut present = windows::core::BOOL::default();
+                                headers.Contains(w!("Referer"), &mut present)?;
+                                if !present.as_bool() {
+                                    headers.SetHeader(w!("Referer"), w!("https://localhost/"))?;
+                                }
+                            }
+                            Ok(())
+                        })),
+                        &mut token,
+                    )?;
+                    format!(
+                        "https://www.youtube.com/embed/{video}?version=3&rel=0&autoplay=1&loop=1&controls=0&playlist={video}"
+                    )
+                } else {
+                    url.to_owned()
+                };
+                self.web.Navigate(&wide(&target))?;
+            }
+            if self.args.show {
+                SetWindowPos(
+                    self.window.0,
+                    Some(HWND_BOTTOM),
+                    self.args.window_x,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+        }
+        emit(&id, json!({"Type":0,"Hwnd":self.window.0.0 as i64}));
+        Ok(())
+    }
+    fn message(&mut self, msg: IpcMessage, id: &Option<String>) -> Result<()> {
+        if !self.loaded {
+            self.pending.push(msg);
+            return Ok(());
+        }
+        if let IpcMessage::LivelySystemNowPlaying(_) = &msg {
+            self.track = Some(serde_json::to_value(&msg)?["Info"].clone());
+        }
+        if let Some(code) = message_script(&msg, self.root())? {
+            if !self.paused {
+                eval(&self.web, &code)?;
+            } else if !matches!(
+                msg,
+                IpcMessage::LivelySystemInformation(_) | IpcMessage::LivelySystemNowPlaying(_)
+            ) {
+                self.deferred.push(code);
+            }
+            return Ok(());
+        }
+        match msg {
+            IpcMessage::LivelyButton(b) if b.is_default => {
+                if self.paused {
+                    self.restore_pending = true
+                } else {
+                    self.restore()?;
+                }
+            }
+            IpcMessage::LivelySuspendCmd(_) => {
+                if !self.paused {
+                    if self.args.wallpaper_pause_media
+                        || lively_common::links::youtube_id(
+                            self.args.wallpaper_url.as_deref().unwrap_or(""),
+                        )
+                        .is_some()
+                    {
+                        eval(
+                            &self.web,
+                            "document.querySelectorAll('video,audio').forEach(e=>e.pause())",
+                        )?;
+                    }
+                    if self.args.wallpaper_pause_event {
+                        eval(
+                            &self.web,
+                            &script(
+                                "livelyWallpaperPlaybackChanged",
+                                &[json!(json!({"IsPaused":true}).to_string())],
+                            ),
+                        )?;
+                    }
+                    // SAFETY: hiding and suspending only this controller on its owning STA.
+                    unsafe {
+                        self.controller.SetIsVisible(false)?;
+                    }
+                    let suspended = suspend(&self.web);
+                    if suspended.is_err() {
+                        // SAFETY: roll back visibility when this WebView refuses suspension.
+                        unsafe {
+                            self.controller.SetIsVisible(true)?;
+                        }
+                        return Err(anyhow!("TrySuspend failed: {suspended:?}"));
+                    }
+                    self.paused = true;
+                }
+            }
+            IpcMessage::LivelyResumeCmd(_) => {
+                if self.paused {
+                    // SAFETY: resume this WebView before making it visible.
+                    unsafe {
+                        self.web.cast::<ICoreWebView2_3>()?.Resume()?;
+                        self.controller.SetIsVisible(true)?;
+                    }
+                    self.paused = false;
+                    if self.restore_pending {
+                        self.restore()?;
+                        self.restore_pending = false;
+                    }
+                    for code in std::mem::take(&mut self.deferred) {
+                        eval(&self.web, &code)?;
+                    }
+                    if let Some(track) = &self.track {
+                        eval(
+                            &self.web,
+                            &script("livelyCurrentTrack", &[json!(track.to_string())]),
+                        )?;
+                    }
+                    if self.args.wallpaper_pause_media
+                        || lively_common::links::youtube_id(
+                            self.args.wallpaper_url.as_deref().unwrap_or(""),
+                        )
+                        .is_some()
+                    {
+                        eval(
+                            &self.web,
+                            "document.querySelectorAll('video,audio').forEach(e=>e.play().catch(()=>{}))",
+                        )?;
+                    }
+                    if self.args.wallpaper_pause_event {
+                        eval(
+                            &self.web,
+                            &script(
+                                "livelyWallpaperPlaybackChanged",
+                                &[json!(json!({"IsPaused":false}).to_string())],
+                            ),
+                        )?;
+                    }
+                }
+            }
+            IpcMessage::LivelyVolumeCmd(v) => {
+                // SAFETY: STA-local WebView interface.
+                unsafe {
+                    self.web
+                        .cast::<ICoreWebView2_8>()?
+                        .SetIsMuted(v.volume == 0)?;
+                }
+            }
+            IpcMessage::LivelyReloadCmd(_) => {
+                // SAFETY: STA-local navigation.
+                unsafe {
+                    self.web.Reload()?;
+                }
+            }
+            IpcMessage::LivelyScreenshotCmd(s) => {
+                let Some(path) = s.file_path else {
+                    emit(id, json!({"Type":3,"FileName":null,"Success":false}));
+                    return Err(anyhow!("missing screenshot path"));
+                };
+                let result = (|| -> Result<bool> {
+                    let f = match s.format {
+                        lively_models::ScreenshotFormat::jpeg => "jpeg",
+                        lively_models::ScreenshotFormat::webp => "webp",
+                        _ => "png",
+                    };
+                    // A suspended renderer never completes Page.captureScreenshot.
+                    // Wake only for capture, preserving logical pause and its events.
+                    if self.paused {
+                        // SAFETY: resume this STA-local WebView before requesting its frame.
+                        unsafe { self.web.cast::<ICoreWebView2_3>()?.Resume()? };
+                    }
+                    let captured = (|| -> Result<String> {
+                        if self.paused {
+                            // SAFETY: capture needs a visible controller; no window is activated.
+                            unsafe { self.controller.SetIsVisible(true)? };
+                        }
+                        devtools(
+                            &self.web,
+                            "Page.captureScreenshot",
+                            &json!({"format":f}).to_string(),
+                        )
+                    })();
+                    if self.paused {
+                        // SAFETY: restore the hidden paused controller even when capture failed.
+                        let hidden = unsafe { self.controller.SetIsVisible(false) };
+                        let suspended = suspend(&self.web);
+                        hidden?;
+                        suspended.context("restoring suspension after screenshot")?;
+                    }
+                    let result = captured?;
+                    let v: Value = serde_json::from_str(&result)?;
+                    use base64::Engine;
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(v["data"].as_str().context("missing image data")?)?;
+                    let nonuniform = if self.args.measure_frames {
+                        let img = image::load_from_memory(&data)?.to_rgba8();
+                        let first = img.get_pixel(0, 0);
+                        img.pixels().any(|p| p != first)
+                    } else {
+                        false
+                    };
+                    if s.format == lively_models::ScreenshotFormat::bmp {
+                        image::load_from_memory(&data)?
+                            .save_with_format(&path, image::ImageFormat::Bmp)?;
+                    } else {
+                        std::fs::write(&path, data)?;
+                    }
+                    Ok(nonuniform)
+                })();
+                emit(
+                    id,
+                    json!({"Type":3,"FileName":Path::new(&path).file_name().map(|s|s.to_string_lossy()),"Success":result.is_ok(),"NonUniform":result.as_ref().copied().unwrap_or(false)}),
+                );
+                result?;
+            }
+            IpcMessage::Unknown(_) => {}
+            _ => {}
+        }
+        Ok(())
+    }
+}
+pub fn run(args: StartArgs) -> Result<()> {
+    enable_dpi_awareness();
+    // SAFETY: main thread initializes and owns the COM STA until all players drop.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            lpszClassName: w!("LivelyRustWeb"),
+            ..Default::default()
+        });
+    }
+    let _apartment = Apartment;
+    let mut environments: HashMap<(Option<String>, String), ICoreWebView2Environment> =
+        HashMap::new();
+    // Declare players before mirrors so mirrors always drop and unregister before source windows.
+    let mut players = HashMap::new();
+    let mut mirrors: HashMap<String, Mirror> = HashMap::new();
+    if !args.multi {
+        let env = environment(&args)?;
+        players.insert(String::new(), Player::create(args.clone(), env, None)?);
+    }
+    let (tx, rx) = mpsc::channel();
+    // SAFETY: creating a hidden message-only notification window on this thread.
+    let wake = Window(unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("LivelyRustWeb"),
+            w!("IPC"),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )?
+    });
+    let hwnd = wake.0.0 as usize;
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if tx.send(Some(line)).is_err() {
+                return;
+            } // SAFETY: posts only a wakeup; the HWND is never dereferenced by this reader thread.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as _)), WM_APP, WPARAM(0), LPARAM(0));
+            }
+        }
+        let _ = tx.send(None); // SAFETY: same non-owning wakeup, with no pointers in the message.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as _)), WM_APP, WPARAM(0), LPARAM(0));
+        }
+    });
+    loop {
+        let mut m = MSG::default(); // SAFETY: standard Win32 message pump on the owning thread.
+        unsafe {
+            let status = GetMessageW(&mut m, None, 0, 0).0;
+            if status == -1 {
+                return Err(windows::core::Error::from_thread().into());
+            }
+            if status == 0 {
+                break;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        for (key, p) in &mut players {
+            if let Some(success) = p.ready.take() {
+                let id = args.multi.then(|| key.clone());
+                if success {
+                    if let Err(e) = p.restore() {
+                        error(&id, e)
+                    }
+                    if lively_common::links::shadertoy_id(
+                        p.args.wallpaper_url.as_deref().unwrap_or(""),
+                    )
+                    .is_some()
+                    {
+                        let _ = eval(
+                            &p.web,
+                            "for(const s of [\"#shaderInfo\",\"#playerBar\"]){const e=document.querySelector(s);if(e)e.style.display=\"none\";}",
+                        );
+                    }
+                }
+                p.loaded = success;
+                emit(&id, json!({"Type":2,"Success":success}));
+                if success {
+                    for msg in std::mem::take(&mut p.pending) {
+                        if let Err(e) = p.message(msg, &id) {
+                            error(&id, e);
+                        }
+                    }
+                }
+            }
+        }
+        while let Ok(line) = rx.try_recv() {
+            let Some(line) = line else { return Ok(()) };
+            let line = match line {
+                Ok(l) => l,
+                Err(e) => {
+                    error(&None, e);
+                    return Ok(());
+                }
+            };
+            let envelope = if args.multi {
+                serde_json::from_str::<Envelope>(&line)
+            } else {
+                serde_json::from_str::<IpcMessage>(&line).map(|msg| Envelope {
+                    id: String::new(),
+                    request: Request::Message { msg },
+                })
+            };
+            let parse_id = args
+                .multi
+                .then(|| {
+                    serde_json::from_str::<Value>(&line)
+                        .ok()
+                        .and_then(|v| v["id"].as_str().map(str::to_owned))
+                })
+                .flatten();
+            let e = match envelope {
+                Ok(e) => e,
+                Err(e) => {
+                    error(&parse_id, e);
+                    continue;
+                }
+            };
+            let id = args.multi.then(|| e.id.clone());
+            let result = (|| -> Result<()> {
+                match e.request {
+                    Request::Devtools {
+                        devtools: method,
+                        params,
+                    } => {
+                        anyhow::ensure!(
+                            !mirrors.contains_key(&e.id),
+                            "mirror instance does not support devtools"
+                        );
+                        let p = players.get(&e.id).context("unknown instance")?;
+                        let result = devtools(&p.web, &method, &params.to_string())?;
+                        emit(
+                            &id,
+                            json!({"devtools":method,"result":serde_json::from_str::<Value>(&result)?}),
+                        );
+                    }
+                    Request::Mirror {
+                        mirror,
+                        display,
+                        x,
+                        y,
+                        width,
+                        height,
+                        show,
+                    } => {
+                        anyhow::ensure!(
+                            !players.contains_key(&e.id) && !mirrors.contains_key(&e.id),
+                            "duplicate id"
+                        );
+                        anyhow::ensure!(
+                            !mirrors.contains_key(&mirror),
+                            "cannot mirror another mirror"
+                        );
+                        let source = players.get(&mirror).context("unknown mirror source")?;
+                        let spec = MirrorSpec {
+                            display,
+                            x,
+                            y,
+                            width,
+                            height,
+                            show,
+                        };
+                        let m = Mirror::new(mirror, source, &spec)?;
+                        let (bounds, dpi) = window_bounds_and_dpi(m.window.0);
+                        emit(
+                            &id,
+                            json!({
+                                "Type": 0,
+                                "Hwnd": m.window.0.0 as i64,
+                                "Bounds": bounds,
+                                "Dpi": dpi,
+                            }),
+                        );
+                        mirrors.insert(e.id.clone(), m);
+                    }
+                    Request::Visible { visible } => {
+                        if let Some(p) = players.get(&e.id) {
+                            // SAFETY: modifies only this controller on its owning STA.
+                            unsafe {
+                                p.controller.SetIsVisible(visible)?;
+                            }
+                        } else if let Some(m) = mirrors.get_mut(&e.id) {
+                            m.set_visible(visible)?;
+                        } else {
+                            return Err(anyhow!("unknown instance"));
+                        }
+                    }
+                    Request::Create { create } => {
+                        anyhow::ensure!(!players.contains_key(&e.id), "duplicate instance id");
+                        create.validate()?;
+                        let key = (
+                            create.wallpaper_user_data.clone(),
+                            format!("{}|{}", create.browser_flags, create.wallpaper_color_scheme),
+                        );
+                        let env = if let Some(env) = environments.get(&key) {
+                            env.clone()
+                        } else {
+                            let mut actual = create.clone();
+                            if environments
+                                .keys()
+                                .any(|(root, _)| root == &create.wallpaper_user_data)
+                            {
+                                let hash = lively_common::links::stable_host_name(
+                                    &Path::new(&key.1).join("options"),
+                                );
+                                let root = create
+                                    .wallpaper_user_data
+                                    .as_ref()
+                                    .map(std::path::PathBuf::from)
+                                    .unwrap_or_else(|| {
+                                        std::env::temp_dir()
+                                            .join(format!("lively-web-{}", std::process::id()))
+                                    });
+                                actual.wallpaper_user_data =
+                                    Some(root.join(hash).to_string_lossy().into_owned());
+                            }
+                            let env = environment(&actual)?;
+                            environments.insert(key, env.clone());
+                            env
+                        };
+                        let p = Player::create(create, env, id.clone())?;
+                        players.insert(e.id.clone(), p);
+                    }
+                    Request::Message {
+                        msg: IpcMessage::LivelyCloseCmd(_),
+                    } => {
+                        if players.contains_key(&e.id) {
+                            // Unregister and close dependent mirrors before destroying the source HWND.
+                            let dependents: Vec<String> = mirrors
+                                .iter()
+                                .filter(|(_, m)| m.source_id == e.id)
+                                .map(|(mid, _)| mid.clone())
+                                .collect();
+                            for mid in dependents {
+                                mirrors.get_mut(&mid).context("missing mirror")?.close()?;
+                                mirrors.remove(&mid);
+                                if args.multi {
+                                    emit_closed(&mid, false);
+                                }
+                            }
+                            players.get_mut(&e.id).context("missing player")?.close()?;
+                            players.remove(&e.id);
+                            if args.multi {
+                                emit_closed(&e.id, false);
+                            }
+                        } else if let Some(mirror) = mirrors.get_mut(&e.id) {
+                            mirror.close()?;
+                            mirrors.remove(&e.id);
+                            if args.multi {
+                                emit_closed(&e.id, false);
+                            }
+                        } else if args.multi {
+                            emit_closed(&e.id, true);
+                        }
+                    }
+                    Request::Message { msg } => {
+                        anyhow::ensure!(
+                            !mirrors.contains_key(&e.id),
+                            "mirror instance does not support player messages"
+                        );
+                        players
+                            .get_mut(&e.id)
+                            .context("unknown instance")?
+                            .message(msg, &id)?;
+                    }
+                    Request::Audio { audio } => {
+                        anyhow::ensure!(
+                            !mirrors.contains_key(&e.id),
+                            "mirror instance does not support audio"
+                        );
+                        let p = players.get(&e.id).context("unknown instance")?;
+                        if p.loaded && !p.paused {
+                            eval(&p.web, &script("livelyAudioListener", &[json!(audio)]))?;
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(err) = result {
+                error(&id, err)
+            }
+            if !args.multi && players.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn enable_dpi_awareness() {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: user32.dll is resident in GUI processes; SetProcessDpiAwarenessContext takes a handle-sized constant (-4 = PER_MONITOR_AWARE_V2).
+    unsafe {
+        if let Ok(module) = GetModuleHandleW(w!("user32.dll"))
+            && let Some(proc) =
+                GetProcAddress(module, windows::core::s!("SetProcessDpiAwarenessContext"))
+        {
+            let func: unsafe extern "system" fn(isize) -> windows::core::BOOL =
+                std::mem::transmute(proc);
+            let _ = func(-4isize);
+        }
+    }
+}
+fn monitor_dpi(hmonitor: windows::Win32::Graphics::Gdi::HMONITOR) -> (u32, u32) {
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    // SAFETY: shcore.dll provides GetDpiForMonitor(HMONITOR, MDT_EFFECTIVE_DPI=0, *mut u32, *mut u32) on Windows 8.1+.
+    unsafe {
+        if let Ok(module) = LoadLibraryW(w!("shcore.dll"))
+            && let Some(proc) = GetProcAddress(module, windows::core::s!("GetDpiForMonitor"))
+        {
+            let func: unsafe extern "system" fn(
+                HMONITOR,
+                i32,
+                *mut u32,
+                *mut u32,
+            ) -> windows::core::HRESULT = std::mem::transmute(proc);
+            let (mut dx, mut dy) = (0u32, 0u32);
+            if func(hmonitor, 0, &mut dx, &mut dy).is_ok() && dx > 0 && dy > 0 {
+                return (dx, dy);
+            }
+        }
+    }
+    (96, 96)
+}
+fn window_dpi(hwnd: HWND) -> (u32, u32) {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: user32.dll GetDpiForWindow(HWND) -> u32 returns effective window DPI on Windows 10 1607+.
+    unsafe {
+        if let Ok(module) = GetModuleHandleW(w!("user32.dll"))
+            && let Some(proc) = GetProcAddress(module, windows::core::s!("GetDpiForWindow"))
+        {
+            let func: unsafe extern "system" fn(HWND) -> u32 = std::mem::transmute(proc);
+            let dpi = func(hwnd);
+            if dpi > 0 {
+                return (dpi, dpi);
+            }
+        }
+        let hmonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        monitor_dpi(hmonitor)
+    }
+}
+fn window_bounds_and_dpi(hwnd: HWND) -> (Value, (u32, u32)) {
+    let mut rect = RECT::default();
+    // SAFETY: read-only rect query on an owned live HWND.
+    let ok = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
+    let bounds = if ok {
+        json!({
+            "X": rect.left,
+            "Y": rect.top,
+            "Width": rect.right - rect.left,
+            "Height": rect.bottom - rect.top,
+        })
+    } else {
+        Value::Null
+    };
+    (bounds, window_dpi(hwnd))
+}
+unsafe extern "system" fn collect_monitor(
+    handle: windows::Win32::Graphics::Gdi::HMONITOR,
+    _: windows::Win32::Graphics::Gdi::HDC,
+    _: *mut RECT,
+    data: LPARAM,
+) -> windows::core::BOOL {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
+    // SAFETY: discover_monitors passes an exclusive live Vec<MonitorInfo> for synchronous enumeration.
+    let monitors = unsafe { &mut *(data.0 as *mut Vec<MonitorInfo>) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: info begins with MONITORINFO and cbSize matches MONITORINFOEXW.
+    if !unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) }.as_bool() {
+        return windows::core::BOOL(1);
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    let device_name = String::from_utf16_lossy(&info.szDevice[..len]);
+    let rc = info.monitorInfo.rcMonitor;
+    let width = rc.right - rc.left;
+    let height = rc.bottom - rc.top;
+    if width > 0 && height > 0 {
+        monitors.push(MonitorInfo {
+            hmonitor: handle.0 as isize,
+            device_name,
+            left: rc.left,
+            top: rc.top,
+            width,
+            height,
+            dpi: monitor_dpi(handle),
+            is_primary: (info.monitorInfo.dwFlags & 1) != 0,
+        });
+    }
+    windows::core::BOOL(1)
+}
+pub fn discover_monitors() -> Result<Vec<MonitorInfo>> {
+    use windows::Win32::Graphics::Gdi::EnumDisplayMonitors;
+    let mut monitors = Vec::new();
+    // SAFETY: monitors lives for the duration of the synchronous EnumDisplayMonitors call.
+    unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(&mut monitors as *mut _ as isize),
+        )
+        .ok()?;
+    }
+    Ok(monitors)
+}
+struct Mirror {
+    source_id: String,
+    thumbnail: isize,
+    window: Window,
+    visible: bool,
+}
+impl Mirror {
+    fn new(source_id: String, source: &Player, spec: &MirrorSpec) -> Result<Self> {
+        use windows::Win32::Graphics::{
+            Dwm::*,
+            Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+        };
+        // SAFETY: DwmIsCompositionEnabled is a read-only system query.
+        let dwm_enabled = unsafe { DwmIsCompositionEnabled() }?.as_bool();
+        anyhow::ensure!(dwm_enabled, "DWM composition is disabled");
+        let mut src_rect = RECT::default();
+        // SAFETY: GetClientRect queries the owned source HWND on the UI thread.
+        let src_size = if unsafe { GetClientRect(source.window.0, &mut src_rect) }.is_ok()
+            && src_rect.right > src_rect.left
+            && src_rect.bottom > src_rect.top
+        {
+            (
+                src_rect.right - src_rect.left,
+                src_rect.bottom - src_rect.top,
+            )
+        } else {
+            source.args.size()?
+        };
+        // SAFETY: MonitorFromWindow queries the monitor nearest the owned source HWND.
+        let src_monitor = unsafe { MonitorFromWindow(source.window.0, MONITOR_DEFAULTTONEAREST) };
+        let monitors = discover_monitors()?;
+        let placement = resolve_mirror_placement(
+            spec,
+            &monitors,
+            (!src_monitor.is_invalid()).then_some(src_monitor.0 as isize),
+            src_size,
+            source.args.show,
+        )?;
+        // SAFETY: creates a normal, nonactivating top-level destination; source is another owned top-level window.
+        unsafe {
+            let window = Window(CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("LivelyRustWeb"),
+                w!("Lively Mirror"),
+                WS_POPUP,
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
+                None,
+                None,
+                None,
+                None,
+            )?);
+            let bg = GetWindowLongPtrW(source.window.0, GWLP_USERDATA);
+            SetWindowLongPtrW(window.0, GWLP_USERDATA, bg);
+            let thumbnail = DwmRegisterThumbnail(window.0, source.window.0)?;
+            let mirror = Self {
+                source_id,
+                thumbnail,
+                window,
+                visible: placement.show,
+            };
+            let mut client = RECT::default();
+            let rc_dest = if GetClientRect(mirror.window.0, &mut client).is_ok()
+                && client.right > client.left
+                && client.bottom > client.top
+            {
+                client
+            } else {
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: placement.width,
+                    bottom: placement.height,
+                }
+            };
+            DwmUpdateThumbnailProperties(
+                thumbnail,
+                &DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_RECTDESTINATION
+                        | DWM_TNP_VISIBLE
+                        | DWM_TNP_OPACITY
+                        | DWM_TNP_SOURCECLIENTAREAONLY,
+                    rcDestination: rc_dest,
+                    fVisible: placement.show.into(),
+                    opacity: 255,
+                    fSourceClientAreaOnly: true.into(),
+                    ..Default::default()
+                },
+            )?;
+            MIRRORS.with(|map| {
+                map.borrow_mut()
+                    .insert(mirror.window.0.0 as isize, thumbnail);
+            });
+            if placement.show {
+                SetWindowPos(
+                    mirror.window.0,
+                    Some(HWND_BOTTOM),
+                    placement.x,
+                    placement.y,
+                    placement.width,
+                    placement.height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+                let _ = DwmFlush();
+            }
+            Ok(mirror)
+        }
+    }
+    fn set_visible(&mut self, visible: bool) -> Result<()> {
+        use windows::Win32::Graphics::Dwm::*;
+        // SAFETY: updates only this owned DWM thumbnail and nonactivating window on the UI thread.
+        unsafe {
+            DwmUpdateThumbnailProperties(
+                self.thumbnail,
+                &DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_VISIBLE,
+                    fVisible: visible.into(),
+                    ..Default::default()
+                },
+            )?;
+            let flag = if visible {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_HIDEWINDOW
+            };
+            SetWindowPos(
+                self.window.0,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | flag,
+            )?;
+        }
+        self.visible = visible;
+        Ok(())
+    }
+}
+impl Mirror {
+    fn close(&mut self) -> Result<()> {
+        MIRRORS.with(|map| {
+            map.borrow_mut().remove(&(self.window.0.0 as isize));
+        });
+        if self.thumbnail != 0 {
+            // SAFETY: unregister this owned thumbnail on the UI thread before destroying its window.
+            unsafe {
+                windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(self.thumbnail)?;
+            }
+            self.thumbnail = 0;
+        }
+        self.window.close()
+    }
+}
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        MIRRORS.with(|map| {
+            map.borrow_mut().remove(&(self.window.0.0 as isize));
+        });
+        // SAFETY: unregisters the owned thumbnail before destroying its destination.
+        unsafe {
+            if self.thumbnail != 0 {
+                let _ = windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(self.thumbnail);
+            }
+        }
+    }
+}
+pub fn runtime_available() -> bool {
+    let mut version = windows::core::PWSTR::null();
+    // SAFETY: the loader writes a CoTaskMem-allocated version string; the guard frees it.
+    unsafe {
+        let result = GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version);
+        let version = CoTaskMemPWSTR::from(version);
+        result.is_ok() && !version.to_string().is_empty()
+    }
+}

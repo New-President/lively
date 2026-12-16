@@ -1,0 +1,1590 @@
+use crate::{
+    rpc::{Bridge, Call},
+    state::{State, data_directory},
+};
+use lively_common::CommonPaths;
+use lively_ipc::{commands, desktop, settings};
+use lively_shell::{logging, native::system, startup};
+use prost::Message;
+use std::{path::PathBuf, sync::mpsc};
+use tonic::Status;
+use windows::Win32::{
+    Foundation::*, System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*,
+};
+type Reply = tokio::sync::oneshot::Sender<Result<Vec<u8>, Status>>;
+type PendingScreenshots = std::collections::BTreeMap<(String, String), Reply>;
+struct PendingLoad {
+    ids: std::collections::BTreeSet<String>,
+    reply: Reply,
+}
+struct PendingClose {
+    ids: std::collections::BTreeSet<String>,
+    reply: Reply,
+    failures: Vec<String>,
+}
+
+fn idle_to_wire(minutes: i32) -> i32 {
+    [0, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120]
+        .iter()
+        .position(|v| *v == minutes)
+        .unwrap_or(0) as i32
+}
+fn idle_from_wire(index: i32) -> Result<i32, Status> {
+    [0, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120]
+        .get(index as usize)
+        .copied()
+        .ok_or_else(|| Status::invalid_argument("invalid idle delay"))
+}
+include!("settings_generated.rs");
+fn settings_display_to_wire(d: &lively_models::DisplayMonitor) -> settings::GetScreensResponse {
+    let rect = |r: lively_models::Rectangle| settings::Rectangle {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    };
+    settings::GetScreensResponse {
+        device_id: d.device_id.clone().unwrap_or_default(),
+        device_name: d.device_name.clone().unwrap_or_default(),
+        display_name: d.display_name.clone().unwrap_or_default(),
+        h_monitor: d.h_monitor.value as i32,
+        index: d.index,
+        is_primary: d.is_primary,
+        bounds: Some(rect(d.bounds)),
+        working_area: Some(rect(d.working_area)),
+    }
+}
+fn settings_display_from_wire(d: settings::GetScreensResponse) -> lively_models::DisplayMonitor {
+    let rect = |r: Option<settings::Rectangle>| {
+        r.map(|r| lively_models::Rectangle::new(r.x, r.y, r.width, r.height))
+            .unwrap_or_default()
+    };
+    lively_models::DisplayMonitor {
+        device_id: Some(d.device_id),
+        device_name: Some(d.device_name),
+        display_name: Some(d.display_name),
+        h_monitor: lively_models::IntPtr {
+            value: i64::from(d.h_monitor),
+            ..Default::default()
+        },
+        index: d.index,
+        is_primary: d.is_primary,
+        bounds: rect(d.bounds),
+        working_area: rect(d.working_area),
+        ..Default::default()
+    }
+}
+
+fn decode<T: Message + Default>(bytes: &[u8]) -> Result<T, Status> {
+    T::decode(bytes).map_err(|e| Status::invalid_argument(e.to_string()))
+}
+fn internal(error: impl std::fmt::Display) -> Status {
+    Status::internal(error.to_string())
+}
+
+pub fn run() -> anyhow::Result<()> {
+    // Upstream's manifest. It can only fail when something already chose an awareness.
+    // SAFETY: a process-wide setting made before any window exists.
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let no_desktop = args.iter().any(|s| s == "--no-desktop");
+    args.retain(|s| s != "--no-desktop");
+    let mut root = None;
+    let mut virtual_displays = None;
+    let mut virtual_display_file = None;
+    if let Some(index) = args.iter().position(|s| s == "--virtual-displays") {
+        anyhow::ensure!(no_desktop, "--virtual-displays requires --no-desktop");
+        anyhow::ensure!(
+            index + 1 < args.len(),
+            "--virtual-displays requires a JSON path"
+        );
+        let path = PathBuf::from(args.remove(index + 1));
+        virtual_displays = Some(lively_common::JsonStorage::load::<
+            Vec<lively_models::DisplayMonitor>,
+        >(&path)?);
+        virtual_display_file = Some(path);
+        args.remove(index);
+    }
+    let mut pipe = lively_ipc::default_pipe_name()?;
+    if let Some(index) = args.iter().position(|s| s == "--ipc-pipe") {
+        anyhow::ensure!(index + 1 < args.len(), "--ipc-pipe requires a name");
+        pipe = args.remove(index + 1);
+        args.remove(index);
+    }
+    // An explicit data directory, like `--no-desktop`, is a private profile.
+    let private_profile = no_desktop
+        || args.iter().any(|s| s == "--data-dir")
+        || std::env::var_os("LIVELY_DATA_DIR").is_some_and(|s| !s.is_empty());
+    if let Some(index) = args.iter().position(|s| s == "--data-dir") {
+        anyhow::ensure!(index + 1 < args.len(), "--data-dir requires a path");
+        root = Some(PathBuf::from(args.remove(index + 1)));
+        args.remove(index);
+    }
+    let root = data_directory(root.as_deref())?;
+    // SAFETY: PeekMessage initializes this thread's queue before the IPC thread can post.
+    let thread = unsafe {
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        GetCurrentThreadId()
+    };
+    let (sender, receiver) = mpsc::channel();
+    let initial_args = args.clone();
+    let ui_pipe = pipe.clone();
+    let (ready, election) = mpsc::sync_channel(1);
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let (native_sender, native_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (web_sender, web_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (watchdog_commands, watchdog_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let player = std::env::var_os("LIVELY_WEB_PLAYER")
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_exe()?.with_file_name("Lively.Player.Web.exe"));
+    let ipc = std::thread::Builder::new()
+        .name("lively-ipc".into())
+        .spawn(move || -> anyhow::Result<()> {
+            struct WakeMain(u32);
+            impl Drop for WakeMain {
+                fn drop(&mut self) {
+                    // SAFETY: the main thread initialized its queue before this thread started.
+                    unsafe {
+                        let _ = PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            let _wake = WakeMain(thread);
+            tokio::task::LocalSet::new().block_on(&lively_ipc::runtime()?, async move {
+                let instance =
+                    lively_ipc::become_or_forward(pipe, args, std::time::Duration::from_secs(5))
+                        .await
+                        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                match instance {
+                    lively_ipc::Instance::Forwarded => {
+                        let _ = ready.send(false);
+                        Ok(())
+                    }
+                    lively_ipc::Instance::Primary(listener) => {
+                        let bridge = Bridge { sender, thread };
+                        let watchdog_events = bridge.clone();
+                        let watchdog_worker = crate::watchdog::Worker::new(
+                            no_desktop,
+                            watchdog_receiver,
+                            move |event| watchdog_events.player_event(event),
+                        )?;
+                        let native_events = bridge.clone();
+                        let native_worker = crate::native_players::Manager::new(
+                            native_receiver,
+                            std::sync::Arc::new(move |event| native_events.player_event(event)),
+                        );
+                        let events = bridge.clone();
+                        let worker = crate::player_host::WebHost::new(
+                            player,
+                            web_receiver,
+                            std::time::Duration::from_secs(20),
+                            move |event| events.player_event(event),
+                        );
+                        let _ = ready.send(true);
+                        let server = lively_ipc::ServerBuilder {
+                            commands: bridge.clone(),
+                            display: bridge.clone(),
+                            settings: bridge.clone(),
+                            update: bridge.clone(),
+                            desktop: bridge,
+                        }
+                        .serve(listener, async {
+                            let _ = stopped.await;
+                        });
+                        tokio::try_join!(
+                            async { server.await.map_err(anyhow::Error::from) },
+                            worker.run(),
+                            watchdog_worker.run(),
+                            native_worker.run()
+                        )?;
+                        Ok(())
+                    }
+                }
+            })
+        })?;
+    match election.recv() {
+        Ok(true) => {}
+        Ok(false) => {
+            return ipc
+                .join()
+                .map_err(|_| anyhow::anyhow!("IPC thread panicked"))?;
+        }
+        Err(_) => {
+            // The thread ended before the election: the running core could not be reached.
+            let error = match ipc.join() {
+                Ok(Err(error)) => error,
+                _ => anyhow::anyhow!("IPC thread stopped before the election"),
+            };
+            if !private_profile {
+                startup::forwarding_error(&mut system::ErrorBox, &error);
+            }
+            return Err(error);
+        }
+    }
+    // Only the primary instance creates logs and directories.
+    let _log = open_log(&CommonPaths::new(&root, root.join("temp")))?;
+    let shutdown = std::rc::Rc::new(std::cell::RefCell::new(Some(shutdown)));
+    let mut started = false;
+    let result = (|| -> anyhow::Result<()> {
+        if !no_desktop {
+            anyhow::ensure!(
+                !upstream_running()?,
+                "upstream Lively is running; use --no-desktop and an isolated --data-dir"
+            );
+        }
+        let mut state = State::open(&root, no_desktop)?;
+        state.private_profile = private_profile;
+        prepare_directories(&mut state, &root)?;
+        if !private_profile
+            && let Err(error) = system::apply_windows_startup(
+                crate::state::RUN_VALUE,
+                state.settings.startup,
+                &std::env::current_exe()?,
+            )
+        {
+            tracing::warn!(%error, "cannot update the startup registration");
+        }
+        let mut watchdog = crate::watchdog::Watchdog::new(watchdog_commands);
+        let mut watchdog_active = false;
+        let mut watched = std::collections::BTreeSet::new();
+        state.runner = Some(crate::runner::Runner::new(
+            ui_pipe,
+            state.paths.app_data_dir.clone(),
+        ));
+        let mut ui_pid = None;
+        let window = crate::message_window::MessageWindow::create(!no_desktop)?;
+        let mut playback = crate::playback::Playback::new(window.handle())?;
+        let mut input = crate::input::Input::new(window.handle());
+        playback.rules(&state.rules);
+        let displays = if let Some(displays) = virtual_displays {
+            displays
+        } else {
+            lively_desktop::display::enumerate()?
+                .into_iter()
+                .map(|d| d.monitor)
+                .collect::<Vec<_>>()
+        };
+        let real_layer = if no_desktop {
+            None
+        } else {
+            Some(std::rc::Rc::new(std::cell::RefCell::new(
+                lively_desktop::layer::WinDesktopLayer::initialize(
+                    displays.clone(),
+                    state.settings.is_worker_w_parent,
+                )?,
+            )))
+        };
+        if let Some(layer) = real_layer.as_ref() {
+            layer
+                .borrow_mut()
+                .watch_explorer(window.handle(), WM_APP + 2)?;
+        }
+        let layer: Box<dyn lively_desktop::contract::DesktopLayer> =
+            if let Some(layer) = real_layer.as_ref() {
+                Box::new(crate::wallpapers::SharedLayer(layer.clone()))
+            } else {
+                Box::new(crate::wallpapers::WindowLayer)
+            };
+        let mut explorer = lively_desktop::layer::ExplorerEvents::default();
+        let began = std::time::Instant::now();
+        // SAFETY: registers a pointer-free broadcast name with static terminated storage.
+        let taskbar_message =
+            unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) };
+        if !no_desktop {
+            let pid =
+                lively_common::platform::window_pid(lively_common::platform::desktop::progman()?);
+            let _ = explorer.taskbar_created(
+                pid,
+                began.elapsed(),
+                std::time::Duration::from_secs(
+                    state.settings.taskbar_crash_time_out_delay.max(0) as u64
+                ),
+            );
+        }
+        state.wallpapers = Some(crate::wallpapers::Wallpapers::new(
+            displays,
+            layer,
+            web_sender.clone(),
+        ));
+        state
+            .wallpapers
+            .as_mut()
+            .expect("wallpapers initialized")
+            .native_sender = Some(native_sender.clone());
+        state.screensaver = Some(crate::screensaver::Screensaver::new(
+            window.handle(),
+            web_sender.clone(),
+            native_sender.clone(),
+            private_profile,
+        ));
+        let mut preview =
+            crate::preview::Preview::new(window.handle(), web_sender.clone(), native_sender);
+        if let Some(library) = state.settings.wallpaper_dir.as_deref() {
+            crate::preview::remove_leftovers(std::path::Path::new(library));
+        }
+        if let Some(wallpapers) = state.wallpapers.as_ref() {
+            state.settings.selected_display = resolve_display(
+                state.settings.selected_display.as_ref(),
+                &wallpapers.displays,
+            );
+            state.settings.selected_audio_output_display = resolve_display(
+                state.settings.selected_audio_output_display.as_ref(),
+                &wallpapers.displays,
+            );
+        }
+        let mut telemetry = crate::telemetry::Telemetry::new(&state.settings, web_sender);
+        let exclusive = crate::commandline::exclusive_screensaver(&initial_args);
+        if !exclusive && let Some(wallpapers) = state.wallpapers.as_mut() {
+            for error in
+                wallpapers.restore(&state.layouts, &state.paths, &state.settings, no_desktop)
+            {
+                tracing::warn!("restore failed: {error}");
+            }
+        }
+        let mut subscribers = Vec::new();
+        let mut screenshots: PendingScreenshots = std::collections::BTreeMap::new();
+        let mut loads: Vec<PendingLoad> = Vec::new();
+        let mut closes: Vec<PendingClose> = Vec::new();
+        let mut glue = if private_profile {
+            None
+        } else {
+            let layer = real_layer.clone();
+            let release = shutdown.clone();
+            let glue = crate::shell::Glue::new(
+                &state,
+                move || {
+                    // Windows may kill the process when this returns.
+                    if let Some(layer) = layer.as_ref()
+                        && let Ok(layer) = layer.try_borrow()
+                        && let Err(error) = layer.refresh_desktop()
+                    {
+                        tracing::error!(%error, "cannot restore the desktop");
+                    }
+                    // SAFETY: ends this thread's message loop.
+                    unsafe { PostQuitMessage(0) };
+                },
+                move || {
+                    if let Some(release) = release.borrow_mut().take() {
+                        let _ = release.send(());
+                    }
+                },
+            )?;
+            crate::message_window::SHELL_OWNS_SESSION
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(glue)
+        };
+        // Upstream shows the UI on the first run.
+        if !private_profile
+            && state.settings.is_first_run
+            && let Some(runner) = state.runner.as_mut()
+            && let Err(error) = runner.show(&[])
+        {
+            tracing::error!(%error, "cannot show the UI on first run");
+        }
+        started = true;
+        let mut quit = if initial_args.is_empty() {
+            false
+        } else {
+            crate::commandline::execute(&mut state, &initial_args)?
+        };
+        // Only commands that arrive from now on are ignored.
+        state.exclusive_screensaver = exclusive;
+        // Nobody waits for the outcome of the initial command line.
+        state.pending_screenshot = None;
+        if let Some(wallpapers) = state.wallpapers.as_mut() {
+            wallpapers.take_close_requests();
+        }
+        while !quit {
+            // SAFETY: GetMessage blocks without timers; MSG has valid storage on this thread.
+            let mut msg = MSG::default();
+            // SAFETY: MSG is writable storage and all message operations remain on the owning main thread.
+            let code = unsafe {
+                let code = GetMessageW(&mut msg, None, 0, 0).0;
+                if code > 0 && msg.message != WM_APP && msg.message != WM_INPUT {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                code
+            };
+            if code == -1 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            if code == 0 {
+                break;
+            }
+            if msg.message == WM_INPUT
+                && let Some(wallpapers) = state.wallpapers.as_ref()
+                && let Err(error) = input.raw(&msg, &state.settings, wallpapers)
+            {
+                tracing::warn!("input: {error}");
+            }
+            if msg.message == crate::input::FLUSH
+                && let Some(wallpapers) = state.wallpapers.as_ref()
+                && let Err(error) = input.flush(wallpapers)
+            {
+                tracing::warn!("input forwarding: {error}");
+            }
+            let (broadcast, detail) =
+                if msg.message == crate::message_window::FORWARDED && msg.hwnd == window.handle() {
+                    (msg.wParam.0 as u32, msg.lParam.0 as usize)
+                } else {
+                    (0, 0)
+                };
+            if msg.message == WM_APP + 2
+                && let Some(layer) = real_layer.as_ref()
+            {
+                let arrangement = state.settings.wallpaper_arrangement;
+                restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement))?;
+            }
+            if !no_desktop && taskbar_message != 0 && broadcast == taskbar_message {
+                let pid = lively_common::platform::window_pid(
+                    lively_common::platform::desktop::progman()?,
+                );
+                for action in explorer.taskbar_created(
+                    pid,
+                    began.elapsed(),
+                    std::time::Duration::from_secs(
+                        state.settings.taskbar_crash_time_out_delay.max(0) as u64,
+                    ),
+                ) {
+                    match action {
+                        lively_desktop::layer::ExplorerAction::Rebuild => {
+                            if let Some(layer) = real_layer.as_ref() {
+                                let arrangement = state.settings.wallpaper_arrangement;
+                                restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement))?;
+                            }
+                        }
+                        lively_desktop::layer::ExplorerAction::Unstable => {
+                            notify_bytes(
+                                &mut subscribers,
+                                "desktop.subscribe_wallpaper_error",
+                                desktop::WallpaperErrorResponse {
+                                    error: 0,
+                                    error_msg:
+                                        "Explorer is repeatedly restarting; wallpapers are stopping"
+                                            .into(),
+                                }
+                                .encode_to_vec(),
+                            );
+                            quit = true;
+                        }
+                    }
+                }
+            }
+            if msg.message == WM_TIMER
+                && msg.wParam.0 == crate::playback::TIMER
+                && let Some(wallpapers) = state.wallpapers.as_mut()
+            {
+                playback.tick(&state.settings, wallpapers)?;
+                telemetry.refresh_many([&*wallpapers, preview.players()]);
+            }
+            if msg.message == WM_TIMER && msg.hwnd == window.handle() {
+                if msg.wParam.0 == crate::screensaver::IDLE_TIMER {
+                    state.with_screensaver(|screensaver, state| {
+                        screensaver.idle(state, thread);
+                        Ok(())
+                    })?;
+                } else if msg.wParam.0 == crate::screensaver::TICK_TIMER
+                    && let Err(error) = state.with_screensaver(|s, state| s.tick(state))
+                {
+                    tracing::error!(%error, "screensaver");
+                }
+            }
+            if let Err(error) = state.with_screensaver(|s, state| s.poll_idle(state)) {
+                tracing::error!(%error, "screensaver idle start");
+            }
+            if broadcast == WM_WTSSESSION_CHANGE {
+                // WTS_SESSION_LOCK
+                if detail == 7 {
+                    state.with_screensaver(|s, _| s.session_locked())?;
+                }
+                lively_desktop::session::apply_change(&mut playback.monitor.state, detail);
+                playback.monitor.invalidate();
+            }
+            if matches!(
+                broadcast,
+                WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED
+            ) {
+                let displays = if let Some(path) = virtual_display_file.as_ref() {
+                    lively_common::JsonStorage::load(path)?
+                } else {
+                    lively_desktop::display::enumerate()?
+                        .into_iter()
+                        .map(|d| d.monitor)
+                        .collect::<Vec<_>>()
+                };
+                if let Some(layer) = real_layer.as_ref() {
+                    layer.borrow_mut().displays = displays.clone();
+                }
+                if state
+                    .wallpapers
+                    .as_ref()
+                    .is_some_and(|w| w.displays != displays)
+                {
+                    state.with_screensaver(|s, state| s.stop(state))?;
+                }
+                if let Some(wallpapers) = state.wallpapers.as_mut() {
+                    for error in wallpapers.update_displays(
+                        displays,
+                        &state.layouts,
+                        &state.paths,
+                        &state.settings,
+                    ) {
+                        notify_bytes(
+                            &mut subscribers,
+                            "desktop.subscribe_wallpaper_error",
+                            desktop::WallpaperErrorResponse {
+                                error: 6,
+                                error_msg: error,
+                            }
+                            .encode_to_vec(),
+                        );
+                    }
+                    telemetry.refresh_many([&*wallpapers, preview.players()]);
+                    playback.monitor.state.displays = wallpapers
+                        .displays
+                        .iter()
+                        .cloned()
+                        .map(|display| lively_desktop::playback::DisplayState {
+                            display,
+                            ..Default::default()
+                        })
+                        .collect();
+                }
+                playback.monitor.invalidate();
+                if !state.exclusive_screensaver {
+                    persist_running_layout(&mut state)
+                        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                }
+                notify(&mut subscribers, "display.subscribe_display_changed");
+            }
+            if let Some(glue) = glue.as_mut() {
+                while let Some(event) = glue.next_event() {
+                    if glue.handle(event, &mut state, &mut quit)? {
+                        notify(&mut subscribers, "update.subscribe_update_checked");
+                    }
+                    playback.monitor.invalidate();
+                }
+            }
+            while let Ok(call) = receiver.try_recv() {
+                if matches!(
+                    call.method,
+                    "desktop.create_wallpaper" | "desktop.edit_wallpaper"
+                ) {
+                    preview.begin(&mut state, call);
+                    continue;
+                }
+                if call.method == "commands.automation_command" {
+                    match preview.decision(&call.payload) {
+                        Ok(true) => {
+                            let _ = call.reply.send(Ok(vec![]));
+                            continue;
+                        }
+                        Err(error) => {
+                            let _ = call.reply.send(Err(error));
+                            continue;
+                        }
+                        Ok(false) => {}
+                    }
+                }
+                let before = if call.method == "desktop.set_wallpaper"
+                    || call.method == "commands.automation_command"
+                {
+                    state.wallpapers.as_ref().map(|w| {
+                        w.running
+                            .keys()
+                            .cloned()
+                            .collect::<std::collections::BTreeSet<_>>()
+                    })
+                } else {
+                    None
+                };
+                let player_event = if call.method == "__player.event" {
+                    serde_json::from_slice::<serde_json::Value>(&call.payload).ok()
+                } else {
+                    None
+                };
+                if let Some(event) = player_event.as_ref() {
+                    preview.event(event);
+                    if let Some(pid) = event["player_started"].as_u64() {
+                        watched.remove(&(pid as u32));
+                        if !watchdog_active {
+                            if let Some(pid) = ui_pid {
+                                watchdog.add(pid)?;
+                            }
+                            watchdog_active = true;
+                        }
+                        watchdog.add(pid as u32)?;
+                    }
+                    if let Some(pid) = event["player_exited"].as_u64() {
+                        watchdog.remove(pid as u32)?;
+                        watched.remove(&(pid as u32));
+                    }
+                    if let Some(pid) = event["watchdog_added"].as_u64() {
+                        watched.insert(pid as u32);
+                    }
+                    if let Some(error) = event["watchdog_error"].as_str() {
+                        notify_bytes(
+                            &mut subscribers,
+                            "desktop.subscribe_wallpaper_error",
+                            desktop::WallpaperErrorResponse {
+                                error: 7,
+                                error_msg: error.into(),
+                            }
+                            .encode_to_vec(),
+                        );
+                        for pending in loads.drain(..) {
+                            let _ = pending.reply.send(Err(Status::unavailable(error)));
+                        }
+                    }
+                }
+                if let Some(glue) = glue.as_mut()
+                    && let Some(event) = player_event.as_ref()
+                    && event
+                        .pointer("/msg/Type")
+                        .and_then(serde_json::Value::as_i64)
+                        == Some(3)
+                    && let Some(name) = event
+                        .pointer("/msg/FileName")
+                        .and_then(serde_json::Value::as_str)
+                {
+                    let success = event.pointer("/msg/Success") == Some(&true.into());
+                    glue.screenshot_reply(name, success);
+                }
+                if call.method == "__player.event"
+                    && let Ok(event) = serde_json::from_slice::<serde_json::Value>(&call.payload)
+                    && event
+                        .pointer("/msg/Type")
+                        .and_then(serde_json::Value::as_i64)
+                        == Some(3)
+                    && let (Some(id), Some(name)) = (
+                        event["id"].as_str(),
+                        event
+                            .pointer("/msg/FileName")
+                            .and_then(serde_json::Value::as_str),
+                    )
+                    && let Some(reply) = screenshots.remove(&(id.to_owned(), name.to_owned()))
+                {
+                    let result = if event
+                        .pointer("/msg/Success")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                    {
+                        Ok(vec![])
+                    } else {
+                        Err(Status::internal(
+                            event
+                                .pointer("/msg/Message")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("player failed to capture screenshot"),
+                        ))
+                    };
+                    let _ = reply.send(result);
+                }
+                let screenshot = if call.method == "desktop.take_screenshot" {
+                    match screenshot_key(&state, &call.payload) {
+                        Ok(key) => Some(key),
+                        Err(error) => {
+                            let _ = call.reply.send(Err(error));
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if screenshot
+                    .as_ref()
+                    .is_some_and(|key| screenshots.contains_key(key))
+                {
+                    let _ = call.reply.send(Err(Status::already_exists(
+                        "screenshot with this name is pending",
+                    )));
+                    continue;
+                }
+                let response = handle(&mut state, &call, &mut quit);
+                let screenshot = screenshot.or_else(|| state.pending_screenshot.take());
+                let (requested, results) = match state.wallpapers.as_mut() {
+                    Some(wallpapers) => (
+                        wallpapers.take_close_requests(),
+                        wallpapers.take_close_results(),
+                    ),
+                    None => Default::default(),
+                };
+                if !results.is_empty() {
+                    preview.original_close_results(&results);
+                    let mut keep = Vec::new();
+                    for mut pending in closes.drain(..) {
+                        for (id, result) in &results {
+                            if pending.ids.remove(id)
+                                && let Err(error) = result
+                            {
+                                pending.failures.push(error.clone());
+                            }
+                        }
+                        // Answered only when every player has given its own answer.
+                        if !pending.ids.is_empty() {
+                            keep.push(pending);
+                        } else if pending.failures.is_empty() {
+                            let _ = pending.reply.send(Ok(vec![]));
+                        } else {
+                            let _ = pending
+                                .reply
+                                .send(Err(Status::internal(pending.failures.join("; "))));
+                        }
+                    }
+                    closes = keep;
+                }
+
+                if call.method == "settings.set_app_rules_settings" {
+                    playback.rules(&state.rules);
+                }
+                if call.method == "settings.set_settings"
+                    || call.method == "commands.automation_command"
+                    || call.method == "desktop.set_wallpaper"
+                {
+                    playback.monitor.invalidate();
+                }
+                let current_ui = state.runner.as_ref().and_then(crate::runner::Runner::pid);
+                if current_ui != ui_pid {
+                    if watchdog_active {
+                        if let Some(pid) = ui_pid {
+                            watchdog.remove(pid)?;
+                        }
+                        if let Some(pid) = current_ui {
+                            watchdog.add(pid)?;
+                        }
+                    }
+                    ui_pid = current_ui;
+                }
+                if let Some(event) = player_event.as_ref()
+                    && let Some(id) = event["id"].as_str()
+                {
+                    let loaded = event
+                        .pointer("/msg/Type")
+                        .and_then(serde_json::Value::as_i64)
+                        == Some(2)
+                        && response.is_ok();
+                    let failure = event
+                        .pointer("/msg/Type")
+                        .and_then(serde_json::Value::as_i64)
+                        == Some(1)
+                        && event
+                            .pointer("/msg/Category")
+                            .and_then(serde_json::Value::as_i64)
+                            == Some(1)
+                        || response.is_err();
+                    let mut keep = Vec::new();
+                    for mut pending in loads.drain(..) {
+                        if failure && pending.ids.contains(id) {
+                            if let Some(wallpapers) = state.wallpapers.as_mut() {
+                                for id in &pending.ids {
+                                    if let Err(error) = wallpapers.close(id) {
+                                        tracing::warn!("failed load cleanup: {error}");
+                                    }
+                                }
+                            }
+                            if let Err(error) = persist_running_layout(&mut state) {
+                                tracing::warn!("layout: {error}");
+                            }
+                            let _ = pending.reply.send(Err(Status::internal(
+                                event
+                                    .pointer("/msg/Message")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("wallpaper failed to load"),
+                            )));
+                        } else {
+                            if loaded
+                                && state
+                                    .wallpapers
+                                    .as_ref()
+                                    .and_then(|w| w.running.get(id))
+                                    .is_some_and(|r| {
+                                        r.pid.is_some_and(|pid| watched.contains(&pid))
+                                            || r.backend == crate::plugins::Backend::PictureApi
+                                    })
+                            {
+                                pending.ids.remove(id);
+                            }
+                            if pending.ids.is_empty() {
+                                let result = persist_running_layout(&mut state).map(|()| vec![]);
+                                let _ = pending.reply.send(result);
+                            } else {
+                                keep.push(pending);
+                            }
+                        }
+                    }
+                    loads = keep;
+                }
+                let mut keep = Vec::new();
+                for mut pending in loads.drain(..) {
+                    if let Some(wallpapers) = state.wallpapers.as_ref() {
+                        pending.ids.retain(|id| {
+                            wallpapers.running.get(id).is_none_or(|r| {
+                                !r.ready
+                                    || !(r.backend == crate::plugins::Backend::PictureApi
+                                        || r.pid.is_some_and(|pid| watched.contains(&pid)))
+                            })
+                        });
+                    }
+                    if pending.ids.is_empty() {
+                        let result = persist_running_layout(&mut state).map(|()| vec![]);
+                        let _ = pending.reply.send(result);
+                        continue;
+                    }
+                    if state
+                        .wallpapers
+                        .as_ref()
+                        .is_none_or(|w| pending.ids.iter().any(|id| !w.running.contains_key(id)))
+                    {
+                        let _ = pending
+                            .reply
+                            .send(Err(Status::cancelled("wallpaper was closed while loading")));
+                    } else {
+                        keep.push(pending);
+                    }
+                }
+                loads = keep;
+                playback.reconcile(
+                    &state.settings,
+                    state
+                        .wallpapers
+                        .as_ref()
+                        .is_some_and(|w| !w.running.is_empty()),
+                    state.manual_pause,
+                )?;
+                input.reconcile(
+                    &state.settings,
+                    state.wallpapers.as_ref().is_some_and(|w| {
+                        w.running
+                            .values()
+                            .any(|r| r.ready && !r.paused && r.window.is_some())
+                    }),
+                )?;
+                if let Some(wallpapers) = state.wallpapers.as_ref() {
+                    telemetry.refresh_many([wallpapers, preview.players()]);
+                }
+                if let Some(glue) = glue.as_mut() {
+                    if call.method == "__player.event" {
+                        match &response {
+                            Ok(value) if value == &[1] => glue.request_accent(&state),
+                            Err(error) => glue.wallpaper_error(&state, &error.to_string()),
+                            _ => {}
+                        }
+                    }
+                    if call.method == "update.check_update"
+                        || call.method == "update.switch_release_channel"
+                    {
+                        glue.update_checked(&state);
+                    }
+                }
+                if call.method == "__player.event" {
+                    match &response {
+                        Ok(value) if value == &[1] => {
+                            notify(&mut subscribers, "desktop.subscribe_wallpaper_changed")
+                        }
+                        Err(error) => notify_bytes(
+                            &mut subscribers,
+                            "desktop.subscribe_wallpaper_error",
+                            desktop::WallpaperErrorResponse {
+                                error: crate::plugins::error_category(&error.to_string()),
+                                error_msg: error.to_string(),
+                            }
+                            .encode_to_vec(),
+                        ),
+                        _ => {}
+                    }
+                }
+                if call.method == "update.check_update"
+                    || call.method == "update.switch_release_channel"
+                {
+                    notify(&mut subscribers, "update.subscribe_update_checked");
+                }
+                if response.is_ok()
+                    && call.method != "desktop.get_wallpapers"
+                    && let Some(events) = call.events
+                {
+                    subscribers.push((call.method, events));
+                }
+                if !requested.is_empty() && response.is_ok() {
+                    closes.push(PendingClose {
+                        ids: requested,
+                        reply: call.reply,
+                        failures: Vec::new(),
+                    });
+                } else if let Some(before) = before
+                    && response.is_ok()
+                {
+                    let ids = state
+                        .wallpapers
+                        .as_ref()
+                        .map(|w| {
+                            w.running
+                                .keys()
+                                .filter(|id| {
+                                    !before.contains(*id)
+                                        && w.running.get(*id).is_none_or(|r| {
+                                            !r.ready
+                                                || r.backend != crate::plugins::Backend::PictureApi
+                                        })
+                                })
+                                .cloned()
+                                .collect::<std::collections::BTreeSet<_>>()
+                        })
+                        .unwrap_or_default();
+                    if ids.is_empty() {
+                        let _ = call.reply.send(response);
+                    } else {
+                        loads.push(PendingLoad {
+                            ids,
+                            reply: call.reply,
+                        });
+                    }
+                } else if let Some(key) = screenshot
+                    && response.is_ok()
+                {
+                    screenshots.insert(key, call.reply);
+                } else {
+                    let _ = call.reply.send(response);
+                }
+            }
+            subscribers.retain(|(_, s)| !s.is_closed());
+            preview.tick(&mut state);
+            telemetry.refresh_many(
+                state
+                    .wallpapers
+                    .iter()
+                    .chain(std::iter::once(preview.players()))
+                    .chain(state.screensaver.iter().map(|s| &s.players)),
+            );
+            if let Some(glue) = glue.as_mut() {
+                glue.sync(&mut state)?;
+            }
+            if let Some(screensaver) = state.screensaver.as_mut() {
+                screensaver.sync(&state.settings)?;
+                if screensaver.take_stopped() && state.exclusive_screensaver {
+                    quit = true;
+                }
+            }
+        }
+        if let Some(wallpapers) = state.wallpapers.as_mut() {
+            wallpapers.close_all()?;
+            telemetry.refresh_many([&*wallpapers, preview.players()]);
+        }
+        // The players' channels close with their last sender.
+        state.screensaver = None;
+        state.wallpapers = None;
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        tracing::error!(%error, "core failed");
+        if !private_profile && !started {
+            startup::startup_error(&mut system::ErrorBox, error);
+        }
+    }
+    if let Some(shutdown) = shutdown.borrow_mut().take() {
+        let _ = shutdown.send(());
+    }
+    ipc.join()
+        .map_err(|_| anyhow::anyhow!("IPC thread panicked"))??;
+    result
+}
+/// Upstream's per-run log file, the panic record and the system description.
+fn open_log(paths: &CommonPaths) -> anyhow::Result<logging::RunLog> {
+    let log = logging::RunLog::open(&paths.log_dir, &logging::local_stamp())?;
+    log.install()?;
+    log.install_panic_hook();
+    log.system_record(&system::system_record(env!("CARGO_PKG_VERSION")))?;
+    Ok(log)
+}
+
+/// `AppInitializer`: empty the temporary directories and make sure the library exists.
+fn prepare_directories(state: &mut State, root: &std::path::Path) -> anyhow::Result<()> {
+    let library = state
+        .settings
+        .wallpaper_dir
+        .as_deref()
+        .map_or_else(|| root.join("Library"), PathBuf::from);
+    let paths = state.paths.clone();
+    let prepared = startup::prepare_directories(&paths, &library, |fallback| {
+        state.settings.wallpaper_dir = Some(fallback.to_string_lossy().into_owned());
+        state.save_settings().map_err(std::io::Error::other)
+    })?;
+    for warning in prepared.warnings {
+        tracing::warn!("{warning}");
+    }
+    Ok(())
+}
+
+fn restart_lost(
+    state: &mut State,
+    event: lively_desktop::contract::DesktopEvent,
+) -> anyhow::Result<()> {
+    if let lively_desktop::contract::DesktopEvent::LayerReset { lost } = event
+        && let Some(engine) = state.wallpapers.as_mut()
+    {
+        let mut targets: Vec<_> = engine
+            .running
+            .values()
+            .filter(|r| lost.contains(&r.id))
+            .filter_map(|r| {
+                r.model
+                    .lively_info_folder_path
+                    .clone()
+                    .map(|folder| (folder, r.display.device_id.clone().unwrap_or_default()))
+            })
+            .collect();
+        if state.settings.wallpaper_arrangement != lively_models::WallpaperArrangement::per {
+            targets.truncate(1);
+        }
+        for (folder, monitor) in targets {
+            engine.set(
+                &state.paths,
+                &state.settings,
+                std::path::Path::new(&folder),
+                &monitor,
+                state.no_desktop,
+            )?;
+        }
+    }
+    Ok(())
+}
+type Subscriber = (
+    &'static str,
+    tokio::sync::mpsc::Sender<Result<Vec<u8>, Status>>,
+);
+fn notify(subscribers: &mut Vec<Subscriber>, method: &str) {
+    // Empty notifications are invalidations; a slow consumer is disconnected, never an idle poll.
+    subscribers.retain(|(name, sender)| *name != method || sender.try_send(Ok(vec![])).is_ok());
+}
+fn notify_bytes(subscribers: &mut Vec<Subscriber>, method: &str, payload: Vec<u8>) {
+    subscribers
+        .retain(|(name, sender)| *name != method || sender.try_send(Ok(payload.clone())).is_ok());
+}
+
+fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, Status> {
+    match call.method {
+        "commands.show_ui" => {
+            state
+                .runner
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("UI runner unavailable"))?
+                .show(&[])
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "commands.close_ui" => {
+            state
+                .runner
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("UI runner unavailable"))?
+                .close()
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "commands.restart_ui" => {
+            state
+                .runner
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("UI runner unavailable"))?
+                .restart(&[])
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "commands.save_rect_ui" => {
+            state
+                .runner
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("UI runner unavailable"))?
+                .save_rectangle()
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "commands.restart_ui_with_args" => {
+            let request: commands::RestartRequest = decode(&call.payload)?;
+            let args = crate::wallpapers::split_arguments(&request.start_args).map_err(internal)?;
+            state
+                .runner
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("UI runner unavailable"))?
+                .restart(&args)
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "__player.event" => {
+            let event: serde_json::Value =
+                serde_json::from_slice(&call.payload).map_err(internal)?;
+            let arrangement = state.settings.screensaver_arragement;
+            let arrangement =
+                if state.settings.screensaver_type == lively_models::ScreensaverType::wallpaper {
+                    state.settings.wallpaper_arrangement
+                } else {
+                    arrangement
+                };
+            let owner = event["id"].as_str().and_then(|id| id.parse::<u64>().ok());
+            if owner.is_some_and(|id| id >= crate::preview::FIRST_ID) {
+                return Ok(vec![]);
+            }
+            if let Some(screensaver) = state.screensaver.as_mut()
+                && owner.is_none_or(|id| id >= crate::screensaver::FIRST_ID)
+            {
+                let changed = screensaver.players.event(event.clone(), arrangement);
+                if owner.is_some() {
+                    changed.map_err(internal)?;
+                    return Ok(vec![]);
+                }
+                changed.map_err(internal)?;
+            }
+            let changed = state
+                .wallpapers
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+                .event(event, state.settings.wallpaper_arrangement)
+                .map_err(internal)?;
+            Ok(if changed { vec![1] } else { vec![] })
+        }
+        "desktop.set_wallpaper" => {
+            let request: desktop::SetWallpaperRequest = decode(&call.payload)?;
+            state
+                .wallpapers
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+                .set(
+                    &state.paths,
+                    &state.settings,
+                    std::path::Path::new(&request.lively_info_path),
+                    &request.monitor_id,
+                    state.no_desktop,
+                )
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "desktop.close_all_wallpapers"
+        | "desktop.close_wallpaper_monitor"
+        | "desktop.close_wallpaper_library"
+        | "desktop.close_wallpaper_category" => {
+            let wallpapers = state
+                .wallpapers
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?;
+            let monitor = if call.method == "desktop.close_wallpaper_monitor" {
+                Some(decode::<desktop::CloseWallpaperMonitorRequest>(&call.payload)?.monitor_id)
+            } else {
+                None
+            };
+            let folder = if call.method == "desktop.close_wallpaper_library" {
+                Some(
+                    decode::<desktop::CloseWallpaperLibraryRequest>(&call.payload)?
+                        .lively_info_path,
+                )
+            } else {
+                None
+            };
+            let category = if call.method == "desktop.close_wallpaper_category" {
+                Some(decode::<desktop::CloseWallpaperCategoryRequest>(&call.payload)?.category)
+            } else {
+                None
+            };
+            wallpapers
+                .request_close(|subject| {
+                    monitor
+                        .as_deref()
+                        .is_none_or(|m| subject.device_id == Some(m))
+                        && folder.as_deref().is_none_or(|f| subject.folder == Some(f))
+                        && category.is_none_or(|c| subject.category == c)
+                })
+                .map_err(internal)?;
+            persist_running_layout(state)?;
+            Ok(vec![])
+        }
+        "desktop.send_message_wallpaper" => {
+            let request: desktop::WallpaperMessageRequest = decode(&call.payload)?;
+            let message: serde_json::Value = serde_json::from_str(&request.msg)
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            let _: lively_models::IpcMessage = serde_json::from_value(message.clone())
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            state
+                .wallpapers
+                .as_mut()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+                .message(&request.monitor_id, &request.lively_info_path, message)
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "desktop.take_screenshot" => {
+            let request: desktop::WallpaperScreenshotRequest = decode(&call.payload)?;
+            let (id, _) = screenshot_key(state, &call.payload)?;
+            state
+                .wallpapers
+                .as_ref()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+                .screenshot(&id, &request.save_path)
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "display.get_screens" => {
+            let monitors = &state
+                .wallpapers
+                .as_ref()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+                .displays;
+            Ok(lively_ipc::display::GetScreensResponse {
+                screens: monitors.iter().map(display_to_wire).collect(),
+            }
+            .encode_to_vec())
+        }
+        "display.get_virtual_screen_bounds" => {
+            let monitors = &state
+                .wallpapers
+                .as_ref()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+                .displays;
+            let bounds = lively_desktop::display::virtual_bounds(monitors)
+                .ok_or_else(|| Status::not_found("no displays"))?;
+            Ok(rectangle_to_wire(bounds).encode_to_vec())
+        }
+        "commands.shut_down" => {
+            *quit = true;
+            Ok(vec![])
+        }
+        "commands.automation_command" => {
+            let request: commands::AutomationCommandRequest = decode(&call.payload)?;
+            *quit |= crate::commandline::execute(state, &request.args)
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            Ok(vec![])
+        }
+        "settings.get_settings" => Ok(settings_to_wire(&state.settings).encode_to_vec()),
+        "settings.set_settings" => {
+            let mut next = settings_from_wire(decode(&call.payload)?, &state.settings)?;
+            if let Some(wallpapers) = state.wallpapers.as_ref() {
+                next.selected_display =
+                    resolve_display(next.selected_display.as_ref(), &wallpapers.displays);
+                next.selected_audio_output_display = resolve_display(
+                    next.selected_audio_output_display.as_ref(),
+                    &wallpapers.displays,
+                );
+            }
+            if !(0..=100).contains(&next.audio_volume_global)
+                || next.process_timer_interval <= 0
+                || next.wallpaper_wait_time <= 0
+            {
+                return Err(Status::invalid_argument(
+                    "invalid volume or process/wallpaper timeout",
+                ));
+            }
+            // A private profile records the choice and registers nothing.
+            if next.startup != state.settings.startup && !state.private_profile {
+                system::apply_windows_startup(
+                    crate::state::RUN_VALUE,
+                    next.startup,
+                    &std::env::current_exe().map_err(internal)?,
+                )
+                .map_err(internal)?;
+            }
+            let old = std::mem::replace(&mut state.settings, next);
+            if let Err(e) = state.save_settings() {
+                state.settings = old;
+                return Err(internal(e));
+            }
+            if state.settings.language != old.language {
+                state.resources = crate::resources::Resources::active(
+                    state.settings.language.as_deref().unwrap_or_default(),
+                )
+                .map_err(internal)?;
+            }
+            if state.settings.audio_volume_global != old.audio_volume_global
+                && let Some(wallpapers) = state.wallpapers.as_mut()
+            {
+                wallpapers
+                    .message(
+                        "",
+                        "",
+                        serde_json::json!({"Type":9,"Volume":state.settings.audio_volume_global}),
+                    )
+                    .map_err(internal)?;
+            }
+            if state.settings.application_theme != old.application_theme
+                && let Some(runner) = state.runner.as_mut()
+            {
+                runner.restart(&[]).map_err(internal)?;
+            }
+            Ok(vec![])
+        }
+        "settings.get_app_rules_settings" => Ok(settings::AppRulesSettings {
+            app_rules: state
+                .rules
+                .iter()
+                .map(|r| settings::AppRulesDataModel {
+                    app_name: r.app_name.clone().unwrap_or_default(),
+                    rule: r.rule.0,
+                })
+                .collect(),
+        }
+        .encode_to_vec()),
+        "settings.set_app_rules_settings" => {
+            let request: settings::AppRulesSettings = decode(&call.payload)?;
+            let next: Vec<_> = request
+                .app_rules
+                .into_iter()
+                .map(|r| lively_models::ApplicationRulesModel {
+                    app_name: Some(r.app_name),
+                    rule: lively_models::AppRules(r.rule),
+                    ..Default::default()
+                })
+                .collect();
+            lively_common::JsonStorage::store(&state.paths.app_rules_path, &next)
+                .map_err(internal)?;
+            state.rules = next;
+            Ok(vec![])
+        }
+        "desktop.get_core_stats" => Ok(desktop::GetCoreStatsResponse {
+            base_directory: std::env::current_exe()
+                .map_err(internal)?
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_string_lossy()
+                .into_owned(),
+            assembly_version: env!("CARGO_PKG_VERSION").into(),
+            is_core_initialized: true,
+        }
+        .encode_to_vec()),
+        "desktop.get_wallpapers" => {
+            let wallpapers = state
+                .wallpapers
+                .as_ref()
+                .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?;
+            if let Some(events) = call.events.as_ref() {
+                for running in wallpapers.running.values() {
+                    let screen = display_to_wire(&running.display);
+                    let screen = desktop::ScreenData::decode(screen.encode_to_vec().as_slice())
+                        .map_err(internal)?;
+                    let item = desktop::GetWallpapersResponse {
+                        lively_info_path: running
+                            .model
+                            .lively_info_folder_path
+                            .clone()
+                            .unwrap_or_default(),
+                        screen: Some(screen),
+                        property_copy_path: running.property.clone(),
+                        thumbnail_path: running.model.thumbnail_path.clone().unwrap_or_default(),
+                        preview_path: running.model.preview_clip_path.clone().unwrap_or_default(),
+                        category: running
+                            .model
+                            .lively_info
+                            .as_ref()
+                            .map(|i| i.kind.0)
+                            .unwrap_or_default(),
+                    };
+                    events.try_send(Ok(item.encode_to_vec())).map_err(|_| {
+                        Status::resource_exhausted("wallpaper enumeration buffer full")
+                    })?;
+                }
+            }
+            Ok(vec![])
+        }
+        "desktop.subscribe_wallpaper_changed"
+        | "desktop.subscribe_wallpaper_error"
+        | "desktop.subscribe_update_wallpaper"
+        | "display.subscribe_display_changed"
+        | "update.subscribe_update_checked" => Ok(vec![]),
+        "update.get_update_status" => {
+            let candidate = state.updater.candidate.as_ref();
+            Ok(lively_ipc::update::UpdateResponse {
+                status: state.updater.status,
+                version: candidate
+                    .map(|c| c.release.tag_name.clone())
+                    .unwrap_or_default(),
+                url: candidate
+                    .map(|c| c.asset.browser_download_url.clone())
+                    .unwrap_or_default(),
+                file_name: candidate.map(|c| c.asset.name.clone()).unwrap_or_default(),
+                changelog: candidate
+                    .and_then(|c| c.release.body.clone())
+                    .unwrap_or_default(),
+                time: None,
+            }
+            .encode_to_vec())
+        }
+        "update.check_update" => {
+            state
+                .updater
+                .check(
+                    &lively_common::network::HttpDownloadService::default(),
+                    env!("CARGO_PKG_VERSION"),
+                )
+                .map_err(internal)?;
+            Ok(vec![])
+        }
+        "update.get_latest_release" => {
+            let request: lively_ipc::update::GetLatestReleaseRequest = decode(&call.payload)?;
+            let candidate = state
+                .updater
+                .latest(
+                    &lively_common::network::HttpDownloadService::default(),
+                    update_channel(request.channel)?,
+                )
+                .map_err(|e| Status::failed_precondition(e.to_string()))?;
+            Ok(lively_ipc::update::GetLatestReleaseResponse {
+                version: candidate.release.tag_name,
+                file_name: candidate.asset.name,
+                url: candidate.asset.browser_download_url,
+            }
+            .encode_to_vec())
+        }
+        "update.switch_release_channel" => {
+            let request: lively_ipc::update::SwitchReleaseChannelRequest = decode(&call.payload)?;
+            let channel = update_channel(request.channel)?;
+            let old = state.settings.is_beta_opt_in;
+            state.settings.is_beta_opt_in = channel == crate::updater::Channel::Beta;
+            if let Err(e) = state.save_settings() {
+                state.settings.is_beta_opt_in = old;
+                return Err(internal(e));
+            }
+            state.updater.switch(channel);
+            Ok(vec![])
+        }
+        "update.start_update" => {
+            state
+                .updater
+                .install(
+                    &lively_common::network::HttpDownloadService::default(),
+                    &crate::updater::SystemInstaller,
+                    &state.paths.temp_dir.join("updates"),
+                )
+                .map_err(|e| Status::failed_precondition(e.to_string()))?;
+            Ok(vec![])
+        }
+        _ => Err(Status::unimplemented(format!(
+            "{} is not connected yet",
+            call.method
+        ))),
+    }
+}
+fn resolve_display(
+    selected: Option<&lively_models::DisplayMonitor>,
+    displays: &[lively_models::DisplayMonitor],
+) -> Option<lively_models::DisplayMonitor> {
+    let mut current = displays
+        .iter()
+        .find(|d| selected.is_some_and(|s| s.device_id == d.device_id))
+        .or_else(|| displays.iter().find(|d| d.is_primary))
+        .or_else(|| displays.first())
+        .cloned()?;
+    if let Some(selected) = selected {
+        current.extra = selected.extra.clone();
+        current.h_monitor.extra = selected.h_monitor.extra.clone();
+    }
+    Some(current)
+}
+fn screenshot_key(state: &State, payload: &[u8]) -> Result<(String, String), Status> {
+    let request: desktop::WallpaperScreenshotRequest = decode(payload)?;
+    let id = state
+        .wallpapers
+        .as_ref()
+        .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+        .screenshot_target(&request.monitor_id, state.settings.wallpaper_arrangement)
+        .map_err(|e| Status::not_found(e.to_string()))?;
+    let name = std::path::Path::new(&request.save_path)
+        .file_name()
+        .ok_or_else(|| Status::invalid_argument("screenshot path has no filename"))?
+        .to_string_lossy()
+        .into_owned();
+    Ok((id, name))
+}
+fn persist_running_layout(state: &mut State) -> Result<(), Status> {
+    state.sync_layouts().map_err(internal)
+}
+fn update_channel(value: i32) -> Result<crate::updater::Channel, Status> {
+    match value {
+        0 => Ok(crate::updater::Channel::Stable),
+        1 => Ok(crate::updater::Channel::Beta),
+        _ => Err(Status::invalid_argument("unknown release channel")),
+    }
+}
+
+fn rectangle_to_wire(rect: lively_models::Rectangle) -> lively_ipc::display::Rectangle {
+    lively_ipc::display::Rectangle {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+fn display_to_wire(display: &lively_models::DisplayMonitor) -> lively_ipc::display::ScreenData {
+    lively_ipc::display::ScreenData {
+        device_id: display.device_id.clone().unwrap_or_default(),
+        device_name: display.device_name.clone().unwrap_or_default(),
+        display_name: display.display_name.clone().unwrap_or_default(),
+        h_monitor: display.h_monitor.value as i32,
+        index: display.index,
+        is_primary: display.is_primary,
+        bounds: Some(rectangle_to_wire(display.bounds)),
+        working_area: Some(rectangle_to_wire(display.working_area)),
+    }
+}
+
+fn upstream_running() -> anyhow::Result<bool> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    struct Snapshot(HANDLE);
+    impl Drop for Snapshot {
+        fn drop(&mut self) {
+            // SAFETY: this guard owns the snapshot handle.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    // SAFETY: snapshot is owned and closed; PROCESSENTRY32W is initialized with required size.
+    unsafe {
+        let snapshot = Snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot.0, &mut entry).is_err() {
+            return Ok(false);
+        }
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|v| *v == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if name.eq_ignore_ascii_case("Lively.exe") && entry.th32ProcessID != std::process::id()
+            {
+                return Ok(true);
+            }
+            if Process32NextW(snapshot.0, &mut entry).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    // RPC-07, RPC-10: field numbering bridge and preservation of fields absent from RPC.
+    fn settings_mapping_preserves_unknown_and_idle_minutes() {
+        let model = lively_models::SettingsModel {
+            screensaver_idle_delay: lively_models::ScreensaverIdleTime::min5,
+            ..Default::default()
+        };
+        let mut model = model;
+        model
+            .extra
+            .insert("NewField".into(), serde_json::json!(123));
+        let wire = settings_to_wire(&model);
+        assert_eq!(wire.screensaver_idle_wait, 4);
+        let roundtrip = settings_from_wire(wire, &model).unwrap();
+        assert_eq!(roundtrip, model);
+        assert!(idle_from_wire(99).is_err());
+    }
+}

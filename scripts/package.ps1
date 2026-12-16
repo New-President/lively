@@ -1,0 +1,101 @@
+#requires -Version 7.2
+<#
+.SYNOPSIS
+Stages already built Rust executables with their runtime filenames.
+.DESCRIPTION
+Never builds. Takes a release build unless -Profile debug is given.
+Creates a new directory without replacing an older package. -Plan is read-only.
+The package manifest records file hashes; it does not certify feature parity.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('debug', 'release')][string]$Profile = 'release',
+    [string]$TargetDirectory,
+    [string]$CoreExecutable,
+    [string]$OutputDirectory,
+    [switch]$NoBuild, # Accepted for old command lines; the script never builds.
+    [string]$RuntimeDirectory,
+    [switch]$UseAgentTargets,
+    [switch]$Plan
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$repo = Split-Path -Parent $PSScriptRoot
+if ($CoreExecutable) { $CoreExecutable = [IO.Path]::GetFullPath($CoreExecutable) }
+if (-not $TargetDirectory) { $TargetDirectory = Join-Path $repo 'target' }
+$TargetDirectory = [IO.Path]::GetFullPath($TargetDirectory)
+if (-not $OutputDirectory) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $OutputDirectory = Join-Path $repo "dist/lively-rs-$Profile-$stamp"
+}
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$resources = Join-Path $repo 'crates/lively-ui/resources'
+if ($OutputDirectory.StartsWith($resources + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The package output cannot be inside the UI resources directory.'
+}
+$binaries = @(
+    @{ Crate = 'lively-core'; Source = 'Lively.exe'; Name = 'Lively.exe' }
+    @{ Crate = 'lively-ui'; Source = 'lively-ui.exe'; Name = 'Lively.UI.exe' }
+    @{ Crate = 'lively-player-web'; Source = 'lively-player-web.exe'; Name = 'Lively.Player.Web.exe' }
+    @{ Crate = 'lively-player-media'; Source = 'Lively_Player_Media.exe'; Name = 'Lively.Player.Media.exe' }
+    @{ Crate = 'lively-cli'; Source = 'Livelycu.exe'; Name = 'Livelycu.exe' }
+    @{ Crate = 'lively-cli'; Source = 'lively-watchdog.exe'; Name = 'Lively.Watchdog.exe' }
+    @{ Crate = 'lively-cli'; Source = 'lively-screensaver.exe'; Name = 'Lively.scr' }
+)
+$files = foreach ($binary in $binaries) {
+    $target = if ($UseAgentTargets) { Join-Path $repo "target-$($binary.Crate)" } else { $TargetDirectory }
+    [pscustomobject]@{
+        Source = if ($CoreExecutable -and $binary.Name -eq 'Lively.exe') { $CoreExecutable } else { Join-Path $target "$Profile/$($binary.Source)" }
+        Destination = Join-Path $OutputDirectory $binary.Name
+    }
+}
+if ($Plan) {
+    [pscustomobject]@{ Profile = $Profile; Output = $OutputDirectory; Files = @($files) }
+    return
+}
+if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
+# Check every input before creating the package, so missing binaries fail visibly.
+$required = @($files.Source) + @((Join-Path $resources 'en-US.json'), (Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
+$runtimeRequired = @('plugins/mpv/mpv.exe', 'plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'onnxruntime.dll')
+if ($Profile -eq 'release' -and -not $RuntimeDirectory) { $required += @($runtimeRequired | ForEach-Object { "-RuntimeDirectory/$_" }) }
+if ($RuntimeDirectory) {
+    $RuntimeDirectory = [IO.Path]::GetFullPath($RuntimeDirectory)
+    $required += @($runtimeRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ })
+    $required += Join-Path $RuntimeDirectory 'THIRD_PARTY_NOTICES.txt'
+    $required += Join-Path $RuntimeDirectory 'libvlc/win-x64/plugins'
+    # Refuse collisions: optional payload may never replace app binaries/resources.
+    foreach ($entry in Get-ChildItem -LiteralPath $RuntimeDirectory -ErrorAction SilentlyContinue) {
+        if ($entry.Name -notin @('plugins','libvlc','onnxruntime.dll','onnxruntime_providers_shared.dll','THIRD_PARTY_NOTICES.txt','wallpapers','themes','licenses')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
+    }
+}
+$missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
+if ($missing.Count) { throw ("Missing required files:`n" + ($missing -join "`n")) }
+# Directory.CreateDirectory would silently accept an existing directory; New-Item refuses it.
+$null = New-Item -ItemType Directory -Path $OutputDirectory
+foreach ($file in $files) { Copy-Item -LiteralPath $file.Source -Destination $file.Destination }
+Copy-Item -LiteralPath $resources -Destination (Join-Path $OutputDirectory 'resources') -Recurse
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE')
+Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join-Path $OutputDirectory 'RUST_BUILD.md')
+Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')
+if ($RuntimeDirectory) { Get-ChildItem -LiteralPath $RuntimeDirectory | Copy-Item -Destination $OutputDirectory -Recurse }
+Copy-Item -LiteralPath (Join-Path $repo 'installer/THIRD_PARTY.md') -Destination $OutputDirectory
+$hashes = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | Sort-Object FullName | ForEach-Object {
+    [ordered]@{
+        path = [IO.Path]::GetRelativePath($OutputDirectory, $_.FullName).Replace('\', '/')
+        bytes = $_.Length
+        sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+})
+$manifest = [ordered]@{
+    createdAt = [DateTimeOffset]::UtcNow.ToString('o')
+    profile = $Profile
+    prebuiltInputs = $true
+    binaryInputs = @($files | ForEach-Object { [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = $_.Source } })
+    status = 'Development package; feature parity and the performance target remain under validation.'
+    limitationsFile = 'REWRITE_STATUS.md'
+    requirements = @('Windows x64', 'Microsoft Visual C++ x64 runtime and UCRT', 'Evergreen WebView2 Runtime for web wallpapers')
+    optionalComponents = if ($RuntimeDirectory) { 'Native runtime payload supplied by caller; see THIRD_PARTY_NOTICES.txt. Model weights are separately licensed and not supplied automatically.' } else { 'Debug checkpoint: native optional runtimes absent.' }
+    files = $hashes
+}
+$manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'package.json') -Encoding utf8
+Write-Output "Package: $OutputDirectory"

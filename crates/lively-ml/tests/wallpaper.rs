@@ -1,0 +1,179 @@
+//! Creating a depth wallpaper folder, with a stand-in for the model.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use image::{Rgb, RgbImage};
+use lively_ml::{DepthEstimator, DepthMap, DepthWallpaper, MlError, create_depth_wallpaper};
+
+/// Depth rising from left to right on a 4x2 grid.
+struct Ramp {
+    seen: Option<(u32, u32)>,
+}
+
+impl DepthEstimator for Ramp {
+    fn estimate(&mut self, image: &RgbImage) -> Result<DepthMap, MlError> {
+        self.seen = Some(image.dimensions());
+        let depth = vec![0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0];
+        DepthMap::from_raw(depth, 4, 2, image.dimensions())
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    template: PathBuf,
+}
+
+impl Fixture {
+    fn new(info: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("template");
+        fs::create_dir_all(template.join("js")).unwrap();
+        fs::write(template.join("index.html"), "<html>").unwrap();
+        fs::write(template.join("js/script.js"), "// s").unwrap();
+        fs::write(template.join("LivelyInfo.json"), info).unwrap();
+        Self { dir, template }
+    }
+
+    fn picture(&self, name: &str, width: u32, height: u32) -> PathBuf {
+        let path = self.dir.path().join(name);
+        RgbImage::from_pixel(width, height, Rgb([200, 100, 50]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    fn create(&self, estimator: &mut Ramp, picture: &Path) -> (Result<(), MlError>, PathBuf) {
+        let destination = self.dir.path().join("out");
+        let result = create_depth_wallpaper(
+            estimator,
+            DepthWallpaper {
+                image: picture,
+                template_dir: &self.template,
+                destination: &destination,
+                description: "Made from a picture",
+                app_version: "3.0.0",
+            },
+        );
+        (result, destination)
+    }
+}
+
+const INFO: &str = "\u{feff}{\"title\":\"old\",\"Desc\":null,\"Type\":1,\"FileName\":\"index.html\",\"Extra\":[1]}";
+
+fn size(path: &Path) -> (u32, u32) {
+    image::image_dimensions(path).unwrap()
+}
+
+#[test]
+fn writes_the_files_the_template_expects() {
+    let fixture = Fixture::new(INFO);
+    let picture = fixture.picture("Holiday.png", 600, 200);
+    let mut ramp = Ramp { seen: None };
+    let (result, out) = fixture.create(&mut ramp, &picture);
+    result.unwrap();
+
+    assert_eq!(ramp.seen, Some((600, 200)));
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<html>"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("js/script.js")).unwrap(),
+        "// s"
+    );
+    assert_eq!(size(&out.join("media/image.jpg")), (600, 200));
+    assert_eq!(size(&out.join("media/depth.jpg")), (600, 200));
+    assert_eq!(size(&out.join("thumbnail.jpg")), (480, 270));
+
+    let depth = image::open(out.join("media/depth.jpg"))
+        .unwrap()
+        .into_luma8();
+    assert!(depth.get_pixel(5, 100).0[0] < 10);
+    assert!(depth.get_pixel(594, 100).0[0] > 245);
+    let copy = image::open(out.join("media/image.jpg"))
+        .unwrap()
+        .into_rgb8();
+    let pixel = copy.get_pixel(300, 100).0;
+    assert!(
+        pixel
+            .iter()
+            .zip([200u8, 100, 50])
+            .all(|(a, b)| a.abs_diff(b) <= 3)
+    );
+
+    let info: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("LivelyInfo.json")).unwrap()).unwrap();
+    assert_eq!(info["title"], "Holiday");
+    assert_eq!(info.get("Title"), None);
+    assert_eq!(info["Desc"], "Made from a picture");
+    assert_eq!(info["AppVersion"], "3.0.0");
+    assert_eq!(info["Type"], 1);
+    assert_eq!(info["Extra"][0], 1);
+}
+
+#[test]
+fn large_pictures_are_fitted_into_3840() {
+    let fixture = Fixture::new(INFO);
+    let picture = fixture.picture("wide.png", 4000, 1000);
+    let mut ramp = Ramp { seen: None };
+    let (result, out) = fixture.create(&mut ramp, &picture);
+    result.unwrap();
+    // The model sees the original, the wallpaper gets the smaller copy.
+    assert_eq!(ramp.seen, Some((4000, 1000)));
+    assert_eq!(size(&out.join("media/image.jpg")), (3840, 960));
+    assert_eq!(size(&out.join("media/depth.jpg")), (3840, 960));
+}
+
+/// A JPEG with an EXIF block asking for a quarter turn.
+fn rotated_jpeg(path: &Path, width: u32, height: u32) {
+    let mut jpeg = Vec::new();
+    RgbImage::from_pixel(width, height, Rgb([9, 9, 9]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+    // Tag 0x0112 (orientation), SHORT, one value: 6.
+    exif.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&(exif.len() as u16 + 2).to_be_bytes());
+    out.extend_from_slice(&exif);
+    out.extend_from_slice(&jpeg[2..]);
+    fs::write(path, out).unwrap();
+}
+
+#[test]
+fn photos_are_turned_upright() {
+    let fixture = Fixture::new(INFO);
+    let picture = fixture.dir.path().join("phone.jpg");
+    rotated_jpeg(&picture, 64, 32);
+    let mut ramp = Ramp { seen: None };
+    let (result, out) = fixture.create(&mut ramp, &picture);
+    result.unwrap();
+    assert_eq!(ramp.seen, Some((32, 64)));
+    assert_eq!(size(&out.join("media/image.jpg")), (32, 64));
+}
+
+#[test]
+fn a_failure_removes_the_unfinished_folder() {
+    let fixture = Fixture::new("not json");
+    let picture = fixture.picture("a.png", 8, 8);
+    let (result, out) = fixture.create(&mut Ramp { seen: None }, &picture);
+    assert!(matches!(result, Err(MlError::Template(_))));
+    assert!(!out.exists());
+}
+
+#[test]
+fn an_existing_folder_is_left_alone() {
+    let fixture = Fixture::new(INFO);
+    let picture = fixture.picture("a.png", 8, 8);
+    let out = fixture.dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("keep.txt"), "mine").unwrap();
+    let (result, _) = fixture.create(&mut Ramp { seen: None }, &picture);
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(out.join("keep.txt")).unwrap(), "mine");
+}

@@ -1,4 +1,6 @@
 
+> This branch contains the Rust rewrite in development. See the [current status](docs/REWRITE_STATUS.md), [build and isolated-run instructions](docs/RUST_BUILD.md), and [measured player comparison](bench/results/web-summary-20261216-170127-0c84c0f2-recovered.md). Full feature parity and the 90% performance target remain unverified.
+
 <p align="center">
   <img alt="Files Logo" src="resources/figma_promo_16x9.jpg" width="450" />
   <h2 align="center">Lively Wallpaper</h2>

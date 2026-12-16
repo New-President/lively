@@ -1,0 +1,227 @@
+//! Still pictures through the Windows Imaging Component. The calling thread
+//! must have COM initialised.
+
+use crate::geometry;
+use lively_models::WallpaperScaler;
+use std::path::Path;
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HDC, SRCCOPY, StretchDIBits,
+};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::core::{HSTRING, Interface};
+
+/// A top-down 32 bit BGRA image.
+#[derive(Debug, Clone)]
+pub struct Bitmap {
+    /// Width in pixels.
+    pub width: i32,
+    /// Height in pixels.
+    pub height: i32,
+    /// `width * height * 4` bytes.
+    pub pixels: Vec<u8>,
+}
+
+impl Bitmap {
+    /// Copy the image to the top left of a device context.
+    pub fn draw(&self, dc: HDC) {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.width,
+                biHeight: -self.height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: `pixels` holds exactly the `width * height` 32 bit image that
+        // `info` describes, and both live through the call.
+        unsafe {
+            StretchDIBits(
+                dc,
+                0,
+                0,
+                self.width,
+                self.height,
+                0,
+                0,
+                self.width,
+                self.height,
+                Some(self.pixels.as_ptr().cast()),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
+    }
+}
+
+fn factory() -> windows::core::Result<IWICImagingFactory> {
+    // SAFETY: Standard COM activation of an in-process class.
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
+/// First frame of a file as premultiplied BGRA.
+fn first_frame(
+    factory: &IWICImagingFactory,
+    path: &Path,
+) -> windows::core::Result<IWICBitmapSource> {
+    // SAFETY: The path string lives through the call; the other arguments are
+    // constants or interfaces from this factory.
+    unsafe {
+        let decoder = factory.CreateDecoderFromFilename(
+            &HSTRING::from(path.as_os_str()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let converter = factory.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        converter.cast()
+    }
+}
+
+fn size_of_source(source: &IWICBitmapSource) -> windows::core::Result<(i32, i32)> {
+    let (mut width, mut height) = (0, 0);
+    // SAFETY: Both outputs are writable.
+    unsafe { source.GetSize(&mut width, &mut height)? };
+    Ok((width as i32, height as i32))
+}
+
+fn resized(
+    factory: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+    size: (i32, i32),
+    mode: WICBitmapInterpolationMode,
+) -> windows::core::Result<IWICBitmapSource> {
+    if size_of_source(source)? == size {
+        return Ok(source.clone());
+    }
+    // SAFETY: Valid interfaces and positive dimensions.
+    unsafe {
+        let scaler = factory.CreateBitmapScaler()?;
+        scaler.Initialize(source, size.0 as u32, size.1 as u32, mode)?;
+        scaler.cast()
+    }
+}
+
+/// Decode `path` and lay it out for a window of the given size. Uncovered and
+/// transparent parts show `background` (`[red, green, blue]`).
+pub fn render(
+    path: &Path,
+    scaler: WallpaperScaler,
+    window: (i32, i32),
+    background: [u8; 3],
+) -> windows::core::Result<Bitmap> {
+    let factory = factory()?;
+    let frame = first_frame(&factory, path)?;
+    let size = size_of_source(&frame)?;
+    let (width, height) = (window.0.max(1), window.1.max(1));
+    let [red, green, blue] = background;
+    let mut pixels = [blue, green, red, 255].repeat(width as usize * height as usize);
+    if let Some(layout) = geometry::layout(scaler, size, (width, height)) {
+        let part = layout.source;
+        let target = layout.target;
+        let rect = WICRect {
+            X: part.x,
+            Y: part.y,
+            Width: part.width,
+            Height: part.height,
+        };
+        // SAFETY: The rectangle lies inside the frame (see `geometry::layout`).
+        let clipped: IWICBitmapSource = unsafe {
+            let clipper = factory.CreateBitmapClipper()?;
+            clipper.Initialize(&frame, &rect)?;
+            clipper.cast()?
+        };
+        let scaled = resized(
+            &factory,
+            &clipped,
+            (target.width, target.height),
+            WICBitmapInterpolationModeFant,
+        )?;
+        let stride = target.width as usize * 4;
+        let mut part_pixels = vec![0; stride * target.height as usize];
+        // SAFETY: A null rectangle copies the whole image, which the buffer and
+        // stride are sized for.
+        unsafe { scaled.CopyPixels(std::ptr::null(), stride as u32, &mut part_pixels)? };
+        for (row, line) in part_pixels.chunks_exact(stride).enumerate() {
+            let y = target.y as usize + row;
+            let start = (y * width as usize + target.x as usize) * 4;
+            for (out, pixel) in pixels[start..start + stride]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(line.as_chunks::<4>().0)
+            {
+                // Premultiplied source over the opaque background.
+                let through = 255 - u32::from(pixel[3]);
+                for channel in 0..3 {
+                    let under = u32::from(out[channel]) * through / 255;
+                    out[channel] = (u32::from(pixel[channel]) + under).min(255) as u8;
+                }
+            }
+        }
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Write the first frame of an image as a JPEG, enlarged with nearest-neighbour
+/// filtering by a whole percentage when it is narrower than `minimum_width`
+/// (upstream's GIF screenshot).
+pub fn save_first_frame_jpeg(
+    source: &Path,
+    destination: &Path,
+    minimum_width: i32,
+) -> windows::core::Result<()> {
+    let factory = factory()?;
+    let mut frame = first_frame(&factory, source)?;
+    let (width, height) = size_of_source(&frame)?;
+    if width > 0 && width < minimum_width {
+        // As upstream: the percentage is an integer division.
+        let percent = i64::from(100 * minimum_width / width);
+        let scale = |n: i32| ((i64::from(n) * percent + 50) / 100).max(1) as i32;
+        frame = resized(
+            &factory,
+            &frame,
+            (scale(width), scale(height)),
+            WICBitmapInterpolationModeNearestNeighbor,
+        )?;
+    }
+    let (width, height) = size_of_source(&frame)?;
+    // SAFETY: Every interface comes from this factory, the path outlives the
+    // stream initialisation, and the encoder is committed before it is dropped.
+    unsafe {
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(destination.as_os_str()), GENERIC_WRITE.0)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut target = None;
+        encoder.CreateNewFrame(&mut target, std::ptr::null_mut())?;
+        let target = target.ok_or_else(windows::core::Error::from_thread)?;
+        target.Initialize(None)?;
+        target.SetSize(width as u32, height as u32)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        target.SetPixelFormat(&mut format)?;
+        target.WriteSource(&frame, std::ptr::null())?;
+        target.Commit()?;
+        encoder.Commit()?;
+    }
+    Ok(())
+}

@@ -1,0 +1,193 @@
+//! The parts of `MiDaS.cs` and `ImageUtil.cs` that need no runtime.
+
+use std::borrow::Cow;
+
+use image::imageops::{self, FilterType};
+use image::{GrayImage, RgbImage};
+
+use crate::MlError;
+
+/// A relative depth map, normalised to 0 (far) to 1 (near).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepthMap {
+    /// Row by row, `width * height` values.
+    pub depth: Vec<f32>,
+    pub width: u32,
+    pub height: u32,
+    /// Size of the image the map was made from.
+    pub original_width: u32,
+    pub original_height: u32,
+}
+
+impl DepthMap {
+    /// Builds a map from raw model output and normalises it.
+    pub fn from_raw(
+        mut depth: Vec<f32>,
+        width: u32,
+        height: u32,
+        original: (u32, u32),
+    ) -> Result<Self, MlError> {
+        if width == 0 || height == 0 || depth.len() as u64 != u64::from(width) * u64::from(height) {
+            return Err(MlError::Model(format!(
+                "{} depth values do not fill {width}x{height}",
+                depth.len()
+            )));
+        }
+        normalise(&mut depth);
+        Ok(Self {
+            depth,
+            width,
+            height,
+            original_width: original.0,
+            original_height: original.1,
+        })
+    }
+
+    /// The map as an 8-bit grey image, at model size.
+    pub fn to_image(&self) -> GrayImage {
+        GrayImage::from_fn(self.width, self.height, |x, y| {
+            let index = y as usize * self.width as usize + x as usize;
+            // Truncated, as upstream does; `as` saturates out-of-range values.
+            image::Luma([(self.depth.get(index).copied().unwrap_or(0.0) * 255.0) as u8])
+        })
+    }
+}
+
+/// Something that estimates depth; [`crate::MiDaS`] in the application.
+pub trait DepthEstimator {
+    fn estimate(&mut self, image: &RgbImage) -> Result<DepthMap, MlError>;
+}
+
+/// Stretches to 0..=1.
+///
+/// A map with a single value becomes all zero; upstream divided by zero there.
+/// Values that are not finite become zero.
+fn normalise(data: &mut [f32]) {
+    let (min, max) = data
+        .iter()
+        .filter(|d| d.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &d| {
+            (min.min(d), max.max(d))
+        });
+    let range = max - min;
+    for d in data {
+        *d = if d.is_finite() && range > 0.0 {
+            ((*d - min) / range).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+}
+
+/// Resizes to exactly `width` x `height`, ignoring the aspect ratio.
+///
+/// Filters follow ImageMagick's default: Lanczos when shrinking, a cubic
+/// (Catmull-Rom, the closest to its Mitchell) when enlarging.
+pub(crate) fn resize_exact<P>(
+    image: &image::ImageBuffer<P, Vec<u8>>,
+    width: u32,
+    height: u32,
+) -> Cow<'_, image::ImageBuffer<P, Vec<u8>>>
+where
+    P: image::Pixel<Subpixel = u8> + 'static,
+{
+    if image.dimensions() == (width, height) {
+        return Cow::Borrowed(image);
+    }
+    let enlarging =
+        u64::from(width) * u64::from(height) > u64::from(image.width()) * u64::from(image.height());
+    let filter = if enlarging {
+        FilterType::CatmullRom
+    } else {
+        FilterType::Lanczos3
+    };
+    Cow::Owned(imageops::resize(image, width, height, filter))
+}
+
+/// The model input: the image resized to `width` x `height`, as planes in
+/// R, G, B order (NCHW), each value divided by 255.
+pub fn preprocess(image: &RgbImage, width: u32, height: u32) -> Vec<f32> {
+    let resized = resize_exact(image, width, height);
+    let plane = width as usize * height as usize;
+    let mut tensor = vec![0.0; 3 * plane];
+    for (i, pixel) in resized.pixels().enumerate() {
+        for (channel, &value) in pixel.0.iter().enumerate() {
+            tensor[channel * plane + i] = f32::from(value) / 255.0;
+        }
+    }
+    tensor
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgb;
+
+    use super::*;
+
+    #[test]
+    fn preprocessing_matches_hand_computed_values() {
+        let image = RgbImage::from_raw(2, 1, vec![255, 0, 51, 0, 102, 255]).unwrap();
+        assert_eq!(
+            preprocess(&image, 2, 1),
+            [1.0, 0.0, 0.0, 102.0 / 255.0, 51.0 / 255.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn resize_keeps_width_and_height_apart() {
+        // Left half red, right half blue, 40 wide and 10 high.
+        let image = RgbImage::from_fn(40, 10, |x, _| {
+            if x < 20 {
+                Rgb([255, 0, 0])
+            } else {
+                Rgb([0, 0, 255])
+            }
+        });
+        let (width, height) = (8usize, 4usize);
+        let tensor = preprocess(&image, width as u32, height as u32);
+        assert_eq!(tensor.len(), 3 * width * height);
+        let at = |c: usize, y: usize, x: usize| tensor[c * width * height + y * width + x];
+        for y in 0..height {
+            // Far from the edge in the middle, so ringing has died out.
+            assert!(at(0, y, 0) > 0.98 && at(2, y, 0) < 0.02);
+            assert!(at(2, y, 7) > 0.98 && at(0, y, 7) < 0.02);
+            assert!(at(1, y, 0) == 0.0 && at(1, y, 7) == 0.0);
+        }
+    }
+
+    #[test]
+    fn resize_enlarges_a_non_square_image() {
+        let image = RgbImage::from_pixel(3, 7, Rgb([10, 20, 30]));
+        let tensor = preprocess(&image, 16, 12);
+        assert_eq!(tensor.len(), 3 * 16 * 12);
+        assert!(tensor[..16 * 12].iter().all(|&v| v == 10.0 / 255.0));
+        assert!(tensor[2 * 16 * 12..].iter().all(|&v| v == 30.0 / 255.0));
+    }
+
+    #[test]
+    fn normalisation_matches_hand_computed_values() {
+        let map = DepthMap::from_raw(vec![-2.0, 0.0, 6.0, 2.0], 2, 2, (20, 10)).unwrap();
+        assert_eq!(map.depth, [0.0, 0.25, 1.0, 0.5]);
+        assert_eq!((map.original_width, map.original_height), (20, 10));
+        assert_eq!(map.to_image().into_raw(), [0, 63, 255, 127]);
+    }
+
+    #[test]
+    fn a_constant_map_is_zero_not_nan() {
+        let map = DepthMap::from_raw(vec![7.5; 6], 3, 2, (3, 2)).unwrap();
+        assert_eq!(map.depth, [0.0; 6]);
+    }
+
+    #[test]
+    fn values_that_are_not_finite_do_not_spread() {
+        let raw = vec![f32::NAN, 1.0, 3.0, f32::INFINITY];
+        let map = DepthMap::from_raw(raw, 4, 1, (4, 1)).unwrap();
+        assert_eq!(map.depth, [0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_size_mismatch_is_refused() {
+        assert!(DepthMap::from_raw(vec![0.0; 5], 3, 2, (3, 2)).is_err());
+        assert!(DepthMap::from_raw(Vec::new(), 0, 0, (1, 1)).is_err());
+    }
+}

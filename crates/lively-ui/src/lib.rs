@@ -1,0 +1,560 @@
+//! UI-independent state and commands. No Slint types cross this boundary.
+pub mod app_rules;
+pub mod apps;
+pub mod core_commands;
+pub mod events;
+pub mod imports;
+pub mod library;
+pub mod live_preview;
+pub mod localization;
+pub mod music_exclusion;
+pub mod pickers;
+pub mod preview;
+pub mod property_target;
+pub mod settings_controls;
+pub mod settings_effects;
+pub mod settings_environment;
+pub mod shell;
+pub mod themes;
+pub mod thumbnails;
+pub mod wallpaper_dir;
+pub mod worker;
+use lively_models::{ControlModel, LivelyProperties, SettingsModel};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiError(pub String);
+impl From<serde_json::Error> for UiError {
+    fn from(value: serde_json::Error) -> Self {
+        Self(value.to_string())
+    }
+}
+/// A synchronous boundary invoked on the IPC worker, never on the UI thread.
+pub trait CoreConnection {
+    fn settings(&mut self) -> Result<SettingsModel, UiError>;
+    fn save_settings(&mut self, value: &SettingsModel) -> Result<(), UiError>;
+    fn property(&mut self, wallpaper: &str, display: &str, message: Value) -> Result<(), UiError>;
+}
+/// Gallery authentication and network requests belong to the gallery adapter.
+pub trait GalleryConnection {
+    fn search(&mut self, query: &str, page: u32) -> Result<Vec<LibraryEntry>, UiError>;
+    fn login(&mut self) -> Result<(), UiError>;
+    fn logout(&mut self) -> Result<(), UiError>;
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryEntry {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub thumbnail: Option<String>,
+    /// The animated preview clip, when the wallpaper ships one.
+    pub preview: Option<String>,
+    /// `LivelyInfo.Type`.
+    pub kind: i32,
+    pub website: String,
+    /// The main file, or the link of a web item.
+    pub file: String,
+    pub customisable: bool,
+    /// The files live outside the library (`IsAbsolutePath`).
+    pub external: bool,
+    /// The gallery `Id`; not empty marks a subscription.
+    pub gallery_id: String,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    #[default]
+    Title,
+    Author,
+}
+#[derive(Debug, Default)]
+pub struct LibraryViewModel {
+    pub entries: Vec<LibraryEntry>,
+    pub query: String,
+    pub sort: SortOrder,
+}
+impl LibraryViewModel {
+    pub fn filtered(&self) -> Vec<&LibraryEntry> {
+        let query = self.query.to_lowercase();
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                e.title.to_lowercase().contains(&query)
+                    || e.description.to_lowercase().contains(&query)
+                    || e.tags.iter().any(|tag| tag.to_lowercase().contains(&query))
+            })
+            .collect();
+        entries.sort_by_cached_key(|e| {
+            (
+                match self.sort {
+                    SortOrder::Title => &e.title,
+                    SortOrder::Author => &e.author,
+                }
+                .to_lowercase(),
+                e.id.clone(),
+            )
+        });
+        entries
+    }
+}
+pub struct SettingsViewModel<C> {
+    pub core: C,
+    pub settings: SettingsModel,
+}
+impl<C: CoreConnection> SettingsViewModel<C> {
+    pub fn load(mut core: C) -> Result<Self, UiError> {
+        let settings = core.settings()?;
+        Ok(Self { core, settings })
+    }
+    /// Validate and persist a complete candidate before changing local state.
+    pub fn edit(&mut self, key: &str, value: Value) -> Result<(), UiError> {
+        let mut candidate = serde_json::to_value(&self.settings)?;
+        if candidate.get(key).is_none() {
+            return Err(UiError(format!("Unknown settings field: {key}")));
+        }
+        candidate[key] = value;
+        let candidate = serde_json::from_value(candidate)?;
+        self.core.save_settings(&candidate)?;
+        self.settings = candidate;
+        Ok(())
+    }
+}
+/// Ordered property controls, with independent per-display state.
+#[derive(Debug, Clone)]
+pub struct CustomiseViewModel {
+    pub wallpaper: String,
+    pub display: String,
+    pub controls: LivelyProperties,
+    pub folder_items: BTreeMap<String, Vec<String>>,
+    defaults: LivelyProperties,
+    copy_path: Option<std::path::PathBuf>,
+}
+impl CustomiseViewModel {
+    pub fn new(wallpaper: String, display: String, controls: LivelyProperties) -> Self {
+        Self {
+            wallpaper,
+            display,
+            defaults: controls.clone(),
+            copy_path: None,
+            controls,
+            folder_items: BTreeMap::new(),
+        }
+    }
+    /// Load the exact running copy, or a core-compatible index/span/duplicate copy.
+    pub fn load_at(
+        wallpaper: String,
+        display: String,
+        source: &Path,
+        path: &Path,
+    ) -> Result<Self, UiError> {
+        let defaults: LivelyProperties =
+            lively_common::JsonStorage::load(source).map_err(|e| UiError(e.to_string()))?;
+        let same_file = source == path
+            || (path.exists()
+                && std::fs::canonicalize(source).ok() == std::fs::canonicalize(path).ok());
+        if same_file {
+            return Err(UiError(
+                "Property copy must differ from the original source".into(),
+            ));
+        }
+        let controls: LivelyProperties = if path.exists() {
+            lively_common::JsonStorage::load(path).map_err(|e| UiError(e.to_string()))?
+        } else {
+            lively_common::JsonStorage::store(path, &defaults)
+                .map_err(|e| UiError(e.to_string()))?;
+            defaults.clone()
+        };
+        if defaults
+            .values()
+            .chain(controls.values())
+            .any(|control| matches!(control, ControlModel::Unknown(_)))
+        {
+            return Err(UiError(
+                "Unsupported control type in LivelyProperties.json".into(),
+            ));
+        }
+        Ok(Self {
+            wallpaper,
+            display,
+            controls,
+            defaults,
+            copy_path: Some(path.to_path_buf()),
+            folder_items: BTreeMap::new(),
+        })
+    }
+    pub fn change(
+        &mut self,
+        core: &mut impl CoreConnection,
+        name: &str,
+        value: Value,
+    ) -> Result<(), UiError> {
+        let control = self
+            .controls
+            .get(name)
+            .ok_or_else(|| UiError(format!("Unknown property: {name}")))?;
+        let mut candidate = serde_json::to_value(control)?;
+        candidate["value"] = value.clone();
+        let candidate: ControlModel = serde_json::from_value(candidate)?;
+        if &candidate == control && !matches!(candidate, ControlModel::ButtonModel(_)) {
+            return Ok(());
+        }
+        let kind = match &candidate {
+            ControlModel::SliderModel(v) => {
+                if !v.value.is_finite() || v.value < v.min || v.value > v.max {
+                    return Err(UiError("Slider outside bounds".into()));
+                }
+                12
+            }
+            ControlModel::TextboxModel(_) => 13,
+            ControlModel::DropdownModel(v) => {
+                validate_index(v.value, v.items.as_deref())?;
+                14
+            }
+            ControlModel::FolderDropdownModel(v) => {
+                let file = v
+                    .value
+                    .as_deref()
+                    .ok_or_else(|| UiError("Missing folder selection".into()))?;
+                let folder = v.folder.as_deref().unwrap_or_default();
+                lively_common::archive::safe_relative_path(
+                    format!("{folder}/{file}").trim_start_matches('/'),
+                )
+                .map_err(|e| UiError(e.to_string()))?;
+                15
+            }
+            ControlModel::ButtonModel(_) => 16,
+            ControlModel::ColorPickerModel(v) => {
+                let hex = v
+                    .value
+                    .as_deref()
+                    .unwrap_or_default()
+                    .strip_prefix('#')
+                    .unwrap_or_default();
+                if ![6, 8].contains(&hex.len()) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err(UiError("Use a color in #RRGGBB or #AARRGGBB format".into()));
+                }
+                17
+            }
+            ControlModel::CheckboxModel(_) => 18,
+            ControlModel::ScalerDropdownModel(v) => {
+                validate_index(v.value, v.items.as_deref())?;
+                19
+            }
+            ControlModel::LabelModel(_) => return Err(UiError("Labels are read only".into())),
+            ControlModel::Unknown(_) => return Err(UiError("Unsupported property control".into())),
+        };
+        let mut message = json!({"Type":kind,"Name":name});
+        if kind != 16 {
+            message["Value"] = if let ControlModel::FolderDropdownModel(v) = &candidate {
+                json!(
+                    format!(
+                        "{}/{}",
+                        v.folder.as_deref().unwrap_or_default(),
+                        v.value.as_deref().unwrap_or_default()
+                    )
+                    .trim_start_matches('/')
+                    .replace('/', "\\")
+                )
+            } else {
+                value
+            };
+        }
+        if let ControlModel::SliderModel(v) = &candidate {
+            message["Step"] = json!(v.step);
+        }
+        if kind == 16 {
+            message["IsDefault"] = json!(false);
+        }
+        core.property(&self.wallpaper, &self.display, message)?;
+        let mut controls = self.controls.clone();
+        controls.insert(name.into(), candidate);
+        if let Some(path) = &self.copy_path {
+            lively_common::JsonStorage::store(path, &controls)
+                .map_err(|e| UiError(e.to_string()))?;
+        }
+        self.controls = controls;
+        Ok(())
+    }
+    pub fn reset(&mut self, core: &mut impl CoreConnection) -> Result<(), UiError> {
+        core.property(
+            &self.wallpaper,
+            &self.display,
+            json!({"Type":16,"Name":"lively_default_settings_reload","IsDefault":true}),
+        )?;
+        if let Some(path) = &self.copy_path {
+            lively_common::JsonStorage::store(path, &self.defaults)
+                .map_err(|e| UiError(e.to_string()))?;
+        }
+        self.controls = self.defaults.clone();
+        Ok(())
+    }
+    pub fn refresh_folder_items(&mut self) -> Result<(), UiError> {
+        self.folder_items.clear();
+        for (name, control) in &self.controls {
+            if let ControlModel::FolderDropdownModel(folder) = control {
+                let directory = property_asset_directory(
+                    Path::new(&self.wallpaper),
+                    folder.folder.as_deref().unwrap_or_default(),
+                )?;
+                let mut files = Vec::new();
+                if directory.exists() {
+                    lively_common::file_util::reject_link(&directory)
+                        .map_err(|e| UiError(e.to_string()))?;
+                    for entry in
+                        std::fs::read_dir(&directory).map_err(|e| UiError(e.to_string()))?
+                    {
+                        let path = entry.map_err(|e| UiError(e.to_string()))?.path();
+                        if path.is_file()
+                            && matches_filter(&path, folder.filter.as_deref().unwrap_or("*"))
+                        {
+                            lively_common::file_util::reject_link(&path)
+                                .map_err(|e| UiError(e.to_string()))?;
+                            files.push(
+                                path.file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            );
+                        }
+                    }
+                }
+                files.sort_by_key(|file| file.to_lowercase());
+                self.folder_items.insert(name.clone(), files);
+            }
+        }
+        Ok(())
+    }
+    /// Copy selected assets into this wallpaper, reserving names without overwrite.
+    pub fn import_folder_files(
+        &mut self,
+        name: &str,
+        sources: &[std::path::PathBuf],
+    ) -> Result<Option<String>, UiError> {
+        let Some(ControlModel::FolderDropdownModel(control)) = self.controls.get(name) else {
+            return Err(UiError("Not a folder control".into()));
+        };
+        let selected = control.value.clone();
+        let destination = property_asset_directory(
+            Path::new(&self.wallpaper),
+            control.folder.as_deref().unwrap_or_default(),
+        )?;
+        std::fs::create_dir_all(&destination).map_err(|e| UiError(e.to_string()))?;
+        lively_common::file_util::reject_link(&destination).map_err(|e| UiError(e.to_string()))?;
+        let mut copied = Vec::new();
+        for source in sources {
+            if !matches_filter(source, control.filter.as_deref().unwrap_or("*")) {
+                return Err(UiError(format!(
+                    "File does not match this control's filter: {}",
+                    source.display()
+                )));
+            }
+            let name = source
+                .file_name()
+                .ok_or_else(|| UiError("File has no name".into()))?;
+            let target = lively_common::file_util::next_available_filename(&destination.join(name));
+            let mut input = std::fs::File::open(source).map_err(|e| UiError(e.to_string()))?;
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map_err(|e| UiError(e.to_string()))?;
+            std::io::copy(&mut input, &mut output).map_err(|e| UiError(e.to_string()))?;
+            copied.push(
+                target
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        self.refresh_folder_items()?;
+        Ok(if sources.len() == 1 || selected.is_none() {
+            copied.pop()
+        } else {
+            selected
+        })
+    }
+}
+fn property_asset_directory(wallpaper: &Path, folder: &str) -> Result<std::path::PathBuf, UiError> {
+    let relative =
+        lively_common::archive::safe_relative_path(folder).map_err(|e| UiError(e.to_string()))?;
+    let path = wallpaper.join(relative);
+    for ancestor in path.ancestors() {
+        if ancestor.exists() {
+            lively_common::file_util::reject_link(ancestor).map_err(|e| UiError(e.to_string()))?;
+        }
+    }
+    Ok(path)
+}
+fn matches_filter(path: &Path, filter: &str) -> bool {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    filter.split('|').any(|pattern| {
+        let pattern = pattern.trim().to_lowercase();
+        pattern == "*"
+            || pattern == "*.*"
+            || pattern
+                .strip_prefix('*')
+                .map_or(name == pattern, |suffix| name.ends_with(suffix))
+    })
+}
+fn validate_index(value: i32, items: Option<&[String]>) -> Result<(), UiError> {
+    if value < 0 || items.is_some_and(|items| value as usize >= items.len()) {
+        return Err(UiError("Invalid selection".into()));
+    }
+    Ok(())
+}
+/// Loads English plus one culture. No other language dictionaries are retained.
+#[derive(Debug)]
+pub struct Resources {
+    english: BTreeMap<String, String>,
+    active: BTreeMap<String, String>,
+}
+impl Resources {
+    pub fn load(directory: &Path, culture: &str) -> Result<Self, UiError> {
+        if !culture
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(UiError("Invalid culture".into()));
+        }
+        let read = |path: &Path| -> Result<_, UiError> {
+            let bytes = std::fs::read(path).map_err(|e| UiError(e.to_string()))?;
+            Ok(serde_json::from_slice(&bytes)?)
+        };
+        let english = read(&directory.join("en-US.json"))?;
+        let path = directory.join(format!("{culture}.json"));
+        let active = if culture != "en-US" && path.exists() {
+            read(&path)?
+        } else {
+            BTreeMap::new()
+        };
+        Ok(Self { english, active })
+    }
+    pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
+        self.active
+            .get(key)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.english.get(key))
+            .map_or(key, String::as_str)
+    }
+    pub fn contains(&self, key: &str) -> bool {
+        self.english.contains_key(key)
+    }
+    pub fn english_keys(&self) -> impl Iterator<Item = &str> {
+        self.english.keys().map(String::as_str)
+    }
+}
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StartArgs {
+    pub tray_widget: bool,
+    pub app_update: bool,
+}
+impl StartArgs {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, UiError> {
+        let mut result = Self::default();
+        let mut args = args.into_iter().peekable();
+        while let Some(arg) = args.next() {
+            let target = match arg.as_str() {
+                "--trayWidget" => &mut result.tray_widget,
+                "--appUpdate" => &mut result.app_update,
+                _ => return Err(UiError(format!("Unknown argument: {arg}"))),
+            };
+            *target = match args.peek().map(String::as_str) {
+                Some("true") => {
+                    args.next();
+                    true
+                }
+                Some("false") => {
+                    args.next();
+                    false
+                }
+                _ => true,
+            };
+        }
+        Ok(result)
+    }
+}
+
+/// Notifications preserve the core's error category and diagnostic detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    pub category: i32,
+    pub title: &'static str,
+    pub detail: String,
+    pub help: Option<&'static str>,
+}
+impl Notification {
+    pub fn core(category: i32, detail: String) -> Self {
+        let (title, help) = match category {
+            0 => (
+                "Failed to set desktop wallpaper",
+                Some("https://github.com/rocksdanister/lively/wiki/Common-Problems"),
+            ),
+            1 => ("Wallpaper not found", None),
+            2 => ("Wallpaper player failed", None),
+            3 => ("Wallpaper player not found", None),
+            4 => (
+                "Media codec missing",
+                Some("https://github.com/rocksdanister/lively/wiki/Video-Guide"),
+            ),
+            5 => ("Wallpaper is not allowed", None),
+            6 => ("Display not found", None),
+            8 => (
+                "Microsoft Edge WebView2 is required",
+                Some("https://developer.microsoft.com/microsoft-edge/webview2/"),
+            ),
+            9 => ("Wallpaper file error", None),
+            _ => ("Something went wrong", None),
+        };
+        Self {
+            category,
+            title,
+            detail,
+            help,
+        }
+    }
+}
+
+/// Independent property selections for each display. Switching never aliases data.
+#[derive(Default)]
+pub struct DisplayProperties {
+    pub copies: BTreeMap<String, LivelyProperties>,
+}
+impl DisplayProperties {
+    pub fn select(&mut self, display: &str, original: &LivelyProperties) -> &mut LivelyProperties {
+        self.copies
+            .entry(display.into())
+            .or_insert_with(|| original.clone())
+    }
+}
+
+/// Release resources sit beside the executable. Development may use the source tree.
+pub fn resource_directory() -> Result<std::path::PathBuf, UiError> {
+    let directory = std::env::current_exe()
+        .map_err(|e| UiError(e.to_string()))?
+        .parent()
+        .ok_or_else(|| UiError("Executable has no parent directory".into()))?
+        .join("resources");
+    if directory.is_dir() {
+        return Ok(directory);
+    }
+    #[cfg(debug_assertions)]
+    {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        if source.is_dir() {
+            return Ok(source);
+        }
+    }
+    Err(UiError(format!(
+        "Missing resource directory: {}",
+        directory.display()
+    )))
+}

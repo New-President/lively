@@ -1,0 +1,739 @@
+//! One actor per native wallpaper on the IPC runtime. Media engines stay in their own processes,
+//! each with its own job object, load deadline and bounded crash recovery.
+//!
+//! Every actor ends with exactly one `{"id","closed":true}` once its process tree is gone. A
+//! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
+use crate::player_host::Job;
+use lively_models::{IpcMessage, LivelyCloseCmd};
+use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::ExitStatus,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    sync::mpsc,
+    time::Instant,
+};
+
+pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
+
+/// How long a player may take to exit after it was asked to.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Restarts after crashes before a wallpaper is given up. The count starts again after a
+/// player has run this long.
+const RESTART_LIMIT: u32 = 3;
+const STABLE_RUN: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screenshot {
+    /// The player writes the file itself and replies.
+    Player,
+    /// The core copies the player's window, as upstream does for Media Foundation.
+    Window {
+        full_content: bool,
+    },
+    Unsupported,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProcessLaunch {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    /// Speaks the JSON line protocol. Otherwise it is an ordinary program.
+    pub protocol: bool,
+    pub timeout: Duration,
+    pub screenshot: Screenshot,
+}
+
+#[derive(Clone, Debug)]
+pub enum Launch {
+    Process(ProcessLaunch),
+    Mpv(MpvOptions, lively_models::WallpaperScaler),
+}
+
+pub enum Command {
+    Launch {
+        id: String,
+        launch: Launch,
+    },
+    Message {
+        id: String,
+        message: IpcMessage,
+    },
+    /// Percent of the duration. Only mpv can seek.
+    Seek {
+        id: String,
+        position: f32,
+        relative: bool,
+    },
+}
+
+enum Input {
+    Message(Box<IpcMessage>),
+    Seek { position: f32, relative: bool },
+}
+
+/// How one player process ended.
+enum End {
+    /// It was asked to close and is gone.
+    Closed,
+    /// It was asked to close and is gone, but crashed or had to be killed.
+    Faulted(String),
+    /// It ended or failed without being asked. A restart may help.
+    Crashed(String),
+    /// It reported that it cannot show this wallpaper.
+    LoadFailed(String),
+}
+
+fn message(emit: &Emit, id: &str, value: Value) {
+    (emit)(json!({"id":id,"msg":value}));
+}
+
+fn error(emit: &Emit, id: &str, error: impl std::fmt::Display) {
+    message(
+        emit,
+        id,
+        json!({"Type":1,"Category":1,"Message":error.to_string()}),
+    );
+}
+
+fn screenshot_result(emit: &Emit, id: &str, file_name: &str, failure: Option<&str>) {
+    message(
+        emit,
+        id,
+        json!({"Type":3,"FileName":file_name,"Success":failure.is_none(),"Message":failure}),
+    );
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Upstream writes these captures as JPEG and adds the extension when it is missing.
+fn jpeg_path(path: &str) -> PathBuf {
+    let jpeg = Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("jpg"));
+    if jpeg {
+        path.into()
+    } else {
+        format!("{path}.jpg").into()
+    }
+}
+
+/// A screenshot that cannot be taken still needs its reply.
+fn refuse(emit: &Emit, id: &str, input: &Input, reason: &str) {
+    if let Input::Message(message) = input
+        && let IpcMessage::LivelyScreenshotCmd(command) = message.as_ref()
+        && let Some(path) = command.file_path.as_deref()
+    {
+        screenshot_result(emit, id, &file_name(path), Some(reason));
+    }
+}
+
+fn is_close(input: &Input) -> bool {
+    matches!(input, Input::Message(message) if matches!(**message, IpcMessage::LivelyCloseCmd(_)))
+}
+
+/// Whether a close is already waiting. The player then ended while being closed.
+fn close_requested(inbox: &mut mpsc::UnboundedReceiver<Input>, emit: &Emit, id: &str) -> bool {
+    let mut requested = false;
+    while let Ok(input) = inbox.try_recv() {
+        requested |= is_close(&input);
+        refuse(emit, id, &input, "player exited");
+    }
+    requested
+}
+
+fn exit_text(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) if code < 0 => format!("exit code 0x{:08X}", code as u32),
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code".into(),
+    }
+}
+
+pub struct Manager {
+    commands: mpsc::UnboundedReceiver<Command>,
+    emit: Emit,
+}
+
+impl Manager {
+    pub fn new(commands: mpsc::UnboundedReceiver<Command>, emit: Emit) -> Self {
+        Self { commands, emit }
+    }
+
+    /// Run inside a `LocalSet`.
+    pub async fn run(mut self) -> anyhow::Result<()> {
+        let mut actors = tokio::task::JoinSet::new();
+        let mut senders = BTreeMap::<String, mpsc::UnboundedSender<Input>>::new();
+        loop {
+            tokio::select! {
+                command = self.commands.recv() => match command {
+                    Some(Command::Launch { id, launch }) => {
+                        let (sender, receiver) = mpsc::unbounded_channel();
+                        senders.insert(id.clone(), sender);
+                        let emit = self.emit.clone();
+                        actors.spawn_local(async move {
+                            match run(&id, launch, receiver, &emit).await {
+                                Some(fault) => (emit)(json!({"id":id,"closed":true,"fault":fault})),
+                                None => (emit)(json!({"id":id,"closed":true})),
+                            }
+                            id
+                        });
+                    }
+                    Some(Command::Message { id, message }) => {
+                        self.deliver(&senders, id, Input::Message(Box::new(message)));
+                    }
+                    Some(Command::Seek { id, position, relative }) => {
+                        self.deliver(&senders, id, Input::Seek { position, relative });
+                    }
+                    None => break,
+                },
+                done = actors.join_next(), if !actors.is_empty() => {
+                    if let Some(Ok(id)) = done {
+                        senders.remove(&id);
+                    }
+                }
+            }
+        }
+        // The core is stopping: every actor closes its player and waits for it.
+        for sender in senders.values() {
+            let _ = sender.send(Input::Message(Box::new(IpcMessage::LivelyCloseCmd(
+                LivelyCloseCmd::default(),
+            ))));
+        }
+        senders.clear();
+        while actors.join_next().await.is_some() {}
+        Ok(())
+    }
+
+    fn deliver(
+        &self,
+        senders: &BTreeMap<String, mpsc::UnboundedSender<Input>>,
+        id: String,
+        input: Input,
+    ) {
+        let closing = is_close(&input);
+        let undelivered = match senders.get(&id) {
+            Some(sender) => sender.send(input).err().map(|error| error.0),
+            None => Some(input),
+        };
+        if let Some(input) = undelivered {
+            refuse(&self.emit, &id, &input, "wallpaper is not running");
+            if closing {
+                (self.emit)(json!({"id":id,"closed":true,"unknown":true}));
+            }
+        }
+    }
+}
+
+/// Returns why a requested close did not go cleanly.
+async fn run(
+    id: &str,
+    launch: Launch,
+    mut inbox: mpsc::UnboundedReceiver<Input>,
+    emit: &Emit,
+) -> Option<String> {
+    let mut restarts = 0;
+    loop {
+        let started = Instant::now();
+        let end = match &launch {
+            Launch::Process(options) => process(id, options, &mut inbox, emit).await,
+            Launch::Mpv(options, scaler) => mpv(id, options, *scaler, &mut inbox, emit).await,
+        };
+        // Errors from the helpers come after their process and job guards have been dropped.
+        let end = end.unwrap_or_else(|error| {
+            if close_requested(&mut inbox, emit, id) {
+                End::Faulted(error.to_string())
+            } else {
+                End::Crashed(error.to_string())
+            }
+        });
+        let reason = match end {
+            End::Closed => return None,
+            End::Faulted(fault) => {
+                error(emit, id, &fault);
+                return Some(fault);
+            }
+            End::LoadFailed(reason) => {
+                error(emit, id, reason);
+                (emit)(json!({"id":id,"gave_up":true}));
+                return None;
+            }
+            End::Crashed(reason) => reason,
+        };
+        (emit)(json!({"id":id,"instance_exit":true}));
+        error(emit, id, reason);
+        if started.elapsed() >= STABLE_RUN {
+            restarts = 0;
+        }
+        if restarts == RESTART_LIMIT {
+            error(
+                emit,
+                id,
+                "PlayerRestartLimit: native player repeatedly exited",
+            );
+            (emit)(json!({"id":id,"gave_up":true}));
+            return None;
+        }
+        let delay = tokio::time::sleep(Duration::from_secs(1 << restarts));
+        restarts += 1;
+        tokio::pin!(delay);
+        loop {
+            tokio::select! {
+                () = &mut delay => break,
+                input = inbox.recv() => match input {
+                    None => return None,
+                    Some(input) if is_close(&input) => return None,
+                    // Volume and pause are applied again when the new player has loaded.
+                    Some(input) => refuse(emit, id, &input, "player is restarting"),
+                },
+            }
+        }
+    }
+}
+
+/// Ends the watchdog registration however the player ends.
+struct Registration {
+    id: String,
+    pid: u32,
+    emit: Emit,
+}
+
+impl Registration {
+    fn new(id: &str, pid: u32, emit: &Emit) -> Self {
+        (emit)(json!({"id":id,"player_started":pid}));
+        Self {
+            id: id.into(),
+            pid,
+            emit: emit.clone(),
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        (self.emit)(json!({"id":self.id,"player_exited":self.pid}));
+    }
+}
+
+async fn write_line(
+    input: &mut tokio::process::ChildStdin,
+    command: &IpcMessage,
+) -> anyhow::Result<()> {
+    let mut bytes = serde_json::to_vec(command)?;
+    bytes.push(b'\n');
+    input.write_all(&bytes).await?;
+    input.flush().await?;
+    Ok(())
+}
+
+async fn process(
+    id: &str,
+    options: &ProcessLaunch,
+    inbox: &mut mpsc::UnboundedReceiver<Input>,
+    emit: &Emit,
+) -> anyhow::Result<End> {
+    anyhow::ensure!(
+        options.executable.is_file(),
+        "PluginNotFound: {}",
+        options.executable.display()
+    );
+    let job = Job::new()?;
+    let mut child = tokio::process::Command::new(&options.executable)
+        .current_dir(options.executable.parent().unwrap_or(Path::new(".")))
+        .args(&options.args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(if options.protocol {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .kill_on_drop(true)
+        .spawn()?;
+    job.assign(&child)?;
+    let pid = child
+        .id()
+        .ok_or_else(|| anyhow::anyhow!("player PID missing"))?;
+    let _registration = Registration::new(id, pid, emit);
+    let mut input = child.stdin.take();
+    let mut output = child
+        .stdout
+        .take()
+        .map(|stdout| BufReader::new(stdout).lines());
+    let deadline = Instant::now() + options.timeout;
+    let mut ready = false;
+    let mut probe = Instant::now();
+    let mut window = None;
+    let mut captures = BTreeMap::<String, Instant>::new();
+    let mut lines_open = output.is_some();
+    let end = loop {
+        let wake = if ready {
+            captures.values().copied().min()
+        } else if options.protocol {
+            Some(deadline)
+        } else {
+            Some(probe.min(deadline))
+        };
+        tokio::select! {
+            command = inbox.recv() => {
+                let command = match command {
+                    Some(Input::Message(command)) => Some(*command),
+                    Some(Input::Seek { .. }) => continue,
+                    None => None,
+                };
+                let command = match command {
+                    None | Some(IpcMessage::LivelyCloseCmd(_)) => {
+                        break close_process(&mut child, input.take(), &mut output, options).await?;
+                    }
+                    Some(command) => command,
+                };
+                if let IpcMessage::LivelyScreenshotCmd(screenshot) = &command {
+                    let Some(path) = screenshot.file_path.clone() else {
+                        continue;
+                    };
+                    let name = file_name(&path);
+                    match options.screenshot {
+                        Screenshot::Player => {
+                            captures.insert(name, Instant::now() + SCREENSHOT_TIMEOUT);
+                        }
+                        Screenshot::Window { full_content } => {
+                            let target = jpeg_path(&path);
+                            let failure = match window {
+                                Some(window) => blocking(move || {
+                                    crate::capture::save_window(window, &target, full_content)
+                                })
+                                .await
+                                .err()
+                                .map(|error| error.to_string()),
+                                None => Some("player window is not ready".into()),
+                            };
+                            screenshot_result(emit, id, &name, failure.as_deref());
+                            continue;
+                        }
+                        Screenshot::Unsupported => {
+                            screenshot_result(
+                                emit,
+                                id,
+                                &name,
+                                Some("this player cannot take screenshots"),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if options.protocol {
+                    if let Some(input) = input.as_mut() {
+                        // A write fails when the player is gone; the exit branch reports that.
+                        if let Err(failure) = write_line(input, &command).await {
+                            error(emit, id, format!("player input: {failure}"));
+                        }
+                    }
+                } else if let IpcMessage::LivelyVolumeCmd(volume) = &command {
+                    // No audio session yet is not an error.
+                    let _ = lively_common::platform::volume::set_application_volume(
+                        pid,
+                        volume.volume as f32,
+                    );
+                }
+            }
+            line = async {
+                match output.as_mut() {
+                    Some(lines) => lines.next_line().await,
+                    None => std::future::pending().await,
+                }
+            }, if lines_open => {
+                let Some(line) = line? else {
+                    lines_open = false;
+                    continue;
+                };
+                let event: Value = match serde_json::from_str(&line) {
+                    Ok(event) => event,
+                    Err(failure) => {
+                        error(emit, id, format!("invalid player JSON: {failure}"));
+                        continue;
+                    }
+                };
+                match event["Type"].as_i64() {
+                    Some(0) => window = event["Hwnd"].as_i64(),
+                    Some(2) if event["Success"].as_bool() == Some(false) => {
+                        break End::LoadFailed(
+                            "PlayerLoadFailed: native player could not load wallpaper".into(),
+                        );
+                    }
+                    Some(2) => ready = true,
+                    Some(3) => {
+                        if let Some(name) = event["FileName"].as_str() {
+                            captures.remove(name);
+                        }
+                    }
+                    _ => {}
+                }
+                message(emit, id, event);
+            }
+            status = child.wait() => {
+                let status = status?;
+                break if !close_requested(inbox, emit, id) {
+                    End::Crashed(format!("native player exited: {}", exit_text(status)))
+                } else if status.success() || !options.protocol {
+                    End::Closed
+                } else {
+                    End::Faulted(format!(
+                        "player crashed while closing: {}",
+                        exit_text(status)
+                    ))
+                };
+            }
+            () = async {
+                match wake {
+                    Some(wake) => tokio::time::sleep_until(wake).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if !ready {
+                    if Instant::now() >= deadline {
+                        break End::LoadFailed(
+                            "PlayerLoadTimeout: native player did not create/load a window".into(),
+                        );
+                    }
+                    if !options.protocol {
+                        if let Some(found) = lively_common::platform::process_window(pid)? {
+                            message(emit, id, json!({"Type":0,"Hwnd":found.0 as i64}));
+                            message(emit, id, json!({"Type":2,"Success":true}));
+                            ready = true;
+                        }
+                        probe = Instant::now() + Duration::from_millis(25);
+                    }
+                }
+                let now = Instant::now();
+                let expired: Vec<_> = captures
+                    .iter()
+                    .filter(|(_, due)| **due <= now)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in expired {
+                    captures.remove(&name);
+                    screenshot_result(emit, id, &name, Some("native screenshot timed out"));
+                }
+            }
+        }
+    };
+    drop(input);
+    // Closing the job ends the whole tree, so the wait below cannot block on a live process.
+    drop(job);
+    let _ = child.wait().await;
+    for name in captures.keys() {
+        screenshot_result(emit, id, name, Some("player exited"));
+    }
+    Ok(end)
+}
+
+/// Ask a protocol player to quit and watch how it does. Other programs are ended, as
+/// upstream does: they may answer a close request with a dialog.
+async fn close_process(
+    child: &mut tokio::process::Child,
+    input: Option<tokio::process::ChildStdin>,
+    output: &mut Option<tokio::io::Lines<BufReader<tokio::process::ChildStdout>>>,
+    options: &ProcessLaunch,
+) -> anyhow::Result<End> {
+    if !options.protocol {
+        child.start_kill()?;
+        child.wait().await?;
+        return Ok(End::Closed);
+    }
+    if let Some(mut input) = input {
+        // Failure means it has already gone; its exit status tells how.
+        let _ = write_line(
+            &mut input,
+            &IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()),
+        )
+        .await;
+    }
+    let drained = async {
+        if let Some(lines) = output.as_mut() {
+            while let Ok(Some(_)) = lines.next_line().await {}
+        }
+        std::future::pending::<()>().await
+    };
+    let status = tokio::select! {
+        status = child.wait() => Some(status?),
+        () = drained => None,
+        () = tokio::time::sleep(CLOSE_TIMEOUT) => None,
+    };
+    Ok(match status {
+        Some(status) if status.success() => End::Closed,
+        Some(status) => End::Faulted(format!(
+            "player crashed while closing: {}",
+            exit_text(status)
+        )),
+        None => End::Faulted(
+            "player did not exit within five seconds of the close command and was terminated"
+                .into(),
+        ),
+    })
+}
+
+async fn blocking<T: Send + 'static>(
+    operation: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("lively-media-operation".into())
+        .spawn(move || {
+            let _ = sender.send(operation());
+        })?;
+    receiver
+        .await
+        .map_err(|_| anyhow::anyhow!("media operation stopped"))?
+}
+
+async fn close_mpv(player: &Arc<MpvPlayer>) -> anyhow::Result<End> {
+    let closing = player.clone();
+    let code = blocking(move || Ok(closing.close(CLOSE_TIMEOUT))).await?;
+    Ok(match code {
+        Some(0) => End::Closed,
+        Some(code) => End::Faulted(format!("mpv crashed while closing: exit code {code}")),
+        None => End::Faulted("mpv did not exit after it was terminated".into()),
+    })
+}
+
+/// Cancel a start: there is no pipe yet to ask politely.
+async fn cancel_mpv(player: &Arc<MpvPlayer>) -> anyhow::Result<End> {
+    player.terminate();
+    let stopping = player.clone();
+    let code = blocking(move || Ok(stopping.wait_exit(CLOSE_TIMEOUT))).await?;
+    Ok(match code {
+        Some(_) => End::Closed,
+        None => End::Faulted("mpv did not exit after it was terminated".into()),
+    })
+}
+
+async fn mpv_command(player: &Arc<MpvPlayer>, input: Input, emit: &Emit, id: &str) {
+    let result = match input {
+        Input::Message(command) if matches!(*command, IpcMessage::LivelyScreenshotCmd(_)) => {
+            let IpcMessage::LivelyScreenshotCmd(command) = *command else {
+                return;
+            };
+            let Some(path) = command.file_path else {
+                return;
+            };
+            let capture = player.clone();
+            let target = PathBuf::from(&path);
+            let result = blocking(move || Ok(capture.screenshot(&target)?)).await;
+            screenshot_result(
+                emit,
+                id,
+                &file_name(&path),
+                result.err().map(|e| e.to_string()).as_deref(),
+            );
+            return;
+        }
+        Input::Message(command) => player.send_message(&command),
+        Input::Seek { position, relative } => player.seek(
+            position,
+            if relative {
+                PlaybackPosType::RelativePercent
+            } else {
+                PlaybackPosType::AbsolutePercent
+            },
+        ),
+    };
+    // One rejected command does not end the wallpaper; the exit watcher reports a dead player.
+    if let Err(failure) = result {
+        error(emit, id, format!("mpv command failed: {failure}"));
+    }
+}
+
+async fn mpv(
+    id: &str,
+    options: &MpvOptions,
+    scaler: lively_models::WallpaperScaler,
+    inbox: &mut mpsc::UnboundedReceiver<Input>,
+    emit: &Emit,
+) -> anyhow::Result<End> {
+    let (events, mut exited) = mpsc::unbounded_channel();
+    let output = emit.clone();
+    let instance = id.to_owned();
+    let player = Arc::new(MpvPlayer::spawn(
+        options.clone(),
+        move |event| match event {
+            MpvEvent::Exited(code) => {
+                let _ = events.send(code);
+            }
+            MpvEvent::Output(line) => message(
+                &output,
+                &instance,
+                json!({"Type":1,"Category":0,"Message":line}),
+            ),
+        },
+    )?);
+    let job = Job::new()?;
+    job.assign_pinned_pid(player.pid())?;
+    let _registration = Registration::new(id, player.pid(), emit);
+    let waiting = player.clone();
+    let ready = blocking(move || Ok(waiting.wait_ready()?));
+    tokio::pin!(ready);
+    let mut queued = Vec::new();
+    loop {
+        tokio::select! {
+            result = &mut ready => {
+                if let Err(failure) = result {
+                    return Ok(if close_requested(inbox, emit, id) {
+                        End::Closed
+                    } else {
+                        End::Crashed(failure.to_string())
+                    });
+                }
+                break;
+            }
+            input = inbox.recv() => match input {
+                None => return cancel_mpv(&player).await,
+                Some(input) if is_close(&input) => {
+                    for queued in &queued {
+                        refuse(emit, id, queued, "wallpaper was closed");
+                    }
+                    return cancel_mpv(&player).await;
+                }
+                Some(input) => queued.push(input),
+            },
+        }
+    }
+    player.set_scaler(scaler)?;
+    message(emit, id, json!({"Type":0,"Hwnd":player.hwnd()}));
+    message(emit, id, json!({"Type":2,"Success":true}));
+    for input in queued {
+        mpv_command(&player, input, emit, id).await;
+    }
+    let end = loop {
+        tokio::select! {
+            input = inbox.recv() => match input {
+                None => break close_mpv(&player).await?,
+                Some(input) if is_close(&input) => break close_mpv(&player).await?,
+                Some(input) => mpv_command(&player, input, emit, id).await,
+            },
+            code = exited.recv() => {
+                let code = code.flatten();
+                break if !close_requested(inbox, emit, id) {
+                    End::Crashed(format!("mpv exited: {code:?}"))
+                } else if code == Some(0) {
+                    End::Closed
+                } else {
+                    End::Faulted(format!("mpv crashed while closing: {code:?}"))
+                };
+            }
+        }
+    };
+    drop(job);
+    Ok(end)
+}

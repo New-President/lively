@@ -1,0 +1,377 @@
+//! Explicit, request-driven fork updates. No configured repository means no network access.
+use lively_common::network::{HttpDownloadService, Release, ReleaseAsset};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Beta,
+}
+#[derive(Clone, Default)]
+pub struct Repositories {
+    pub stable: Option<String>,
+    pub beta: Option<String>,
+}
+impl Repositories {
+    pub fn built_in() -> Self {
+        Self {
+            stable: option_env!("LIVELY_UPDATE_REPO").map(str::to_owned),
+            beta: option_env!("LIVELY_UPDATE_REPO_BETA").map(str::to_owned),
+        }
+    }
+    pub fn get(&self, channel: Channel) -> anyhow::Result<&str> {
+        let repo = match channel {
+            Channel::Stable => &self.stable,
+            Channel::Beta => &self.beta,
+        }
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("this fork has no update repository configured"))?;
+        let parts: Vec<_> = repo.split('/').collect();
+        anyhow::ensure!(
+            parts.len() == 2
+                && parts.iter().all(|p| !p.is_empty()
+                    && p.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))),
+            "invalid update repository"
+        );
+        anyhow::ensure!(
+            !repo.eq_ignore_ascii_case("rocksdanister/lively"),
+            "refusing the upstream installer for this fork"
+        );
+        Ok(repo)
+    }
+}
+pub trait Transport {
+    fn releases(&self, repository: &str) -> anyhow::Result<Vec<Release>>;
+    fn download(&self, url: &str, destination: &Path) -> anyhow::Result<()>;
+}
+impl Transport for HttpDownloadService {
+    fn releases(&self, repository: &str) -> anyhow::Result<Vec<Release>> {
+        Ok(self.get_json(&format!(
+            "https://api.github.com/repos/{repository}/releases"
+        ))?)
+    }
+    fn download(&self, url: &str, destination: &Path) -> anyhow::Result<()> {
+        Ok(self.download_file(url, destination, &AtomicBool::new(false), |_, _| {})?)
+    }
+}
+pub trait Installer {
+    fn launch(&self, path: &Path) -> anyhow::Result<()>;
+}
+pub struct SystemInstaller;
+impl Installer for SystemInstaller {
+    fn launch(&self, path: &Path) -> anyhow::Result<()> {
+        std::process::Command::new(path)
+            .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+            .spawn()?;
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub release: Release,
+    pub asset: ReleaseAsset,
+    pub checksum: String,
+}
+pub struct Updater {
+    pub repositories: Repositories,
+    pub channel: Channel,
+    pub candidate: Option<Candidate>,
+    pub status: i32,
+}
+impl Updater {
+    pub fn new(repositories: Repositories) -> Self {
+        Self {
+            repositories,
+            channel: Channel::Stable,
+            candidate: None,
+            status: 3,
+        }
+    }
+    pub fn switch(&mut self, channel: Channel) {
+        self.channel = channel;
+        self.candidate = None;
+        self.status = 3;
+    }
+    pub fn latest(
+        &self,
+        transport: &impl Transport,
+        channel: Channel,
+    ) -> anyhow::Result<Candidate> {
+        let repo = self.repositories.get(channel)?;
+        let release = transport
+            .releases(repo)?
+            .into_iter()
+            .find(|r| {
+                !r.extra
+                    .get("draft")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    && (channel == Channel::Beta
+                        || !r
+                            .extra
+                            .get("prerelease")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false))
+            })
+            .ok_or_else(|| anyhow::anyhow!("no published release"))?;
+        // The fork uses the upstream asset naming contract, but only its own repository.
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else if cfg!(target_arch = "x86") {
+            "x86"
+        } else {
+            "x64"
+        };
+        let asset = lively_common::network::installer_asset(&release, arch)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("release has no installer for {arch}"))?;
+        anyhow::ensure!(
+            Path::new(&asset.name).file_name().and_then(|n| n.to_str())
+                == Some(asset.name.as_str())
+                && !asset.name.contains(['/', '\\', ':']),
+            "unsafe installer name"
+        );
+        let checksum = asset
+            .extra
+            .get("digest")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .ok_or_else(|| anyhow::anyhow!("release installer has no published SHA-256 digest"))?
+            .to_owned();
+        anyhow::ensure!(
+            checksum.len() == 64 && checksum.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid SHA-256 digest"
+        );
+        Ok(Candidate {
+            release,
+            asset,
+            checksum,
+        })
+    }
+    pub fn check(&mut self, transport: &impl Transport, current: &str) -> anyhow::Result<()> {
+        self.candidate = None;
+        if self.repositories.get(self.channel).is_err() {
+            self.status = 3;
+            return Ok(());
+        }
+        match self.latest(transport, self.channel) {
+            Ok(candidate) => {
+                let latest = match semver::Version::parse(
+                    candidate.release.tag_name.trim_start_matches('v'),
+                ) {
+                    Ok(version) => version,
+                    Err(error) => {
+                        self.status = 2;
+                        return Err(error.into());
+                    }
+                };
+                let current = match semver::Version::parse(current) {
+                    Ok(version) => version,
+                    Err(error) => {
+                        self.status = 2;
+                        return Err(error.into());
+                    }
+                };
+                self.status = match latest.cmp(&current) {
+                    std::cmp::Ordering::Greater => 1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Less => 2,
+                };
+                if self.status == 1 {
+                    self.candidate = Some(candidate);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.status = 4;
+                Err(error)
+            }
+        }
+    }
+    pub fn install(
+        &self,
+        transport: &impl Transport,
+        installer: &impl Installer,
+        directory: &Path,
+    ) -> anyhow::Result<PathBuf> {
+        self.repositories.get(self.channel)?;
+        let candidate = self
+            .candidate
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no checked update is available"))?;
+        std::fs::create_dir_all(directory)?;
+        let path = directory.join(&candidate.asset.name);
+        transport.download(&candidate.asset.browser_download_url, &path)?;
+        let mut file = std::fs::File::open(&path)?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        let actual = format!("{:x}", hash.finalize());
+        if !actual.eq_ignore_ascii_case(&candidate.checksum) {
+            std::fs::remove_file(&path)?;
+            anyhow::bail!("installer SHA-256 does not match the published release");
+        }
+        installer.launch(&path)?;
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    struct Fake {
+        requests: Cell<usize>,
+        bytes: Vec<u8>,
+    }
+    impl Transport for Fake {
+        fn releases(&self, _: &str) -> anyhow::Result<Vec<Release>> {
+            self.requests.set(self.requests.get() + 1);
+            Ok(vec![serde_json::from_value(
+                serde_json::json!({"tag_name":"v9.0.0","assets":[{"name":"lively_setup_x64_full.exe","browser_download_url":"http://localhost/installer","digest":format!("sha256:{:x}",Sha256::digest(b"installer"))}]}),
+            )?])
+        }
+        fn download(&self, _: &str, path: &Path) -> anyhow::Result<()> {
+            std::fs::write(path, &self.bytes)?;
+            Ok(())
+        }
+    }
+    struct Launch(Cell<usize>);
+    impl Installer for Launch {
+        fn launch(&self, _: &Path) -> anyhow::Result<()> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+    #[test]
+    // UPD-03: fork-owned repositories only; absent configuration performs no HTTP.
+    fn unconfigured_never_requests_network() {
+        let transport = Fake {
+            requests: Cell::new(0),
+            bytes: vec![],
+        };
+        let mut updater = Updater::new(Repositories::default());
+        updater.check(&transport, "3.0.0").unwrap();
+        assert_eq!(updater.status, 3);
+        assert_eq!(transport.requests.get(), 0);
+        assert!(updater.latest(&transport, Channel::Stable).is_err());
+    }
+    #[test]
+    // UPD-05, UPD-06: select installer, verify checksum, launch only verified content.
+    fn checksum_before_launch_and_channel_reset() {
+        let mut transport = Fake {
+            requests: Cell::new(0),
+            bytes: b"corrupted".to_vec(),
+        };
+        let mut updater = Updater::new(Repositories {
+            stable: Some("fork/lively".into()),
+            beta: Some("fork/beta".into()),
+        });
+        updater.check(&transport, "3.0.0-alpha.1").unwrap();
+        assert_eq!(updater.status, 1);
+        let installer = Launch(Cell::new(0));
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            updater
+                .install(&transport, &installer, root.path())
+                .is_err()
+        );
+        assert_eq!(installer.0.get(), 0);
+        transport.bytes = b"installer".to_vec();
+        assert!(
+            updater
+                .install(&transport, &installer, root.path())
+                .unwrap()
+                .is_file()
+        );
+        assert_eq!(installer.0.get(), 1);
+        updater.switch(Channel::Beta);
+        assert_eq!(updater.status, 3);
+        assert!(updater.candidate.is_none());
+    }
+    #[test]
+    fn never_install_upstream() {
+        assert!(
+            Repositories {
+                stable: Some("rocksdanister/lively".into()),
+                beta: None
+            }
+            .get(Channel::Stable)
+            .is_err()
+        );
+    }
+
+    #[test]
+    // UPD-03, UPD-05, UPD-06: real loopback HTTP with a fake installer launcher.
+    fn local_http_release_download_and_install() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let installer_bytes = b"verified local mock installer";
+        let release=serde_json::json!([{"tag_name":"v9.0.0","assets":[{"name":"lively_setup_x64_full.exe","browser_download_url":format!("http://{address}/installer"),"digest":format!("sha256:{:x}",Sha256::digest(installer_bytes))}]}]).to_string();
+        let server = std::thread::spawn(move || {
+            for expected in ["/releases", "/installer"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                    if request.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                assert!(String::from_utf8_lossy(&request).starts_with(&format!("GET {expected} ")));
+                let body = if expected == "/releases" {
+                    release.as_bytes()
+                } else {
+                    installer_bytes
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(body).unwrap();
+            }
+        });
+        struct Local {
+            client: HttpDownloadService,
+            url: String,
+        }
+        impl Transport for Local {
+            fn releases(&self, _: &str) -> anyhow::Result<Vec<Release>> {
+                Ok(self.client.get_json(&self.url)?)
+            }
+            fn download(&self, url: &str, path: &Path) -> anyhow::Result<()> {
+                Transport::download(&self.client, url, path)
+            }
+        }
+        let client = Local {
+            client: HttpDownloadService::default(),
+            url: format!("http://{address}/releases"),
+        };
+        let mut updater = Updater::new(Repositories {
+            stable: Some("fork/lively".into()),
+            beta: None,
+        });
+        updater.check(&client, "3.0.0-alpha.1").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let launch = Launch(Cell::new(0));
+        let path = updater.install(&client, &launch, root.path()).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), installer_bytes);
+        assert_eq!(launch.0.get(), 1);
+        server.join().unwrap();
+    }
+}

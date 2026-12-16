@@ -1,0 +1,465 @@
+import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, CheckBox, ComboBox, Slider, TextEdit, Palette } from "std-widgets.slint";
+import { SettingRow, SettingList, Card } from "settings.slint";
+import { UiText } from "text.slint";
+import { AppRow, AppRulesPage, MusicExclusionPage, AppPickerPage } from "apps.slint";
+export { SettingRow, UiText, AppRow }
+
+export struct PropertyRow { name: string, label: string, kind: string, value: string, checked: bool, number: float, minimum: float, maximum: float, step: float, items: [string], index: int, swatch: color }
+export struct TileRow { titles: [string], ids: [string], images: [image] }
+
+component Heading inherits Text { font-weight: 600; wrap: word-wrap; }
+component Note inherits Text { wrap: word-wrap; font-size: 12px; opacity: 0.75; }
+
+component LinkRow inherits Card {
+    in property <string> title;
+    in property <string> description;
+    in property <string> button;
+    callback clicked();
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text { text: root.title; wrap: word-wrap; }
+            if root.description != "": Note { text: root.description; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { text: root.button; accessible-label: root.button + " " + root.title; clicked => { root.clicked(); } }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Lively Wallpaper";
+    in-out property <int> theme: 0;
+    changed theme => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
+    init => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Palette.background;
+
+    in-out property <string> page: "Library";
+    in property <UiText> text;
+    in property <[string]> nav-labels: ["Library", "Gallery", "General", "Performance", "Wallpaper", "Screensaver", "System", "Updates", "About", "Help"];
+    in property <image> background-picture;
+    in property <bool> has-background;
+    in property <[TileRow]> tiles;
+    in property <[PropertyRow]> controls;
+    in property <[string]> displays;
+    in-out property <int> display-index;
+    in property <string> notification;
+    in property <bool> core-busy: false;
+    in property <bool> update-banner: false;
+    in property <int> audio-volume: 100;
+    in property <int> arrangement-index: 0;
+    in property <int> screensaver-type: 0;
+    in property <int> screensaver-arrangement: 0;
+    in property <bool> pick-screen: false;
+    in-out property <string> selected-wallpaper;
+    in-out property <string> selected-title;
+    in-out property <string> url-text;
+    in property <bool> gallery-login-enabled: false;
+    in property <[SettingRow]> settings;
+    in property <bool> settings-busy: false;
+
+    in property <[string]> rules;
+    in property <bool> rules-busy: false;
+    in property <bool> rules-ready: false;
+    in property <[AppRow]> music-apps;
+    in property <bool> music-restart-needed;
+    in property <[AppRow]> running-apps;
+    in-out property <int> app-selected: -1;
+    in property <bool> apps-busy;
+    in-out property <string> preview-session;
+    in-out property <string> preview-title;
+    in-out property <string> preview-author;
+    in-out property <string> preview-description;
+    in-out property <string> preview-website;
+    in property <bool> preview-pending: false;
+    in-out property <bool> preview-close-after: false;
+    in-out property <string> preview-source-folder;
+    in-out property <bool> preview-project-confirmed: false;
+    callback preview-viewport(length, length, length, length);
+    callback preview-decision(bool);
+    callback rule-remove(int);
+    callback music-remove(int);
+    callback action(string, string);
+    callback property-change(string, string);
+    callback select-display(int);
+    callback navigate(string);
+    callback search(string);
+    callback resize-columns(int);
+    callback thumbnail-range(int, int);
+    callback tile-hover(string, bool);
+    callback pick-wallpaper();
+    callback pick-property(string, string);
+    callback edit(string, string);
+    callback activate(string);
+
+    property <int> columns: max(1, floor((root.width - 272px) / 240px));
+    changed columns => { root.resize-columns(root.columns); }
+
+    function go(page: string) {
+        if root.preview-session != "" { return; }
+        root.page = page;
+        root.navigate(page);
+    }
+    function title-of(page: string) -> string {
+        return page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? root.text.customise-title : page == "Wallpaper actions" ? root.selected-title : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
+    }
+
+    if root.has-background: Image {
+        source: root.background-picture;
+        image-fit: cover;
+        width: 100%;
+        height: 100%;
+    }
+    // Keeps text readable over a picture theme.
+    if root.has-background: Rectangle { background: Palette.background.with-alpha(0.82); }
+
+    HorizontalBox {
+        padding: 16px;
+        spacing: 24px;
+        VerticalBox {
+            width: 192px;
+            spacing: 8px;
+            padding: 0;
+            Text { text: "Lively Wallpaper"; font-size: 20px; font-weight: 700; height: 52px; vertical-alignment: center; }
+            for item[i] in ["Library", "Gallery", "General", "Performance", "Wallpaper", "Screensaver", "System", "Updates", "About", "Help"]: Button {
+                text: root.nav-labels[i];
+                checked: root.page == item;
+                enabled: root.preview-session == "";
+                clicked => { root.go(item); }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+        VerticalBox {
+            spacing: 12px;
+            padding: 0;
+            Text { text: root.title-of(root.page); font-size: 28px; font-weight: 600; height: 52px; vertical-alignment: center; overflow: elide; }
+            if root.update-banner: Card {
+                // Never takes the space of a short page.
+                max-height: banner.preferred-height;
+                banner := HorizontalLayout {
+                    padding: 12px;
+                    spacing: 16px;
+                    Text { text: root.text.update-completed; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    Button { text: root.text.whats-new; clicked => { root.action("whats-new", ""); } }
+                }
+            }
+
+            if root.page == "Library": VerticalBox {
+                padding: 0;
+                if root.core-busy: Text { text: root.text.restoring; wrap: word-wrap; }
+                LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
+                HorizontalBox {
+                    padding: 0;
+                    Button { text: root.text.add-wallpaper; clicked => { root.go("Add wallpaper"); } }
+                    Button { text: root.text.control-panel; clicked => { root.go("Control panel"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                ListView {
+                    changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / 244px)) * root.columns, (ceil(self.height / 244px) + 1) * root.columns); }
+                    for row in root.tiles: HorizontalBox {
+                        height: 244px;
+                        padding: 4px;
+                        // Clear of the scroll bar.
+                        padding-right: 16px;
+                        spacing: 12px;
+                        for title[index] in row.titles: Card {
+                            horizontal-stretch: 1;
+                            hover := TouchArea {
+                                changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
+                                VerticalBox {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    Image { source: row.images[index]; image-fit: cover; height: 135px; min-width: 0; }
+                                    Text { text: title; font-size: 15px; overflow: elide; vertical-stretch: 1; }
+                                    HorizontalBox {
+                                        padding: 0;
+                                        spacing: 6px;
+                                        Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }
+                                        Button { text: "…"; width: 40px; accessible-label: title; clicked => { root.selected-wallpaper = row.ids[index]; root.selected-title = title; root.go("Wallpaper actions"); } }
+                                    }
+                                }
+                            }
+                        }
+                        // Keeps the last row's cards as wide as the others.
+                        for spare in max(0, root.columns - row.titles.length): Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+            if root.page == "Wallpaper actions": VerticalBox {
+                padding: 0;
+                alignment: start;
+                Button { text: root.text.customise; clicked => { root.action("Customise", root.selected-wallpaper); } }
+                Button { text: root.text.preview; clicked => { root.action("Preview", root.selected-wallpaper); } }
+                Button { text: root.text.edit-metadata; clicked => { root.action("Edit", root.selected-wallpaper); } }
+                Button { text: root.text.delete; clicked => { root.action("Delete", root.selected-wallpaper); } }
+                Button { text: root.text.share; clicked => { root.action("Share", root.selected-wallpaper); } }
+            }
+            if root.page == "Add wallpaper": VerticalBox {
+                padding: 0;
+                alignment: start;
+                LinkRow {
+                    title: root.text.browse-title;
+                    description: root.text.browse-description;
+                    button: root.text.browse;
+                    clicked => { root.pick-wallpaper(); }
+                }
+                Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: root.text.url-title; wrap: word-wrap; }
+                        Note { text: root.text.url-description; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit { text <=> root.url-text; accessible-label: root.text.url-title; accepted => { root.action("url", root.url-text); } }
+                            Button { text: root.text.add; clicked => { root.action("url", root.url-text); } }
+                        }
+                    }
+                }
+            }
+            if root.page == "Control panel": ScrollView {
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    padding-right: 16px;
+                    Heading { text: root.text.wallpaper; }
+                    Note { text: root.text.layout-description; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for item[i] in [root.text.per-screen, root.text.span, root.text.duplicate]: Button {
+                            text: item;
+                            checked: root.arrangement-index == i;
+                            enabled: !root.settings-busy;
+                            clicked => { root.edit("WallpaperArrangement", "" + i); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Text { text: root.text.screen; }
+                    ComboBox { model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
+                    CheckBox { text: root.text.pick-screen; checked: root.pick-screen; enabled: !root.settings-busy; toggled => { root.edit("RememberSelectedScreen", self.checked ? "false" : "true"); } }
+                    Text { text: root.text.volume; }
+                    Slider { minimum: 0; maximum: 100; value: root.audio-volume; accessible-label: root.text.volume; released(value) => { root.edit("AudioVolumeGlobal", "" + round(value)); } }
+                    HorizontalLayout {
+                        Button { text: root.text.close-wallpapers; clicked => { root.action("stop", ""); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Rectangle { height: 8px; }
+                    Heading { text: root.text.screensaver; }
+                    Text { text: root.text.screensaver-type; wrap: word-wrap; }
+                    Note { text: root.text.screensaver-type-description; }
+                    ComboBox { model: [root.text.screensaver-same, root.text.screensaver-custom]; current-index: root.screensaver-type; enabled: !root.settings-busy; accessible-label: root.text.screensaver-type; selected => { root.edit("ScreensaverType", "" + self.current-index); } }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for item[i] in [root.text.per-screen, root.text.span, root.text.duplicate]: Button {
+                            text: item;
+                            // "Mirror wallpaper" shows the wallpaper layout, read only.
+                            checked: (root.screensaver-type == 0 ? root.arrangement-index : root.screensaver-arrangement) == i;
+                            enabled: root.screensaver-type == 1 && !root.settings-busy;
+                            clicked => { root.edit("ScreensaverArragement", "" + i); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+            if root.page == "Choose display": VerticalBox {
+                padding: 0;
+                alignment: start;
+                for display[i] in root.displays: Button { text: display; clicked => { root.action("set-on-display", "" + i); } }
+                Button { text: root.text.cancel; clicked => { root.go("Library"); } }
+            }
+            if root.page == "Customise": VerticalBox {
+                padding: 0;
+                ComboBox { model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        padding-right: 16px;
+                        for control in root.controls: VerticalLayout {
+                            spacing: 6px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            if control.kind != "checkbox" && control.kind != "button": Text { text: control.kind == "label" ? control.value : control.label; wrap: word-wrap; }
+                            if control.kind == "slider": HorizontalLayout {
+                                spacing: 8px;
+                                slider := Slider { minimum: control.minimum; maximum: control.maximum; step: control.step; value: control.number; accessible-label: control.label; released(value) => { root.property-change(control.name, "" + value); } }
+                                Text { text: round(slider.value * 100) / 100; width: 48px; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                            if control.kind == "checkbox": CheckBox { text: control.label; checked: control.checked; accessible-label: control.label; toggled => { root.property-change(control.name, self.checked ? "true" : "false"); } }
+                            if control.kind == "button": HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: control.value; clicked => { root.property-change(control.name, "null"); } }
+                                Note { text: control.label; vertical-alignment: center; horizontal-stretch: 1; }
+                            }
+                            if control.kind == "dropdown" || control.kind == "scalerDropdown": ComboBox { model: control.items; current-index: control.index; accessible-label: control.label; selected => { root.property-change(control.name, "" + self.current-index); } }
+                            if control.kind == "textbox": LineEdit { text: control.value; accessible-label: control.label; edited(text) => { root.property-change(control.name, text); } }
+                            if control.kind == "color": HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle { width: 32px; border-width: 1px; border-color: Palette.border; border-radius: 4px; background: control.swatch; }
+                                LineEdit { text: control.value; accessible-label: control.label; accepted(text) => { root.property-change(control.name, text); } }
+                                Button { text: root.text.color + "…"; clicked => { root.pick-property(control.name, "color"); } }
+                            }
+                            if control.kind == "folderDropdown": HorizontalLayout {
+                                spacing: 8px;
+                                ComboBox { model: control.items; current-index: control.index; accessible-label: control.label; horizontal-stretch: 1; selected => { root.property-change(control.name, control.items[self.current-index]); } }
+                                Button { text: root.text.browse; accessible-label: root.text.browse + " " + control.label; clicked => { root.pick-property(control.name, "folder"); } }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    Button { text: root.text.restore-default; clicked => { root.action("reset", ""); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if root.page == "Library preview": VerticalBox {
+                padding: 0;
+                Rectangle {
+                    height: 150px;
+                    background: #151515;
+                    border-color: Palette.border;
+                    border-width: 1px;
+                    // The compositor draws the core's preview window over this area.
+                    property <length> left: self.absolute-position.x;
+                    property <length> top: self.absolute-position.y;
+                    function report() { root.preview-viewport(self.left, self.top, self.width, self.height); }
+                    init => { self.report(); }
+                    changed left => { self.report(); }
+                    changed top => { self.report(); }
+                    changed width => { self.report(); }
+                    changed height => { self.report(); }
+                    Text { text: root.text.preview; color: white; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        if root.preview-source-folder != "": Card {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                Heading { text: root.text.all-files; }
+                                Text { text: root.preview-source-folder; wrap: word-wrap; }
+                                CheckBox { text: root.text.project-confirm; checked <=> root.preview-project-confirmed; enabled: !root.preview-pending; }
+                            }
+                        }
+                        Heading { text: root.text.metadata-title; }
+                        LineEdit { text <=> root.preview-title; accessible-label: root.text.metadata-title; enabled: !root.preview-pending; }
+                        Heading { text: root.text.metadata-author; }
+                        LineEdit { text <=> root.preview-author; accessible-label: root.text.metadata-author; enabled: !root.preview-pending; }
+                        Heading { text: root.text.metadata-description; }
+                        TextEdit { text <=> root.preview-description; accessible-label: root.text.metadata-description; height: 130px; enabled: !root.preview-pending; }
+                        Heading { text: root.text.metadata-website; }
+                        LineEdit { text <=> root.preview-website; accessible-label: root.text.metadata-website; enabled: !root.preview-pending; }
+                    }
+                }
+                if root.preview-pending: Note { text: root.text.please-wait; }
+                HorizontalBox {
+                    padding: 0;
+                    Button { text: root.text.save; enabled: !root.preview-pending && (root.preview-source-folder == "" || root.preview-project-confirmed); clicked => { root.preview-decision(true); } }
+                    Button { text: root.text.cancel; clicked => { root.preview-decision(false); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if root.page == "App rules": AppRulesPage {
+                text: root.text;
+                rules: root.rules;
+                ready: root.rules-ready;
+                busy: root.rules-busy;
+                remove(index) => { root.rule-remove(index); }
+                activate(key) => { root.activate(key); }
+            }
+            if root.page == "App exclusion": MusicExclusionPage {
+                text: root.text;
+                apps: root.music-apps;
+                busy: root.apps-busy;
+                restart-needed: root.music-restart-needed;
+                remove(index) => { root.music-remove(index); }
+                activate(key) => { root.activate(key); }
+            }
+            if root.page == "Choose application": AppPickerPage {
+                text: root.text;
+                apps: root.running-apps;
+                selected: root.app-selected;
+                busy: root.apps-busy;
+                select(index) => { root.app-selected = index; }
+                activate(key) => { root.activate(key); }
+            }            if root.settings.length > 0: SettingList {
+                page: root.page;
+                rows: root.settings;
+                busy: root.settings-busy;
+                edit(key, value) => { root.edit(key, value); }
+                activate(key) => { root.activate(key); }
+            }
+            if root.page == "About": VerticalBox {
+                padding: 0;
+                alignment: start;
+                Text { text: root.text.about; wrap: word-wrap; }
+                LinkRow { title: root.text.website; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
+                LinkRow { title: root.text.attribution; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net/attribution/"); } }
+                LinkRow { title: root.text.license; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/blob/core-separation/LICENSE"); } }
+                LinkRow { title: root.text.privacy; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/blob/core-separation/PRIVACY.md"); } }
+            }
+            if root.page == "Updates": VerticalBox {
+                padding: 0;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: root.text.check-update; clicked => { root.action("check-update", ""); } }
+                    Button { text: root.text.install-update; clicked => { root.action("start-update", ""); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if root.page == "Confirm delete": VerticalBox {
+                padding: 0;
+                alignment: start;
+                Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
+                Text { text: root.text.delete-description; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: root.text.delete; clicked => { root.action("confirm-delete", root.selected-wallpaper); } }
+                    Button { text: root.text.cancel; clicked => { root.go("Library"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            if root.page == "Share": VerticalBox {
+                padding: 0;
+                alignment: start;
+                Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
+                Button { text: root.text.export; clicked => { root.action("export", root.selected-wallpaper); } }
+                Button { text: root.text.upload; enabled: false; }
+                Button { text: root.text.copy-link; enabled: false; }
+            }
+            if root.page == "Help": ScrollView {
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    padding-right: 16px;
+                    LinkRow { title: root.text.website; description: root.text.website-description; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
+                    LinkRow { title: root.text.documentation; description: root.text.documentation-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki"); } }
+                    LinkRow { title: root.text.community; description: root.text.community-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/discussions"); } }
+                    LinkRow { title: root.text.source-code; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively"); } }
+                    LinkRow { title: root.text.report-bug; description: root.text.report-bug-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
+                }
+            }
+            if root.page == "Gallery": VerticalBox {
+                padding: 0;
+                alignment: start;
+                LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; enabled: false; }
+                if root.gallery-login-enabled: Button { text: root.text.sign-in; clicked => { root.action("gallery-login", ""); } }
+                if !root.gallery-login-enabled: Text { text: root.text.coming-soon; font-size: 24px; }
+            }
+            Text { text: root.notification; wrap: word-wrap; font-size: 12px; min-height: 20px; }
+        }
+    }
+}

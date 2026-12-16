@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "3.0.0-alpha.1"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/rocksdanister/lively"
+publish = false
+
+# Shared versions live here. Crates use `dep.workspace = true`.
+# Only the orchestrator edits this file: ask for additions in your report.
+[workspace.dependencies]
+lively-models   = { path = "crates/lively-models" }
+lively-common   = { path = "crates/lively-common" }
+lively-ipc      = { path = "crates/lively-ipc" }
+lively-desktop  = { path = "crates/lively-desktop" }
+lively-cli      = { path = "crates/lively-cli" }
+lively-player-media = { path = "crates/lively-player-media" }
+lively-sysinfo  = { path = "crates/lively-sysinfo" }
+lively-gallery  = { path = "crates/lively-gallery" }
+lively-ml       = { path = "crates/lively-ml" }
+lively-shell    = { path = "crates/lively-shell" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tracing = "0.1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", default-features = false }
+tonic = { version = "0.14", default-features = false }
+prost = "0.14"
+tempfile = "3"
+# One version for the whole workspace, so HWND and COM types can cross crates.
+# It must match the version webview2-com uses. Crates add their own features.
+windows = "0.62"
+webview2-com = "0.39.1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

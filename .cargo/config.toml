@@ -1,0 +1,5 @@
+# Several agents build at once on a 12-thread machine that is also in use.
+# Each build gets two jobs so the desktop stays responsive. Remove this file
+# for a normal single build.
+[build]
+jobs = 2

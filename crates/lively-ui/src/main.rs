@@ -1,0 +1,1956 @@
+slint::include_modules!();
+#[cfg(all(test, windows))]
+#[allow(dead_code)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[path = "ui_model.rs"]
+mod ui_model;
+
+use lively_ui::core_commands::{CoreCommand, read_commands};
+use lively_ui::worker::{Command, Queue, Reply, SettingsBundle, Worker};
+use serde_json::{Value, json};
+use slint::winit_030::WinitWindowAccessor;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// `AppTheme` value of `UIMode.normal`, the only mode with animated tiles.
+const UI_MODE_NORMAL: i32 = 0;
+const ARRANGEMENT_PER_SCREEN: i32 = 0;
+
+#[derive(Default)]
+struct State {
+    settings: lively_models::SettingsModel,
+    resources: Option<lively_ui::Resources>,
+    context: lively_ui::settings_controls::Context,
+    library: lively_ui::LibraryViewModel,
+    library_root: Option<String>,
+    displays: Vec<lively_ipc::display::ScreenData>,
+    selected_display: usize,
+    columns: usize,
+    ready: bool,
+    /// Settings changes sent to the worker and not yet answered.
+    saving: usize,
+    closing: bool,
+    customise: Option<lively_ui::CustomiseViewModel>,
+    thumbnails: std::collections::BTreeMap<String, lively_ui::thumbnails::Thumbnail>,
+    thumbnail_generation: u64,
+    hover: Option<String>,
+    animation: Option<Animation>,
+    /// Wallpaper waiting for the user to choose a display.
+    pending: Option<String>,
+    picker_open: bool,
+    rules: lively_ipc::settings::AppRulesSettings,
+    rules_ready: bool,
+    rules_busy: bool,
+    /// What the application picker adds to.
+    app_target: AppTarget,
+    apps: Vec<lively_ui::apps::App>,
+    music: lively_ui::music_exclusion::Rules,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum AppTarget {
+    #[default]
+    PauseRule,
+    MusicExclusion,
+}
+
+impl AppTarget {
+    fn page(self) -> &'static str {
+        match self {
+            Self::PauseRule => "App rules",
+            Self::MusicExclusion => "App exclusion",
+        }
+    }
+}
+
+struct Animation {
+    id: String,
+    frames: Vec<lively_ui::thumbnails::Frame>,
+    next: usize,
+}
+
+impl State {
+    fn text(&self, key: &str) -> String {
+        self.resources
+            .as_ref()
+            .map_or_else(String::new, |resources| resources.get(key).into())
+    }
+    fn library_root(&self) -> Option<String> {
+        std::env::var("LIVELY_UI_TEST_LIBRARY")
+            .ok()
+            .or_else(|| self.settings.wallpaper_dir.clone())
+            .filter(|root| !root.is_empty())
+    }
+    fn selected_screen(&self) -> Option<lively_ipc::display::ScreenData> {
+        self.displays.get(self.selected_display).cloned()
+    }
+}
+
+thread_local! {
+    static LIVE_PREVIEW: std::cell::RefCell<Option<lively_ui::live_preview::LivePreview>> = const { std::cell::RefCell::new(None) };
+    /// Left, top, width and height of the preview area, in logical pixels.
+    static PREVIEW_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
+    static ANIMATOR: slint::Timer = slint::Timer::default();
+    static CLOSER: slint::Timer = slint::Timer::default();
+}
+
+/// What the callbacks share. Replies arrive on the event loop.
+#[derive(Clone)]
+struct App {
+    state: Arc<Mutex<State>>,
+    queue: Queue,
+    pipe: String,
+    window: slint::Weak<MainWindow>,
+}
+
+impl App {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("window state")
+    }
+
+    fn send(&self, command: Command) {
+        self.send_then(command, |_, _, _| {});
+    }
+
+    /// `then` runs after the reply was applied, with whether it succeeded.
+    fn send_then(
+        &self,
+        command: Command,
+        then: impl FnOnce(&App, &MainWindow, bool) + Send + 'static,
+    ) {
+        let creation = matches!(
+            command,
+            Command::Create { .. } | Command::AddUrl { .. } | Command::Edit { .. }
+        );
+        let app = self.clone();
+        let sent = self.queue.send(command, move |result| {
+            let window = app.window.clone();
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                let succeeded = match result {
+                    Ok(reply) => {
+                        apply_reply(&app, &ui, reply);
+                        true
+                    }
+                    Err(error) => {
+                        if creation {
+                            finish_preview(&ui);
+                        }
+                        ui.set_notification(error.0.into());
+                        false
+                    }
+                };
+                then(&app, &ui, succeeded);
+            });
+        });
+        if let (Err(error), Some(ui)) = (sent, self.window.upgrade()) {
+            ui.set_notification(error.0.into());
+        }
+    }
+
+    /// Send a command that changes settings; the controls stay disabled until
+    /// the core has answered.
+    fn save(&self, command: Command) {
+        {
+            let mut state = self.state();
+            if !state.ready {
+                if let Some(ui) = self.window.upgrade() {
+                    ui.set_notification(state.text("PleaseWait.Text").into());
+                }
+                return;
+            }
+            state.saving += 1;
+        }
+        if let Some(ui) = self.window.upgrade() {
+            ui.set_settings_busy(true);
+            ui.set_notification(Default::default());
+        }
+        self.send_then(command, |app, ui, succeeded| {
+            let mut state = app.state();
+            state.saving = state.saving.saturating_sub(1);
+            ui.set_settings_busy(state.saving > 0);
+            if !succeeded {
+                // Put the controls back to what is stored.
+                refresh_control_panel(ui, &state);
+                refresh_settings(ui, &state, ui.get_page().as_str());
+            }
+        });
+    }
+
+    fn edit(&self, key: &str, input: impl Into<String>) {
+        self.save(Command::EditSetting {
+            key: key.into(),
+            input: input.into(),
+        });
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = lively_ui::StartArgs::parse(std::env::args().skip(1)).map_err(|e| e.0)?;
+    let window = MainWindow::new()?;
+    if args.app_update {
+        window.set_page("Updates".into());
+    } else if args.tray_widget {
+        window.set_page("Control panel".into());
+    }
+    let pipe = std::env::var("LIVELY_UI_TEST_PIPE").unwrap_or(lively_ipc::default_pipe_name()?);
+    let worker = Worker::spawn(pipe.clone()).map_err(|e| e.0)?;
+    let app = App {
+        state: Arc::new(Mutex::new(State {
+            columns: 3,
+            ..Default::default()
+        })),
+        queue: worker.queue().map_err(|e| e.0)?,
+        pipe,
+        window: window.as_weak(),
+    };
+    // The catalogue of the saved language replaces this once settings arrive.
+    if let Ok(resources) = lively_ui::localization::load("") {
+        window.set_text(ui_model::ui_text(&resources));
+        window.set_nav_labels(ui_model::nav_labels(&resources));
+    }
+    connect(&window, &app);
+    app.send(Command::SettingsUi);
+    let weak = window.as_weak();
+    std::thread::Builder::new()
+        .name("lively-ui-stdin".into())
+        .spawn(move || {
+            // Deliberately detached: stdin can remain blocked while the user
+            // closes the window. Process teardown releases the OS read handle.
+            if let Err(error) = read_commands(std::io::stdin().lock(), |command| {
+                weak.upgrade_in_event_loop(move |ui| apply_core_command(&ui, command))
+                    .is_ok()
+            }) {
+                eprintln!("UI command input: {error}");
+            }
+        })?;
+    window.run()?;
+    drop(worker);
+    Ok(())
+}
+
+fn connect(window: &MainWindow, app: &App) {
+    let handle = app.clone();
+    window.on_resize_columns(move |columns| {
+        handle.state().columns = columns.max(1) as usize;
+        if let Some(ui) = handle.window.upgrade() {
+            refresh_library(&ui, &handle.state());
+            ui.invoke_thumbnail_range(0, columns.max(1) * 4);
+        }
+    });
+    let handle = app.clone();
+    window.on_navigate(move |page| {
+        if let Some(ui) = handle.window.upgrade() {
+            stop_animation(&handle, &ui);
+            let state = handle.state();
+            if page == "Add wallpaper" && ui.get_url_text().is_empty() {
+                ui.set_url_text(state.settings.saved_url.clone().unwrap_or_default().into());
+            }
+            refresh_control_panel(&ui, &state);
+            refresh_settings(&ui, &state, page.as_str());
+        }
+    });
+    let handle = app.clone();
+    window.on_search(move |query| {
+        if let Some(ui) = handle.window.upgrade() {
+            stop_animation(&handle, &ui);
+            handle.state().library.query = query.into();
+            refresh_library(&ui, &handle.state());
+            ui.invoke_thumbnail_range(0, 18);
+        }
+    });
+    let handle = app.clone();
+    window.on_thumbnail_range(move |start, count| load_thumbnails(&handle, start, count));
+    let handle = app.clone();
+    window.on_tile_hover(move |id, hovered| {
+        if let Some(ui) = handle.window.upgrade() {
+            tile_hover(&handle, &ui, id.as_str(), hovered);
+        }
+    });
+    let handle = app.clone();
+    window.on_pick_wallpaper(move || launch_picker(&handle, PickerRequest::Wallpapers));
+    let handle = app.clone();
+    window.on_pick_property(move |name, kind| {
+        launch_picker(
+            &handle,
+            PickerRequest::Property {
+                name: name.into(),
+                color: kind == "color",
+            },
+        );
+    });
+    let weak = window.as_weak();
+    window.on_preview_viewport(move |left, top, width, height| {
+        PREVIEW_AREA.set([left, top, width, height]);
+        if let Some(ui) = weak.upgrade() {
+            update_preview_surface(&ui);
+        }
+    });
+    let handle = app.clone();
+    window.on_preview_decision(move |accept| preview_decision(&handle, accept));
+    let handle = app.clone();
+    window.on_rule_remove(move |index| {
+        change_rules(&handle, |rules| {
+            lively_ui::app_rules::remove(rules, index as usize)
+        })
+    });
+    let handle = app.clone();
+    window.on_music_remove(move |index| remove_music_rule(&handle, index));
+    let handle = app.clone();
+    window.on_edit(move |key, input| handle.edit(&key, input.as_str()));
+    let handle = app.clone();
+    window.on_activate(move |key| activate(&handle, &key));
+    let handle = app.clone();
+    window.on_select_display(move |index| select_display(&handle, index));
+    let handle = app.clone();
+    window.on_action(move |action, id| perform(&handle, &action, id.as_str()));
+    let handle = app.clone();
+    window.on_property_change(move |name, text| change_property(&handle, &name, &text));
+    let handle = app.clone();
+    window
+        .window()
+        .on_close_requested(move || close_requested(&handle));
+}
+
+fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
+    match reply {
+        Reply::SettingsUi(bundle) => apply_bundle(app, ui, *bundle),
+        Reply::Library { entries, warnings } => {
+            stop_animation(app, ui);
+            let mut state = app.state();
+            state.library.entries = entries;
+            refresh_library(ui, &state);
+            drop(state);
+            ui.invoke_thumbnail_range(0, 18);
+            if !warnings.is_empty() {
+                ui.set_notification(warnings.join("\n").into());
+            }
+        }
+        Reply::Displays(reply) => {
+            let mut state = app.state();
+            state.displays = reply.screens;
+            refresh_displays(ui, &state);
+        }
+        Reply::Created(entry) => {
+            finish_preview(ui);
+            let title = entry.title.clone();
+            let mut state = app.state();
+            state.library.entries.retain(|old| old.id != entry.id);
+            state.library.entries.push(entry);
+            refresh_library(ui, &state);
+            let done = state.text("TextCompleted");
+            drop(state);
+            ui.set_page("Library".into());
+            ui.set_settings(ModelRc::default());
+            ui.invoke_thumbnail_range(0, 18);
+            ui.set_notification(format!("{done} {title}").into());
+        }
+        Reply::Deleted(id) => {
+            let mut state = app.state();
+            state.library.entries.retain(|entry| entry.id != id);
+            refresh_library(ui, &state);
+            ui.set_page("Library".into());
+            ui.set_notification(state.text("TextCompleted").into());
+        }
+        Reply::Customise(vm) => {
+            let mut state = app.state();
+            if let Some(index) = state
+                .displays
+                .iter()
+                .position(|display| display.device_id == vm.display)
+            {
+                state.selected_display = index;
+                ui.set_display_index(index as i32);
+            }
+            refresh_controls(ui, &vm);
+            state.customise = Some(*vm);
+            ui.set_settings(ModelRc::default());
+            ui.set_page("Customise".into());
+        }
+        Reply::Thumbnails { images, warnings } => {
+            let mut state = app.state();
+            state.thumbnails.extend(images);
+            refresh_thumbnail_images(ui, &state);
+            if !warnings.is_empty() {
+                ui.set_notification(warnings.join("\n").into());
+            }
+        }
+        Reply::Animation { id, frames } => {
+            let mut state = app.state();
+            if state.hover.as_deref() == Some(id.as_str()) && !frames.is_empty() {
+                state.animation = Some(Animation {
+                    id,
+                    frames,
+                    next: 0,
+                });
+                drop(state);
+                animate(app.clone());
+            }
+        }
+        Reply::Cancelled => finish_preview(ui),
+        Reply::Done => ui.set_notification(app.state().text("TextCompleted").into()),
+        Reply::Settings(settings) => app.state().settings = *settings,
+        Reply::Update(update) => ui.set_notification(
+            format!("{} {}", app.state().text("TitleUpdates"), update.version).into(),
+        ),
+        Reply::Rules(rules) => {
+            let mut state = app.state();
+            state.rules = rules;
+            state.rules_ready = true;
+            refresh_rules(ui, &state);
+        }
+        Reply::Apps(apps) => {
+            let mut state = app.state();
+            state.apps = apps;
+            ui.set_apps_busy(false);
+            // As upstream, the first entry is preselected.
+            ui.set_app_selected(if state.apps.is_empty() { -1 } else { 0 });
+            refresh_apps(ui, &state);
+        }
+        Reply::App(picked) => {
+            let mut state = app.state();
+            state.apps.push(*picked);
+            ui.set_app_selected(state.apps.len() as i32 - 1);
+            refresh_apps(ui, &state);
+        }
+        Reply::MusicRules {
+            rules,
+            restart_needed,
+        } => {
+            let mut state = app.state();
+            state.music = rules;
+            state.context.music_restart_needed = restart_needed;
+            ui.set_apps_busy(false);
+            ui.set_music_restart_needed(restart_needed);
+            refresh_music(ui, &state);
+        }
+    }
+}
+
+/// Show the settings, texts and background the worker just read.
+fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
+    let mut state = app.state();
+    state.settings = *bundle.settings;
+    state.context = bundle.context;
+    state.ready = true;
+    ui.set_music_restart_needed(state.context.music_restart_needed);
+    state.displays = state.context.displays.clone();
+    ui.set_theme(state.settings.application_theme.0);
+    ui.set_text(ui_model::ui_text(&bundle.resources));
+    ui.set_nav_labels(ui_model::nav_labels(&bundle.resources));
+    state.resources = Some(bundle.resources);
+    ui.set_has_background(bundle.background.is_some());
+    ui.set_background_picture(
+        bundle
+            .background
+            .as_ref()
+            .map_or_else(slint::Image::default, ui_model::image),
+    );
+    ui.set_update_banner(state.settings.is_updated_notify);
+    if ui.get_page() != "Customise" {
+        let saved = state
+            .settings
+            .selected_display
+            .as_ref()
+            .and_then(|display| display.device_id.clone());
+        state.selected_display = state
+            .displays
+            .iter()
+            .position(|d| Some(&d.device_id) == saved.as_ref())
+            .or_else(|| state.displays.iter().position(|d| d.is_primary))
+            .unwrap_or(0);
+    }
+    refresh_displays(ui, &state);
+    refresh_control_panel(ui, &state);
+    refresh_settings(ui, &state, ui.get_page().as_str());
+    // A hint set when the change was sent stays on screen.
+    if let Some(warning) = bundle.warning {
+        ui.set_notification(warning.into());
+    }
+    let root = state.library_root();
+    let rescan = root != state.library_root;
+    state.library_root.clone_from(&root);
+    if rescan {
+        state.thumbnails.clear();
+    }
+    drop(state);
+    if let (true, Some(root)) = (rescan, root) {
+        app.send(Command::Library { root });
+    }
+}
+
+fn refresh_displays(ui: &MainWindow, state: &State) {
+    ui.set_displays(ModelRc::new(VecModel::from(
+        state
+            .displays
+            .iter()
+            .map(|d| d.display_name.clone().into())
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_display_index(state.selected_display as i32);
+}
+
+fn refresh_rules(ui: &MainWindow, state: &State) {
+    ui.set_rules(ModelRc::new(VecModel::from(
+        lively_ui::app_rules::listed(&state.rules)
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<slint::SharedString>>(),
+    )));
+    ui.set_rules_ready(state.rules_ready);
+    ui.set_rules_busy(state.rules_busy);
+}
+
+fn change_rules(
+    app: &App,
+    change: impl FnOnce(
+        &lively_ipc::settings::AppRulesSettings,
+    ) -> Result<lively_ipc::settings::AppRulesSettings, &'static str>,
+) {
+    let command = {
+        let state = app.state();
+        if !state.rules_ready || state.rules_busy {
+            return;
+        }
+        match change(&state.rules) {
+            Ok(next) if next != state.rules => Some(Command::SaveRules(next)),
+            Ok(_) => None,
+            Err(key) => {
+                if let Some(ui) = app.window.upgrade() {
+                    ui.set_notification(state.text(key).into());
+                }
+                return;
+            }
+        }
+    };
+    if let Some(command) = command {
+        request_rules(app, command, true);
+    }
+}
+
+fn request_rules(app: &App, command: Command, saving: bool) {
+    {
+        let mut state = app.state();
+        if state.rules_busy {
+            return;
+        }
+        state.rules_busy = true;
+        state.rules_ready = false;
+        if let Some(ui) = app.window.upgrade() {
+            refresh_rules(&ui, &state);
+        }
+    }
+    let handle = app.clone();
+    let result = app.queue.send(command, move |result| {
+        let weak = handle.window.clone();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            handle.state().rules_busy = false;
+            match result {
+                Ok(Reply::Rules(rules)) => {
+                    apply_reply(&handle, &ui, Reply::Rules(rules));
+                }
+                Ok(_) => ui.set_notification(handle.state().text("TextError").into()),
+                Err(error) => {
+                    ui.set_notification(error.0.into());
+                    // A failed save/readback can have committed. Reconcile through
+                    // a fresh read, leaving editing disabled if that also fails.
+                    if saving {
+                        request_rules(&handle, Command::Rules, false);
+                    }
+                }
+            }
+            refresh_rules(&ui, &handle.state());
+        });
+    });
+    if let Err(error) = result {
+        let mut state = app.state();
+        state.rules_busy = false;
+        if let Some(ui) = app.window.upgrade() {
+            refresh_rules(&ui, &state);
+            ui.set_notification(error.0.into());
+        }
+    }
+}
+
+fn refresh_control_panel(ui: &MainWindow, state: &State) {
+    let settings = &state.settings;
+    ui.set_audio_volume(settings.audio_volume_global);
+    ui.set_arrangement_index(settings.wallpaper_arrangement.0);
+    ui.set_screensaver_type(settings.screensaver_type.0);
+    ui.set_screensaver_arrangement(settings.screensaver_arragement.0);
+    ui.set_pick_screen(!settings.remember_selected_screen);
+}
+
+fn refresh_settings(ui: &MainWindow, state: &State, page: &str) {
+    ui.set_settings(
+        state
+            .resources
+            .as_ref()
+            .map_or_else(ModelRc::default, |resources| {
+                ui_model::setting_rows(&state.settings, page, resources, &state.context)
+            }),
+    );
+}
+
+fn refresh_apps(ui: &MainWindow, state: &State) {
+    ui.set_running_apps(ModelRc::new(VecModel::from(
+        state
+            .apps
+            .iter()
+            .map(|app| AppRow {
+                name: app.name.clone().into(),
+                path: app.path.to_string_lossy().into_owned().into(),
+                icon: app
+                    .icon
+                    .as_ref()
+                    .map_or_else(slint::Image::default, ui_model::image),
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+fn refresh_music(ui: &MainWindow, state: &State) {
+    ui.set_music_apps(ModelRc::new(VecModel::from(
+        state
+            .music
+            .iter()
+            .map(|rule| AppRow {
+                name: rule.app_name.clone().unwrap_or_default().into(),
+                path: rule.app_path.clone().unwrap_or_default().into(),
+                icon: Default::default(),
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+fn open_page(ui: &MainWindow, page: &str) {
+    ui.set_settings(ModelRc::default());
+    ui.set_page(page.into());
+}
+
+/// Show the application picker for `target`.
+fn choose_application(app: &App, ui: &MainWindow, target: AppTarget) {
+    {
+        let mut state = app.state();
+        state.app_target = target;
+        state.apps.clear();
+        refresh_apps(ui, &state);
+    }
+    ui.set_app_selected(-1);
+    ui.set_apps_busy(true);
+    open_page(ui, "Choose application");
+    app.send_then(Command::RunningApps, |_, ui, succeeded| {
+        if !succeeded {
+            ui.set_apps_busy(false);
+        }
+    });
+}
+
+fn accept_application(app: &App, ui: &MainWindow) {
+    let (target, picked) = {
+        let state = app.state();
+        let picked = usize::try_from(ui.get_app_selected())
+            .ok()
+            .and_then(|index| state.apps.get(index).cloned());
+        (state.app_target, picked)
+    };
+    let Some(picked) = picked else {
+        return;
+    };
+    open_page(ui, target.page());
+    match target {
+        AppTarget::PauseRule => {
+            change_rules(app, |rules| lively_ui::app_rules::add(rules, &picked.name))
+        }
+        AppTarget::MusicExclusion => app.send(Command::AddMusicRule(picked.path)),
+    }
+}
+
+fn remove_music_rule(app: &App, index: i32) {
+    let Ok(index) = usize::try_from(index) else {
+        return;
+    };
+    let name = app
+        .state()
+        .music
+        .get(index)
+        .and_then(|rule| rule.app_name.clone());
+    if let Some(name) = name {
+        app.send(Command::RemoveMusicRule { index, name });
+    }
+}
+
+/// The buttons of the settings cards and the link rows.
+fn activate(app: &App, key: &str) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    let opened = match key {
+        "rules:open" | "rules:refresh" => {
+            ui.set_page("App rules".into());
+            ui.set_settings(ModelRc::default());
+            request_rules(app, Command::Rules, false);
+            Ok(())
+        }
+        "rules:back" => {
+            ui.set_page("Performance".into());
+            ui.invoke_navigate("Performance".into());
+            Ok(())
+        }
+        "music:open" => {
+            open_page(&ui, "App exclusion");
+            app.send(Command::MusicRules);
+            Ok(())
+        }
+        "music:back" => {
+            ui.set_page("Wallpaper".into());
+            ui.invoke_navigate("Wallpaper".into());
+            Ok(())
+        }
+        "apps:rules" => {
+            choose_application(app, &ui, AppTarget::PauseRule);
+            Ok(())
+        }
+        "apps:music" => {
+            choose_application(app, &ui, AppTarget::MusicExclusion);
+            Ok(())
+        }
+        "apps:browse" => {
+            launch_picker(app, PickerRequest::Application);
+            Ok(())
+        }
+        "apps:accept" => {
+            accept_application(app, &ui);
+            Ok(())
+        }
+        "apps:cancel" => {
+            let page = app.state().app_target.page();
+            open_page(&ui, page);
+            Ok(())
+        }
+        "theme:colors" => lively_ui::shell::open("ms-settings:colors"),
+        "theme:open" => {
+            launch_picker(app, PickerRequest::Theme);
+            Ok(())
+        }
+        "theme:show" => lively_ui::shell::open(
+            app.state()
+                .settings
+                .application_theme_background_path
+                .as_deref()
+                .unwrap_or_default(),
+        ),
+        "theme:delete" => {
+            app.save(Command::DeleteTheme);
+            Ok(())
+        }
+        "screensaver:windows" => lively_ui::shell::screensaver_settings(),
+        "debug:show" => {
+            app.send(Command::ShowDebugger);
+            Ok(())
+        }
+        "debug:export" => {
+            launch_picker(app, PickerRequest::Logs);
+            Ok(())
+        }
+        "wallpapers:restart-music" => {
+            app.save(Command::RestartMusicWallpapers);
+            Ok(())
+        }
+        "WallpaperDir:change" => {
+            launch_picker(app, PickerRequest::WallpaperDir);
+            Ok(())
+        }
+        "WallpaperDir:open" => lively_ui::shell::open(
+            app.state()
+                .settings
+                .wallpaper_dir
+                .as_deref()
+                .unwrap_or_default(),
+        ),
+        _ => match key.strip_prefix("link:") {
+            Some(url) => lively_ui::shell::open(url),
+            None => Ok(()),
+        },
+    };
+    if let Err(error) = opened {
+        ui.set_notification(error.0.into());
+    }
+}
+
+fn select_display(app: &App, index: i32) {
+    let Ok(index) = usize::try_from(index) else {
+        return;
+    };
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    let mut state = app.state();
+    state.selected_display = index;
+    let Some(selected) = state.selected_screen() else {
+        return;
+    };
+    if ui.get_page() != "Customise" {
+        drop(state);
+        app.edit("SelectedDisplay", selected.device_id);
+    } else if let (Some(vm), Some(library_root)) = (state.customise.as_ref(), state.library_root())
+    {
+        let command = Command::OpenProperties {
+            wallpaper: vm.wallpaper.clone(),
+            library_root,
+            selected,
+            arrangement: state.settings.wallpaper_arrangement,
+        };
+        drop(state);
+        ui.set_controls(ModelRc::default());
+        app.send(command);
+    }
+}
+
+fn set_wallpaper(app: &App, wallpaper: String, display: String) {
+    app.send_then(
+        Command::SetWallpaper { wallpaper, display },
+        |app, ui, succeeded| {
+            if !succeeded {
+                return;
+            }
+            let state = app.state();
+            // The dynamic theme follows the wallpaper.
+            let dynamic = state.settings.application_theme_background
+                == lively_models::AppThemeBackground::dynamic;
+            let first = !state.settings.control_panel_opened;
+            let hint = state.text("ControlPanel.Subtitle");
+            drop(state);
+            if first {
+                app.edit("ControlPanelOpened", "true");
+                ui.set_notification(hint.into());
+            } else if dynamic {
+                app.send(Command::SettingsUi);
+            }
+        },
+    );
+}
+
+fn perform(app: &App, action: &str, id: &str) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    let mut state = app.state();
+    if !state.ready {
+        ui.set_notification(state.text("PleaseWait.Text").into());
+        return;
+    }
+    let display = state
+        .selected_screen()
+        .map(|d| d.device_id)
+        .unwrap_or_default();
+    let command = match action {
+        "set" => {
+            let choose = !state.settings.remember_selected_screen
+                && state.settings.wallpaper_arrangement.0 == ARRANGEMENT_PER_SCREEN
+                && state.displays.len() > 1;
+            if choose {
+                state.pending = Some(id.into());
+                ui.set_page("Choose display".into());
+            } else {
+                drop(state);
+                set_wallpaper(app, id.into(), display);
+            }
+            return;
+        }
+        "set-on-display" => {
+            let chosen = id
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| state.displays.get(index))
+                .map(|d| d.device_id.clone());
+            if let (Some(wallpaper), Some(chosen)) = (state.pending.take(), chosen) {
+                ui.set_page("Library".into());
+                drop(state);
+                set_wallpaper(app, wallpaper, chosen);
+            }
+            return;
+        }
+        "url" => {
+            let text = id.trim();
+            if text.is_empty() {
+                return;
+            }
+            // A pasted file path still imports the file.
+            if Path::new(text).is_file() {
+                drop(state);
+                perform(app, "import", text);
+                return;
+            }
+            Some(Command::AddUrl {
+                address: text.into(),
+            })
+        }
+        "import" => {
+            let path = Path::new(id);
+            if lively_common::file_util::is_package_extension(path) {
+                state
+                    .library_root()
+                    .map(|library_root| Command::ImportPackage {
+                        path: id.into(),
+                        library_root,
+                    })
+            } else {
+                let category = lively_common::file_util::file_type(path).0;
+                if category < 0 {
+                    ui.set_notification(state.text("TextError").into());
+                    None
+                } else {
+                    Some(Command::Create {
+                        path: id.into(),
+                        category,
+                    })
+                }
+            }
+        }
+        "Edit" => Some(Command::Edit {
+            wallpaper: id.into(),
+        }),
+        "Preview" => Some(Command::Preview {
+            wallpaper: id.into(),
+        }),
+        "Delete" => {
+            ui.set_page("Confirm delete".into());
+            None
+        }
+        // Until deletion is verified against a real library, only a test one.
+        "confirm-delete" => match std::env::var("LIVELY_UI_TEST_LIBRARY") {
+            Ok(library_root) => Some(Command::Delete {
+                wallpaper: id.into(),
+                library_root,
+            }),
+            Err(_) => {
+                ui.set_notification(state.text("ComingSoon.Text").into());
+                None
+            }
+        },
+        "Share" => {
+            ui.set_page("Share".into());
+            None
+        }
+        "export" => {
+            let title = state
+                .library
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.title.clone())
+                .unwrap_or_default();
+            drop(state);
+            launch_picker(
+                app,
+                PickerRequest::Export {
+                    wallpaper: id.into(),
+                    title,
+                },
+            );
+            return;
+        }
+        "Customise" => match (state.selected_screen(), state.library_root()) {
+            (Some(selected), Some(library_root)) => {
+                ui.set_controls(ModelRc::default());
+                Some(Command::OpenProperties {
+                    wallpaper: id.into(),
+                    library_root,
+                    selected,
+                    arrangement: state.settings.wallpaper_arrangement,
+                })
+            }
+            _ => {
+                ui.set_notification(state.text("TextError").into());
+                None
+            }
+        },
+        "reset" => {
+            // Fresh widgets, so that typed text is replaced by the default.
+            ui.set_controls(ModelRc::default());
+            state.customise.as_ref().map(|_| Command::ResetProperties)
+        }
+        "check-update" => Some(Command::CheckUpdate),
+        "start-update" => Some(Command::StartUpdate),
+        "whats-new" => {
+            ui.set_page("Updates".into());
+            ui.set_settings(ModelRc::default());
+            None
+        }
+        "stop" => Some(Command::CloseAll),
+        _ => {
+            ui.set_notification(state.text("ComingSoon.Text").into());
+            None
+        }
+    };
+    drop(state);
+    if let Some(command) = command {
+        app.send(command);
+    }
+}
+
+fn change_property(app: &App, name: &str, text: &str) {
+    let state = app.state();
+    let Some(vm) = state.customise.as_ref() else {
+        return;
+    };
+    let kind = serde_json::to_value(vm.controls.get(name)).unwrap_or_default();
+    let value = if ["textbox", "color", "folderDropdown"]
+        .contains(&kind["type"].as_str().unwrap_or_default())
+    {
+        json!(text)
+    } else {
+        serde_json::from_str(text).unwrap_or(Value::Null)
+    };
+    let command = Command::ChangeProperties {
+        wallpaper: vm.wallpaper.clone(),
+        display: vm.display.clone(),
+        name: name.into(),
+        value,
+    };
+    drop(state);
+    app.send(command);
+}
+
+/// `MainWindow.Window_Closed`: the first close explains the tray icon, and the
+/// update notice is dismissed by closing.
+fn close_requested(app: &App) -> slint::CloseRequestResponse {
+    if let Some(ui) = app.window.upgrade()
+        && !ui.get_preview_session().is_empty()
+    {
+        ui.set_preview_close_after(true);
+        preview_decision(app, false);
+        return slint::CloseRequestResponse::KeepWindowShown;
+    }
+    let mut state = app.state();
+    if !state.ready || state.closing {
+        return slint::CloseRequestResponse::HideWindow;
+    }
+    if state.settings.is_first_run {
+        state.closing = true;
+        let hint = state.text("MinimizedTray.Text");
+        drop(state);
+        app.edit("IsFirstRun", "false");
+        let window = app.window.clone();
+        CLOSER.with(|timer| {
+            timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_secs(4),
+                move || {
+                    if let Some(ui) = window.upgrade() {
+                        let _ = ui.hide();
+                    }
+                },
+            );
+        });
+        if let Some(ui) = app.window.upgrade() {
+            ui.set_notification(hint.into());
+        }
+        return slint::CloseRequestResponse::KeepWindowShown;
+    }
+    if state.settings.is_updated_notify {
+        drop(state);
+        // The worker finishes queued commands before the process exits.
+        app.edit("IsUpdatedNotify", "false");
+    }
+    slint::CloseRequestResponse::HideWindow
+}
+
+fn load_thumbnails(app: &App, start: i32, count: i32) {
+    let (paths, generation) = {
+        let mut state = app.state();
+        let paths = state
+            .library
+            .filtered()
+            .into_iter()
+            .skip(start.max(0) as usize)
+            .take(count.clamp(0, 24) as usize)
+            .filter_map(|entry| {
+                entry
+                    .thumbnail
+                    .as_ref()
+                    .map(|path| (entry.id.clone(), path.clone()))
+            })
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return;
+        }
+        state.thumbnail_generation += 1;
+        (paths, state.thumbnail_generation)
+    };
+    let handle = app.clone();
+    let sent = app.queue.send(Command::Thumbnails(paths), move |result| {
+        let window = handle.window.clone();
+        let _ = window.upgrade_in_event_loop(move |ui| {
+            if let Ok(Reply::Thumbnails { images, warnings }) = result {
+                let mut state = handle.state();
+                // A newer scroll position replaced this request.
+                if state.thumbnail_generation != generation {
+                    return;
+                }
+                state.thumbnails = images.into_iter().collect();
+                refresh_thumbnail_images(&ui, &state);
+                if !warnings.is_empty() {
+                    ui.set_notification(warnings.join("\n").into());
+                }
+            }
+        });
+    });
+    if let (Err(error), Some(ui)) = (sent, app.window.upgrade()) {
+        ui.set_notification(error.0.into());
+    }
+}
+
+/// Upstream plays every visible preview; this UI plays the one under the
+/// pointer, which keeps the software renderer idle otherwise.
+fn tile_hover(app: &App, ui: &MainWindow, id: &str, hovered: bool) {
+    let mut state = app.state();
+    if !hovered {
+        if state.hover.as_deref() == Some(id) {
+            drop(state);
+            stop_animation(app, ui);
+        }
+        return;
+    }
+    if state.settings.ui_mode.0 != UI_MODE_NORMAL {
+        return;
+    }
+    let preview = state
+        .library
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.preview.clone())
+        .filter(|path| {
+            Path::new(path)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+        });
+    if let Some(path) = preview {
+        state.hover = Some(id.into());
+        drop(state);
+        app.send(Command::Animation {
+            id: id.into(),
+            path,
+        });
+    }
+}
+
+fn animate(app: App) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    let mut state = app.state();
+    let Some(animation) = state.animation.as_mut() else {
+        return;
+    };
+    let frame = animation.frames[animation.next].clone();
+    animation.next = (animation.next + 1) % animation.frames.len();
+    let more = animation.frames.len() > 1;
+    set_tile_image(&ui, &animation.id, ui_model::image(&frame.image));
+    drop(state);
+    if more {
+        ANIMATOR.with(|timer| {
+            timer.start(slint::TimerMode::SingleShot, frame.delay, move || {
+                animate(app.clone());
+            });
+        });
+    }
+}
+
+fn stop_animation(app: &App, ui: &MainWindow) {
+    ANIMATOR.with(slint::Timer::stop);
+    let mut state = app.state();
+    state.hover = None;
+    if let Some(animation) = state.animation.take() {
+        let still = state
+            .thumbnails
+            .get(&animation.id)
+            .map_or_else(slint::Image::default, ui_model::image);
+        set_tile_image(ui, &animation.id, still);
+    }
+}
+
+fn set_tile_image(ui: &MainWindow, id: &str, image: slint::Image) {
+    for row in ui.get_tiles().iter() {
+        if let Some(index) = row.ids.iter().position(|other| other == id) {
+            row.images.set_row_data(index, image);
+            return;
+        }
+    }
+}
+
+fn update_preview_surface(ui: &MainWindow) {
+    LIVE_PREVIEW.with(|surface| {
+        if let Some(surface) = surface.borrow().as_ref() {
+            let scale = ui.window().scale_factor();
+            let [left, top, width, height] = PREVIEW_AREA
+                .get()
+                .map(|value| (value * scale).round() as i32);
+            if let Err(error) = surface.bounds(left, top, width, height) {
+                ui.set_notification(error.0.into());
+            }
+        }
+    });
+}
+
+fn finish_preview(ui: &MainWindow) {
+    LIVE_PREVIEW.with(|surface| {
+        surface.borrow_mut().take();
+    });
+    if !ui.get_preview_session().is_empty() {
+        ui.set_preview_session(Default::default());
+        ui.set_preview_pending(false);
+        ui.set_page("Library".into());
+        if ui.get_preview_close_after() {
+            let _ = ui.hide();
+        }
+        ui.set_preview_close_after(false);
+    }
+}
+
+fn preview_decision(app: &App, accept: bool) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    if ui.get_preview_session().is_empty() || (accept && ui.get_preview_pending()) {
+        return;
+    }
+    if accept && !ui.get_preview_source_folder().is_empty() && !ui.get_preview_project_confirmed() {
+        return;
+    }
+    let session = ui.get_preview_session();
+    let decision = lively_ui::preview::Decision {
+        session: session.to_string(),
+        accept,
+        project_confirmed: ui.get_preview_project_confirmed(),
+        title: ui.get_preview_title().to_string(),
+        author: ui.get_preview_author().to_string(),
+        description: ui.get_preview_description().to_string(),
+        website: ui.get_preview_website().to_string(),
+    };
+    ui.set_preview_pending(true);
+    let weak = ui.as_weak();
+    let result = lively_ui::preview::decide(app.pipe.clone(), decision, move |result| {
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if ui.get_preview_session() != session {
+                return;
+            }
+            if let Err(error) = result {
+                ui.set_preview_pending(false);
+                ui.set_preview_close_after(false);
+                ui.set_notification(error.0.into());
+            }
+            // ACK only confirms the decision. The core's terminal message or
+            // final Create/Edit response closes the preview after cleanup.
+        });
+    });
+    if let Err(error) = result {
+        ui.set_preview_pending(false);
+        ui.set_preview_close_after(false);
+        ui.set_notification(error.0.into());
+    }
+}
+
+fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
+    match command {
+        CoreCommand::LibraryPreview(preview) => {
+            if !ui.get_preview_session().is_empty() && ui.get_preview_session() != preview.session {
+                return;
+            }
+            ui.set_preview_session(preview.session.into());
+            ui.set_preview_title(preview.title.into());
+            ui.set_preview_author(preview.author.into());
+            ui.set_preview_description(preview.description.into());
+            ui.set_preview_website(preview.website.into());
+            ui.set_preview_source_folder(preview.source_folder.unwrap_or_default().into());
+            ui.set_preview_project_confirmed(false);
+            ui.set_preview_pending(false);
+            ui.set_preview_close_after(false);
+            ui.set_settings(ModelRc::default());
+            ui.set_notification(Default::default());
+            ui.set_page("Library preview".into());
+            let _ = ui.show();
+            let owner = native_owner(ui);
+            if owner != 0 {
+                match lively_ui::live_preview::LivePreview::attach(owner, preview.hwnd) {
+                    Ok(surface) => {
+                        LIVE_PREVIEW.with(|slot| {
+                            *slot.borrow_mut() = Some(surface);
+                        });
+                        update_preview_surface(ui);
+                    }
+                    Err(error) => ui.set_notification(error.0.into()),
+                }
+            }
+        }
+        CoreCommand::LibraryPreviewClosed(closed) => {
+            if ui.get_preview_session() == closed.session {
+                finish_preview(ui);
+                if !closed.success && !closed.error.is_empty() {
+                    ui.set_notification(closed.error.into());
+                }
+            }
+        }
+        CoreCommand::Show => {
+            if let Err(error) = ui.show() {
+                ui.set_notification(format!("Unable to show window: {error}").into());
+            }
+            ui.window().set_minimized(false);
+            ui.window()
+                .with_winit_window(|window| window.focus_window());
+        }
+        CoreCommand::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            ui.window().set_position(slint::PhysicalPosition::new(x, y));
+            ui.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+        }
+        CoreCommand::Busy(busy) => ui.set_core_busy(busy),
+        CoreCommand::ControlPanel | CoreCommand::Updates => {
+            let page = if command == CoreCommand::ControlPanel {
+                "Control panel"
+            } else {
+                "Updates"
+            };
+            ui.set_settings(ModelRc::default());
+            ui.set_page(page.into());
+        }
+    }
+}
+
+enum PickerRequest {
+    Application,
+    Wallpapers,
+    Property { name: String, color: bool },
+    Theme,
+    WallpaperDir,
+    Logs,
+    Export { wallpaper: String, title: String },
+}
+
+enum Picked {
+    Application(PathBuf),
+    Wallpapers(Vec<PathBuf>),
+    Color(String, String),
+    Folder(String, Vec<PathBuf>),
+    Command(Command),
+    Cancelled,
+}
+
+fn file_name_from(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_matches([' ', '.']);
+    if name.is_empty() {
+        "wallpaper.zip".into()
+    } else {
+        format!("{name}.zip")
+    }
+}
+
+/// Native dialogs block, so each runs on its own short-lived thread.
+fn launch_picker(app: &App, request: PickerRequest) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    let (initial, filter, identity) = {
+        let mut state = app.state();
+        if state.picker_open {
+            return;
+        }
+        let (initial, filter, identity) = match &request {
+            PickerRequest::Wallpapers => (
+                String::new(),
+                "*.zip|*.mp4|*.webm|*.mkv|*.gif|*.png|*.jpg|*.jpeg|*.html|*.exe".into(),
+                None,
+            ),
+            PickerRequest::Property { name, .. } => {
+                let Some(vm) = &state.customise else {
+                    return;
+                };
+                let value = serde_json::to_value(vm.controls.get(name)).unwrap_or_default();
+                (
+                    value["value"].as_str().unwrap_or_default().to_owned(),
+                    value["filter"].as_str().unwrap_or("*").to_owned(),
+                    Some((vm.wallpaper.clone(), vm.display.clone())),
+                )
+            }
+            PickerRequest::Application => (String::new(), "*.exe".into(), None),
+            PickerRequest::Theme => (String::new(), "*.jpg|*.jpeg|*.png|*.gif".into(), None),
+            _ => Default::default(),
+        };
+        state.picker_open = true;
+        (initial, filter, identity)
+    };
+    let owner = native_owner(&ui);
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("lively-ui-picker".into())
+        .spawn(move || {
+            use lively_ui::pickers;
+            let picked = match request {
+                PickerRequest::Application => {
+                    pickers::files(owner, false, &filter).and_then(|paths| {
+                        let Some(path) = paths.into_iter().next() else {
+                            return Ok(Picked::Cancelled);
+                        };
+                        if !path.is_file()
+                            || !path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                        {
+                            return Err(lively_ui::UiError("Expected an executable file".into()));
+                        }
+                        Ok(Picked::Application(path))
+                    })
+                }
+                PickerRequest::Wallpapers => {
+                    pickers::files(owner, true, &filter).map(Picked::Wallpapers)
+                }
+                PickerRequest::Property { name, color: true } => pickers::color(owner, &initial)
+                    .map(|value| {
+                        value.map_or(Picked::Cancelled, |value| Picked::Color(name, value))
+                    }),
+                PickerRequest::Property { name, color: false } => {
+                    pickers::files(owner, true, &filter).map(|paths| Picked::Folder(name, paths))
+                }
+                PickerRequest::Theme => pickers::files(owner, false, &filter).map(|paths| {
+                    paths
+                        .into_iter()
+                        .next()
+                        .map_or(Picked::Cancelled, |picture| {
+                            Picked::Command(Command::AddTheme { picture })
+                        })
+                }),
+                PickerRequest::WallpaperDir => pickers::folder(owner).map(|folder| {
+                    folder.map_or(Picked::Cancelled, |chosen| {
+                        Picked::Command(Command::MoveWallpaperDir { chosen })
+                    })
+                }),
+                PickerRequest::Logs => {
+                    pickers::save(owner, &lively_ui::shell::log_file_name(), "zip").map(|file| {
+                        file.map_or(Picked::Cancelled, |destination| {
+                            Picked::Command(Command::ExportLogs { destination })
+                        })
+                    })
+                }
+                PickerRequest::Export { wallpaper, title } => {
+                    pickers::save(owner, &file_name_from(&title), "zip").map(|file| {
+                        file.map_or(Picked::Cancelled, |destination| {
+                            Picked::Command(Command::Export {
+                                wallpaper,
+                                destination: destination.to_string_lossy().into_owned(),
+                            })
+                        })
+                    })
+                }
+            };
+            let window = handle.window.clone();
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                let mut state = handle.state();
+                state.picker_open = false;
+                if let Some((wallpaper, display)) = identity
+                    && !state
+                        .customise
+                        .as_ref()
+                        .is_some_and(|vm| vm.wallpaper == wallpaper && vm.display == display)
+                {
+                    // The customisation changed while the dialog was open.
+                    ui.set_notification(state.text("TextError").into());
+                    return;
+                }
+                drop(state);
+                match picked {
+                    Ok(Picked::Application(path)) => handle.send(Command::AppFromPath(path)),
+                    Ok(Picked::Wallpapers(paths)) => {
+                        for path in paths {
+                            ui.invoke_action(
+                                "import".into(),
+                                path.to_string_lossy().into_owned().into(),
+                            );
+                        }
+                    }
+                    Ok(Picked::Color(name, value)) => {
+                        ui.invoke_property_change(name.into(), value.into());
+                    }
+                    Ok(Picked::Folder(name, sources)) if !sources.is_empty() => {
+                        handle.send(Command::ImportPropertyFiles { name, sources });
+                    }
+                    Ok(Picked::Command(
+                        command @ (Command::AddTheme { .. } | Command::MoveWallpaperDir { .. }),
+                    )) => handle.save(command),
+                    Ok(Picked::Command(command)) => handle.send(command),
+                    Ok(_) => {}
+                    Err(error) => ui.set_notification(error.0.into()),
+                }
+            });
+        });
+    if let Err(error) = spawned {
+        app.state().picker_open = false;
+        ui.set_notification(error.to_string().into());
+    }
+}
+
+fn native_owner(ui: &MainWindow) -> isize {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    ui.window()
+        .with_winit_window(
+            |window| match window.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                _ => 0,
+            },
+        )
+        .unwrap_or(0)
+}
+
+fn refresh_library(ui: &MainWindow, state: &State) {
+    let entries = state.library.filtered();
+    ui.set_tiles(ModelRc::new(VecModel::from(
+        entries
+            .chunks(state.columns.max(1))
+            .map(|entries| TileRow {
+                images: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            state
+                                .thumbnails
+                                .get(&entry.id)
+                                .map_or_else(slint::Image::default, ui_model::image)
+                        })
+                        .collect::<Vec<_>>(),
+                )),
+                titles: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|e| e.title.clone().into())
+                        .collect::<Vec<_>>(),
+                )),
+                ids: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|e| e.id.clone().into())
+                        .collect::<Vec<_>>(),
+                )),
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+fn refresh_thumbnail_images(ui: &MainWindow, state: &State) {
+    for row in ui.get_tiles().iter() {
+        for (index, id) in row.ids.iter().enumerate() {
+            let image = state
+                .thumbnails
+                .get(id.as_str())
+                .map_or_else(slint::Image::default, ui_model::image);
+            row.images.set_row_data(index, image);
+        }
+    }
+}
+
+/// `#RRGGBB`, or `#AARRGGBB` with the alpha ignored; pink when unreadable.
+fn swatch(value: &str) -> slint::Color {
+    let digits = value.strip_prefix('#').unwrap_or_default();
+    let rgb = match (digits.len(), u32::from_str_radix(digits, 16)) {
+        (6 | 8, Ok(number)) => number & 0x00ff_ffff,
+        _ => 0x00ff_c0cb,
+    };
+    slint::Color::from_argb_encoded(0xff00_0000 | rgb)
+}
+
+fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {
+    let rows = vm
+        .controls
+        .iter()
+        .map(|(name, control)| {
+            let v = serde_json::to_value(control).unwrap_or_default();
+            let folder_items = vm.folder_items.get(name);
+            let folder_index = folder_items
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .position(|item| Some(item.as_str()) == v["value"].as_str())
+                })
+                .map_or(-1, |index| index as i32);
+            PropertyRow {
+                name: name.into(),
+                label: v["text"].as_str().unwrap_or(name).into(),
+                kind: v["type"].as_str().unwrap_or("unknown").into(),
+                value: v["value"].as_str().unwrap_or_default().into(),
+                checked: v["value"].as_bool().unwrap_or(false),
+                number: v["value"].as_f64().unwrap_or_default() as f32,
+                minimum: v["min"].as_f64().unwrap_or_default() as f32,
+                maximum: v["max"].as_f64().unwrap_or(100.) as f32,
+                step: v["step"].as_f64().unwrap_or(1.) as f32,
+                swatch: swatch(v["value"].as_str().unwrap_or_default()),
+                items: ModelRc::new(VecModel::from(
+                    folder_items
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            v["items"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect::<Vec<_>>()
+                        })
+                        .into_iter()
+                        .map(Into::into)
+                        .collect::<Vec<_>>(),
+                )),
+                index: if folder_items.is_some() {
+                    folder_index
+                } else {
+                    v["value"].as_i64().unwrap_or_default() as i32
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    let shown = ui.get_controls();
+    let same_panel = shown.row_count() == rows.len()
+        && shown
+            .iter()
+            .zip(&rows)
+            .all(|(a, b)| a.name == b.name && a.kind == b.kind);
+    if same_panel {
+        for (index, row) in rows.into_iter().enumerate() {
+            shown.set_row_data(index, row);
+        }
+    } else {
+        ui.set_controls(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+#[cfg(test)]
+mod command_integration {
+    use super::*;
+    use slint::platform::{
+        EventLoopProxy, Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    use std::{io::Write, process::Stdio, rc::Rc, sync::mpsc};
+
+    enum Event {
+        Invoke(Box<dyn FnOnce() + Send>),
+        Quit,
+    }
+    struct Proxy(mpsc::Sender<Event>);
+    impl EventLoopProxy for Proxy {
+        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+            self.0
+                .send(Event::Quit)
+                .map_err(|_| slint::EventLoopError::EventLoopTerminated)
+        }
+        fn invoke_from_event_loop(
+            &self,
+            event: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), slint::EventLoopError> {
+            self.0
+                .send(Event::Invoke(event))
+                .map_err(|_| slint::EventLoopError::EventLoopTerminated)
+        }
+    }
+    struct Headless {
+        window: Rc<MinimalSoftwareWindow>,
+        sender: mpsc::Sender<Event>,
+        receiver: mpsc::Receiver<Event>,
+    }
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.window.clone())
+        }
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+            Some(Box::new(Proxy(self.sender.clone())))
+        }
+        fn run_event_loop(&self) -> Result<(), slint::PlatformError> {
+            while let Ok(Event::Invoke(event)) = self
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+            {
+                event();
+            }
+            Ok(())
+        }
+    }
+
+    // PROP-07
+    #[test]
+    fn colour_swatches_and_export_names() {
+        let rgb = |r, g, b| slint::Color::from_rgb_u8(r, g, b);
+        assert_eq!(swatch("#102030"), rgb(0x10, 0x20, 0x30));
+        assert_eq!(swatch("#80102030"), rgb(0x10, 0x20, 0x30));
+        for unreadable in ["", "red", "#12345", "102030"] {
+            assert_eq!(swatch(unreadable), rgb(0xff, 0xc0, 0xcb), "{unreadable}");
+        }
+        assert_eq!(file_name_from("A: b/c?"), "A_ b_c_.zip");
+        assert_eq!(file_name_from(" .. "), "wallpaper.zip");
+    }
+
+    #[test]
+    fn redirected_stream_applies_each_action_on_slint_event_loop() {
+        if std::env::var_os("LIVELY_UI_STDIN_PROBE").is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "command_integration::redirected_stream_applies_each_action_on_slint_event_loop"])
+                .env("LIVELY_UI_STDIN_PROBE", "1")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().unwrap();
+            child.stdin.take().unwrap().write_all(b"WM RECT -1920 40 1000 680\nWM SHOW\nLM SHOWBUSY\nLM HIDEBUSY\nLM SHOWCUSTOMISEPANEL\nLM SHOWAPPUPDATEPAGE\n").unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless {
+            window: adapter,
+            sender,
+            receiver,
+        }))
+        .unwrap();
+        let window = MainWindow::new().unwrap();
+        let weak = window.as_weak();
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            read_commands(std::io::stdin().lock(), |command| {
+                let done_tx = done_tx.clone();
+                weak.upgrade_in_event_loop(move |ui| {
+                    apply_core_command(&ui, command.clone());
+                    match command {
+                        CoreCommand::Show => assert!(ui.window().is_visible()),
+                        CoreCommand::Busy(busy) => assert_eq!(ui.get_core_busy(), busy),
+                        CoreCommand::ControlPanel => assert_eq!(ui.get_page(), "Control panel"),
+                        CoreCommand::Updates => {
+                            assert_eq!(ui.get_page(), "Updates");
+                            done_tx.send(()).unwrap();
+                            slint::quit_event_loop().unwrap();
+                        }
+                        CoreCommand::LibraryPreview(_) | CoreCommand::LibraryPreviewClosed(_) => {}
+                        CoreCommand::Rect { width, height, .. } => {
+                            assert_eq!(ui.window().size(), slint::PhysicalSize::new(width, height))
+                        }
+                    }
+                })
+                .is_ok()
+            })
+            .unwrap();
+        });
+        slint::run_event_loop().unwrap();
+        reader.join().unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("all commands reached the event loop");
+    }
+
+    /// The callbacks, the worker and the window together, against a fake core.
+    // SET-03, SET-08, SET-09, SET-71, SET-73, L10N-04
+    #[cfg(windows)]
+    #[test]
+    fn window_follows_the_core() {
+        const NAME: &str = "command_integration::window_follows_the_core";
+        // The Slint platform is per process, so this runs in its own.
+        if std::env::var_os("LIVELY_UI_WINDOW_PROBE").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env("LIVELY_UI_WINDOW_PROBE", "1")
+                .env_remove("LIVELY_UI_TEST_LIBRARY")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let (sender, events) = mpsc::channel();
+        let (_unused, receiver) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Headless {
+            window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+            sender,
+            receiver,
+        }))
+        .unwrap();
+        let rig = crate::common::Rig::new(|settings| {
+            settings.remember_selected_screen = false;
+            settings.is_first_run = true;
+        });
+        let window = MainWindow::new().unwrap();
+        let app = App {
+            state: Arc::new(Mutex::new(State {
+                columns: 3,
+                ..Default::default()
+            })),
+            queue: rig.worker.queue().unwrap(),
+            pipe: rig.pipe.clone(),
+            window: window.as_weak(),
+        };
+        connect(&window, &app);
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                if let Ok(Event::Invoke(event)) =
+                    events.recv_timeout(std::time::Duration::from_millis(10))
+                {
+                    event();
+                }
+                slint::platform::update_timers_and_animations();
+                assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            }
+        };
+        window.set_page("General".into());
+        app.send(Command::SettingsUi);
+        until("settings", &|| window.get_settings().row_count() > 0);
+
+        let language = window
+            .get_settings()
+            .iter()
+            .find(|row| row.key == "Language")
+            .unwrap();
+        let german = language
+            .items
+            .iter()
+            .position(|name| name.contains("Deutsch"))
+            .unwrap();
+        window.invoke_edit("Language".into(), german.to_string().into());
+        assert!(window.get_settings_busy());
+        until("German texts", &|| !window.get_settings_busy());
+        assert_eq!(window.get_nav_labels().row_data(2).unwrap(), "Allgemein");
+        assert_eq!(window.get_text().cancel, "Abbrechen");
+
+        // Rules display only acknowledged core state; rejected edits reconcile.
+        // UI-41..43
+        let pick = |target: &str, name: &str| {
+            window.invoke_activate(target.into());
+            assert_eq!(window.get_page(), "Choose application");
+            until("running apps", &|| !window.get_apps_busy());
+            // The listed programs depend on the PC, so choose a known one.
+            app.state().apps = vec![lively_ui::apps::App {
+                name: name.into(),
+                path: rig.data.path().join(format!("{name}.exe")),
+                icon: None,
+            }];
+            window.set_app_selected(0);
+            window.invoke_activate("apps:accept".into());
+        };
+        let listed = || {
+            window
+                .get_rules()
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        window.invoke_activate("rules:open".into());
+        until("rules loaded", &|| window.get_rules_ready());
+        pick("apps:rules", "Game");
+        assert_eq!(window.get_page(), "App rules");
+        assert!(window.get_rules_busy());
+        until("rule saved", &|| window.get_rules_ready());
+        assert_eq!(listed(), ["Game"]);
+        assert_eq!(rig.core().rules.app_rules[0].rule, 0);
+        // A second rule for the same app changes nothing.
+        pick("apps:rules", "game");
+        assert_eq!(listed(), ["Game"]);
+        rig.core().reject_rules = true;
+        window.invoke_rule_remove(0);
+        until("rule failure readback", &|| window.get_rules_ready());
+        assert_eq!(listed(), ["Game"]);
+        assert!(window.get_notification().contains("rule save rejected"));
+        rig.core().reject_rules = false;
+        window.invoke_rule_remove(0);
+        until("rule removed", &|| window.get_rules_ready());
+        assert!(listed().is_empty());
+
+        // UI-49
+        window.invoke_activate("music:open".into());
+        pick("apps:music", "player");
+        assert_eq!(window.get_page(), "App exclusion");
+        until("music rule", &|| window.get_music_apps().row_count() == 1);
+        assert!(window.get_music_restart_needed());
+        let stored =
+            std::fs::read_to_string(rig.data.path().join("MusicAppExclusionRules.json")).unwrap();
+        assert!(stored.contains("player.exe"));
+        window.invoke_music_remove(0);
+        until("music rule removed", &|| {
+            window.get_music_apps().row_count() == 0
+        });
+        window.invoke_activate("wallpapers:restart-music".into());
+        until("music restarted", &|| {
+            !window.get_music_restart_needed() && !window.get_settings_busy()
+        });
+        window.set_page("General".into());
+        // With screen picking on, a click asks which display.
+        window.invoke_action("set".into(), "wall".into());
+        assert_eq!(window.get_page(), "Choose display");
+        window.invoke_action("set-on-display".into(), "1".into());
+        until("first wallpaper", &|| rig.stored().control_panel_opened);
+        assert!(rig.core().log.contains(&"set wall on display-2".into()));
+        until("idle", &|| !window.get_settings_busy());
+        let german = lively_ui::localization::load("de-DE").unwrap();
+        assert_eq!(
+            window.get_notification(),
+            german.get("ControlPanel.Subtitle")
+        );
+
+        // The first close explains the tray icon and then hides the window.
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(window.window().is_visible());
+        until("first run cleared", &|| !rig.stored().is_first_run);
+        until("idle", &|| !window.get_settings_busy());
+        assert_eq!(window.get_notification(), german.get("MinimizedTray.Text"));
+        until("window hidden", &|| !window.window().is_visible());
+
+        // The update notice is shown until the window is closed.
+        app.state().closing = false;
+        app.edit("IsUpdatedNotify", "true");
+        until("update notice", &|| window.get_update_banner());
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(!window.window().is_visible());
+        until("notice cleared", &|| !rig.stored().is_updated_notify);
+
+        // Typing in a property box must not replace the box (it would lose focus).
+        let property = |value: &str| {
+            lively_ui::CustomiseViewModel::new(
+                "w".into(),
+                "d".into(),
+                serde_json::from_value(
+                    json!({ "name": { "type": "textbox", "text": "Name", "value": value } }),
+                )
+                .unwrap(),
+            )
+        };
+        refresh_controls(&window, &property("a"));
+        let shown = window.get_controls();
+        refresh_controls(&window, &property("ab"));
+        assert!(shown == window.get_controls());
+        assert_eq!(shown.row_data(0).unwrap().value, "ab");
+    }
+}

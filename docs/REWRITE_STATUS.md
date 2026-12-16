@@ -1,0 +1,241 @@
+# Rust rewrite checkpoint
+
+## Current work: Sonnet swarm, from 2026-12-16 23:00
+
+This section replaces the "current" and "active" statements below. The user's rule
+is now: Opus only manages, Sonnet 5.5 at high effort writes the code. Codex runs
+have ended. Four Sonnet agents were started, each with its own files:
+
+| Agent | Owns | Task |
+|---|---|---|
+| core | `crates/lively-core` | staged Create/Edit import, open core rows |
+| UI | `crates/lively-ui` | application rules, import preview, open pages and rows |
+| web and packaging | `crates/lively-player-web`, `bench/`, later `installer/` and `scripts/` | WEB and JS rows, then INST and PKG rows |
+| parity | all other crates except those above, `docs/PARITY_EVIDENCE.md` | row-by-row checks against the C# source |
+
+The core and UI agents share `crates/lively-core/PREVIEW_PROTOCOL.md`, which core
+writes. Only the manager marks rows in `PARITY.md`. 21 of 789 rows are verified.
+
+**Priorities, changed by the user at 23:07:** feature parity first. The performance
+target for now is 50 % less CPU for the whole app, so under about 5.36 % against
+the 10.72 % baseline. The original goal of more than 90 % comes later. New code
+must still avoid polling, extra processes and work while paused or hidden. The 50 %
+target also still needs the whole-app comparison before it counts as met.
+
+## Earlier: Codex swarm continuation
+
+The user renewed the full Rust rewrite/parity/testing goal and requested a Codex
+agent swarm. Three Codex coding agents resumed disjoint core, UI and sysinfo work;
+a later read-only review checks the completed sampler and measurement changes.
+This section supersedes historical statements that no coding agents are active.
+
+Completed sampler increment: native WMI retrieves CPU/GPU metadata and native IP
+Helper queries implement opt-in default-route selection. Default initialization
+retains the legacy network-enumeration shell to preserve its adapter ordering:
+one shell launch instead of two; opt-in DefaultRoute uses none. Formatting,
+strict all-target Clippy and 17 tests pass. Read-only verification matched all
+six legacy names and exercised subscribe/pause/resume/unsubscribe. See
+`crates/lively-sysinfo/REPORT.md` for exact output and limitations. Startup launch
+counts are a structural improvement, not a measured whole-app speedup.
+
+Added `bench/whole_app.py` and `bench/WHOLE_APP.md`: collection observes an
+already configured complete core/player tree without controlling either app.
+Comparison requires repeated alternating, nonoverlapping matched workloads,
+stable binary hashes, usable counters and no concurrent Lively/build processes.
+Twelve rejection/collection tests pass without launching benchmark workloads,
+including a real timeout/termination/quiet-lock cleanup check for a disposable
+helper. Read-only review found no native COM/table ownership blocker; its quiet
+lease timeout finding was fixed with per-helper and overall collection deadlines.
+No matched replacement benchmark has been collected; the >90% target remains
+unproven. The tool explicitly cannot certify feature parity or DWM attribution.
+
+Core staged Create/Edit acceptance and UI application rules/preview integration
+are in progress. Their source changes are not acceptance evidence until the
+owning agents and cross-crate checks finish. The installed Lively, its data,
+startup settings and desktop remain outside all tests.
+
+## Latest continuation, 2026-12-16 late evening
+
+Later saturation diagnosis: a new direct-libVLC reference test passes. Both the
+reference and Rust saved/live property paths produce the same residual tint on
+the native D3D11 path, with exact sampled RGB agreement. The original neutral-grey
+test remains unchanged and failing; no runtime defaults were changed. See
+`crates/lively-player-media/saturation-reference-validation.txt` and its PROGRESS.
+
+All previously delegated coding runs stopped at provider limits. This continuation
+worked directly; no quota/spend-limit workaround or replacement agent was started.
+
+Media formatting and strict all-target Clippy pass. The interrupted additions now
+pass 30 default tests, including eight native WMF cases and the fake mpv harness.
+The explicit hardware-decoded libVLC close regression passed 120 closes with zero
+failures (401.38 seconds). Six other native VLC/mpv cases pass, but the saved
+saturation image check fails; its assertion remains unchanged. Full VLC parity
+is still open. See the current media PROGRESS and native-runtime-validation log.
+
+The current core compiles with shell integration. Its default suite passes 20
+unit tests and one real-pipe test. Strict all-target Clippy passes after replacing
+a manual membership scan and documenting a shared test-only helper's unused case.
+Explicit `private_profile` and `web_close` integration tests also pass: startup
+and tray effects stay disabled for the private profile; closing one web instance
+awaits actual teardown and preserves the other. Logs are in
+`crates/lively-core/continuation-{test,clippy,external}-output.txt`.
+
+The paired web session has twelve accepted runs, and the later covered-wallpaper
+session is smoke-only. Neither proves the full-app 90% target; see
+`bench/results/PAIRED_COMPARISON_LIMITS.md` for contention and DWM attribution limits.
+The historical checkpoints below describe earlier binaries and test results.
+
+Updated 2026-12-16. This is an active development checkpoint, not a completed rewrite.
+The required full feature parity and greater-than-90% performance improvement have
+not been demonstrated. `PARITY.md` remains the acceptance checklist; a unit-tested
+utility portion does not complete the corresponding UI or end-to-end behavior.
+
+## Verified in the continuation
+
+- Models/common: formatting, strict Clippy and 47 tests passed. Native Windows TLS
+  HTTPS smoke passed; AWS-LC is absent. See `crates/lively-common/PORT_REPORT.md`.
+- Desktop: strict Clippy and 19 tests passed, one native test remains ignored.
+  Read-only display/session queries matched Windows. No Explorer attachment test
+  or real desktop mutation has been performed.
+- Web: the measured stable release passed 8 unit and 3 real WebView2 integration tests, including local
+  subresources, storage, property/system/audio delivery, and paused screenshots.
+  The paused-capture fix temporarily resumes the controller, captures, then restores
+  suspension without changing logical playback events or deferred properties.
+- UI: 33 Rust and 3 resource checks passed. Its earlier actual-core smoke passed with a
+  temporary profile, private pipe and `--no-desktop`, including settings, displays,
+  app rules, persistence and shutdown. All 32 fresh development screenshots and
+  owned native file/color cancellation dialogs were checked. New property-copy
+  IPC validation is running against a frozen core snapshot; UI parity remains open.
+- CLI/watchdog/screensaver: 11/10/4 tests respectively passed. CLI oracle evidence
+  consists of 351 saved cases. Watchdog has retained process handles, scoped UI
+  cleanup, and `<parentPID> --no-desktop` to suppress only the desktop refresh in
+  isolated runs. Default debug binaries are in `target-lively-cli/debug`.
+- Root package tooling: a fixture package verified 56 hashes and 47 locale files,
+  rejected existing output and missing inputs, and created no output on preflight
+  failure. The actual seven-binary debug checkpoint was staged at
+  `dist/checkpoint-debug-20261216-165357`; its 56 hashes matched. The UI IPC smoke
+  passed again against that packaged core. This contains existing development
+  binaries and does not certify that every active source edit is included.
+  A newer frozen development package is at
+  `dist/checkpoint-debug-20261216-180145`, with all seven executable inputs and
+  47 locales. Its packaged core passed the updated property-copy UI smoke. The
+  packaged debug web player also passed the two-instance crash/recovery/paused
+  screenshot test (19.44 seconds), using bit-identical tested core/helper inputs.
+  The isolated launcher also passed an actual fresh-profile/private-pipe run and
+  shutdown forwarding against a frozen validated core; its core/launcher exited
+  cleanly with no UI or desktop effects.
+
+## Active integration work
+
+Core lifecycle integration remains open, but the corrected real two-instance web
+e2e has passed against the stable release player: both displays produced green
+screenshots only after live system information and properties arrived; pause,
+paused screenshot completion and clean core shutdown passed (10.06 seconds).
+The new actual crash fixture exposed a watchdog startup/registration race. The
+helper now has an optional tested receipt protocol and the core uses an async
+acknowledged actor on its existing runtime. Confirmed-ADD parent-crash cleanup
+passed (0.27 seconds). The latest web e2e passed again (8.37 seconds), including
+pinned helper/player/browser descendants all exiting after core shutdown.
+Core strict Clippy, 14 unit tests and one real-pipe test passed; its two external
+integration tests were also explicitly run and passed. This does not validate
+real Explorer/desktop recovery or every player crash/backoff/display sequence.
+
+Media native playback has verified first frames, two loops, pause/resume/close,
+file/codec errors, all four video/picture scalers and independent image references.
+The final default media suite passed 19 tests (3 external-runtime tests ignored by
+default), and explicit native mpv plus corrupt-libVLC-input tests passed. One
+explicit native test remains failed: libVLC 3.0.21 D3D11VA can crash inside native
+stop immediately after loop restart (`0xC0000005`). Software snapshot capture fixes
+the green-image defect, but does not cure that native close race. Full libVLC/media
+parity is not signed off. No owned test processes remain. Other core features, tray/screensaver
+orchestration, imports, thumbnails, native controls, gallery/depth UI and real
+desktop recovery remain open as listed in the component reports.
+
+During the timing hold, the UI continuation has added source for event-driven
+stdin commands (including the fork's physical `WM RECT` restore), correct running
+property-copy selection/reset persistence, and off-thread thumbnail caching.
+These additions have since passed 33 UI tests, strict Clippy, actual redirected
+stdin dispatch, and owned native file/color cancellation smoke. All 32 fresh
+screenshots were reviewed; the previously reported missing General caption was
+not reproducible and is not claimed as a product fix. The latest property IPC
+smoke also passed against the refreshed frozen core, including stopped-web copy,
+edit/reset persistence and original-source protection. Running-player UI copy
+switching remains separate from that check.
+Core runner, watchdog, playback/input/Explorer and CLI integration validation is
+in progress. Create/Edit wallpaper explicitly return Unimplemented
+until their staged preview/acceptance workflow is complete; a metadata-only save
+is not treated as successful import parity.
+
+## Benchmark state
+
+Hydrogen ran through `antigravity_3` with `gemini-4-hydrogen`; its findings are in
+`PERFORMANCE_REVIEW.md`. The review describes the pre-fix snapshot. Follow-up work
+corrected the timing/context/rendering checks before the controlled run.
+
+`bench/measure.ps1` now pins original process objects, compares creation identities
+at endpoints, rejects changed-tree aggregates, uses one persistent GPU query,
+records all-engine and 3D GPU metrics separately, preserves private-working-set
+compatibility, adds private bytes/peak total working set, records machine CPU and
+concurrent compiler/Lively context, and emits actual sampling-boundary markers.
+A stable disposable process test passed; an exited-root test correctly yielded
+`valid=false`, `treeChanged=true`, and a null CPU aggregate. Transient children
+entirely between snapshots remain outside this steady-state observer's scope.
+
+Eight functional smoke cases passed against the fixed player, including native and
+10 FPS cadence, matched audio input, Rain, hiding, pause and resume. The 15-run
+Window 1 comparison completed with 15 valid measurements (one final browser-tree
+change was rejected and replaced by a matching successful run). Build holds are
+released. Unverified mirror
+output is excluded from the default ranking. New sessions use explicit manifests
+and retain the historical invalid/failed smoke artifacts. No smoke measurement is
+a performance result. The synthetic-feed comparison measures only the player and
+browser tree. Installed upstream Lively keeps running, so comparisons that share
+its CPU/GPU load remain provisional rankings. A whole-app claim requires a separate
+controlled measurement including the real core, telemetry and helpers.
+
+The complete source selection and medians are in
+`bench/results/web-session-20261216-170127-0c84c0f2-recovered.json` and
+`bench/results/web-summary-20261216-170127-0c84c0f2-recovered.md`. Median whole-machine
+CPU for the player/browser tree was 3.190% separate/native, 2.904% shared/native,
+3.164% shared/30 FPS, 1.779% shared/15 FPS, and 1.565% shared/10 FPS. All cases have
+three accepted 45-second repetitions. These measurements do not meet the roughly
+1.07% whole-app CPU target; even the cheapest measured player-only case exceeds it.
+Memory and GPU results are recorded without claiming a whole-app reduction.
+
+`bench/summarize_web.py` accepts only explicit complete non-smoke manifests,
+rejects invalid runs, mixed binaries/harnesses and compiler contention, and requires
+`--allow-provisional` for concurrent-upstream rankings. Rejection checks and the
+recovered 15-run summary passed. A second Hydrogen task reached provider quota
+after saving a native mirror implementation and report. Its debug fmt/strict
+Clippy and 15 tests passed, including actual destination HWND image updates,
+resize, visibility, geometry/DPI discovery and cleanup. The stable measured release
+hash remains unchanged; no mirror timing or new-release result is accepted.
+See `crates/lively-player-web/MIRROR_REPORT.md`. No provider fallback was started.
+
+An empty-core debug observer sample is stored as
+`bench/results/core-empty-idle-debug-provisional-20261216-174432.json` with metadata
+and teardown evidence. It measured only the owned PID tree, with a busy machine
+and installed upstream Lively still active. The recorded 0% CPU over 11.61 seconds
+means below process-accounting granularity, not proof of zero CPU or a whole-app
+budget. Core private working set was 2.06 MiB; the 2.98 MiB tree included conhost.
+This is a labeled provisional idle check; the real wallpaper measurements remain
+the relevant target comparison. All owned identities exited afterward.
+
+## Resume order
+
+The tested development snapshot is frozen. Codex core work continues on native
+media/picture/mpv orchestration and lifecycle. A separate Codex UI continuation
+owns typed/localized settings and language refresh. Neither may mutate the frozen
+package or claim the remaining parity/performance goal complete.
+
+1. Keep the completed ranking and its rejected/replacement artifacts intact.
+2. Finish post-hold core/watchdog, native media and UI validation. The corrected
+   two-instance web e2e and acknowledged helper crash fixture have passed.
+3. Continue the open parity rows and integrated lifecycle tests. Do not tick rows
+   merely from crate-level reports.
+4. Build a consistent release package and measure the real complete process tree
+   under matching workloads. Keep optional frame caps separate from defaults.
+
+The working tree is local and uncommitted. Only the upstream Git remote exists;
+no hosted fork or PR has been created in this continuation. Installed Lively, its
+data, startup settings and desktop wallpaper have not been changed.

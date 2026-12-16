@@ -1,0 +1,111 @@
+//! Stands in for Lively.Player.Media.exe. The media file name chooses how it misbehaves, and
+//! every received command is appended to `<media file>.log` as `<pid> <json>`.
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, Write},
+        time::Duration,
+    };
+    use windows::{
+        Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*},
+        core::w,
+    };
+
+    let args: Vec<String> = std::env::args().collect();
+    let media = args
+        .iter()
+        .position(|a| a == "--path")
+        .and_then(|i| args.get(i + 1))
+        .ok_or_else(|| anyhow::anyhow!("--path missing"))?
+        .clone();
+    let mode = std::path::Path::new(&media)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // SAFETY: a never-shown window of a system class, owned by this thread until the process ends.
+    let window = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!("Lively Rust test player"),
+            WS_POPUP,
+            0,
+            0,
+            64,
+            64,
+            None,
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )?
+    };
+    let handle = window.0 as i64;
+    // A test creates `<media file>.lose-window` to take the window away from a live player.
+    let trigger = format!("{media}.lose-window");
+    std::thread::spawn(move || {
+        while !std::path::Path::new(&trigger).exists() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // SAFETY: a scalar message to this process's own window, which closes itself.
+        let _ = unsafe {
+            PostMessageW(
+                Some(windows::Win32::Foundation::HWND(handle as *mut _)),
+                WM_CLOSE,
+                Default::default(),
+                Default::default(),
+            )
+        };
+    });
+    std::thread::spawn(move || {
+        let say = |value: Value| {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{value}");
+            let _ = out.flush();
+        };
+        say(json!({"Type":0,"Hwnd":handle}));
+        say(json!({"Type":2,"Success":mode != "load-fail"}));
+        if mode == "crash-loop" {
+            std::thread::sleep(Duration::from_millis(200));
+            std::process::exit(3);
+        }
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(format!("{media}.log"))
+            {
+                // One write per line: two instances append to the same file.
+                let entry = format!("{} {line}\n", std::process::id());
+                let _ = log.write_all(entry.as_bytes());
+            }
+            let Ok(command) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if command["Type"].as_i64() == Some(5) {
+                match mode.as_str() {
+                    // An access violation, as a native media library would report it.
+                    "crash-on-close" => std::process::exit(0xC000_0005_u32 as i32),
+                    "hang-on-close" => {}
+                    _ => std::process::exit(0),
+                }
+            }
+        }
+        if mode != "hang-on-close" {
+            std::process::exit(0);
+        }
+    });
+    let mut message = MSG::default();
+    // SAFETY: the standard message loop for the window created on this thread.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn main() {}

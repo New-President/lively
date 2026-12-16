@@ -1,0 +1,20 @@
+{
+  "AppVersion": "2.2.1.0",
+  "Title": "Fixture waves",
+  "Thumbnail": "thumbnail.jpg",
+  "Preview": null,
+  "Desc": "Test fixture from C# contracts",
+  "Author": "Fixture author",
+  "License": "CC0",
+  "Contact": "https://example.org",
+  "Type": 1,
+  "FileName": "index.html",
+  "Arguments": null,
+  "IsAbsolutePath": false,
+  "Id": null,
+  "Tags": [
+    "ocean"
+  ],
+  "Version": 1,
+  "FutureInfo": "kept"
+}

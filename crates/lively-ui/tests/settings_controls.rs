@@ -1,0 +1,283 @@
+//! Control types, ranges, dependencies and texts of the settings pages.
+use lively_models::{SettingsModel, ThemeModel};
+use lively_ui::localization::{NAV, TEXTS, resolve_culture, text};
+use lively_ui::settings_controls::{Context, Control, Kind, PAGES, controls, edit, missing_plugin};
+use lively_ui::{Resources, themes, thumbnails};
+
+fn resources(culture: &str) -> Resources {
+    Resources::load(&lively_ui::resource_directory().unwrap(), culture).unwrap()
+}
+
+fn context() -> Context {
+    Context {
+        displays: (1..=2)
+            .map(|index| lively_ipc::display::ScreenData {
+                device_id: format!("display-{index}"),
+                display_name: format!("Display {index}"),
+                index,
+                is_primary: index == 1,
+                ..Default::default()
+            })
+            .collect(),
+        taskbar_supported: true,
+        ..Default::default()
+    }
+}
+
+fn row(settings: &SettingsModel, context: &Context, key: &str) -> Option<Control> {
+    let resources = resources("en-US");
+    PAGES
+        .iter()
+        .flat_map(|page| controls(settings, page, &resources, context))
+        .find(|row| row.key == key)
+}
+
+// L10N-01: every label, description and button resolves to upstream text.
+#[test]
+fn every_text_comes_from_the_language_files() {
+    let english = resources("en-US");
+    for (_, key) in NAV.iter().chain(TEXTS) {
+        assert!(
+            key.starts_with('=') || english.contains(key),
+            "missing resource {key}"
+        );
+        assert!(!text(&english, key).is_empty());
+    }
+    // A label that is a resource key would show the key itself.
+    for page in PAGES {
+        for row in controls(&SettingsModel::default(), page, &english, &context()) {
+            for shown in [&row.label, &row.description, &row.action] {
+                assert!(!english.contains(shown), "raw key {shown} on {page}");
+                assert!(
+                    !["Header", "Content", "Text", "Message", "Description"]
+                        .iter()
+                        .any(|suffix| shown.ends_with(&format!(".{suffix}"))),
+                    "unresolved {shown} on {page}"
+                );
+            }
+        }
+    }
+}
+
+// L10N-02, L10N-03: the OS language is used when none is set, and anything
+// unsupported falls back to English.
+#[test]
+fn culture_selection_falls_back_to_english() {
+    let preferred = vec!["de-DE".to_owned()];
+    assert_eq!(resolve_culture("", &preferred), "de-DE");
+    assert_eq!(resolve_culture("ja-JP", &preferred), "ja-JP");
+    assert_eq!(resolve_culture("xx-XX", &preferred), "en-US");
+    assert_eq!(resolve_culture("", &[]), "en-US");
+}
+
+// L10N-02, L10N-09
+#[test]
+fn language_list_and_translation_link() {
+    let choices = row(&SettingsModel::default(), &context(), "Language")
+        .unwrap()
+        .choices;
+    assert_eq!(choices[0].label, "Same as System");
+    assert_eq!(choices[0].value, "");
+    let listed: Vec<_> = choices[1..]
+        .iter()
+        .map(|choice| (choice.label.as_str(), choice.value.as_str().unwrap()))
+        .collect();
+    assert_eq!(listed, lively_common::localization::LANGUAGES.to_vec());
+    let link = "link:https://rocksdanister.github.io/lively/translation";
+    assert!(row(&SettingsModel::default(), &context(), link).is_some());
+}
+
+// SCR-01, SET-61: the idle choices and their order.
+#[test]
+fn idle_delay_choices() {
+    let row = row(
+        &SettingsModel::default(),
+        &context(),
+        "ScreensaverIdleDelay",
+    )
+    .unwrap();
+    let minutes: Vec<_> = row
+        .choices
+        .iter()
+        .map(|choice| choice.value.as_i64().unwrap())
+        .collect();
+    assert_eq!(minutes, [0, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120]);
+}
+
+#[test]
+fn sliders_accept_only_volume_range() {
+    let settings = SettingsModel::default();
+    let english = resources("en-US");
+    for key in ["AudioVolumeGlobal", "ScreensaverGlobalVolume"] {
+        assert_eq!(row(&settings, &context(), key).unwrap().kind, Kind::Slider);
+        for bad in ["-1", "101", "1.5", ""] {
+            assert!(edit(&settings, key, bad, &english, &context()).is_err());
+        }
+        for good in ["0", "100"] {
+            assert!(edit(&settings, key, good, &english, &context()).is_ok());
+        }
+    }
+}
+
+#[test]
+fn dependent_controls_are_disabled() {
+    let english = resources("en-US");
+    let mut settings = SettingsModel {
+        app_fullscreen_pause: lively_models::AppRules::ignore,
+        ..Default::default()
+    };
+    // AppFocus only matters while fullscreen apps pause.
+    assert!(!row(&settings, &context(), "AppFocusPause").unwrap().enabled);
+    assert!(edit(&settings, "AppFocusPause", "0", &english, &context()).is_err());
+    settings.app_fullscreen_pause = lively_models::AppRules::pause;
+    assert!(row(&settings, &context(), "AppFocusPause").unwrap().enabled);
+
+    // The output display matters only for per-display audio.
+    let output = |settings: &SettingsModel| {
+        row(settings, &context(), "SelectedAudioOutputDisplay")
+            .unwrap()
+            .enabled
+    };
+    settings.display_audio_output = lively_models::DisplayAudioMode::all;
+    assert!(!output(&settings));
+    settings.display_audio_output = lively_models::DisplayAudioMode::selection;
+    assert!(output(&settings));
+}
+
+#[test]
+fn conditional_cards() {
+    let mut settings = SettingsModel::default();
+    let mut machine = context();
+    let has = |settings: &SettingsModel, machine: &Context, key: &str| {
+        row(settings, machine, key).is_some()
+    };
+    // SET-58: hidden where Windows does not support it.
+    assert!(has(&settings, &machine, "SystemTaskbarTheme"));
+    machine.taskbar_supported = false;
+    assert!(!has(&settings, &machine, "SystemTaskbarTheme"));
+    // THEME-11, THEME-12: folder and delete actions for user themes only.
+    assert!(!has(&settings, &machine, "theme:delete"));
+    machine.themes = vec![themes::Theme {
+        directory: "C:/themes/one".into(),
+        name: "One".into(),
+        description: String::new(),
+        picture: None,
+    }];
+    themes::select(&mut settings, 2, &machine.themes);
+    assert!(has(&settings, &machine, "theme:delete"));
+    assert!(has(&settings, &machine, "theme:show"));
+    // THEME-13
+    assert!(has(&settings, &machine, "theme:colors"));
+    assert!(!has(&settings, &machine, "wallpapers:restart-music"));
+    machine.music_restart_needed = true;
+    assert!(has(&settings, &machine, "wallpapers:restart-music"));
+}
+
+// THEME-05, THEME-08
+#[test]
+fn theme_list_order_and_reselection() {
+    let folder = tempfile::tempdir().unwrap();
+    for (name, age) in [("newer", 10), ("older", 100)] {
+        let theme = folder.path().join(name);
+        std::fs::create_dir(&theme).unwrap();
+        lively_common::JsonStorage::store(
+            theme.join("theme.json"),
+            &ThemeModel {
+                name: Some(name.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        set_age(&theme, age);
+    }
+    // THEME-06: no theme.json, no entry.
+    std::fs::create_dir(folder.path().join("broken")).unwrap();
+    let list = themes::list(folder.path());
+    let names: Vec<_> = list.iter().map(|theme| theme.name.as_str()).collect();
+    assert_eq!(names, ["older", "newer"]);
+
+    let machine = Context {
+        themes: list,
+        ..context()
+    };
+    let mut settings = SettingsModel::default();
+    let choices = row(&settings, &machine, "ApplicationThemeBackground")
+        .unwrap()
+        .choices;
+    let labels: Vec<_> = choices.iter().map(|choice| choice.label.as_str()).collect();
+    assert_eq!(labels, ["Default", "Dynamic", "older", "newer"]);
+    themes::select(&mut settings, 3, &machine.themes);
+    assert_eq!(themes::selected(&settings, &machine.themes), 3);
+    // The folder is gone: "Default".
+    assert_eq!(themes::selected(&settings, &machine.themes[..1]), 0);
+}
+
+fn set_age(folder: &std::path::Path, seconds: u64) {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS opens a directory.
+    let handle = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(0x0200_0000)
+        .open(folder)
+        .unwrap();
+    handle
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
+// THEME-10: only pictures, copied into their own folder.
+#[test]
+fn only_pictures_become_themes() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("notes.txt");
+    std::fs::write(&source, "x").unwrap();
+    let store = folder.path().join("themes");
+    assert!(themes::create(&store, &source).is_err());
+    assert!(themes::list(&store).is_empty());
+    // A folder outside the theme store is never removed.
+    assert!(themes::delete(&store, folder.path()).is_err());
+    assert!(source.is_file());
+}
+
+#[test]
+fn missing_plugin_only_on_a_new_pick() {
+    let before = SettingsModel::default();
+    let machine = Context {
+        missing_video_players: vec![before.video_player.0, 6],
+        ..context()
+    };
+    assert_eq!(missing_plugin(&before, &before, &machine), None);
+    let mut after = before.clone();
+    after.video_player = lively_models::LivelyMediaPlayer(6);
+    assert_eq!(
+        missing_plugin(&before, &after, &machine),
+        Some("VideoPlayer")
+    );
+}
+
+#[test]
+fn preview_clip_frames_are_small_and_timed() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("preview.gif");
+    {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = image::codecs::gif::GifEncoder::new(file);
+        for (shade, delay) in [(0, 200), (255, 0)] {
+            let frame = image::RgbaImage::from_pixel(480, 270, image::Rgba([shade, 0, 0, 255]));
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    frame,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay, 1),
+                ))
+                .unwrap();
+        }
+    }
+    let frames = thumbnails::animation(&path).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!((frames[0].image.width, frames[0].image.height), (240, 135));
+    assert_eq!(frames[0].delay.as_millis(), 200);
+    // A missing delay is not a busy loop.
+    assert_eq!(frames[1].delay.as_millis(), 100);
+}

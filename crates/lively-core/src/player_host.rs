@@ -1,0 +1,490 @@
+//! One asynchronous stdin/stdout actor for the shared web player. Run on the IPC runtime.
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout},
+    sync::mpsc,
+    time::Instant,
+};
+use windows::Win32::{Foundation::*, System::JobObjects::*};
+
+pub(crate) struct Job(HANDLE);
+impl Job {
+    pub(crate) fn new() -> anyhow::Result<Self> {
+        // SAFETY: the returned job is owned by this guard and the information buffer has the required layout.
+        unsafe {
+            let job = Self(CreateJobObjectW(None, None)?);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of_val(&info) as u32,
+            )?;
+            Ok(job)
+        }
+    }
+    pub(crate) fn assign(&self, child: &Child) -> anyhow::Result<()> {
+        // SAFETY: both handles remain owned and live for the synchronous assignment.
+        unsafe {
+            AssignProcessToJobObject(
+                self.0,
+                HANDLE(
+                    child
+                        .raw_handle()
+                        .ok_or_else(|| anyhow::anyhow!("player process handle missing"))?
+                        as *mut _,
+                ),
+            )?;
+        }
+        Ok(())
+    }
+    pub(crate) fn assign_std(&self, child: &std::process::Child) -> anyhow::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the child and owned job both remain live for this synchronous call.
+        unsafe {
+            AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle()))?;
+        }
+        Ok(())
+    }
+    pub(crate) fn assign_pinned_pid(&self, pid: u32) -> anyhow::Result<()> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows::Win32::System::Threading::*;
+        // SAFETY: caller holds the media controller's process handle, pinning this newly spawned PID.
+        unsafe {
+            let process = OwnedHandle::from_raw_handle(
+                OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)?.0,
+            );
+            AssignProcessToJobObject(self.0, HANDLE(process.as_raw_handle()))?;
+        }
+        Ok(())
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns the job; close kills its complete process tree.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// How long the player may take to confirm that an instance is gone.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an idle host may take to exit after its input closed.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Restarts after crashes before the wallpapers are given up.
+const RESTART_LIMIT: u32 = 3;
+const STABLE_RUN: Duration = Duration::from_secs(60);
+
+type Output = Lines<BufReader<ChildStdout>>;
+
+struct Process {
+    child: Child,
+    job: Job,
+    output: Output,
+    started: Instant,
+}
+
+pub struct WebHost {
+    executable: PathBuf,
+    commands: mpsc::UnboundedReceiver<Value>,
+    emit: Box<dyn Fn(Value)>,
+    desired: BTreeMap<String, Value>,
+    deadlines: BTreeMap<String, Instant>,
+    screenshots: BTreeMap<(String, String), Instant>,
+    /// Closes the player has not confirmed yet, each with its deadline.
+    closing: BTreeMap<String, Instant>,
+    /// Closes that failed or timed out. These instances may still exist in the host.
+    unconfirmed: BTreeSet<String>,
+    process: Option<Process>,
+    retry: Option<Instant>,
+    restarts: u32,
+    timeout: Duration,
+}
+
+impl WebHost {
+    pub fn new(
+        executable: PathBuf,
+        commands: mpsc::UnboundedReceiver<Value>,
+        timeout: Duration,
+        emit: impl Fn(Value) + 'static,
+    ) -> Self {
+        Self {
+            executable,
+            commands,
+            emit: Box::new(emit),
+            desired: BTreeMap::new(),
+            deadlines: BTreeMap::new(),
+            screenshots: BTreeMap::new(),
+            closing: BTreeMap::new(),
+            unconfirmed: BTreeSet::new(),
+            process: None,
+            retry: None,
+            restarts: 0,
+            timeout,
+        }
+    }
+
+    fn error(&self, id: &str, error: impl std::fmt::Display) {
+        (self.emit)(json!({"id":id,"msg":{"Type":1,"Category":1,"Message":error.to_string()}}));
+    }
+
+    fn screenshot_failed(&self, id: &str, name: &str, reason: &str) {
+        (self.emit)(
+            json!({"id":id,"msg":{"Type":3,"FileName":name,"Success":false,"Message":reason}}),
+        );
+    }
+
+    fn closed(&self, id: &str, fault: Option<&str>) {
+        match fault {
+            Some(fault) => (self.emit)(json!({"id":id,"closed":true,"fault":fault})),
+            None => (self.emit)(json!({"id":id,"closed":true})),
+        }
+    }
+
+    fn start(&self) -> anyhow::Result<Process> {
+        anyhow::ensure!(
+            self.executable.is_file(),
+            "PluginNotFound: {}",
+            self.executable.display()
+        );
+        let job = Job::new()?;
+        let mut child = tokio::process::Command::new(&self.executable)
+            .arg("--multi")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Err(error) = job.assign(&child) {
+            let _ = child.start_kill();
+            return Err(error);
+        }
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing player stdout"))?;
+        if let Some(pid) = child.id() {
+            (self.emit)(json!({"player_started":pid}));
+        }
+        Ok(Process {
+            child,
+            job,
+            output: BufReader::new(stdout).lines(),
+            started: Instant::now(),
+        })
+    }
+
+    /// Write one envelope. A broken pipe means the player is gone; its output ending reports it.
+    async fn write(&mut self, envelope: &Value) -> anyhow::Result<()> {
+        let mut bytes = serde_json::to_vec(envelope)?;
+        bytes.push(b'\n');
+        if let Some(process) = self.process.as_mut()
+            && let Some(input) = process.child.stdin.as_mut()
+            && input.write_all(&bytes).await.is_err()
+        {
+            let _ = process.child.start_kill();
+        }
+        Ok(())
+    }
+
+    /// End a host that holds nothing wanted: close its input, then the job.
+    async fn stop(&mut self) {
+        let Some(mut process) = self.process.take() else {
+            return;
+        };
+        let pid = process.child.id();
+        drop(process.child.stdin.take());
+        let drained = async {
+            while let Ok(Some(_)) = process.output.next_line().await {}
+            let _ = process.child.wait().await;
+        };
+        let _ = tokio::time::timeout(EXIT_TIMEOUT, drained).await;
+        drop(process.job);
+        let _ = process.child.wait().await;
+        if let Some(pid) = pid {
+            (self.emit)(json!({"player_exited":pid}));
+        }
+    }
+
+    /// The host runs only while a wallpaper is set or a close is awaiting its answer.
+    async fn stop_if_idle(&mut self) {
+        if !self.desired.is_empty() || !self.closing.is_empty() {
+            return;
+        }
+        self.retry = None;
+        self.restarts = 0;
+        self.stop().await;
+        // With the process gone, so is everything it failed to close.
+        for id in std::mem::take(&mut self.unconfirmed) {
+            self.closed(&id, None);
+        }
+    }
+
+    async fn command(&mut self, command: Value) -> anyhow::Result<()> {
+        let Some(id) = command.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            return Ok(());
+        };
+        let kind = command.pointer("/msg/Type").and_then(Value::as_i64);
+        let screenshot = command
+            .pointer("/msg/FilePath")
+            .and_then(Value::as_str)
+            .filter(|_| kind == Some(6))
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        if command.get("create").is_some() {
+            self.desired.insert(id.clone(), command.clone());
+            self.deadlines
+                .insert(id.clone(), Instant::now() + self.timeout);
+            if self.process.is_none() && self.retry.is_none() {
+                match self.start() {
+                    Ok(process) => self.process = Some(process),
+                    Err(error) => {
+                        self.error(&id, error);
+                        self.desired.remove(&id);
+                        self.deadlines.remove(&id);
+                        (self.emit)(json!({"id":id,"gave_up":true}));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if kind == Some(5) {
+            self.desired.remove(&id);
+            self.deadlines.remove(&id);
+            if self.process.is_none() {
+                // Waiting for a restart: there is no instance to destroy.
+                self.unconfirmed.remove(&id);
+                self.closed(&id, None);
+                return Ok(());
+            }
+            self.closing
+                .insert(id.clone(), Instant::now() + CLOSE_TIMEOUT);
+        }
+        if let Some(name) = screenshot {
+            if self.process.is_none() {
+                self.screenshot_failed(&id, &name, "player is not running");
+                return Ok(());
+            }
+            self.screenshots
+                .insert((id, name), Instant::now() + SCREENSHOT_TIMEOUT);
+        }
+        self.write(&command).await
+    }
+
+    fn reply(&mut self, event: Value) {
+        let id = event["id"].as_str().map(str::to_owned);
+        if let Some(id) = id {
+            if event["closed"].as_bool() == Some(true) {
+                self.closing.remove(&id);
+                self.unconfirmed.remove(&id);
+            }
+            match event.pointer("/msg/Type").and_then(Value::as_i64) {
+                // An error about an instance being closed is its failed teardown.
+                Some(1)
+                    if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1)
+                        && self.closing.remove(&id).is_some() =>
+                {
+                    self.unconfirmed.insert(id);
+                }
+                Some(2) => {
+                    self.deadlines.remove(&id);
+                }
+                Some(3) => {
+                    if let Some(name) = event.pointer("/msg/FileName").and_then(Value::as_str) {
+                        self.screenshots.remove(&(id, name.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (self.emit)(event);
+    }
+
+    async fn exited(&mut self, reason: String) {
+        let Some(mut process) = self.process.take() else {
+            return;
+        };
+        let pid = process.child.id();
+        let status = tokio::time::timeout(EXIT_TIMEOUT, process.child.wait()).await;
+        drop(process.job);
+        let _ = process.child.wait().await;
+        if let Some(pid) = pid {
+            (self.emit)(json!({"player_exited":pid}));
+        }
+        let reason = match status {
+            Ok(Ok(status)) => format!("web player exited: {status}"),
+            _ => format!("web player exited: {reason}"),
+        };
+        // Everything in the host is gone. A close that was waiting did not go cleanly.
+        for id in std::mem::take(&mut self.closing).into_keys() {
+            self.closed(&id, Some("web player exited while closing"));
+        }
+        for id in std::mem::take(&mut self.unconfirmed) {
+            self.closed(&id, None);
+        }
+        (self.emit)(json!({"host_exit":true}));
+        self.error("", &reason);
+        for ((id, name), _) in std::mem::take(&mut self.screenshots) {
+            self.screenshot_failed(&id, &name, "player exited");
+        }
+        if self.desired.is_empty() {
+            self.restarts = 0;
+            return;
+        }
+        if process.started.elapsed() >= STABLE_RUN {
+            self.restarts = 0;
+        }
+        if self.restarts < RESTART_LIMIT {
+            self.retry = Some(Instant::now() + Duration::from_secs(1 << self.restarts));
+            self.restarts += 1;
+        } else {
+            self.give_up("web player restart limit reached");
+        }
+    }
+
+    fn give_up(&mut self, reason: &str) {
+        for id in std::mem::take(&mut self.desired).into_keys() {
+            self.error(&id, reason);
+            (self.emit)(json!({"id":id,"gave_up":true}));
+        }
+        self.deadlines.clear();
+    }
+
+    async fn restart(&mut self) -> anyhow::Result<()> {
+        self.retry = None;
+        match self.start() {
+            Ok(process) => {
+                self.process = Some(process);
+                let creates: Vec<_> = self.desired.values().cloned().collect();
+                for create in creates {
+                    if let Some(id) = create["id"].as_str() {
+                        self.deadlines
+                            .insert(id.to_owned(), Instant::now() + self.timeout);
+                    }
+                    self.write(&create).await?;
+                }
+            }
+            Err(error) => self.give_up(&error.to_string()),
+        }
+        Ok(())
+    }
+
+    async fn expire(&mut self) -> anyhow::Result<()> {
+        let now = Instant::now();
+        let late: Vec<_> = self
+            .closing
+            .iter()
+            .filter(|(_, due)| **due <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in late {
+            self.closing.remove(&id);
+            (self.emit)(
+                json!({"id":id,"close_failed":"player did not acknowledge teardown within five seconds"}),
+            );
+            self.unconfirmed.insert(id);
+        }
+        let captures: Vec<_> = self
+            .screenshots
+            .iter()
+            .filter(|(_, due)| **due <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in captures {
+            self.screenshots.remove(&key);
+            self.screenshot_failed(&key.0, &key.1, "screenshot timed out");
+        }
+        let expired: Vec<_> = self
+            .deadlines
+            .iter()
+            .filter(|(_, due)| **due <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.deadlines.remove(&id);
+            self.desired.remove(&id);
+            self.error(&id, "wallpaper load timed out");
+            self.write(&json!({"id":id,"msg":{"Type":5}})).await?;
+            (self.emit)(json!({"id":id,"gave_up":true}));
+        }
+        Ok(())
+    }
+
+    pub async fn run(mut self) -> anyhow::Result<()> {
+        loop {
+            let deadline = self
+                .deadlines
+                .values()
+                .chain(self.screenshots.values())
+                .chain(self.closing.values())
+                .copied()
+                .min();
+            let retry = self.retry;
+            let process = self.process.as_mut();
+            tokio::select! {
+                command = self.commands.recv() => {
+                    let Some(command) = command else {
+                        break;
+                    };
+                    self.command(command).await?;
+                }
+                line = async {
+                    match process {
+                        Some(process) => process.output.next_line().await,
+                        None => std::future::pending().await,
+                    }
+                } => match line {
+                    Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
+                        Ok(event) => self.reply(event),
+                        Err(error) => self.error("", format!("malformed player reply: {error}")),
+                    },
+                    Ok(None) => self.exited("output closed".into()).await,
+                    Err(error) => self.exited(error.to_string()).await,
+                },
+                () = async {
+                    match retry {
+                        Some(due) => tokio::time::sleep_until(due).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.restart().await?,
+                () = async {
+                    match deadline {
+                        Some(due) => tokio::time::sleep_until(due).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.expire().await?,
+            }
+            self.stop_if_idle().await;
+        }
+        // The core is stopping. Give pending closes their answer, then end the host.
+        while !self.closing.is_empty() {
+            let due = self
+                .closing
+                .values()
+                .copied()
+                .min()
+                .unwrap_or_else(Instant::now);
+            let Some(process) = self.process.as_mut() else {
+                break;
+            };
+            match tokio::time::timeout_at(due, process.output.next_line()).await {
+                Ok(Ok(Some(line))) => {
+                    if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                        self.reply(event);
+                    }
+                }
+                _ => break,
+            }
+        }
+        self.stop().await;
+        Ok(())
+    }
+}

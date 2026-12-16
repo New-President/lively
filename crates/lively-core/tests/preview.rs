@@ -1,0 +1,451 @@
+//! Complete staged lifecycle over a real named pipe, with owned ordinary player windows.
+#![cfg(windows)]
+mod support;
+use lively_ipc::desktop::*;
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use support::harness::{Core, Data, example};
+
+async fn dialog(record: &Path, index: usize) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(record)
+            && let Some(line) = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("WM LIBRARY_PREVIEW "))
+                .nth(index)
+        {
+            return serde_json::from_str(line).unwrap();
+        }
+        assert!(Instant::now() < deadline, "preview dialog did not arrive");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+async fn decision(core: &mut Core, session: &Value, action: &str) {
+    core.command(&["library-preview", &json!({"session":session["session"],"action":action,"title":"Accepted title","author":"Author","description":"Description","website":"https://example.org/"}).to_string()]).await.unwrap();
+}
+
+#[test]
+#[ignore = "uses a built Rust WMF/WIC media player and owned preview windows"]
+fn actual_wmf_picture_acceptance_preserves_rendered_pixels() {
+    let data = Data::new(1, |s| {
+        s.picture_player = lively_models::LivelyPicturePlayer::wmf;
+        s.gif_capture = true;
+    });
+    let record = data.temp.path().join("dialog.jsonl");
+    let source = data.temp.path().join("green.png");
+    image::RgbImage::from_pixel(80, 60, image::Rgb([0, 220, 20]))
+        .save(&source)
+        .unwrap();
+    let player = std::env::var_os("LIVELY_PREVIEW_MEDIA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target-lively-player-media/debug/Lively_Player_Media.exe")
+        });
+    assert!(player.is_file(), "build lively-player-media first");
+    let ui = example("preview_ui");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "PreviewRealWmf",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &player),
+                ("LIVELY_UI", &ui),
+                ("LIVELY_PREVIEW_RECORD", &record),
+            ],
+        )
+        .await;
+        let mut desktop = core.desktop.clone();
+        let create = tokio::spawn(async move {
+            desktop
+                .create_wallpaper(CreateWallpaperRequest {
+                    file_path: source.to_string_lossy().into_owned(),
+                    category: 11,
+                    ..Default::default()
+                })
+                .await
+        });
+        let session = dialog(&record, 0).await;
+        assert_eq!(session["gif_capture"], false, "pictures do not record GIFs");
+        assert!(session["hwnd"].as_i64().unwrap() != 0);
+        decision(&mut core, &session, "accept").await;
+        let created = tokio::time::timeout(Duration::from_secs(30), create)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(created.is_success, "{:?}", created.error);
+        let folder = std::path::PathBuf::from(created.lively_info_path);
+        let info: Value = lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+        let image = image::open(folder.join(info["Thumbnail"].as_str().unwrap()))
+            .unwrap()
+            .to_rgb8();
+        let center = image.get_pixel(image.width() / 2, image.height() / 2).0;
+        assert!(
+            center[1] > 180 && center[0] < 40 && center[2] < 60,
+            "captured center {center:?}"
+        );
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+fn create_accept_cancel_and_edit_are_pending_until_final_publication() {
+    let data = Data::new(1, |s| {
+        s.video_player = lively_models::LivelyMediaPlayer::wmf;
+        s.gif_capture = false;
+    });
+    let record = data.temp.path().join("dialog.jsonl");
+    let media = data.temp.path().join("import.mp4");
+    std::fs::write(&media, "fixture media").unwrap();
+    let fake = example("fake_media");
+    let ui = example("preview_ui");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "Preview",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &fake),
+                ("LIVELY_UI", &ui),
+                ("LIVELY_PREVIEW_RECORD", &record),
+            ],
+        )
+        .await;
+        let mut desktop = core.desktop.clone();
+        let path = media.to_string_lossy().into_owned();
+        let mut create = tokio::spawn(async move {
+            desktop
+                .create_wallpaper(CreateWallpaperRequest {
+                    file_path: path,
+                    category: 7,
+                    ..Default::default()
+                })
+                .await
+        });
+        let session = dialog(&record, 0).await;
+        assert!(!Path::new(session["folder"].as_str().unwrap()).exists());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut create)
+                .await
+                .is_err(),
+            "create answered before a decision"
+        );
+        // The main loop remains available while the original call waits.
+        tokio::time::timeout(Duration::from_secs(2), core.desktop.get_core_stats(()))
+            .await
+            .unwrap()
+            .unwrap();
+        let error = core
+            .desktop
+            .create_wallpaper(CreateWallpaperRequest {
+                file_path: media.to_string_lossy().into_owned(),
+                category: 7,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::ResourceExhausted);
+        decision(&mut core, &session, "accept").await;
+        let created = tokio::time::timeout(Duration::from_secs(30), create)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(created.is_success, "{:?}", created.error);
+        let folder = std::path::PathBuf::from(&created.lively_info_path);
+        let saved: Value =
+            lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+        assert_eq!(saved["Title"], "Accepted title");
+        assert!(image::open(folder.join(saved["Thumbnail"].as_str().unwrap())).is_ok());
+        assert_eq!(
+            std::fs::read(folder.join("import.mp4")).unwrap(),
+            b"fixture media"
+        );
+        let original = std::fs::read(folder.join("LivelyInfo.json")).unwrap();
+        core.set(folder.to_str().unwrap(), 1).await.unwrap();
+        core.wait_running(1).await;
+
+        let mut desktop = core.desktop.clone();
+        let edit_folder = folder.to_string_lossy().into_owned();
+        let edit = tokio::spawn(async move {
+            desktop
+                .edit_wallpaper(EditWallpaperRequest {
+                    lively_info_path: edit_folder,
+                })
+                .await
+        });
+        let session = dialog(&record, 1).await;
+        decision(&mut core, &session, "cancel").await;
+        let edited = tokio::time::timeout(Duration::from_secs(20), edit)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(!edited.is_success);
+        assert!(edited.error.is_none());
+        assert_eq!(
+            std::fs::read(folder.join("LivelyInfo.json")).unwrap(),
+            original
+        );
+        // Upstream EditWallpaper closes the old instance and does not restore it on Cancel.
+        assert!(core.running().await.is_empty());
+
+        let mut desktop = core.desktop.clone();
+        let edit_folder = folder.to_string_lossy().into_owned();
+        let edit = tokio::spawn(async move {
+            desktop
+                .edit_wallpaper(EditWallpaperRequest {
+                    lively_info_path: edit_folder,
+                })
+                .await
+        });
+        let session = dialog(&record, 2).await;
+        std::fs::write(
+            folder.join("LivelyInfo.json"),
+            format!("{}\n", String::from_utf8(original).unwrap()),
+        )
+        .unwrap();
+        let changed = std::fs::read(folder.join("LivelyInfo.json")).unwrap();
+        decision(&mut core, &session, "accept").await;
+        let edited = tokio::time::timeout(Duration::from_secs(30), edit)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(!edited.is_success);
+        assert!(edited.error.unwrap().error_msg.contains("changed"));
+        assert_eq!(
+            std::fs::read(folder.join("LivelyInfo.json")).unwrap(),
+            changed
+        );
+
+        let mut desktop = core.desktop.clone();
+        let path = media.to_string_lossy().into_owned();
+        let create = tokio::spawn(async move {
+            desktop
+                .create_wallpaper(CreateWallpaperRequest {
+                    file_path: path,
+                    category: 7,
+                    ..Default::default()
+                })
+                .await
+        });
+        let session = dialog(&record, 3).await;
+        let destination = std::path::PathBuf::from(session["folder"].as_str().unwrap());
+        create.abort();
+        let _ = create.await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if std::fs::read_to_string(&record)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("WM LIBRARY_PREVIEW_CLOSED "))
+                .count()
+                == 4
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cancelled RPC did not close its dialog"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!destination.exists());
+        let work = destination.parent().unwrap().join(".lively-preview-work");
+        assert!(!work.exists(), "staging left behind");
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+fn accepted_preview_records_sixty_gif_frames() {
+    use image::AnimationDecoder;
+    let data = Data::new(1, |s| {
+        s.video_player = lively_models::LivelyMediaPlayer::wmf;
+        s.gif_capture = true;
+    });
+    let record = data.temp.path().join("dialog.jsonl");
+    let media = data.temp.path().join("gif.mp4");
+    std::fs::write(&media, "fixture media").unwrap();
+    let fake = example("fake_media");
+    let ui = example("preview_ui");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "PreviewGif",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &fake),
+                ("LIVELY_UI", &ui),
+                ("LIVELY_PREVIEW_RECORD", &record),
+            ],
+        )
+        .await;
+        let mut desktop = core.desktop.clone();
+        let path = media.to_string_lossy().into_owned();
+        let create = tokio::spawn(async move {
+            desktop
+                .create_wallpaper(CreateWallpaperRequest {
+                    file_path: path,
+                    category: 7,
+                    ..Default::default()
+                })
+                .await
+        });
+        let session = dialog(&record, 0).await;
+        assert_eq!(session["gif_capture"], true);
+        decision(&mut core, &session, "accept").await;
+        tokio::time::timeout(Duration::from_secs(2), core.desktop.get_core_stats(()))
+            .await
+            .unwrap()
+            .unwrap();
+        let created = tokio::time::timeout(Duration::from_secs(120), create)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(created.is_success, "{:?}", created.error);
+        let folder = std::path::PathBuf::from(created.lively_info_path);
+        let info: Value = lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+        let gif = std::fs::File::open(folder.join(info["Preview"].as_str().unwrap())).unwrap();
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(gif)).unwrap();
+        assert_eq!(decoder.into_frames().collect_frames().unwrap().len(), 60);
+        core.shut_down().await;
+    });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ending {
+    UiExit,
+    CaptureFailure,
+    Timeout,
+    Shutdown,
+}
+
+/// Every way a preview can end without an accept leaves the library as it was.
+fn ends_without_publication(ending: Ending) {
+    let data = Data::new(1, |s| {
+        s.video_player = lively_models::LivelyMediaPlayer::wmf;
+        s.gif_capture = false;
+    });
+    let record = data.temp.path().join("dialog.jsonl");
+    let media = data.temp.path().join("import.mp4");
+    std::fs::write(&media, "fixture media").unwrap();
+    // What a killed core would have left.
+    let wptmp = data.temp.path().join("Library/SaveData/wptmp");
+    std::fs::create_dir_all(wptmp.join(".lively-preview-work/old/item")).unwrap();
+    let fake = example("fake_media");
+    let ui = example("preview_ui");
+    let label = format!("PreviewEnd{}", ending as u8);
+    let mut environment: Vec<(&str, &Path)> = vec![
+        ("LIVELY_MEDIA_PLAYER", &fake),
+        ("LIVELY_UI", &ui),
+        ("LIVELY_PREVIEW_RECORD", &record),
+    ];
+    match ending {
+        Ending::UiExit => environment.push(("LIVELY_PREVIEW_UI_EXITS", Path::new("1"))),
+        Ending::Timeout => environment.push(("LIVELY_PREVIEW_TIMEOUT_MS", Path::new("1500"))),
+        _ => {}
+    }
+    lively_ipc::runtime().unwrap().block_on(async {
+        let core = Core::start(&data, &label, &environment).await;
+        assert!(!wptmp.join(".lively-preview-work").exists());
+        let mut desktop = core.desktop.clone();
+        let path = media.to_string_lossy().into_owned();
+        let create = tokio::spawn(async move {
+            desktop
+                .create_wallpaper(CreateWallpaperRequest {
+                    file_path: path,
+                    category: 7,
+                    ..Default::default()
+                })
+                .await
+        });
+        let session = dialog(&record, 0).await;
+        let destination = std::path::PathBuf::from(session["folder"].as_str().unwrap());
+        assert!(wptmp.join(".lively-preview-work").is_dir());
+        let mut core = Some(core);
+        match ending {
+            Ending::CaptureFailure => {
+                std::fs::write(data.temp.path().join("import.mp4.lose-window"), "").unwrap();
+                let window = session["hwnd"].as_i64().unwrap() as isize;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                // SAFETY: a query on a handle value; it is allowed to be dead.
+                while unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(
+                        windows::Win32::Foundation::HWND(window as *mut _),
+                    ))
+                }
+                .as_bool()
+                {
+                    assert!(Instant::now() < deadline, "fixture kept its window");
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                decision(core.as_mut().unwrap(), &session, "accept").await;
+            }
+            Ending::Shutdown => core.take().unwrap().shut_down().await,
+            Ending::UiExit | Ending::Timeout => {}
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(30), create)
+            .await
+            .expect("create was not answered")
+            .unwrap();
+        match ending {
+            Ending::Shutdown => assert!(answer.is_err(), "{answer:?}"),
+            _ => {
+                let answer = answer.unwrap().into_inner();
+                assert!(!answer.is_success);
+                let error = answer.error.map(|e| e.error_msg);
+                match ending {
+                    Ending::UiExit => assert_eq!(error, None),
+                    Ending::Timeout => {
+                        assert!(error.unwrap().contains("timed out"));
+                    }
+                    _ => assert!(error.unwrap().contains("screenshot")),
+                }
+            }
+        }
+        assert!(!destination.exists());
+        assert!(!wptmp.join(".lively-preview-work").exists());
+        if let Some(mut core) = core {
+            assert!(core.running().await.is_empty());
+            core.wait_players("fake_media.exe", 0).await;
+            core.shut_down().await;
+        }
+    });
+}
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+fn ui_exit_cancels_and_cleans_up() {
+    ends_without_publication(Ending::UiExit);
+}
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+fn capture_failure_publishes_nothing() {
+    ends_without_publication(Ending::CaptureFailure);
+}
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+fn unanswered_preview_times_out_and_cleans_up() {
+    ends_without_publication(Ending::Timeout);
+}
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+fn core_shutdown_removes_the_open_preview() {
+    ends_without_publication(Ending::Shutdown);
+}

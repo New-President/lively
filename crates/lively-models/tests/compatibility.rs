@@ -1,0 +1,220 @@
+use lively_models::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+fn golden<T: DeserializeOwned + Serialize>(input: &[u8]) {
+    let before: Value = from_slice(input).unwrap();
+    let model: T = from_slice(input).unwrap();
+    assert_eq!(before, serde_json::to_value(model).unwrap());
+}
+#[test]
+// PARITY: FIRST-22 FIRST-24 FIRST-26 PROP-01 PROP-02 PROP-03 PROP-04 PROP-05 PROP-06 PROP-08 PROP-09 PROP-11 (model/utility portion; consumers have separate integration tests).
+fn realistic_golden_files() {
+    golden::<SettingsModel>(include_bytes!("fixtures/settings.json"));
+    golden::<LivelyInfoModel>(include_bytes!("fixtures/info.json"));
+    golden::<LivelyProperties>(include_bytes!("fixtures/properties.json"));
+}
+#[test]
+// PARITY: SET-05 SET-06 SET-07 SET-17 SET-18 SET-19 SET-22 SET-25 SET-26 SET-29 SET-30 SET-37 SET-45 SET-48 SET-53 SET-54 SET-56 SET-60 SET-62 SET-63 SET-70 SET-74 (model/utility portion; consumers have separate integration tests).
+fn constructor_defaults_every_field() {
+    let mut expected: Value =
+        from_slice(include_bytes!("fixtures/settings-defaults.json")).unwrap();
+    expected["WallpaperDir"] = json!(
+        std::path::Path::new("fixture-local")
+            .join("Lively Wallpaper")
+            .join("Library")
+            .to_string_lossy()
+    );
+    expected["AppVersion"] = json!("fixture-version");
+    let actual = serde_json::to_value(SettingsModel::for_environment(
+        "fixture-version",
+        "fixture-local",
+    ))
+    .unwrap();
+    assert_eq!(actual.as_object().unwrap().len(), 86);
+    for (name, value) in expected.as_object().unwrap() {
+        assert_eq!(&actual[name], value, "{name}");
+    }
+}
+#[test]
+// PARITY: FIRST-24 (model/utility portion; consumers have separate integration tests).
+fn bom_case_missing_unknown_and_enum_values() {
+    let settings: SettingsModel = from_slice(b"\xef\xbb\xbf{\"STARTUP\":false,\"appfocuspause\":917,\"fUTURE\":null,\"selecteddisplay\":{\"bounds\":\"1920, 0, 1920, 1080\",\"hmonitor\":{\"VALUE\":131227}}}").unwrap();
+    assert!(!settings.startup);
+    assert_eq!(settings.app_focus_pause.0, 917);
+    assert_eq!(settings.process_timer_interval, 500);
+    let saved = serde_json::to_value(settings).unwrap();
+    assert!(saved["fUTURE"].is_null());
+    assert_eq!(saved["SelectedDisplay"]["Bounds"], "1920, 0, 1920, 1080");
+    assert_eq!(saved["SelectedDisplay"]["HMonitor"]["value"], 131227);
+    assert!(!saved.as_object().unwrap().contains_key("STARTUP"));
+}
+#[test]
+// PARITY: IPC-01 IPC-02 IPC-04 IPC-05 IPC-06 IPC-07 IPC-08 IPC-09 IPC-10 IPC-11 IPC-12 JS-07 JS-08 (model/utility portion; consumers have separate integration tests).
+fn every_ipc_message_round_trips_and_keeps_discriminator() {
+    for tag in 0..20 {
+        let input = json!({"Type":tag,"Extension":{"nested":true}});
+        let message: IpcMessage = serde_json::from_value(input).unwrap();
+        assert!(!matches!(message, IpcMessage::Unknown(_)), "tag {tag}");
+        let saved = serde_json::to_value(&message).unwrap();
+        assert_eq!(saved["Type"], tag);
+        assert_eq!(saved["Extension"], json!({"nested":true}));
+        assert_eq!(message, serde_json::from_value(saved).unwrap());
+    }
+    golden::<IpcMessage>(br#"{"Type":999,"payload":"future"}"#);
+}
+#[test]
+// PARITY: PROP-01 PROP-03 (model/utility portion; consumers have separate integration tests).
+fn property_order_defaults_and_case() {
+    let input = include_bytes!("fixtures/properties.json");
+    let controls: LivelyProperties = from_slice(input).unwrap();
+    let saved = serde_json::to_value(controls).unwrap();
+    let original: Value = from_slice(input).unwrap();
+    assert_eq!(
+        saved.as_object().unwrap().keys().collect::<Vec<_>>(),
+        original.as_object().unwrap().keys().collect::<Vec<_>>()
+    );
+    let slider: ControlModel = serde_json::from_value(json!({"TYPE":"SLIDER"})).unwrap();
+    assert!(matches!(
+        slider,
+        ControlModel::SliderModel(SliderModel { step: 1.0, .. })
+    ));
+}
+#[test]
+// PARITY: FIRST-25 SCR-30 (model/utility portion; consumers have separate integration tests).
+fn layout_and_localization_contracts() {
+    golden::<WallpaperLayoutModel>(
+        br#"{"LivelyScreen":null,"LivelyInfoPath":"wallpapers/test","future":null}"#,
+    );
+    golden::<ScreenSaverLayoutModel>(br#"{"Layout":2,"Wallpapers":null}"#);
+    golden::<LocalizationFile>(br#"{"Languages":{"en":{"speed":{"text":"Speed","value":null,"help":null,"items":null,"future":7}}},"future":true}"#);
+    golden::<ApplicationRulesModel>(br#"{"AppName":"game","Rule":0}"#);
+    golden::<AppMusicExclusionRuleModel>(br#"{"AppName":"player","AppPath":"player.exe"}"#);
+}
+
+#[test]
+fn assembly_defaults_are_dotnet_versions() {
+    let version = default_app_version();
+    assert_eq!(version.split('.').count(), 4);
+    assert!(version.split('.').all(|part| part.parse::<u32>().is_ok()));
+    assert_eq!(
+        SettingsModel::default().app_version.as_ref(),
+        Some(&version)
+    );
+    assert_eq!(
+        LivelyInfoModel::default().app_version.as_ref(),
+        Some(&version)
+    );
+    assert_eq!(ThemeModel::default().app_version.as_ref(), Some(&version));
+}
+
+// PARITY: TYPE-01 SCR-01 (the complete numeric enum contracts).
+#[test]
+fn wallpaper_and_screensaver_enum_numbers() {
+    let types = [
+        WallpaperType::app,
+        WallpaperType::web,
+        WallpaperType::webaudio,
+        WallpaperType::url,
+        WallpaperType::bizhawk,
+        WallpaperType::unity,
+        WallpaperType::godot,
+        WallpaperType::video,
+        WallpaperType::gif,
+        WallpaperType::unityaudio,
+        WallpaperType::videostream,
+        WallpaperType::picture,
+    ];
+    for (number, value) in types.iter().enumerate() {
+        assert_eq!(serde_json::to_value(value).unwrap(), json!(number));
+    }
+    let delays = [
+        ScreensaverIdleTime::none,
+        ScreensaverIdleTime::min1,
+        ScreensaverIdleTime::min2,
+        ScreensaverIdleTime::min3,
+        ScreensaverIdleTime::min5,
+        ScreensaverIdleTime::min10,
+        ScreensaverIdleTime::min15,
+        ScreensaverIdleTime::min20,
+        ScreensaverIdleTime::min25,
+        ScreensaverIdleTime::min30,
+        ScreensaverIdleTime::min45,
+        ScreensaverIdleTime::min60,
+        ScreensaverIdleTime::min120,
+    ];
+    for (value, number) in delays
+        .iter()
+        .zip([0, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120])
+    {
+        assert_eq!(value.0, number);
+    }
+}
+// PARITY: THEME-07 DISP-03 FIRST-26 (data and identity contracts).
+#[test]
+fn theme_and_display_identity_contracts() {
+    golden::<ThemeModel>(br##"{"AppVersion":"2.2.1.0","Name":"Fixture","Description":"Theme fixture","Contact":null,"License":"CC0","File":"background.jpg","Preview":"preview.jpg","AccentColor":"#336699","Type":0,"Tags":["blue"],"future":null}"##);
+    let a = DisplayMonitor {
+        device_id: Some("monitor-id".into()),
+        ..Default::default()
+    };
+    let b = DisplayMonitor {
+        device_id: Some("monitor-id".into()),
+        bounds: Rectangle::new(1920, 0, 1920, 1080),
+        ..Default::default()
+    };
+    assert!(a.same_device(&b));
+    assert!(!a.same_device(&DisplayMonitor {
+        device_id: Some("other".into()),
+        ..Default::default()
+    }));
+    let mut info: LivelyInfoModel = from_slice(include_bytes!("fixtures/info.json")).unwrap();
+    info.is_absolute_path = true;
+    info.file_name = Some(r"C:\fixture\index.html".into());
+    let saved = serde_json::to_value(&info).unwrap();
+    assert_eq!(saved["FileName"], r"C:\fixture\index.html");
+    assert_eq!(saved["FutureInfo"], "kept");
+}
+
+fn lower_case_keys(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| (key.to_lowercase(), lower_case_keys(value)))
+            .collect(),
+        Value::Array(items) => items.iter().map(lower_case_keys).collect(),
+        other => other.clone(),
+    }
+}
+
+/// Every field upstream sends must be a known field here. Unknown fields are kept
+/// with their spelling, so lower-cased input only comes back in upstream's spelling
+/// when the model really knows the field.
+// PARITY: IPC-01 IPC-05 IPC-07 IPC-08 IPC-09 IPC-10 IPC-11 IPC-12.
+#[test]
+fn messages_written_by_upstream_have_no_unknown_fields() {
+    let text = include_str!("fixtures/ipc-upstream-2.2.1.0.jsonl");
+    let mut tags = Vec::new();
+    for line in text.lines() {
+        let mut expected: Value = serde_json::from_str(line).unwrap();
+        // Upstream labels its hardware message cmd_reload; we send the right type.
+        if expected["Info"].get("NameCpu").is_some() {
+            assert_eq!(expected["Type"], 4);
+            expected["Type"] = json!(10);
+        }
+        let message: IpcMessage = serde_json::from_value(lower_case_keys(&expected)).unwrap();
+        let written = serde_json::to_string(&message).unwrap();
+        assert!(written.starts_with("{\"Type\":"), "{written}");
+        assert!(!written.contains('\n'));
+        assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), expected);
+        tags.push(expected["Type"].as_i64().unwrap());
+    }
+    tags.sort_unstable();
+    assert_eq!(tags, (0..20).collect::<Vec<_>>());
+}
+
+// PARITY: IPC-03 (the players and the core ignore `Unknown`).
+#[test]
+fn an_unknown_message_type_is_unknown_not_an_error() {
+    let message: IpcMessage = serde_json::from_value(json!({"Type":99,"Value":1})).unwrap();
+    assert!(matches!(message, IpcMessage::Unknown(_)));
+}

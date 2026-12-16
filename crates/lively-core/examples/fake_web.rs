@@ -1,0 +1,41 @@
+//! Deterministic process fixture for close completion; never creates a desktop window.
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{self, BufRead, Write},
+    time::Duration,
+};
+fn main() -> anyhow::Result<()> {
+    let mut modes = BTreeMap::<String, String>::new();
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let value: Value = serde_json::from_str(&line?)?;
+        let id = value["id"].as_str().unwrap_or_default().to_owned();
+        if value.get("create").is_some() {
+            let mode = value
+                .pointer("/create/wallpaper_url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            modes.insert(id.clone(), mode);
+            writeln!(out, "{}", json!({"id":id,"msg":{"Type":2,"Success":true}}))?;
+        } else if value.pointer("/msg/Type").and_then(Value::as_i64) == Some(5) {
+            let mode = modes.remove(&id).unwrap_or_default();
+            if mode.contains("never") {
+                continue;
+            }
+            if mode.contains("error") {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"id":id,"msg":{"Type":1,"Category":1,"Message":"fixture teardown failed"}})
+                )?;
+            } else {
+                std::thread::sleep(Duration::from_millis(250));
+                writeln!(out, "{}", json!({"id":id,"closed":true}))?;
+            }
+        }
+        out.flush()?;
+    }
+    Ok(())
+}

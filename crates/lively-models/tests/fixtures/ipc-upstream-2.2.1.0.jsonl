@@ -1,0 +1,20 @@
+{"Type":16,"Name":"text 2 é","IsDefault":true}
+{"Type":18,"Name":"text 4 é","Value":true}
+{"Type":5}
+{"Type":17,"Name":"text 6 é","Value":"text 7 é"}
+{"Type":14,"Name":"text 8 é","Value":9}
+{"Type":19,"Name":"text 10 é","Value":11}
+{"Type":15,"Name":"text 12 é","Value":"text 13 é"}
+{"Type":1,"Message":"text 14 é","Category":1}
+{"Type":0,"Hwnd":16}
+{"Type":3,"FileName":"text 17 é","Success":true}
+{"Type":2,"Success":true}
+{"Type":4}
+{"Type":8}
+{"Type":6,"Format":1,"FilePath":"text 21 é","Delay":22}
+{"Type":12,"Name":"text 23 é","Value":24.5,"Step":25.5}
+{"Type":7}
+{"Type":4,"Info":{"NameCpu":"text 27 é","NameGpu":"text 28 é","NameNetCard":"text 29 é","CurrentCpu":30.5,"CurrentGpu3D":31.5,"CurrentRamAvail":32.5,"CurrentNetDown":33.5,"CurrentNetUp":34.5,"TotalRam":35}}
+{"Type":11,"Info":{"AlbumArtist":"text 37 é","AlbumTitle":"text 38 é","AlbumTrackCount":39,"Artist":"text 40 é","Genres":["a","b"],"PlaybackType":"text 42 é","Subtitle":"text 43 é","Thumbnail":"text 44 é","Title":"text 45 é","TrackNumber":46}}
+{"Type":13,"Name":"text 47 é","Value":"text 48 é"}
+{"Type":9,"Volume":49}

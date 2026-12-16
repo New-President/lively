@@ -1,0 +1,41 @@
+//! The always-running orchestration process. All mutable state lives on the main thread.
+#[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+pub mod commandline;
+#[cfg(windows)]
+pub mod host;
+pub mod initializer;
+#[cfg(windows)]
+pub mod input;
+pub mod layouts;
+#[cfg(windows)]
+mod message_window;
+#[cfg(windows)]
+pub mod native_factory;
+#[cfg(windows)]
+pub mod native_players;
+#[cfg(windows)]
+pub mod playback;
+#[cfg(windows)]
+pub mod player_host;
+pub mod plugins;
+#[cfg(windows)]
+pub mod preview;
+pub mod resources;
+#[cfg(windows)]
+pub mod rpc;
+#[cfg(windows)]
+pub mod runner;
+#[cfg(windows)]
+pub mod screensaver;
+#[cfg(windows)]
+mod shell;
+pub mod state;
+#[cfg(windows)]
+pub mod telemetry;
+pub mod updater;
+#[cfg(windows)]
+pub mod wallpapers;
+#[cfg(windows)]
+pub mod watchdog;
