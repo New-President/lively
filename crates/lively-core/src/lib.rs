@@ -4,6 +4,8 @@ mod capture;
 #[cfg(windows)]
 pub mod commandline;
 #[cfg(windows)]
+pub mod diagnostic;
+#[cfg(windows)]
 pub mod host;
 pub mod initializer;
 #[cfg(windows)]
@@ -35,6 +37,8 @@ pub mod state;
 #[cfg(windows)]
 pub mod telemetry;
 pub mod updater;
+#[cfg(windows)]
+pub mod viewer;
 #[cfg(windows)]
 pub mod wallpapers;
 #[cfg(windows)]

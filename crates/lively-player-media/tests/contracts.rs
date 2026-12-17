@@ -202,6 +202,24 @@ fn mpv_portable_config_resolution_uses_first_existing_directory() {
 }
 
 #[test]
+// MPV-07: the two candidate folders, in upstream's order (VideoMpvPlayer.cs:544).
+fn mpv_config_candidates_are_the_bundled_then_the_app_data_folder() {
+    let paths = lively_common::CommonPaths::new("data root", "temp root");
+    let candidates = mpv::config_dir_candidates(Path::new("install root"), &paths);
+    assert_eq!(
+        candidates[0],
+        Path::new("install root")
+            .join("plugins")
+            .join("mpv")
+            .join("portable_config")
+    );
+    assert_eq!(
+        candidates[1],
+        Path::new("data root").join("Mpv").join("portable_config")
+    );
+}
+
+#[test]
 fn mpv_commands_keep_protocol_types_and_clear_crop_when_scaler_changes() {
     use mpv::*;
     assert_eq!(
@@ -221,6 +239,11 @@ fn mpv_commands_keep_protocol_types_and_clear_crop_when_scaler_changes() {
     assert_eq!(
         seek(-5.0, PlaybackPosType::RelativePercent)[2],
         json!("relative-percent")
+    );
+    // The wire text is what Json.NET writes for a float, not the widened double.
+    assert_eq!(
+        line(&seek(12.3, PlaybackPosType::AbsolutePercent), None),
+        "{\"command\":[\"seek\",12.3,\"absolute-percent\"]}\n"
     );
     assert_eq!(slider_value(2.5, 1.0), Some(json!(2)));
     assert_eq!(slider_value(3.5, 1.0), Some(json!(4)));

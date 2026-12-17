@@ -32,8 +32,54 @@ pub struct Core {
     pub running: Vec<desktop::GetWallpapersResponse>,
     pub reject_settings: Option<String>,
     pub create_unimplemented: bool,
+    /// Answer Create like the core after the user cancelled.
+    pub create_cancelled: bool,
+    /// Refuse preview decisions with this message.
+    pub reject_decision: Option<String>,
+    /// Never answer preview decisions.
+    pub ignore_decisions: bool,
+    /// The argument lists of the automation commands.
+    pub decisions: Vec<Vec<String>>,
     pub base_directory: String,
     pub library: PathBuf,
+    /// One sender per subscriber of the change streams.
+    pub wallpaper_events: Vec<Sender<()>>,
+    pub error_events: Vec<Sender<desktop::WallpaperErrorResponse>>,
+    pub display_events: Vec<Sender<()>>,
+    pub update_events: Vec<Sender<()>>,
+    /// `get_update_status` answers with this; `None`: unimplemented.
+    pub update_status: Option<i32>,
+}
+
+pub type Sender<T> = tokio::sync::mpsc::UnboundedSender<Result<T, Status>>;
+
+#[allow(dead_code)] // Used by the window tests.
+impl Core {
+    pub fn wallpapers_changed(&self) {
+        for sender in &self.wallpaper_events {
+            let _ = sender.send(Ok(()));
+        }
+    }
+    pub fn wallpaper_failed(&self, error: i32, message: &str) {
+        for sender in &self.error_events {
+            let _ = sender.send(Ok(desktop::WallpaperErrorResponse {
+                error,
+                error_msg: message.into(),
+            }));
+        }
+    }
+    pub fn update_checked(&self) {
+        for sender in &self.update_events {
+            let _ = sender.send(Ok(()));
+        }
+    }
+    /// End every stream, as a core that exits does.
+    pub fn disconnect(&mut self) {
+        self.wallpaper_events.clear();
+        self.error_events.clear();
+        self.display_events.clear();
+        self.update_events.clear();
+    }
 }
 
 #[derive(Clone)]
@@ -55,6 +101,14 @@ fn ok<T>(value: T) -> Result<Response<T>, Status> {
 }
 fn empty<T: Send + 'static>() -> Events<T> {
     Box::pin(tokio_stream::iter(Vec::new()))
+}
+/// A stream that stays open while its sender is kept.
+fn stream<T: Send + 'static>(senders: &mut Vec<Sender<T>>) -> Events<T> {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    senders.push(sender);
+    Box::pin(tokio_stream::wrappers::UnboundedReceiverStream::new(
+        receiver,
+    ))
 }
 fn unused<T>() -> Result<Response<T>, Status> {
     Err(Status::unimplemented("not used by these tests"))
@@ -86,9 +140,20 @@ impl commands::commands_service_server::CommandsService for Fake {
     }
     async fn automation_command(
         &self,
-        _: Request<commands::AutomationCommandRequest>,
+        request: Request<commands::AutomationCommandRequest>,
     ) -> Result<Response<()>, Status> {
-        unused()
+        let silent = {
+            let mut core = self.core();
+            core.decisions.push(request.into_inner().args);
+            if let Some(message) = core.reject_decision.clone() {
+                return Err(Status::failed_precondition(message));
+            }
+            core.ignore_decisions
+        };
+        if silent {
+            std::future::pending::<()>().await;
+        }
+        ok(())
     }
     async fn save_rect_ui(&self, _: Request<()>) -> Result<Response<()>, Status> {
         unused()
@@ -131,7 +196,7 @@ impl display::display_service_server::DisplayService for Fake {
         &self,
         _: Request<()>,
     ) -> Result<Response<Self::SubscribeDisplayChangedStream>, Status> {
-        ok(empty())
+        ok(stream(&mut self.core().display_events))
     }
 }
 
@@ -195,7 +260,13 @@ impl update::update_service_server::UpdateService for Fake {
         &self,
         _: Request<()>,
     ) -> Result<Response<update::UpdateResponse>, Status> {
-        unused()
+        match self.core().update_status {
+            Some(status) => ok(update::UpdateResponse {
+                status,
+                ..Default::default()
+            }),
+            None => unused(),
+        }
     }
     async fn start_update(&self, _: Request<()>) -> Result<Response<()>, Status> {
         unused()
@@ -205,7 +276,7 @@ impl update::update_service_server::UpdateService for Fake {
         &self,
         _: Request<()>,
     ) -> Result<Response<Self::SubscribeUpdateCheckedStream>, Status> {
-        ok(empty())
+        ok(stream(&mut self.core().update_events))
     }
     async fn get_latest_release(
         &self,
@@ -263,9 +334,10 @@ impl desktop::desktop_service_server::DesktopService for Fake {
     }
     async fn close_wallpaper_library(
         &self,
-        _: Request<desktop::CloseWallpaperLibraryRequest>,
+        request: Request<desktop::CloseWallpaperLibraryRequest>,
     ) -> Result<Response<()>, Status> {
-        unused()
+        self.record(format!("close {}", request.into_inner().lively_info_path));
+        ok(())
     }
     async fn close_wallpaper_category(
         &self,
@@ -279,14 +351,14 @@ impl desktop::desktop_service_server::DesktopService for Fake {
         &self,
         _: Request<()>,
     ) -> Result<Response<Self::SubscribeWallpaperChangedStream>, Status> {
-        ok(empty())
+        ok(stream(&mut self.core().wallpaper_events))
     }
     type SubscribeWallpaperErrorStream = Events<desktop::WallpaperErrorResponse>;
     async fn subscribe_wallpaper_error(
         &self,
         _: Request<()>,
     ) -> Result<Response<Self::SubscribeWallpaperErrorStream>, Status> {
-        ok(empty())
+        ok(stream(&mut self.core().error_events))
     }
     type SubscribeUpdateWallpaperStream = Events<desktop::UpdateWallpaperResponse>;
     async fn subscribe_update_wallpaper(
@@ -332,6 +404,9 @@ impl desktop::desktop_service_server::DesktopService for Fake {
         let request = request.into_inner();
         self.record(format!("create {} {}", request.category, request.file_path));
         let core = self.core();
+        if core.create_cancelled {
+            return ok(Default::default());
+        }
         if core.create_unimplemented {
             return Err(Status::unimplemented("requires staged preview acceptance"));
         }

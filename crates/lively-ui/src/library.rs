@@ -4,17 +4,17 @@ use crate::{LibraryEntry, UiError};
 use lively_common::{CommonPaths, factories::WallpaperLibraryFactory, localization};
 use std::path::{Path, PathBuf};
 
-fn factory(base: &Path) -> WallpaperLibraryFactory {
+fn factory(paths: &CommonPaths) -> WallpaperLibraryFactory {
     WallpaperLibraryFactory {
-        paths: CommonPaths::new(base, std::env::temp_dir()),
+        paths: paths.clone(),
     }
 }
 
 /// One item, with title, description and author in `culture` when the
 /// wallpaper ships a translation. The stored file is not changed.
-pub fn entry(base: &Path, folder: &Path, culture: &str) -> Result<LibraryEntry, UiError> {
+pub fn entry(paths: &CommonPaths, folder: &Path, culture: &str) -> Result<LibraryEntry, UiError> {
     let fail = |error: lively_common::Error| UiError(error.to_string());
-    let model = factory(base).create_from_directory(folder).map_err(fail)?;
+    let model = factory(paths).create_from_directory(folder).map_err(fail)?;
     let info = model.lively_info.clone().unwrap_or_default();
     let translated =
         localization::load_localized_info(&folder.join("LivelyInfo.loc.json"), culture)
@@ -55,7 +55,11 @@ pub fn sources(base: &Path) -> Vec<PathBuf> {
 }
 
 /// Every readable item, and what was skipped with the reason.
-pub fn scan(base: &Path, culture: &str) -> Result<(Vec<LibraryEntry>, Vec<String>), UiError> {
+pub fn scan(
+    base: &Path,
+    paths: &CommonPaths,
+    culture: &str,
+) -> Result<(Vec<LibraryEntry>, Vec<String>), UiError> {
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
     for source in sources(base).iter().filter(|source| source.exists()) {
@@ -64,7 +68,7 @@ pub fn scan(base: &Path, culture: &str) -> Result<(Vec<LibraryEntry>, Vec<String
             if !folder.join("LivelyInfo.json").is_file() {
                 continue;
             }
-            match entry(base, &folder, culture) {
+            match entry(paths, &folder, culture) {
                 Ok(item) => entries.push(item),
                 Err(error) => skipped.push(format!("{}: {}", folder.display(), error.0)),
             }

@@ -1,0 +1,165 @@
+//! What a user sees when a wallpaper cannot play, and what a player is given.
+#![cfg(windows)]
+mod support;
+
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use support::harness::{Core, Data, example};
+
+const APPLICATION: i32 = 0;
+const VIDEO: i32 = 7;
+const PLAYER: &str = "fake_media.exe";
+
+fn video(data: &Data, mode: &str) -> String {
+    let (folder, file) = data.wallpaper(mode, VIDEO, &format!("{mode}.mp4"));
+    std::fs::write(file, "stand-in").unwrap();
+    folder
+}
+
+fn media(settings: &mut lively_models::SettingsModel) {
+    settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    settings.wallpaper_wait_time = 3000;
+}
+
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn logs(data: &Data) -> String {
+    std::fs::read_dir(data.temp.path().join("logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect()
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// PLAY-01, PLAY-03, PLAY-05, PLAY-06, PLAY-07: each failure is reported and leaves no process.
+fn failures_are_reported_and_cleaned_up() {
+    let data = Data::new(1, media);
+    let (missing, _) = data.wallpaper("missing", VIDEO, "not-there.mp4");
+    let silent = video(&data, "silent");
+    let exits = video(&data, "exit-at-once");
+    let chatty = video(&data, "chatty");
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Failures", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+
+        let error = core.set(&missing, 1).await.unwrap_err();
+        assert!(
+            error.contains("file not found") && error.contains("not-there.mp4"),
+            "{error}"
+        );
+
+        let started = Instant::now();
+        let _ = core.set(&silent, 1).await;
+        core.wait_players(PLAYER, 0).await;
+        core.wait_running(0).await;
+        assert!(started.elapsed() >= Duration::from_secs(3));
+
+        let _ = core.set(&exits, 1).await;
+        core.wait_running(0).await;
+        core.wait_players(PLAYER, 0).await;
+
+        core.set(&chatty, 1).await.unwrap();
+        core.wait_running(1).await;
+        let players = core.wait_players(PLAYER, 1).await;
+        until("the message is in the log", || {
+            logs(&data).contains("chatty says hello")
+        })
+        .await;
+        core.close(1).await.unwrap();
+        for player in players {
+            assert!(player.exited(10_000), "the player outlived its wallpaper");
+            player.release();
+        }
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build lively-watchdog first"]
+// PLAY-02: a player that is not installed is "plugin not found".
+fn missing_player() {
+    let data = Data::new(1, media);
+    let folder = video(&data, "clean");
+    let nothing = data.temp.path().join("no-player.exe");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "NoPlayer", &[("LIVELY_MEDIA_PLAYER", &nothing)]).await;
+        let error = core.set(&folder, 1).await.unwrap_err();
+        assert!(error.contains("PluginNotFound"), "{error}");
+        assert!(core.running().await.is_empty());
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// PLAY-09, PLAY-10: each display's property copy is made once and keeps the user's edits.
+fn property_copies() {
+    let data = Data::new(2, media);
+    let folder = video(&data, "clean");
+    std::fs::write(
+        Path::new(&folder).join("LivelyProperties.json"),
+        r#"{"speed":{"type":"slider","value":1,"min":0,"max":10}}"#,
+    )
+    .unwrap();
+    let (plain, program) = data.wallpaper("plain", APPLICATION, "plain.exe");
+    std::fs::copy(example("fake_media"), program).unwrap();
+    let saved = data.temp.path().join("Library/SaveData/wpdata");
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Copies", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.set(&folder, 1).await.unwrap();
+        core.set(&folder, 2).await.unwrap();
+        let first = saved.join("clean/1/LivelyProperties.json");
+        assert!(first.is_file() && saved.join("clean/2/LivelyProperties.json").is_file());
+        std::fs::write(&first, r#"{"speed":{"type":"slider","value":7}}"#).unwrap();
+        core.close(1).await.unwrap();
+        core.set(&folder, 1).await.unwrap();
+        assert!(
+            std::fs::read_to_string(&first)
+                .unwrap()
+                .contains(r#""value":7"#)
+        );
+        // A program without properties gets none, unlike the media above.
+        let _ = core.set(&plain, 2).await;
+        assert!(!saved.join("plain/2/LivelyProperties.json").exists());
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// PLAY-12: the metadata's arguments reach a program wallpaper.
+fn program_arguments() {
+    let data = Data::new(1, |_| {});
+    let (folder, file) = data.wallpaper("program", APPLICATION, "program.exe");
+    std::fs::copy(example("fake_media"), &file).unwrap();
+    let media = Path::new(&folder).join("run.mp4");
+    let arguments = format!(r#"--path "{}" --marker "two words""#, media.display());
+    std::fs::write(
+        Path::new(&folder).join("LivelyInfo.json"),
+        serde_json::json!({"Type":APPLICATION,"FileName":"program.exe","Arguments":arguments})
+            .to_string(),
+    )
+    .unwrap();
+    let recorded = Path::new(&folder).join("run.mp4.args");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Arguments", &[]).await;
+        let _ = core.set(&folder, 1).await;
+        until("the program ran", || {
+            std::fs::read_to_string(&recorded).is_ok_and(|args| args.contains("two words"))
+        })
+        .await;
+        core.shut_down().await;
+    });
+}

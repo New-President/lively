@@ -326,7 +326,7 @@ pub fn execute(state: &mut State, args: &[String]) -> anyhow::Result<bool> {
                 && !state.private_profile
             {
                 system::apply_windows_startup(
-                    crate::state::RUN_VALUE,
+                    state.run_value(),
                     startup,
                     &std::env::current_exe()?,
                 )?;
@@ -520,5 +520,401 @@ mod tests {
             Some((18, json!(false)))
         );
         assert_eq!(value(json!({"type":"label"}), "x"), None);
+    }
+
+    /// A private core state with web wallpapers, which only send messages: no process starts.
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        state: State,
+        sent: tokio::sync::mpsc::UnboundedReceiver<Value>,
+        library: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(arrangement: WallpaperArrangement) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let mut state = State::open(temp.path(), true).unwrap();
+            state.settings.wallpaper_arrangement = arrangement;
+            state.settings.audio_volume_global = 40;
+            let library = PathBuf::from(state.settings.wallpaper_dir.clone().unwrap());
+            let display = |index: i32| lively_models::DisplayMonitor {
+                device_id: Some(format!("d{index}")),
+                index,
+                is_primary: index == 1,
+                bounds: lively_models::Rectangle::new((index - 1) * 100, 0, 100, 100),
+                ..Default::default()
+            };
+            let (sender, sent) = tokio::sync::mpsc::unbounded_channel();
+            state.wallpapers = Some(crate::wallpapers::Wallpapers::new(
+                vec![display(1), display(2)],
+                Box::new(crate::wallpapers::WindowLayer),
+                sender,
+            ));
+            Self {
+                _temp: temp,
+                state,
+                sent,
+                library,
+            }
+        }
+
+        /// A web wallpaper folder with one property of every kind the tests change.
+        fn wallpaper(&self, root: &Path, name: &str) -> String {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("index.html"), "x").unwrap();
+            std::fs::write(
+                folder.join("LivelyInfo.json"),
+                json!({"Type":1,"FileName":"index.html"}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("LivelyProperties.json"),
+                json!({"speed":{"type":"slider","value":1,"min":0,"max":10}}).to_string(),
+            )
+            .unwrap();
+            folder.to_string_lossy().into_owned()
+        }
+
+        fn installed(&self, name: &str) -> String {
+            self.wallpaper(&self.library.join(constants::WALLPAPER_INSTALL_DIR), name)
+        }
+
+        fn run(&mut self, line: &[&str]) -> anyhow::Result<bool> {
+            let args: Vec<String> = line.iter().map(|&a| a.to_owned()).collect();
+            execute(&mut self.state, &args)
+        }
+
+        /// What runs: display id and folder name.
+        fn running(&self) -> Vec<(String, String)> {
+            let mut running: Vec<_> = self
+                .state
+                .wallpapers
+                .as_ref()
+                .unwrap()
+                .running
+                .values()
+                .map(|r| {
+                    let folder = r.model.lively_info_folder_path.clone().unwrap_or_default();
+                    (
+                        r.display.device_id.clone().unwrap_or_default(),
+                        folder.rsplit(['\\', '/']).next().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            running.sort();
+            running
+        }
+
+        fn messages(&mut self) -> Vec<Value> {
+            std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+        }
+    }
+
+    fn on(display: &str, name: &str) -> (String, String) {
+        (display.into(), name.into())
+    }
+
+    #[test]
+    // CLI-06, CLI-07: a line that does not parse, or any line in exclusive mode, does nothing.
+    fn unknown_and_ignored_lines() {
+        let mut core = Fixture::new(WallpaperArrangement::per);
+        assert!(!core.run(&["frobnicate", "--now"]).unwrap());
+        core.state.exclusive_screensaver = true;
+        assert!(!core.run(&["app", "--shutdown", "true"]).unwrap());
+        core.run(&["--volume", "10"]).unwrap();
+        assert_eq!(core.state.settings.audio_volume_global, 40);
+    }
+
+    #[test]
+    // CLI-10, CLI-11, CLI-12, CLI-14, CLI-15: volume, play policy, shutdown and restart.
+    fn application_options() {
+        let mut core = Fixture::new(WallpaperArrangement::per);
+        for (value, expected) in [("150", 100), ("-5", 95), ("+30", 100), ("0", 0), ("+7", 7)] {
+            assert!(!core.run(&["--volume", value]).unwrap());
+            assert_eq!(core.state.settings.audio_volume_global, expected, "{value}");
+        }
+        core.run(&["--play", "false"]).unwrap();
+        assert!(core.state.manual_pause);
+        core.run(&["--play", "true"]).unwrap();
+        assert!(!core.state.manual_pause);
+        assert!(!core.run(&["app", "--restart"]).unwrap());
+        assert!(core.run(&["app", "--shutdown", "true"]).unwrap());
+    }
+
+    #[test]
+    // CLI-16: each layout closes the wallpapers and is saved; an unknown one means per.
+    fn layout_changes() {
+        let mut core = Fixture::new(WallpaperArrangement::per);
+        let folder = core.installed("a");
+        for (value, expected) in [
+            ("span", WallpaperArrangement::span),
+            ("duplicate", WallpaperArrangement::duplicate),
+            ("per", WallpaperArrangement::per),
+            ("diagonal", WallpaperArrangement::per),
+        ] {
+            core.run(&["setwp", "--file", &folder]).unwrap();
+            core.run(&["--layout", value]).unwrap();
+            assert!(core.running().is_empty());
+            let saved: lively_models::SettingsModel =
+                lively_common::JsonStorage::load(&core.state.paths.user_settings_path).unwrap();
+            assert_eq!(saved.wallpaper_arrangement, expected, "{value}");
+        }
+    }
+
+    #[test]
+    // CLI-17, CLI-18, CLI-23, CLI-24: the display index, reload, and which paths may be set.
+    fn set_wallpaper_targets() {
+        let mut core = Fixture::new(WallpaperArrangement::per);
+        let a = core.installed("a");
+        let b = core.installed("b");
+        core.run(&["setwp", "--file", &a]).unwrap();
+        core.run(&["setwp", "--file", &b, "--monitor", "2"])
+            .unwrap();
+        assert_eq!(core.running(), [on("d1", "a"), on("d2", "b")]);
+        core.run(&["setwp", "--file", &a, "--monitor", "9"])
+            .unwrap();
+        assert_eq!(core.running(), [on("d1", "a"), on("d2", "b")]);
+
+        core.messages();
+        core.run(&["setwp", "--file", "reload", "--monitor", "2"])
+            .unwrap();
+        let created = core
+            .messages()
+            .into_iter()
+            .filter(|m| m.get("create").is_some())
+            .count();
+        assert_eq!(created, 1);
+        assert_eq!(core.running(), [on("d1", "a"), on("d2", "b")]);
+
+        // A folder beside the library whose name starts like it is still outside.
+        let root = core.library.parent().unwrap().to_path_buf();
+        let outside = core.wallpaper(&root.join("LibraryElsewhere"), "c");
+        assert!(core.run(&["setwp", "--file", &outside]).is_err());
+        // A library item's own file is found by path, whatever its case.
+        let file = Path::new(&b).join("INDEX.HTML");
+        core.run(&["setwp", "--file", &file.to_string_lossy()])
+            .unwrap();
+        assert_eq!(core.running(), [on("d1", "b"), on("d2", "b")]);
+    }
+
+    #[test]
+    // CLI-26, CLI-27: one display, or all of them with -1 or in span and duplicate.
+    fn close_targets() {
+        for (arrangement, monitor, left) in [
+            (WallpaperArrangement::per, "2", 1),
+            (WallpaperArrangement::per, "-1", 0),
+            (WallpaperArrangement::duplicate, "2", 0),
+            (WallpaperArrangement::span, "1", 0),
+        ] {
+            let mut core = Fixture::new(arrangement);
+            let a = core.installed("a");
+            core.run(&["setwp", "--file", &a]).unwrap();
+            if arrangement == WallpaperArrangement::per {
+                core.run(&["setwp", "--file", &a, "--monitor", "2"])
+                    .unwrap();
+            }
+            core.run(&["closewp", "--monitor", monitor]).unwrap();
+            assert_eq!(core.running().len(), left, "{arrangement:?} {monitor}");
+        }
+    }
+
+    #[test]
+    // CLI-19..22, CLI-30..32, CLI-35, CLI-37: random choice from both library folders,
+    // seeking and property changes by display and layout.
+    fn random_seek_and_properties() {
+        let mut core = Fixture::new(WallpaperArrangement::per);
+        let a = core.installed("a");
+        core.wallpaper(
+            &core.library.join(constants::WALLPAPER_INSTALL_TEMP_DIR),
+            "temp",
+        );
+        core.run(&["setwp", "--file", &a]).unwrap();
+        core.run(&["setwp", "--file", &a, "--monitor", "2"])
+            .unwrap();
+        core.run(&["setwp", "--file", "random", "--monitor", "1"])
+            .unwrap();
+        assert_eq!(core.running(), [on("d1", "temp"), on("d2", "a")]);
+        core.run(&["setwp", "--file", "random"]).unwrap();
+        assert_eq!(core.running(), [on("d1", "a"), on("d2", "temp")]);
+
+        core.messages();
+        core.run(&["setprop", "--property", "speed=++3", "--monitor", "2"])
+            .unwrap();
+        let sent = core.messages();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["msg"]["Value"], 4.0);
+        let copy = core
+            .library
+            .join("SaveData/wpdata/temp/2/LivelyProperties.json");
+        let saved: Value = lively_common::JsonStorage::load(&copy).unwrap();
+        assert_eq!(saved["speed"]["value"], 4.0);
+        // Names are case sensitive.
+        core.run(&["setprop", "--property", "Speed=9", "--monitor", "2"])
+            .unwrap();
+        assert!(core.messages().is_empty());
+        core.run(&[
+            "setprop",
+            "--property",
+            "lively_default_settings_reload=1",
+            "--monitor",
+            "2",
+        ])
+        .unwrap();
+        let saved: Value = lively_common::JsonStorage::load(&copy).unwrap();
+        assert_eq!(saved["speed"]["value"], 1);
+
+        core.messages();
+        // A web page can only be replayed, which is a seek to the start.
+        core.run(&["seekwp", "--value", "0"]).unwrap();
+        assert_eq!(core.messages().len(), 1);
+        core.run(&["seekwp", "--value", "+5"]).unwrap();
+        assert!(core.messages().is_empty());
+
+        let mut all = Fixture::new(WallpaperArrangement::duplicate);
+        let a = all.installed("a");
+        all.run(&["setwp", "--file", &a]).unwrap();
+        all.messages();
+        all.run(&["seekwp", "--value", "0"]).unwrap();
+        assert_eq!(all.messages().len(), 2);
+        all.run(&["setprop", "--property", "speed=2"]).unwrap();
+        assert_eq!(all.messages().len(), 2);
+        all.run(&["setwp", "--file", "random"]).unwrap();
+        // The only wallpaper there is stays.
+        assert_eq!(all.running(), [on("d1", "a"), on("d2", "a")]);
+    }
+
+    fn display(index: i32, width: i32) -> lively_models::DisplayMonitor {
+        lively_models::DisplayMonitor {
+            device_id: Some(format!("d{index}")),
+            index,
+            is_primary: index == 1,
+            bounds: lively_models::Rectangle::new((index - 1) * width, 0, width, 100),
+            ..Default::default()
+        }
+    }
+
+    /// What a `WM_DISPLAYCHANGE` does with the wallpapers.
+    fn displays(core: &mut Fixture, next: &[i32], width: i32) {
+        let next = next.iter().map(|&i| display(i, width)).collect();
+        let errors = core.state.wallpapers.as_mut().unwrap().update_displays(
+            next,
+            &core.state.layouts,
+            &core.state.paths,
+            &core.state.settings,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        core.state.sync_layouts().unwrap();
+    }
+
+    fn saved(core: &Fixture) -> Vec<String> {
+        let layouts: Vec<lively_models::WallpaperLayoutModel> =
+            lively_common::JsonStorage::load(&core.state.paths.wallpaper_layout_path).unwrap();
+        let mut saved: Vec<_> = layouts
+            .iter()
+            .map(|layout| {
+                format!(
+                    "{} {}",
+                    layout
+                        .display
+                        .as_ref()
+                        .unwrap()
+                        .device_id
+                        .as_deref()
+                        .unwrap(),
+                    layout
+                        .lively_info_path
+                        .as_deref()
+                        .unwrap()
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .unwrap()
+                )
+            })
+            .collect();
+        saved.sort();
+        saved
+    }
+
+    #[test]
+    // DISP-09, DISP-10, DISP-13: the layout file follows what runs and keeps the entry of a
+    // display that is away, which gets its wallpaper back.
+    fn saved_layout_follows_the_displays() {
+        let mut core = Fixture::new(WallpaperArrangement::per);
+        let a = core.installed("a");
+        let b = core.installed("b");
+        core.run(&["setwp", "--file", &a]).unwrap();
+        core.run(&["setwp", "--file", &b, "--monitor", "2"])
+            .unwrap();
+        core.state.sync_layouts().unwrap();
+        assert_eq!(saved(&core), ["d1 a", "d2 b"]);
+
+        displays(&mut core, &[1], 100);
+        assert_eq!(core.running(), [on("d1", "a")]);
+        core.run(&["setwp", "--file", &b]).unwrap();
+        core.state.sync_layouts().unwrap();
+        assert_eq!(saved(&core), ["d1 b", "d2 b"]);
+
+        displays(&mut core, &[1, 2], 100);
+        assert_eq!(core.running(), [on("d1", "b"), on("d2", "b")]);
+    }
+
+    #[test]
+    // DISP-14, DISP-15: duplicate copies follow the displays; span stays one wallpaper.
+    fn duplicate_and_span_follow_the_displays() {
+        let mut core = Fixture::new(WallpaperArrangement::duplicate);
+        let a = core.installed("a");
+        core.run(&["setwp", "--file", &a]).unwrap();
+        displays(&mut core, &[1], 100);
+        assert_eq!(core.running(), [on("d1", "a")]);
+        displays(&mut core, &[1, 2, 3], 100);
+        assert_eq!(
+            core.running(),
+            [on("d1", "a"), on("d2", "a"), on("d3", "a")]
+        );
+
+        let mut core = Fixture::new(WallpaperArrangement::span);
+        let a = core.installed("a");
+        core.run(&["setwp", "--file", &a]).unwrap();
+        for (next, width) in [(&[1][..], 100), (&[1, 2], 150)] {
+            displays(&mut core, next, width);
+            assert_eq!(core.running().len(), 1);
+        }
+    }
+
+    #[test]
+    // DISP-17, DISP-18, DISP-19, START-17: what a start restores from the saved layout.
+    fn restore_by_arrangement() {
+        for (arrangement, expected) in [
+            (WallpaperArrangement::per, vec![on("d2", "b")]),
+            (WallpaperArrangement::span, vec![on("d1", "a")]),
+            (
+                WallpaperArrangement::duplicate,
+                vec![on("d1", "a"), on("d2", "a")],
+            ),
+        ] {
+            let mut core = Fixture::new(arrangement);
+            let a = core.installed("a");
+            let b = core.installed("b");
+            let entry = |index, folder: &String| lively_models::WallpaperLayoutModel {
+                display: Some(display(index, 100)),
+                lively_info_path: Some(folder.clone()),
+                ..Default::default()
+            };
+            // Per display: the first entry's display is not connected.
+            let layouts = if arrangement == WallpaperArrangement::per {
+                vec![entry(7, &a), entry(2, &b)]
+            } else {
+                vec![entry(1, &a), entry(2, &b)]
+            };
+            let errors = core.state.wallpapers.as_mut().unwrap().restore(
+                &layouts,
+                &core.state.paths,
+                &core.state.settings,
+                true,
+            );
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(core.running(), expected, "{arrangement:?}");
+        }
     }
 }

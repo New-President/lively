@@ -5,6 +5,9 @@ slint::include_modules!();
 mod common;
 #[path = "ui_model.rs"]
 mod ui_model;
+mod window_events;
+mod window_library;
+mod window_screensaver;
 
 use lively_ui::core_commands::{CoreCommand, read_commands};
 use lively_ui::worker::{Command, Queue, Reply, SettingsBundle, Worker};
@@ -27,12 +30,20 @@ struct State {
     library_root: Option<String>,
     displays: Vec<lively_ipc::display::ScreenData>,
     selected_display: usize,
+    /// The display picked in the screensaver tab; `None`: the library's.
+    screensaver_selected: Option<usize>,
+    /// The library chooses a screensaver wallpaper (SCR-28).
+    screensaver_picking: bool,
     columns: usize,
     ready: bool,
     /// Settings changes sent to the worker and not yet answered.
     saving: usize,
     closing: bool,
     customise: Option<lively_ui::CustomiseViewModel>,
+    /// The next property reply opens the panel.
+    opening_customise: bool,
+    /// The last slider position of a drag, not sent yet.
+    live: Option<(String, String)>,
     thumbnails: std::collections::BTreeMap<String, lively_ui::thumbnails::Thumbnail>,
     thumbnail_generation: u64,
     hover: Option<String>,
@@ -47,6 +58,19 @@ struct State {
     app_target: AppTarget,
     apps: Vec<lively_ui::apps::App>,
     music: lively_ui::music_exclusion::Rules,
+    running: Vec<lively_ipc::desktop::GetWallpapersResponse>,
+    /// Language of the wallpaper texts in the library.
+    culture: String,
+    /// Changes that arrived while the window was minimized.
+    stale_wallpapers: bool,
+    stale_displays: bool,
+    /// A program waiting for its command line.
+    pending_program: Option<PathBuf>,
+    dropped: Vec<PathBuf>,
+    import: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +107,11 @@ impl State {
             .or_else(|| self.settings.wallpaper_dir.clone())
             .filter(|root| !root.is_empty())
     }
+    fn metadata_culture(&self) -> String {
+        lively_ui::localization::metadata_culture(
+            self.settings.language.as_deref().unwrap_or_default(),
+        )
+    }
     fn selected_screen(&self) -> Option<lively_ipc::display::ScreenData> {
         self.displays.get(self.selected_display).cloned()
     }
@@ -93,6 +122,7 @@ thread_local! {
     /// Left, top, width and height of the preview area, in logical pixels.
     static PREVIEW_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
     static ANIMATOR: slint::Timer = slint::Timer::default();
+    static LIVE: slint::Timer = slint::Timer::default();
     static CLOSER: slint::Timer = slint::Timer::default();
 }
 
@@ -102,6 +132,8 @@ struct App {
     state: Arc<Mutex<State>>,
     queue: Queue,
     pipe: String,
+    /// An isolated data folder (tests); `None`: `LIVELY_DATA_DIR`, else the product's profile.
+    data_root: Option<std::path::PathBuf>,
     window: slint::Weak<MainWindow>,
 }
 
@@ -195,6 +227,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.set_page("Control panel".into());
     }
     let pipe = std::env::var("LIVELY_UI_TEST_PIPE").unwrap_or(lively_ipc::default_pipe_name()?);
+    if let Err(error) = require_core(&pipe) {
+        eprintln!("{error}");
+        lively_ui::shell::message_box("Lively Wallpaper", window_events::NO_CORE);
+        std::process::exit(1);
+    }
     let worker = Worker::spawn(pipe.clone()).map_err(|e| e.0)?;
     let app = App {
         state: Arc::new(Mutex::new(State {
@@ -203,6 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })),
         queue: worker.queue().map_err(|e| e.0)?,
         pipe,
+        data_root: None,
         window: window.as_weak(),
     };
     // The catalogue of the saved language replaces this once settings arrive.
@@ -212,6 +250,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     connect(&window, &app);
     app.send(Command::SettingsUi);
+    app.send(Command::Running);
+    window_events::update_status(&app);
+    let events = window_events::listen(&app).map_err(|e| e.0)?;
     let weak = window.as_weak();
     std::thread::Builder::new()
         .name("lively-ui-stdin".into())
@@ -226,7 +267,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     window.run()?;
+    window_library::finish_before_exit(&app);
+    drop(events);
     drop(worker);
+    Ok(())
+}
+
+/// The UI is only a window onto a running core (UI-21).
+fn require_core(pipe: &str) -> Result<(), Box<dyn std::error::Error>> {
+    lively_ipc::runtime()?.block_on(async {
+        lively_ipc::connect(pipe, std::time::Duration::from_secs(3))
+            .await
+            .map(drop)
+    })?;
     Ok(())
 }
 
@@ -249,6 +302,8 @@ fn connect(window: &MainWindow, app: &App) {
             }
             refresh_control_panel(&ui, &state);
             refresh_settings(&ui, &state, page.as_str());
+            drop(state);
+            window_screensaver::navigated(&handle, &ui, page.as_str());
         }
     });
     let handle = app.clone();
@@ -289,6 +344,14 @@ fn connect(window: &MainWindow, app: &App) {
     });
     let handle = app.clone();
     window.on_preview_decision(move |accept| preview_decision(&handle, accept));
+    let weak = window.as_weak();
+    window.on_preview_edited(move || {
+        if let Some(ui) = weak.upgrade() {
+            limit_preview(&ui);
+        }
+    });
+    let handle = app.clone();
+    window.on_escape(move || escape(&handle));
     let handle = app.clone();
     window.on_rule_remove(move |index| {
         change_rules(&handle, |rules| {
@@ -306,11 +369,24 @@ fn connect(window: &MainWindow, app: &App) {
     let handle = app.clone();
     window.on_action(move |action, id| perform(&handle, &action, id.as_str()));
     let handle = app.clone();
-    window.on_property_change(move |name, text| change_property(&handle, &name, &text));
+    window.on_property_change(move |name, text| {
+        // The final value replaces a pending drag position.
+        handle.state().live = None;
+        change_property(&handle, &name, &text);
+    });
+    let handle = app.clone();
+    window.on_property_live(move |name, text| drag_property(&handle, name.into(), text.into()));
+    let handle = app.clone();
+    window.on_property_delete(move |name| {
+        handle.send(Command::DeletePropertyFile { name: name.into() });
+    });
     let handle = app.clone();
     window
         .window()
         .on_close_requested(move || close_requested(&handle));
+    let handle = app.clone();
+    window.on_import_cancel(move || window_library::cancel_import(&handle));
+    window_events::watch(window, app);
 }
 
 fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
@@ -331,20 +407,30 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             let mut state = app.state();
             state.displays = reply.screens;
             refresh_displays(ui, &state);
+            drop(state);
+            window_screensaver::refresh(app);
         }
         Reply::Created(entry) => {
-            finish_preview(ui);
-            let title = entry.title.clone();
+            let id = entry.id.clone();
+            show_saved(app, ui, entry);
+            // A new item goes straight to the desktop (LIB-30).
+            let display = app.state().selected_screen().map(|screen| screen.device_id);
+            if let Some(display) = display {
+                set_wallpaper(app, id, display);
+            }
+        }
+        Reply::Edited(entry) => show_saved(app, ui, entry),
+        Reply::Running(running) => {
             let mut state = app.state();
-            state.library.entries.retain(|old| old.id != entry.id);
-            state.library.entries.push(entry);
-            refresh_library(ui, &state);
-            let done = state.text("TextCompleted");
+            state.running = running;
+            window_events::show_running(ui, &state);
             drop(state);
-            ui.set_page("Library".into());
-            ui.set_settings(ModelRc::default());
-            ui.invoke_thumbnail_range(0, 18);
-            ui.set_notification(format!("{done} {title}").into());
+            window_screensaver::refresh(app);
+        }
+        Reply::FolderSize { folder, bytes } => {
+            if ui.get_selected_wallpaper() == folder.as_str() {
+                ui.set_details_size(window_library::size_text(bytes).into());
+            }
         }
         Reply::Deleted(id) => {
             let mut state = app.state();
@@ -355,6 +441,17 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         }
         Reply::Customise(vm) => {
             let mut state = app.state();
+            // A change answered after the user left must not bring the panel back.
+            let shown = ui.get_page() == "Customise"
+                && state
+                    .customise
+                    .as_ref()
+                    .is_some_and(|open| open.wallpaper == vm.wallpaper);
+            if !std::mem::take(&mut state.opening_customise) && !shown {
+                return;
+            }
+            ui.set_property_error(Default::default());
+            ui.set_property_empty(vm.controls.is_empty());
             if let Some(index) = state
                 .displays
                 .iter()
@@ -365,6 +462,16 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             }
             refresh_controls(ui, &vm);
             state.customise = Some(*vm);
+            ui.set_settings(ModelRc::default());
+            ui.set_page("Customise".into());
+        }
+        Reply::CustomiseFailed(error) => {
+            let mut state = app.state();
+            state.opening_customise = false;
+            state.customise = None;
+            ui.set_controls(ModelRc::default());
+            ui.set_property_empty(false);
+            ui.set_property_error(error.into());
             ui.set_settings(ModelRc::default());
             ui.set_page("Customise".into());
         }
@@ -388,12 +495,17 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
                 animate(app.clone());
             }
         }
+        Reply::ScreensaverTab(tab) => window_screensaver::show(app, ui, *tab),
         Reply::Cancelled => finish_preview(ui),
         Reply::Done => ui.set_notification(app.state().text("TextCompleted").into()),
         Reply::Settings(settings) => app.state().settings = *settings,
-        Reply::Update(update) => ui.set_notification(
-            format!("{} {}", app.state().text("TitleUpdates"), update.version).into(),
-        ),
+        Reply::Update(update) => {
+            ui.set_update_available(update.status == window_events::UPDATE_AVAILABLE);
+            if ui.get_page() == "Updates" {
+                let title = app.state().text("TitleUpdates");
+                ui.set_notification(format!("{title} {}", update.version).into());
+            }
+        }
         Reply::Rules(rules) => {
             let mut state = app.state();
             state.rules = rules;
@@ -426,6 +538,23 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             refresh_music(ui, &state);
         }
     }
+}
+
+/// A new or edited item joins the grid.
+fn show_saved(app: &App, ui: &MainWindow, entry: lively_ui::LibraryEntry) {
+    finish_preview(ui);
+    let title = entry.title.clone();
+    let mut state = app.state();
+    state.library.entries.retain(|old| old.id != entry.id);
+    state.thumbnails.remove(&entry.id);
+    state.library.entries.push(entry);
+    refresh_library(ui, &state);
+    let done = state.text("TextCompleted");
+    drop(state);
+    ui.set_page("Library".into());
+    ui.set_settings(ModelRc::default());
+    ui.invoke_thumbnail_range(0, 18);
+    ui.set_notification(format!("{done} {title}").into());
 }
 
 /// Show the settings, texts and background the worker just read.
@@ -468,13 +597,18 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
     if let Some(warning) = bundle.warning {
         ui.set_notification(warning.into());
     }
+    // Titles follow the language too (LIB-07).
     let root = state.library_root();
-    let rescan = root != state.library_root;
+    let culture = state.metadata_culture();
+    let rescan = root != state.library_root || culture != state.culture;
     state.library_root.clone_from(&root);
+    state.culture = culture;
     if rescan {
         state.thumbnails.clear();
     }
+    window_events::show_running(ui, &state);
     drop(state);
+    window_screensaver::refresh(app);
     if let (true, Some(root)) = (rescan, root) {
         app.send(Command::Library { root });
     }
@@ -836,6 +970,12 @@ fn perform(app: &App, action: &str, id: &str) {
     let Some(ui) = app.window.upgrade() else {
         return;
     };
+    if window_screensaver::action(app, &ui, action, id) {
+        return;
+    }
+    if window_library::item_action(app, &ui, action, id) {
+        return;
+    }
     let mut state = app.state();
     if !state.ready {
         ui.set_notification(state.text("PleaseWait.Text").into());
@@ -888,26 +1028,20 @@ fn perform(app: &App, action: &str, id: &str) {
             })
         }
         "import" => {
-            let path = Path::new(id);
-            if lively_common::file_util::is_package_extension(path) {
-                state
-                    .library_root()
-                    .map(|library_root| Command::ImportPackage {
-                        path: id.into(),
-                        library_root,
-                    })
-            } else {
-                let category = lively_common::file_util::file_type(path).0;
-                if category < 0 {
-                    ui.set_notification(state.text("TextError").into());
-                    None
-                } else {
-                    Some(Command::Create {
-                        path: id.into(),
-                        category,
-                    })
-                }
+            drop(state);
+            if let Some(command) = window_library::import_one(app, &ui, Path::new(id)) {
+                app.send(command);
             }
+            return;
+        }
+        "add-program" => {
+            let program = state.pending_program.take();
+            ui.set_page("Library".into());
+            program.map(|path| Command::Create {
+                path: path.to_string_lossy().into_owned(),
+                category: lively_models::WallpaperType::app.0,
+                arguments: id.into(),
+            })
         }
         "Edit" => Some(Command::Edit {
             wallpaper: id.into(),
@@ -915,25 +1049,10 @@ fn perform(app: &App, action: &str, id: &str) {
         "Preview" => Some(Command::Preview {
             wallpaper: id.into(),
         }),
-        "Delete" => {
-            ui.set_page("Confirm delete".into());
-            None
-        }
-        // Until deletion is verified against a real library, only a test one.
-        "confirm-delete" => match std::env::var("LIVELY_UI_TEST_LIBRARY") {
-            Ok(library_root) => Some(Command::Delete {
-                wallpaper: id.into(),
-                library_root,
-            }),
-            Err(_) => {
-                ui.set_notification(state.text("ComingSoon.Text").into());
-                None
-            }
-        },
-        "Share" => {
-            ui.set_page("Share".into());
-            None
-        }
+        "confirm-delete" => state.library_root().map(|library_root| Command::Delete {
+            wallpaper: id.into(),
+            library_root,
+        }),
         "export" => {
             let title = state
                 .library
@@ -955,6 +1074,7 @@ fn perform(app: &App, action: &str, id: &str) {
         "Customise" => match (state.selected_screen(), state.library_root()) {
             (Some(selected), Some(library_root)) => {
                 ui.set_controls(ModelRc::default());
+                state.opening_customise = true;
                 Some(Command::OpenProperties {
                     wallpaper: id.into(),
                     library_root,
@@ -991,6 +1111,27 @@ fn perform(app: &App, action: &str, id: &str) {
     }
 }
 
+/// Send a dragged slider to the wallpaper at most twenty times a second (PROP-21).
+fn drag_property(app: &App, name: String, text: String) {
+    app.state().live = Some((name, text));
+    LIVE.with(|timer| {
+        if timer.running() {
+            return;
+        }
+        let app = app.clone();
+        timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(50),
+            move || {
+                let pending = app.state().live.take();
+                if let Some((name, text)) = pending {
+                    change_property(&app, &name, &text);
+                }
+            },
+        );
+    });
+}
+
 fn change_property(app: &App, name: &str, text: &str) {
     let state = app.state();
     let Some(vm) = state.customise.as_ref() else {
@@ -1022,6 +1163,14 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
     {
         ui.set_preview_close_after(true);
         preview_decision(app, false);
+        return slint::CloseRequestResponse::KeepWindowShown;
+    }
+    // As upstream, a window with an open dialog does not close (UI-18).
+    if app
+        .window
+        .upgrade()
+        .is_some_and(|ui| ui.invoke_dialog_open())
+    {
         return slint::CloseRequestResponse::KeepWindowShown;
     }
     let mut state = app.state();
@@ -1211,6 +1360,38 @@ fn finish_preview(ui: &MainWindow) {
     }
 }
 
+/// Cut over-long metadata while it is typed (UI-66).
+fn limit_preview(ui: &MainWindow) {
+    use lively_ui::preview::{LIMITS, limited};
+    let title = ui.get_preview_title();
+    if title.chars().count() > LIMITS[0] {
+        ui.set_preview_title(limited(&title, LIMITS[0]).into());
+    }
+    let author = ui.get_preview_author();
+    if author.chars().count() > LIMITS[1] {
+        ui.set_preview_author(limited(&author, LIMITS[1]).into());
+    }
+    let description = ui.get_preview_description();
+    if description.chars().count() > LIMITS[2] {
+        ui.set_preview_description(limited(&description, LIMITS[2]).into());
+    }
+}
+
+/// Escape on a dialog page.
+fn escape(app: &App) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    if !ui.get_preview_session().is_empty() {
+        preview_decision(app, false);
+    } else if ui.get_page() == "Choose application" {
+        ui.invoke_activate("apps:cancel".into());
+    } else {
+        ui.set_page("Library".into());
+        ui.invoke_navigate("Library".into());
+    }
+}
+
 fn preview_decision(app: &App, accept: bool) {
     let Some(ui) = app.window.upgrade() else {
         return;
@@ -1266,6 +1447,13 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
             ui.set_preview_description(preview.description.into());
             ui.set_preview_website(preview.website.into());
             ui.set_preview_source_folder(preview.source_folder.unwrap_or_default().into());
+            ui.set_preview_source_tree(ModelRc::new(VecModel::from(
+                preview
+                    .source_tree
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<slint::SharedString>>(),
+            )));
             ui.set_preview_project_confirmed(false);
             ui.set_preview_pending(false);
             ui.set_preview_close_after(false);
@@ -1314,6 +1502,10 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
         }
         CoreCommand::Busy(busy) => ui.set_core_busy(busy),
         CoreCommand::ControlPanel | CoreCommand::Updates => {
+            // Leaving an open preview would orphan the core's session.
+            if !ui.get_preview_session().is_empty() {
+                return;
+            }
             let page = if command == CoreCommand::ControlPanel {
                 "Control panel"
             } else {
@@ -1478,12 +1670,7 @@ fn launch_picker(app: &App, request: PickerRequest) {
                 match picked {
                     Ok(Picked::Application(path)) => handle.send(Command::AppFromPath(path)),
                     Ok(Picked::Wallpapers(paths)) => {
-                        for path in paths {
-                            ui.invoke_action(
-                                "import".into(),
-                                path.to_string_lossy().into_owned().into(),
-                            );
-                        }
+                        window_library::import_files(&handle, &ui, paths);
                     }
                     Ok(Picked::Color(name, value)) => {
                         ui.invoke_property_change(name.into(), value.into());
@@ -1535,6 +1722,21 @@ fn refresh_library(ui: &MainWindow, state: &State) {
                         })
                         .collect::<Vec<_>>(),
                 )),
+                customisable: ModelRc::new(VecModel::from(
+                    entries.iter().map(|e| e.customisable).collect::<Vec<_>>(),
+                )),
+                subscribed: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|e| !e.gallery_id.is_empty())
+                        .collect::<Vec<_>>(),
+                )),
+                active: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|e| window_events::is_active(state, &e.id))
+                        .collect::<Vec<_>>(),
+                )),
                 titles: ModelRc::new(VecModel::from(
                     entries
                         .iter()
@@ -1580,6 +1782,18 @@ fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {
         .iter()
         .map(|(name, control)| {
             let v = serde_json::to_value(control).unwrap_or_default();
+            // Texts follow the language; values are the stored ones.
+            let shown = vm
+                .shown
+                .get(name)
+                .and_then(|control| serde_json::to_value(control).ok())
+                .unwrap_or_else(|| v.clone());
+            let kind = v["type"].as_str().unwrap_or("unknown");
+            let value = if ["label", "button"].contains(&kind) {
+                &shown["value"]
+            } else {
+                &v["value"]
+            };
             let folder_items = vm.folder_items.get(name);
             let folder_index = folder_items
                 .and_then(|items| {
@@ -1590,9 +1804,14 @@ fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {
                 .map_or(-1, |index| index as i32);
             PropertyRow {
                 name: name.into(),
-                label: v["text"].as_str().unwrap_or(name).into(),
-                kind: v["type"].as_str().unwrap_or("unknown").into(),
-                value: v["value"].as_str().unwrap_or_default().into(),
+                label: shown["text"].as_str().unwrap_or(name).into(),
+                kind: kind.into(),
+                value: value.as_str().unwrap_or_default().into(),
+                help: shown["help"].as_str().unwrap_or_default().into(),
+                preview: vm
+                    .folder_previews
+                    .get(name)
+                    .map_or_else(slint::Image::default, ui_model::image),
                 checked: v["value"].as_bool().unwrap_or(false),
                 number: v["value"].as_f64().unwrap_or_default() as f32,
                 minimum: v["min"].as_f64().unwrap_or_default() as f32,
@@ -1603,7 +1822,7 @@ fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {
                     folder_items
                         .cloned()
                         .unwrap_or_else(|| {
-                            v["items"]
+                            shown["items"]
                                 .as_array()
                                 .into_iter()
                                 .flatten()
@@ -1763,6 +1982,377 @@ mod command_integration {
             .expect("all commands reached the event loop");
     }
 
+    /// A connected window on a fake core, with a hand-driven event loop.
+    #[cfg(windows)]
+    struct Harness {
+        events: mpsc::Receiver<Event>,
+        rig: crate::common::Rig,
+        window: MainWindow,
+        app: App,
+    }
+
+    #[cfg(windows)]
+    impl Harness {
+        fn new(edit: impl FnOnce(&mut lively_models::SettingsModel)) -> Self {
+            let (sender, events) = mpsc::channel();
+            let (_unused, receiver) = mpsc::channel();
+            slint::platform::set_platform(Box::new(Headless {
+                window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+                sender,
+                receiver,
+            }))
+            .unwrap();
+            let rig = crate::common::Rig::new(edit);
+            let window = MainWindow::new().unwrap();
+            let app = App {
+                state: Arc::new(Mutex::new(State {
+                    columns: 3,
+                    ..Default::default()
+                })),
+                queue: rig.worker.queue().unwrap(),
+                pipe: rig.pipe.clone(),
+                data_root: Some(rig.data.path().to_path_buf()),
+                window: window.as_weak(),
+            };
+            connect(&window, &app);
+            Self {
+                events,
+                rig,
+                window,
+                app,
+            }
+        }
+
+        /// Run the event loop until `done`.
+        fn until(&self, what: &str, done: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                if let Ok(Event::Invoke(event)) = self
+                    .events
+                    .recv_timeout(std::time::Duration::from_millis(10))
+                {
+                    event();
+                }
+                slint::platform::update_timers_and_animations();
+                assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            }
+        }
+    }
+
+    /// Run one test in its own process: the Slint platform is per process.
+    #[cfg(windows)]
+    fn in_own_process(name: &str) -> bool {
+        if std::env::var("LIVELY_UI_WINDOW_PROBE").as_deref() == Ok(name) {
+            return true;
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("command_integration::{name}")])
+            .env("LIVELY_UI_WINDOW_PROBE", name)
+            .env_remove("LIVELY_UI_TEST_LIBRARY")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        false
+    }
+
+    // UI-05, UI-09, UI-11, UI-12, UI-13, UI-18, THEME-19, LIB-15, LIB-16,
+    // LIB-18, LIB-19, LIB-23, LIB-30, LIB-32, LIB-43, LIB-47, LIB-48
+    #[cfg(windows)]
+    #[test]
+    fn library_menu_events_and_drops() {
+        if !in_own_process("library_menu_events_and_drops") {
+            return;
+        }
+        let harness = Harness::new(|_| {});
+        let Harness {
+            rig, window, app, ..
+        } = &harness;
+        let library = rig.data.path().join("Library");
+        let wall = library.join("wallpapers").join("one");
+        crate::common::wallpaper(&wall, "One");
+        let id = wall.to_string_lossy().into_owned();
+        rig.core().update_status = Some(window_events::UPDATE_AVAILABLE);
+        app.send(Command::SettingsUi);
+        let tiles = || window.get_tiles().iter().collect::<Vec<_>>();
+        harness.until("library", || tiles().len() == 1);
+        let _events = window_events::listen(app).unwrap();
+        harness.until("subscriptions", || !rig.core().update_events.is_empty());
+        let active = || tiles()[0].active.row_data(0).unwrap();
+        assert!(!active());
+
+        // What runs is marked and counted when the core says it changed.
+        rig.core().running = vec![crate::common::running(&id, 0, "display-1")];
+        rig.core().wallpapers_changed();
+        harness.until("running", || window.get_wallpaper_count() == 1);
+        assert!(active());
+        rig.core().update_checked();
+        harness.until("update badge", || window.get_update_available());
+        rig.core().wallpaper_failed(2, "player exited");
+        harness.until("error bar", || !window.get_error_message().is_empty());
+        assert_eq!(
+            window.get_error_message(),
+            "player exited\n\nException:\nWallpaperPluginException"
+        );
+        rig.core().wallpaper_failed(8, "no runtime");
+        harness.until("runtime bar", || window.get_webview_missing());
+
+        // About, with the size of the installed folder.
+        window.invoke_action("Details".into(), id.clone().into());
+        assert_eq!(window.get_page(), "Details");
+        assert_eq!(window.get_details_kind(), "Website");
+        harness.until("size", || !window.get_details_size().is_empty());
+        assert!(window.get_details_size().ends_with(" bytes"));
+        // An open dialog keeps the window open.
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(window.window().is_visible());
+
+        // A program asks for its command line first.
+        let program = rig.data.path().join("tool.exe");
+        std::fs::write(&program, "x").unwrap();
+        window.set_page("Library".into());
+        window.invoke_action(
+            "import".into(),
+            program.to_string_lossy().into_owned().into(),
+        );
+        assert_eq!(window.get_page(), "Launch options");
+        rig.take_log();
+        window.invoke_action("add-program".into(), "--fast".into());
+        harness.until("created and applied", || {
+            rig.core().log.iter().any(|line| line.starts_with("set "))
+        });
+        harness.until("first hint", || {
+            rig.stored().control_panel_opened && !window.get_settings_busy()
+        });
+        let log = rig.take_log();
+        assert_eq!(
+            log[0],
+            format!("create 0 {}", program.to_string_lossy()),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|line| line.ends_with("created on display-1"))
+        );
+
+        // Unsupported files are named.
+        window.invoke_action("import".into(), r"C:\nowhere\notes.txt".into());
+        assert_eq!(
+            window.get_notification(),
+            "File format not supported (.txt)"
+        );
+
+        // Several dropped files are added as they are; one without an
+        // extension is ignored, and a plain zip is refused.
+        let picture = rig.data.path().join("photo.png");
+        crate::common::picture(&picture);
+        let plain = rig.data.path().join("plain.zip");
+        let text = rig.data.path().join("loose");
+        std::fs::write(&text, "x").unwrap();
+        let other = rig.data.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("a.txt"), "a").unwrap();
+        lively_common::archive::create_from_folders(&plain, &[other]).unwrap();
+        window.set_page("Library".into());
+        window.set_notification("".into());
+        for file in [&picture, &plain, &text] {
+            window_library::dropped(app, file.clone());
+        }
+        harness.until("bulk import", || {
+            !window.get_import_active() && !window.get_notification().is_empty()
+        });
+        assert_eq!(
+            window.get_notification(),
+            "plain.zip: Not Lively wallpaper file"
+        );
+        let titles: Vec<String> = app
+            .state()
+            .library
+            .entries
+            .iter()
+            .map(|entry| entry.title.clone())
+            .collect();
+        assert!(titles.contains(&"photo".to_owned()), "{titles:?}");
+        assert!(rig.take_log().iter().all(|line| !line.starts_with("set ")));
+
+        // Delete asks first, then closes the wallpaper and removes the folder.
+        window.invoke_action("Delete".into(), id.clone().into());
+        assert_eq!(window.get_page(), "Confirm delete");
+        assert!(!window.get_delete_external());
+        assert!(wall.is_dir());
+        window.invoke_action("confirm-delete".into(), id.clone().into());
+        harness.until("deleted", || {
+            !wall.exists() && window.get_page() == "Library"
+        });
+        assert!(rig.take_log().contains(&format!("close {id}")));
+
+        rig.core().disconnect();
+        harness.until("core gone", || {
+            window.get_notification() == window_events::NO_CORE
+        });
+    }
+
+    /// The screensaver tab on the real event loop: choosing a library item for
+    /// a display, replacing, removing, cancelling and following the core.
+    // SCR-26, SCR-27, SCR-28, SCR-29, SCR-31, SCR-32
+    #[cfg(windows)]
+    #[test]
+    fn screensaver_tab_follows_the_core() {
+        if !in_own_process("screensaver_tab_follows_the_core") {
+            return;
+        }
+        let harness = Harness::new(|settings| {
+            settings.screensaver_type = lively_models::ScreensaverType::different;
+        });
+        let Harness {
+            rig, window, app, ..
+        } = &harness;
+        let library = rig.data.path().join("Library").join("wallpapers");
+        let item = |name: &str| {
+            let folder = library.join(name);
+            crate::common::wallpaper(&folder, name);
+            crate::common::picture(&folder.join("t.png"));
+            std::fs::write(
+                folder.join("LivelyInfo.json"),
+                serde_json::json!({"Title": name, "Type": 1, "FileName": "index.html", "Thumbnail": "t.png"}).to_string(),
+            )
+            .unwrap();
+            folder.to_string_lossy().into_owned()
+        };
+        let (one, two) = (item("one"), item("two"));
+        app.send(Command::SettingsUi);
+        harness.until("library", || window.get_tiles().iter().count() > 0);
+        let layout_file = rig.data.path().join("ScreenSaverLayout.json");
+        let tile = |index: usize| window.get_screensaver_tiles().row_data(index).unwrap();
+        let shown = || window.get_screensaver_tiles().row_count();
+
+        window.set_page("Control panel".into());
+        window.invoke_navigate("Control panel".into());
+        harness.until("two displays", || shown() == 2);
+        assert!(
+            window.get_screensaver_selectable(),
+            "per screen picks a display"
+        );
+        assert!(!window.get_screensaver_can_remove());
+        assert!(tile(0).selected && !tile(1).selected);
+        assert!(!layout_file.exists(), "showing the tab writes nothing");
+
+        // The second display is the target.
+        window.invoke_action("screensaver-select".into(), "1".into());
+        harness.until("second display selected", || tile(1).selected);
+        assert!(!tile(0).selected);
+
+        // Add opens the library in choosing mode; a click chooses (SCR-28).
+        window.invoke_action("screensaver-add".into(), "".into());
+        assert_eq!(window.get_page(), "Library");
+        assert!(window.get_screensaver_picking());
+        window.invoke_action("set".into(), one.clone().into());
+        assert_eq!(window.get_page(), "Control panel");
+        assert!(!window.get_screensaver_picking());
+        harness.until("picture of display 2", || tile(1).has_picture);
+        assert!(!tile(0).has_picture);
+        assert!(window.get_screensaver_can_remove());
+        assert!(
+            rig.core().log.iter().all(|line| !line.starts_with("set ")),
+            "choosing does not set a wallpaper: {:?}",
+            rig.core().log
+        );
+        let stored = lively_ui::screensaver::load(&layout_file).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].wallpapers.as_ref().unwrap()[0]
+                .lively_info_path
+                .as_deref(),
+            Some(one.as_str())
+        );
+
+        // Replace, not append.
+        window.invoke_action("screensaver-add".into(), "".into());
+        window.invoke_action("set".into(), two.clone().into());
+        harness.until("replaced", || {
+            lively_ui::screensaver::load(&layout_file).is_ok_and(|layouts| {
+                layouts[0].wallpapers.as_ref().is_some_and(|saved| {
+                    saved.len() == 1 && saved[0].lively_info_path.as_deref() == Some(two.as_str())
+                })
+            })
+        });
+
+        // Cancelling leaves the layout alone.
+        window.invoke_action("screensaver-add".into(), "".into());
+        assert!(window.get_screensaver_picking());
+        window.invoke_action("screensaver-cancel".into(), "".into());
+        assert!(!window.get_screensaver_picking());
+        assert_eq!(window.get_page(), "Control panel");
+        // Leaving the library by another page also ends the mode.
+        window.invoke_action("screensaver-add".into(), "".into());
+        window.set_page("General".into());
+        window.invoke_navigate("General".into());
+        assert!(!window.get_screensaver_picking());
+        window.set_page("Control panel".into());
+        window.invoke_navigate("Control panel".into());
+
+        // The first display has no choice, so there is nothing to remove there.
+        window.invoke_action("screensaver-select".into(), "0".into());
+        harness.until("first display selected", || tile(0).selected);
+        harness.until("remove disabled", || !window.get_screensaver_can_remove());
+
+        // Remove (SCR-29).
+        window.invoke_action("screensaver-select".into(), "1".into());
+        harness.until("remove enabled", || window.get_screensaver_can_remove());
+        window.invoke_action("screensaver-remove".into(), "".into());
+        harness.until("removed", || {
+            !tile(1).has_picture && !window.get_screensaver_can_remove()
+        });
+        assert!(
+            lively_ui::screensaver::load(&layout_file).unwrap()[0]
+                .wallpapers
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+
+        // A saved folder that is gone is left out without an error (SCR-31).
+        window.invoke_action("screensaver-add".into(), "".into());
+        window.invoke_action("set".into(), one.clone().into());
+        harness.until("chosen again", || tile(1).has_picture);
+        std::fs::remove_dir_all(&one).unwrap();
+        app.send(Command::SettingsUi);
+        harness.until("left out", || !tile(1).has_picture);
+        assert!(
+            window.get_notification().is_empty(),
+            "{}",
+            window.get_notification()
+        );
+
+        // Span and duplicate show sample screens; "same" follows what runs (SCR-27, SCR-32).
+        window.invoke_edit("ScreensaverArragement".into(), "1".into());
+        harness.until("span", || {
+            window.get_screensaver_aspect() < 3.0 && !window.get_screensaver_selectable()
+        });
+        assert!(tile(0).selected && tile(1).selected);
+        window.invoke_edit("ScreensaverType".into(), "0".into());
+        harness.until("same type", || window.get_screensaver_type() == 0);
+        window.invoke_edit("WallpaperArrangement".into(), "0".into());
+        let _events = window_events::listen(app).unwrap();
+        harness.until("subscriptions", || !rig.core().wallpaper_events.is_empty());
+        let mut running = crate::common::running(&two, 0, "display-1");
+        running.thumbnail_path = format!("{two}/t.png");
+        rig.core().running = vec![running];
+        rig.core().wallpapers_changed();
+        harness.until("running wallpaper shown", || tile(0).has_picture);
+        assert!(!tile(1).has_picture);
+        rig.core().running.clear();
+        rig.core().wallpapers_changed();
+        harness.until("running wallpaper gone", || !tile(0).has_picture);
+    }
+
     /// The callbacks, the worker and the window together, against a fake core.
     // SET-03, SET-08, SET-09, SET-71, SET-73, L10N-04
     #[cfg(windows)]
@@ -1805,6 +2395,7 @@ mod command_integration {
             })),
             queue: rig.worker.queue().unwrap(),
             pipe: rig.pipe.clone(),
+            data_root: Some(rig.data.path().to_path_buf()),
             window: window.as_weak(),
         };
         connect(&window, &app);
@@ -1901,6 +2492,86 @@ mod command_integration {
             !window.get_music_restart_needed() && !window.get_settings_busy()
         });
         window.set_page("General".into());
+        // Import preview (LIB-27, LIB-39, UI-66, LIB-24).
+        let project = rig.data.path().join("project");
+        crate::common::wallpaper(&project, "Project");
+        std::fs::create_dir_all(project.join("assets")).unwrap();
+        std::fs::write(project.join("assets/a.png"), "a").unwrap();
+        let offer = |session: &str| {
+            let message = json!({
+                "session": session, "folder": rig.data.path().join("new"), "title": "Sea",
+                "hwnd": 1, "source_folder": project,
+            });
+            let line = format!("WM LIBRARY_PREVIEW {message}");
+            apply_core_command(&window, CoreCommand::parse(&line).unwrap());
+        };
+        let closed = |session: &str, success: bool| {
+            let message = json!({"session": session, "success": success, "error": ""});
+            let line = format!("WM LIBRARY_PREVIEW_CLOSED {message}");
+            apply_core_command(&window, CoreCommand::parse(&line).unwrap());
+        };
+        let escape = || {
+            window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                    text: slint::platform::Key::Escape.into(),
+                });
+        };
+        window.show().unwrap();
+        offer("s1");
+        slint::platform::update_timers_and_animations();
+        assert_eq!(window.get_page(), "Library preview");
+        assert_eq!(window.get_preview_title(), "Sea");
+        let tree: Vec<_> = window.get_preview_source_tree().iter().collect();
+        assert_eq!(
+            tree,
+            ["assets\\", "      a.png", "index.html", "LivelyInfo.json"]
+        );
+        // A tray request must not leave the open preview behind.
+        apply_core_command(&window, CoreCommand::ControlPanel);
+        assert_eq!(window.get_page(), "Library preview");
+        window.set_preview_title("é".repeat(150).into());
+        window.invoke_preview_edited();
+        assert_eq!(window.get_preview_title().chars().count(), 100);
+        // The project folder has to be confirmed first.
+        window.invoke_preview_decision(true);
+        assert!(!window.get_preview_pending() && rig.core().decisions.is_empty());
+        window.set_preview_project_confirmed(true);
+        rig.core().reject_decision = Some("preview is not ready".into());
+        window.invoke_preview_decision(true);
+        until("refused decision", &|| !window.get_preview_pending());
+        assert!(window.get_notification().contains("preview is not ready"));
+        assert_eq!(window.get_preview_session(), "s1");
+        rig.core().reject_decision = None;
+        rig.core().ignore_decisions = true;
+        window.set_notification("".into());
+        window.invoke_preview_decision(true);
+        until("unanswered decision", &|| !window.get_preview_pending());
+        assert!(window.get_notification().contains("timed out"));
+        assert_eq!(window.get_preview_session(), "s1");
+        rig.core().ignore_decisions = false;
+        rig.core().decisions.clear();
+        escape();
+        until("cancel sent", &|| !rig.core().decisions.is_empty());
+        let decision = rig.core().decisions[0].clone();
+        assert_eq!(decision[0], "library-preview");
+        assert!(decision[1].contains("\"action\":\"cancel\""));
+        closed("s1", false);
+        assert_eq!(window.get_preview_session(), "");
+        assert_eq!(window.get_page(), "Library");
+        // Closing the window cancels, and it closes once the core has answered.
+        offer("s2");
+        rig.core().decisions.clear();
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(window.window().is_visible());
+        until("cancel on close", &|| !rig.core().decisions.is_empty());
+        closed("s2", false);
+        assert!(!window.window().is_visible());
+        window.set_notification("".into());
+        window.set_page("General".into());
+
         // With screen picking on, a click asks which display.
         window.invoke_action("set".into(), "wall".into());
         assert_eq!(window.get_page(), "Choose display");

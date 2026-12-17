@@ -1,6 +1,7 @@
 use super::*;
 use contract::*;
 use lively_models::*;
+use windows::Win32::Foundation::HWND;
 
 #[test]
 // APPR-01, APPR-02, APPR-03: one process lookup per live PID; invalidation on removal.
@@ -77,7 +78,9 @@ fn fullscreen_focus_table() {
     ] {
         for full in [AppRules::pause, AppRules::ignore, AppRules::kill] {
             for focus in [AppRules::pause, AppRules::ignore, AppRules::kill] {
-                for covered in [false, true] {
+                for (foreground_covered, display_covered) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
                     let settings = SettingsModel {
                         process_monitor_algorithm: algorithm,
                         app_fullscreen_pause: full,
@@ -85,16 +88,61 @@ fn fullscreen_focus_table() {
                         ..Default::default()
                     };
                     let mut state = snapshot();
-                    state.foreground_covered = covered;
-                    state.displays[0].covered = covered;
+                    state.foreground_covered = foreground_covered;
+                    state.displays[0].covered = display_covered;
+                    let covered = if algorithm == ProcessMonitorAlgorithm::foreground {
+                        foreground_covered
+                    } else {
+                        display_covered
+                    };
                     let result = playback::evaluate(&settings, &state);
                     assert_eq!(
                         matches!(result[0], PlaybackCommand::Pause(_)),
-                        full == AppRules::pause && (focus == AppRules::pause || covered)
+                        full == AppRules::pause && (focus == AppRules::pause || covered),
+                        "{algorithm:?}, fullscreen {full:?}, focus {focus:?}, foreground coverage {foreground_covered}, display coverage {display_covered}"
                     );
                 }
             }
         }
+    }
+}
+#[test]
+// PAUSE-14: one affected secondary display is enough for a global pause.
+fn all_display_pause_follows_the_affected_secondary() {
+    for algorithm in [
+        ProcessMonitorAlgorithm::foreground,
+        ProcessMonitorAlgorithm::all,
+        ProcessMonitorAlgorithm::grid,
+    ] {
+        let settings = SettingsModel {
+            process_monitor_algorithm: algorithm,
+            display_pause_settings: DisplayPause::all,
+            app_fullscreen_pause: AppRules::pause,
+            app_focus_pause: AppRules::ignore,
+            ..Default::default()
+        };
+        let mut state = snapshot();
+        state.foreground_display = Some(1);
+        state.displays[0].covered = false;
+        assert_eq!(
+            playback::evaluate(&settings, &state)[0],
+            if algorithm == ProcessMonitorAlgorithm::foreground {
+                PlaybackCommand::Pause(Target::All)
+            } else {
+                PlaybackCommand::Play(Target::All)
+            }
+        );
+        state.displays[1].covered = true;
+        assert_eq!(
+            playback::evaluate(&settings, &state)[0],
+            PlaybackCommand::Pause(Target::All)
+        );
+        state.foreground_covered = false;
+        state.displays[1].covered = false;
+        assert_eq!(
+            playback::evaluate(&settings, &state)[0],
+            PlaybackCommand::Play(Target::All)
+        );
     }
 }
 #[test]
@@ -242,9 +290,13 @@ fn move_coalescing_keeps_last() {
 fn only_the_primary_button_is_forwarded() {
     use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
     let click = [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)];
-    for (swapped, primary, other) in [(false, 0b0011, 0b1100), (true, 0b1100, 0b0011)] {
+    for (swapped, down, up, other) in [(false, 1, 2, 0b1100), (true, 4, 8, 0b0011)] {
         let mut held = 0;
-        assert_eq!(input::button_messages(primary, swapped, &mut held), click);
+        assert_eq!(input::button_messages(down, swapped, &mut held), click[..1]);
+        assert_eq!(held, 1);
+        assert_eq!(input::button_messages(up, swapped, &mut held), click[1..]);
+        assert_eq!(held, 0);
+        assert_eq!(input::button_messages(down | up, swapped, &mut held), click);
         assert_eq!(held, 0);
         // The other button, middle and X buttons send nothing.
         assert!(input::button_messages(other | 0x3f0, swapped, &mut held).is_empty());
@@ -301,6 +353,230 @@ fn app_rule_last_match() {
         ]
     ));
 }
+/// Hidden stand-ins for Explorer's windows: the real window calls run against
+/// them, so nothing on the user's desktop is touched.
+mod fake_desktop {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    pub struct Window(pub HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            // SAFETY: Destroys a window this test made on this thread.
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    pub fn make(style: WINDOW_STYLE, parent: Option<HWND>, x: i32, y: i32) -> Window {
+        // SAFETY: A system class window, hidden, owned by this test thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                style,
+                x,
+                y,
+                400,
+                300,
+                parent,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        Window(hwnd)
+    }
+    pub fn rect(window: HWND) -> (i32, i32, i32, i32) {
+        let mut r = RECT::default();
+        // SAFETY: A live window and a writable rectangle.
+        unsafe { GetWindowRect(window, &mut r) }.unwrap();
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+    /// Child windows from the top of the z-order to the bottom.
+    pub fn children(parent: HWND) -> Vec<HWND> {
+        let mut list = Vec::new();
+        // SAFETY: Walks the sibling chain of a live window.
+        unsafe {
+            let mut next = GetWindow(parent, GW_CHILD).ok();
+            while let Some(window) = next {
+                list.push(window);
+                next = GetWindow(window, GW_HWNDNEXT).ok();
+            }
+        }
+        list
+    }
+}
+
+fn surface(window: HWND, on: &DisplayMonitor) -> contract::WallpaperSurface {
+    contract::WallpaperSurface {
+        id: WallpaperId(1),
+        window,
+        input: None,
+        category: WallpaperType::video,
+        display: on.clone(),
+        pid: None,
+    }
+}
+
+#[test]
+// DESK-05, DESK-16, DESK-21, DESK-22: the real window calls, on hidden stand-ins
+// for the raised desktop (Progman with the DefView and WorkerW children).
+fn raised_desktop_attach_layers_orders_and_places_the_window() {
+    use fake_desktop::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    // Virtual desktop with a monitor at a negative origin, like upstream's.
+    let left = display("a", -1080, -200, 1080, 1920);
+    let main = display("b", 0, 0, 3840, 2160);
+    let all = vec![left.clone(), main.clone()];
+    let progman = make(WS_POPUP, None, -1080, -200);
+    // WorkerW is made last so it starts on top: the layer has to send it down.
+    let view = make(WS_CHILD, Some(progman.0), 0, 0);
+    let worker = make(WS_CHILD, Some(progman.0), 0, 0);
+    let wallpaper = make(WS_POPUP, None, 100, 100);
+    let mut layer = layer::WinDesktopLayer::over_windows(
+        [progman.0, worker.0, view.0],
+        true,
+        false,
+        all.clone(),
+    );
+    layer
+        .attach(surface(wallpaper.0, &main), WallpaperArrangement::per)
+        .unwrap();
+    // SAFETY: Read-only window queries on windows of this thread.
+    unsafe {
+        assert_eq!(GetAncestor(wallpaper.0, GA_PARENT), progman.0);
+        let style = GetWindowLongPtrW(wallpaper.0, GWL_STYLE) as u32;
+        let ex = GetWindowLongPtrW(wallpaper.0, GWL_EXSTYLE) as u32;
+        assert_ne!(style & WS_CHILD.0, 0);
+        assert_ne!(ex & WS_EX_LAYERED.0, 0);
+        let (mut key, mut alpha, mut flags) =
+            (Default::default(), 0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+        GetLayeredWindowAttributes(
+            wallpaper.0,
+            Some(&mut key),
+            Some(&mut alpha),
+            Some(&mut flags),
+        )
+        .unwrap();
+        assert_eq!(alpha, 255);
+    }
+    // Icons above the wallpaper, WorkerW at the very bottom.
+    assert_eq!(children(progman.0), [view.0, wallpaper.0, worker.0]);
+    // It covers its monitor exactly, in screen pixels.
+    assert_eq!(rect(wallpaper.0), (0, 0, 3840, 2160));
+    // The portrait monitor left of the origin, and the span of everything.
+    layer
+        .attach(surface(wallpaper.0, &left), WallpaperArrangement::per)
+        .unwrap();
+    assert_eq!(rect(wallpaper.0), (-1080, -200, 1080, 1920));
+    layer.relayout(WallpaperArrangement::span).unwrap();
+    assert_eq!(rect(wallpaper.0), (-1080, -200, 4920, 2360));
+    assert_eq!(children(progman.0), [view.0, wallpaper.0, worker.0]);
+    // A display that is gone is an error, not a guess.
+    assert_eq!(
+        layer.attach(
+            surface(wallpaper.0, &display("c", 9000, 0, 10, 10)),
+            WallpaperArrangement::per
+        ),
+        Err(LayerError::ScreenNotFound)
+    );
+    // Detaching on the raised desktop leaves the window parentless and does not
+    // repaint the user's wallpaper.
+    layer.detach(WallpaperId(1));
+    // SAFETY: Read-only query.
+    assert_ne!(unsafe { GetAncestor(wallpaper.0, GA_PARENT) }, progman.0);
+}
+
+#[test]
+// DESK-07, DESK-16: the classic desktop, and the hand-edited IsWorkerWParent flag
+// on the raised one, parent the window to WorkerW with no layering.
+fn classic_and_worker_parent_modes_parent_to_the_worker() {
+    use fake_desktop::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let main = display("b", 0, 0, 1920, 1080);
+    for (raised, worker_parent) in [(false, false), (true, true)] {
+        let progman = make(WS_POPUP, None, 0, 0);
+        let view = make(WS_CHILD, Some(progman.0), 0, 0);
+        let worker = make(WS_CHILD, Some(progman.0), 0, 0);
+        let wallpaper = make(WS_POPUP, None, 50, 50);
+        let mut layer = layer::WinDesktopLayer::over_windows(
+            [progman.0, worker.0, view.0],
+            raised,
+            worker_parent,
+            vec![main.clone()],
+        );
+        layer
+            .attach(surface(wallpaper.0, &main), WallpaperArrangement::per)
+            .unwrap();
+        // SAFETY: Read-only window queries.
+        unsafe {
+            assert_eq!(GetAncestor(wallpaper.0, GA_PARENT), worker.0);
+            let ex = GetWindowLongPtrW(wallpaper.0, GWL_EXSTYLE) as u32;
+            assert_eq!(ex & WS_EX_LAYERED.0, 0, "raised {raised}");
+        }
+        assert_eq!(rect(wallpaper.0), (0, 0, 1920, 1080));
+        // A window that was closed is reported, not attached.
+        let gone = wallpaper.0;
+        drop(wallpaper);
+        assert_eq!(
+            layer.attach(surface(gone, &main), WallpaperArrangement::per),
+            Err(LayerError::WindowGone)
+        );
+    }
+}
+
+#[test]
+// DESK-25: the Windows wallpaper position for each scaler and for span.
+fn windows_wallpaper_position_follows_scaler_and_span() {
+    use windows::Win32::UI::Shell::*;
+    let per = WallpaperArrangement::per;
+    for (scaler, expected) in [
+        (WallpaperScaler::none, DWPOS_CENTER),
+        (WallpaperScaler::fill, DWPOS_STRETCH),
+        (WallpaperScaler::uniform, DWPOS_FIT),
+        (WallpaperScaler::uniformFill, DWPOS_FILL),
+        (WallpaperScaler(99), DWPOS_FILL),
+    ] {
+        assert_eq!(picture::position(per, scaler), expected, "{}", scaler.0);
+        assert_eq!(
+            picture::position(WallpaperArrangement::duplicate, scaler),
+            expected
+        );
+        assert_eq!(
+            picture::position(WallpaperArrangement::span, scaler),
+            DWPOS_SPAN
+        );
+    }
+}
+
+#[test]
+// PIC-03 (the registration; what DWM draws needs a desktop): a thumbnail of a
+// window of this test onto another, and the failure for a window that is gone.
+fn dwm_thumbnail_registers_between_two_windows_and_reports_a_missing_source() {
+    use fake_desktop::*;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let source = make(WS_POPUP, None, -20000, -20000);
+    let destination = make(WS_POPUP, None, -20000, -20000);
+    let thumbnail = thumbnail::Thumbnail::register(source.0, destination.0).unwrap();
+    let rect = RECT {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 80,
+    };
+    thumbnail.update(rect, rect, true).unwrap();
+    drop(thumbnail);
+    let gone = make(WS_POPUP, None, -20000, -20000);
+    let handle = gone.0;
+    drop(gone);
+    assert!(thumbnail::Thumbnail::register(handle, destination.0).is_err());
+}
+
 #[test]
 // DESK-12, DESK-13: same-PID broadcasts and rapid successive crashes.
 fn explorer_event_order() {

@@ -74,6 +74,29 @@ pub struct WinDesktopLayer {
     watch_target: Option<(HWND, u32)>,
 }
 impl WinDesktopLayer {
+    /// A layer over windows the caller made, so tests can run the real window
+    /// calls without touching Explorer or the user's desktop.
+    #[cfg(test)]
+    pub(crate) fn over_windows(
+        windows: [HWND; 3],
+        raised: bool,
+        worker_parent: bool,
+        displays: Vec<DisplayMonitor>,
+    ) -> Self {
+        let [progman, worker, view] = windows;
+        Self {
+            progman,
+            worker,
+            view,
+            raised,
+            worker_parent,
+            displays,
+            surfaces: Vec::new(),
+            watch: Default::default(),
+            watch_target: None,
+        }
+    }
+
     pub fn refresh_desktop(&self) -> Result<(), LayerError> {
         if self.raised {
             return Ok(());

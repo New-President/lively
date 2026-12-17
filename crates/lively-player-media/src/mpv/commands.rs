@@ -53,7 +53,13 @@ pub fn seek(position: f32, kind: PlaybackPosType) -> Command {
         PlaybackPosType::AbsolutePercent => "absolute-percent",
         PlaybackPosType::RelativePercent => "relative-percent",
     };
-    vec!["seek".into(), json!(position), mode.into()]
+    // Json.NET writes a float as its shortest round-trip text (`12.3`); widening
+    // it to a double first would put `12.300000190734863` on the wire.
+    let number = position
+        .to_string()
+        .parse::<f64>()
+        .unwrap_or(f64::from(position));
+    vec!["seek".into(), json!(number), mode.into()]
 }
 
 /// `screenshot-to-file`; mpv replies once the file is written.

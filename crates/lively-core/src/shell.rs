@@ -117,7 +117,7 @@ impl Glue {
             ShellEvent::UpdateCheckDue => {
                 if let Err(error) = state.updater.check(
                     &lively_common::network::HttpDownloadService::default(),
-                    env!("CARGO_PKG_VERSION"),
+                    &lively_models::default_app_version(),
                 ) {
                     tracing::warn!(%error, "update check failed");
                 }
@@ -158,9 +158,10 @@ impl Glue {
                 }
             }
             Action::Change => change_wallpaper(state)?,
-            // TRAY-20: the diagnostic window does not exist yet.
             Action::ReportBug => {
-                tracing::warn!("the diagnostic window is not available yet");
+                if let Err(error) = state.show_diagnostic() {
+                    tracing::error!(%error, "cannot open the diagnostic window");
+                }
             }
             Action::Exit => {
                 if let Some(runner) = state.runner.as_mut() {

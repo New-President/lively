@@ -84,6 +84,18 @@ pub const NAV: &[(&str, &str)] = &[
 /// and its upstream resource. A key that starts with `=` is literal text that
 /// upstream itself leaves untranslated.
 pub const TEXTS: &[(&str, &str)] = &[
+    ("about_wallpaper", "AboutMenu.Text"),
+    ("show_on_disk", "ShowOnDisk.Text"),
+    ("type", "WallpaperType.Text"),
+    ("size", "WallpaperInstallSize.Text"),
+    ("launch_options", "TextWallpaperCommandlineArgs"),
+    ("external_app_warning", "DescriptionExternalAppWarning"),
+    ("error", "TextError"),
+    ("learn_more", "TextLearnMore.Text"),
+    ("close", "TextClose"),
+    ("webview_required", "WebViewRequired.Message"),
+    ("download", "TextDownload.Content"),
+    ("delete_permanent", "DescriptionDeleteConfirmation"),
     ("app_rules", "AppRules.Header"),
     ("app_rules_description", "DescriptionAppRules"),
     ("choose_application", "TitleChooseApplication.Text"),
@@ -139,6 +151,8 @@ pub const TEXTS: &[(&str, &str)] = &[
         "ScreensaverModeDifferentWallpaper.Text",
     ),
     ("screensaver", "TitleScreensaver.Content"),
+    ("select_screensaver", "SelectScreensaverCustomMode.Text"),
+    ("screensaver_settings", "ScreensaverDialogSettings.Header"),
     ("wallpaper", "TitleWallpaper.Content"),
     ("volume", "Audio.Header"),
     ("close_wallpapers", "TextCloseWallpapers"),

@@ -1,0 +1,164 @@
+//! Starting, starting again and ending the core, and the UI process it runs.
+#![cfg(windows)]
+mod support;
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+use support::{
+    Pinned,
+    harness::{Core, Data, example},
+};
+use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+
+const VIDEO: i32 = 7;
+const PLAYER: &str = "fake_media.exe";
+const UI: &str = "preview_ui.exe";
+
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+struct Ui {
+    exe: PathBuf,
+    record: PathBuf,
+}
+
+impl Ui {
+    fn new(data: &Data) -> Self {
+        Self {
+            exe: example("preview_ui"),
+            record: data.temp.path().join("ui.txt"),
+        }
+    }
+    fn environment(&self) -> [(&str, &Path); 2] {
+        [
+            ("LIVELY_UI", &self.exe),
+            ("LIVELY_PREVIEW_RECORD", &self.record),
+        ]
+    }
+    fn lines(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.record)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+    fn starts(&self) -> usize {
+        self.lines()
+            .iter()
+            .filter(|line| line.starts_with("STARTED"))
+            .count()
+    }
+}
+
+/// What double clicking the program again does.
+fn launch_again(data: &Data, label: &str, ui: &Ui) -> std::process::ExitStatus {
+    let pipe = format!(r"\\.\pipe\LivelyRust.{label}.{}", std::process::id());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_Lively"));
+    command
+        .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
+        .arg(data.temp.path());
+    for (name, value) in ui.environment() {
+        command.env(name, value);
+    }
+    command.status().unwrap()
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// START-01, START-03, RUN-01, RUN-02, RUN-05, CLI-08, CLI-14, CLI-41: a second launch shows
+// the one UI of the running core; closing it does not wait for a UI that ignores it.
+fn second_launch_and_ui() {
+    let data = Data::new(1, |_| {});
+    let ui = Ui::new(&data);
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Launch", &ui.environment()).await;
+        assert_eq!(ui.starts(), 0);
+        assert!(launch_again(&data, "Launch", &ui).success());
+        until("the UI started", || ui.starts() == 1).await;
+        assert!(launch_again(&data, "Launch", &ui).success());
+        until("the UI was asked forward", || {
+            ui.lines().iter().any(|line| line == "WM SHOW")
+        })
+        .await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        assert_eq!(ui.starts(), 1);
+        core.wait_players(UI, 1)
+            .await
+            .into_iter()
+            .for_each(Pinned::release);
+
+        let processes = core.wait_players(UI, 1).await;
+        let asked = Instant::now();
+        core.command(&["app", "--showApp", "false"]).await.unwrap();
+        for process in processes {
+            assert!(process.exited(10_000), "the UI was not ended");
+            process.release();
+        }
+        assert!(asked.elapsed() < Duration::from_secs(8));
+        core.command(&["screensaver", "--configure", "true"])
+            .await
+            .unwrap();
+        until("the UI started again", || ui.starts() == 2).await;
+
+        // The reply may be lost to the exit it asks for.
+        let _ = core.command(&["app", "--shutdown", "true"]).await;
+        core.wait_exit().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// START-05, START-12, START-17: the saved wallpaper comes back, also after the core was killed,
+// and the end of the Windows session ends the core and its players.
+fn restore_after_a_kill_and_session_end() {
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let (folder, file) = data.wallpaper("kept", VIDEO, "kept.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let fake = example("fake_media");
+    let environment: [(&str, &Path); 1] = [("LIVELY_MEDIA_PLAYER", &fake)];
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Restore", &environment).await;
+        core.set(&folder, 1).await.unwrap();
+        core.wait_running(1).await;
+        // Dropping the harness kills the core outright.
+        drop(core);
+        let mut core = Core::start(&data, "Restore", &environment).await;
+        core.wait_running(1).await;
+        let players = core.wait_players(PLAYER, 1).await;
+
+        let windows = core.windows("LivelyRust.Core.MessageWindow");
+        assert_eq!(windows.len(), 1);
+        // SAFETY: a scalar message to the hidden window of the test's own core.
+        unsafe {
+            SendNotifyMessageW(windows[0], WM_ENDSESSION, WPARAM(1), LPARAM(0)).unwrap();
+        }
+        core.wait_exit().await;
+        for player in players {
+            assert!(player.exited(10_000), "a player survived the session end");
+            player.release();
+        }
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// START-18: the first run opens the UI without being asked.
+fn first_run_shows_the_ui() {
+    let data = Data::new(1, |settings| settings.is_first_run = true);
+    let ui = Ui::new(&data);
+    lively_ipc::runtime().unwrap().block_on(async {
+        let core = Core::start(&data, "FirstRun", &ui.environment()).await;
+        until("the UI started", || ui.starts() == 1).await;
+        core.shut_down().await;
+    });
+}

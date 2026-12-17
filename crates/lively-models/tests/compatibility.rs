@@ -80,6 +80,26 @@ fn property_order_defaults_and_case() {
     ));
 }
 #[test]
+// PARITY: PROP-01. The type name is read whatever its case.
+fn every_control_type_selects_its_control() {
+    use ControlModel as C;
+    let is = |name: &str, wanted: fn(&ControlModel) -> bool| {
+        let control: ControlModel = serde_json::from_value(json!({ "type": name })).unwrap();
+        assert!(wanted(&control), "{name}: {control:?}");
+    };
+    is("button", |c| matches!(c, C::ButtonModel(_)));
+    is("checkbox", |c| matches!(c, C::CheckboxModel(_)));
+    is("color", |c| matches!(c, C::ColorPickerModel(_)));
+    is("dropdown", |c| matches!(c, C::DropdownModel(_)));
+    is("folderDropdown", |c| matches!(c, C::FolderDropdownModel(_)));
+    is("FolderDropdown", |c| matches!(c, C::FolderDropdownModel(_)));
+    is("label", |c| matches!(c, C::LabelModel(_)));
+    is("scalerDropdown", |c| matches!(c, C::ScalerDropdownModel(_)));
+    is("slider", |c| matches!(c, C::SliderModel(_)));
+    is("textbox", |c| matches!(c, C::TextboxModel(_)));
+    is("foo", |c| matches!(c, C::Unknown(_)));
+}
+#[test]
 // PARITY: FIRST-25 SCR-30 (model/utility portion; consumers have separate integration tests).
 fn layout_and_localization_contracts() {
     golden::<WallpaperLayoutModel>(
@@ -217,4 +237,32 @@ fn messages_written_by_upstream_have_no_unknown_fields() {
 fn an_unknown_message_type_is_unknown_not_an_error() {
     let message: IpcMessage = serde_json::from_value(json!({"Type":99,"Value":1})).unwrap();
     assert!(matches!(message, IpcMessage::Unknown(_)));
+}
+#[test]
+fn default_wallpaper_dir_is_the_rust_product_folder_never_upstream() {
+    let default = SettingsModel::default();
+    let dir = std::path::PathBuf::from(default.wallpaper_dir.unwrap());
+    let library = dir.parent().unwrap().file_name().unwrap();
+    assert_eq!(library, lively_models::RUST_DATA_FOLDER);
+    assert_eq!(dir.file_name().unwrap(), "Library");
+    assert_ne!(
+        lively_models::RUST_DATA_FOLDER,
+        lively_models::UPSTREAM_DATA_FOLDER
+    );
+    let rust =
+        SettingsModel::for_data_folder("v", "fixture-local", lively_models::RUST_DATA_FOLDER);
+    assert_eq!(
+        std::path::Path::new(rust.wallpaper_dir.as_deref().unwrap()),
+        std::path::Path::new("fixture-local")
+            .join("Lively Wallpaper Rust")
+            .join("Library")
+    );
+    // The legacy fixture mapping is unchanged.
+    let legacy = SettingsModel::for_environment("v", "fixture-local");
+    assert_eq!(
+        std::path::Path::new(legacy.wallpaper_dir.as_deref().unwrap()),
+        std::path::Path::new("fixture-local")
+            .join("Lively Wallpaper")
+            .join("Library")
+    );
 }

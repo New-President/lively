@@ -85,13 +85,17 @@ pub struct Runner {
     child: Option<Child>,
     job: Option<Job>,
     pipe: String,
-    data: PathBuf,
+    /// Handed to the UI when the profile is not the identity's default one, which the UI
+    /// finds on its own.
+    data: Option<PathBuf>,
     rectangle: Option<Rectangle>,
     /// Kept by the host so a remembered position can be checked.
     pub displays: Vec<DisplayMonitor>,
+    /// A private profile: a failure is only returned, no message box.
+    pub quiet: bool,
 }
 impl Runner {
-    pub fn new(pipe: String, data: PathBuf) -> Self {
+    pub fn new(pipe: String, data: Option<PathBuf>) -> Self {
         Self {
             child: None,
             job: None,
@@ -99,6 +103,7 @@ impl Runner {
             data,
             rectangle: None,
             displays: Vec::new(),
+            quiet: false,
         }
     }
     pub fn pid(&self) -> Option<u32> {
@@ -127,14 +132,36 @@ impl Runner {
             .map(PathBuf::from)
             .unwrap_or(std::env::current_exe()?.with_file_name("Lively.UI.exe"));
         let job = Job::new()?;
-        let mut child = Command::new(path)
-            .args(args)
-            .env("LIVELY_UI_TEST_PIPE", &self.pipe)
-            .env("LIVELY_DATA_DIR", &self.data)
+        let mut command = Command::new(&path);
+        command.args(args).env("LIVELY_UI_TEST_PIPE", &self.pipe);
+        match &self.data {
+            Some(data) => command.env("LIVELY_DATA_DIR", data),
+            // A stray value would make the default profile look isolated.
+            None => command.env_remove("LIVELY_DATA_DIR"),
+        };
+        let spawned = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
-            .spawn()?;
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                let error = anyhow::anyhow!("cannot start {}: {error}", path.display());
+                tracing::error!(%error, "UI");
+                if !self.quiet {
+                    // Its own thread: a modal box must not take over the core's loop.
+                    let text = format!("{error:#}");
+                    std::thread::spawn(move || {
+                        lively_shell::startup::startup_error(
+                            &mut lively_shell::native::system::ErrorBox,
+                            text.as_str(),
+                        );
+                    });
+                }
+                return Err(error);
+            }
+        };
         if let Err(error) = job.assign_std(&child) {
             let _ = child.kill();
             let _ = child.wait();
@@ -255,10 +282,7 @@ mod tests {
         let kept = Rectangle::new(-900, 100, 500, 400);
         assert_eq!(on_screen(kept, &displays), kept);
         let lost = Rectangle::new(2500, 100, 500, 400);
-        assert_eq!(
-            on_screen(lost, &displays),
-            Rectangle::new(50, 50, 500, 400)
-        );
+        assert_eq!(on_screen(lost, &displays), Rectangle::new(50, 50, 500, 400));
         assert_eq!(on_screen(lost, &[]), lost);
     }
 }

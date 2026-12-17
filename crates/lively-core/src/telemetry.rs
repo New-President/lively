@@ -191,6 +191,7 @@ mod tests {
                     now_playing: true,
                     window: None,
                     muted: false,
+                    input: Default::default(),
                 },
             );
         }

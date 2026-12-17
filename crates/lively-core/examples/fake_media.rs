@@ -42,6 +42,7 @@ fn main() -> anyhow::Result<()> {
         )?
     };
     let handle = window.0 as i64;
+    std::fs::write(format!("{media}.args"), args[1..].join("\n"))?;
     // A test creates `<media file>.lose-window` to take the window away from a live player.
     let trigger = format!("{media}.lose-window");
     std::thread::spawn(move || {
@@ -64,7 +65,18 @@ fn main() -> anyhow::Result<()> {
             let _ = writeln!(out, "{value}");
             let _ = out.flush();
         };
+        // Never shows a window, or leaves before it could.
+        if mode == "silent" {
+            std::thread::sleep(Duration::from_secs(120));
+            std::process::exit(0);
+        }
+        if mode == "exit-at-once" {
+            std::process::exit(4);
+        }
         say(json!({"Type":0,"Hwnd":handle}));
+        if mode == "chatty" {
+            say(json!({"Type":1,"Category":0,"Message":"chatty says hello"}));
+        }
         say(json!({"Type":2,"Success":mode != "load-fail"}));
         if mode == "crash-loop" {
             std::thread::sleep(Duration::from_millis(200));

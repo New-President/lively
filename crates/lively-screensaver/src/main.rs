@@ -10,9 +10,11 @@ fn main() {
         return;
     };
     let running = lively_cli::client::core_running(&pipe);
-    let executable = std::env::current_exe()
-        .ok()
-        .and_then(|path| lively_screensaver::desktop_executable(&path));
+    let Ok(executable) =
+        std::env::current_exe().and_then(|path| lively_screensaver::desktop_executable(&path))
+    else {
+        return;
+    };
     let action = lively_screensaver::invocation(mode, false, running, executable);
     if let Err(error) = lively_screensaver::execute(action, &pipe) {
         eprintln!("Lively screensaver: {error}");

@@ -312,7 +312,7 @@ impl Preview {
     }
     pub fn event(&mut self, event: &Value) {
         let owner = event["id"].as_str().and_then(|s| s.parse::<u64>().ok());
-        if owner.is_some_and(|id| id < FIRST_ID) {
+        if owner.is_some_and(|id| !(FIRST_ID..crate::viewer::FIRST_ID).contains(&id)) {
             return;
         }
         if let Err(error) = self.players.event(event.clone(), WallpaperArrangement::per)
@@ -400,9 +400,10 @@ impl Preview {
             }
         }
         if session.ui.is_some()
-            && state.runner.as_mut().is_none_or(|r| {
-                r.alive().ok() != Some(true) || r.pid() != session.ui
-            })
+            && state
+                .runner
+                .as_mut()
+                .is_none_or(|r| r.alive().ok() != Some(true) || r.pid() != session.ui)
         {
             session.cancel.store(true, Ordering::Release);
         }
@@ -606,6 +607,8 @@ impl Preview {
                 }
             }
         }
+        // Staging is gone before anyone hears that the session ended.
+        session.package = None;
         busy(state, false);
         if let Some(runner) = state.runner.as_mut() {
             let _ = runner.send(&format!("WM LIBRARY_PREVIEW_CLOSED {}", json!({"session":session.token,"success":success,"error":session.error.as_deref().unwrap_or_default()})));
@@ -1241,7 +1244,10 @@ mod tests {
             .open(&path)
             .unwrap();
         assert!(publish(&package).is_err());
-        assert_eq!(fs::read(&path).unwrap(), *package.original.as_ref().unwrap());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            *package.original.as_ref().unwrap()
+        );
         assert!(!package.destination.join("main.mp4").exists());
         assert_eq!(
             fs::read(package.destination.join("assets/extra.txt")).unwrap(),

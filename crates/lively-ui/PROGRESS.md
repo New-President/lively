@@ -1,5 +1,54 @@
 # lively-ui implementation checkpoint
 
+## 2026-12-16 (night): parity pass, in progress
+
+Parity rows and their evidence: `PARITY_EVIDENCE.md` (update it with every step).
+Rules from the user: parity first; events instead of polling; images off the UI
+thread; no drawing or timers while the window is hidden or minimized.
+
+Done:
+1. Interrupted app-rule/preview code repaired (Slint ids inside `if`).
+2. App rules as upstream (pause rules only, added through the picker),
+   application picker page, app music exclusion (`src/{app_rules,apps,
+   music_exclusion,shell_image}.rs`, `ui/apps.slint`). 71 tests, clippy clean.
+
+3. Import preview page follows `lively-core/PREVIEW_PROTOCOL.md`
+   (`ui/preview.slint`).
+4. Library grid with context menu, details, delete, launch options, bulk import
+   with cancel, drag and drop (`ui/library.slint`, `src/{library,imports}.rs`,
+   `src/window_library.rs`); core change streams, badges, error bars, minimized
+   handling (`src/{events,window_events}.rs`). Tests and clippy clean.
+
+Found outside this crate (report it): `lively-common`
+`platform::thumbnail::get_thumbnail` passes `\\?\` paths to the shell, which
+fails with 0x80070057, so `create_app_with_icon` and
+`create_media_wallpaper_package` fail. `src/shell_image.rs` works around it.
+
+Now: property texts and controls (PROP), screensaver layout (SCR), then
+report-bug page, gallery, depth, screenshots.
+
+5. Profile paths: `lively_ui::profile_paths(explicit)` = `lively_common::Profile::resolve`
+   (explicit > `LIVELY_DATA_DIR` > the identity's folder, cache inside an isolated
+   folder). Worker, library, imports, window import and mock_core use it; no
+   `CommonPaths::new(.., temp_dir())` is left. Tests pass an isolated profile.
+6. Property texts (PROP-14): the panel reads the wallpaper's `LivelyProperties.loc.json`,
+   or the default media controls' one, for the language read from the core
+   (`tests/property_localization.rs`, 4 tests).
+7. Screensaver tab (SCR-26..33) in the control panel: `src/screensaver.rs` (pure
+   decisions, `ScreenSaverLayout.json`, display geometry), worker command
+   `ScreensaverTab`, `src/window_screensaver.rs`, `ui/screensaver.slint`
+   (display picture, add through the library in choosing mode, remove, settings
+   link). Tests: `tests/screensaver.rs` (16) and window test
+   `screensaver_tab_follows_the_core`. Pictures: `screenshots-screensaver/`
+   (control-panel-screensaver*, library-selecting; light and dark, reviewed).
+   A layout file that cannot be read is shown empty and never overwritten
+   (upstream would overwrite it); an empty entry of the same arrangement is reused.
+
+Next: full suite result of the last run (see test.log), resource test, then eyedropper
+(PROP-29), tooltips for help (PROP-02), report-bug page (check the new core
+diagnostic interface first), gallery, depth, and the window-event refresh of the tab
+when the language changes. Gaps: the arrangement flyout is buttons; the picture of a
+display is not animated; the settings link click is untested.
 ## Current state, 2026-12-16 (typed settings + localisation)
 
 This section wins over the historical ones below (`settings-pages.json`,

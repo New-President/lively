@@ -1,5 +1,6 @@
 //! Explicit, request-driven fork updates. No configured repository means no network access.
 use lively_common::network::{HttpDownloadService, Release, ReleaseAsset};
+use lively_shell::startup::MessageBox;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -71,13 +72,46 @@ impl Installer for SystemInstaller {
         Ok(())
     }
 }
+/// `GithubUtil.GetVersion`: the tag without letters, as a four part number.
+pub fn tag_version(tag: &str) -> Option<[u32; 4]> {
+    let digits: String = tag
+        .chars()
+        .filter(|c| !c.is_ascii_alphabetic() && *c != ' ')
+        .collect();
+    crate::initializer::version(&digits)
+}
+/// Download, verify and run the checked installer. True when the core should quit so the
+/// installer can replace it; a failure is shown to the user.
+pub fn run_installer(
+    updater: &Updater,
+    transport: &impl Transport,
+    installer: &impl Installer,
+    directory: &Path,
+    message: &str,
+    system: &mut impl MessageBox,
+) -> bool {
+    match updater.install(transport, installer, directory) {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(%error, "update failed");
+            system.error(
+                "Lively Wallpaper",
+                &format!("{message}\n\nException:\n{error:#}"),
+            );
+            false
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub release: Release,
     pub asset: ReleaseAsset,
     pub checksum: String,
 }
+#[derive(Clone)]
 pub struct Updater {
+    /// Off in packaged and debug builds, which never look for updates.
+    pub enabled: bool,
     pub repositories: Repositories,
     pub channel: Channel,
     pub candidate: Option<Candidate>,
@@ -86,6 +120,7 @@ pub struct Updater {
 impl Updater {
     pub fn new(repositories: Repositories) -> Self {
         Self {
+            enabled: true,
             repositories,
             channel: Channel::Stable,
             candidate: None,
@@ -155,27 +190,18 @@ impl Updater {
     }
     pub fn check(&mut self, transport: &impl Transport, current: &str) -> anyhow::Result<()> {
         self.candidate = None;
-        if self.repositories.get(self.channel).is_err() {
+        if !self.enabled || self.repositories.get(self.channel).is_err() {
             self.status = 3;
             return Ok(());
         }
         match self.latest(transport, self.channel) {
             Ok(candidate) => {
-                let latest = match semver::Version::parse(
-                    candidate.release.tag_name.trim_start_matches('v'),
-                ) {
-                    Ok(version) => version,
-                    Err(error) => {
-                        self.status = 2;
-                        return Err(error.into());
-                    }
-                };
-                let current = match semver::Version::parse(current) {
-                    Ok(version) => version,
-                    Err(error) => {
-                        self.status = 2;
-                        return Err(error.into());
-                    }
+                let (Some(latest), Some(current)) = (
+                    tag_version(&candidate.release.tag_name),
+                    tag_version(current),
+                ) else {
+                    self.status = 4;
+                    anyhow::bail!("unreadable release version {}", candidate.release.tag_name);
                 };
                 self.status = match latest.cmp(&current) {
                     std::cmp::Ordering::Greater => 1,
@@ -271,7 +297,7 @@ mod tests {
             stable: Some("fork/lively".into()),
             beta: Some("fork/beta".into()),
         });
-        updater.check(&transport, "3.0.0-alpha.1").unwrap();
+        updater.check(&transport, "3.0.0.0").unwrap();
         assert_eq!(updater.status, 1);
         let installer = Launch(Cell::new(0));
         let root = tempfile::tempdir().unwrap();
@@ -366,12 +392,105 @@ mod tests {
             stable: Some("fork/lively".into()),
             beta: None,
         });
-        updater.check(&client, "3.0.0-alpha.1").unwrap();
+        updater.check(&client, "3.0.0.0").unwrap();
         let root = tempfile::tempdir().unwrap();
         let launch = Launch(Cell::new(0));
         let path = updater.install(&client, &launch, root.path()).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), installer_bytes);
         assert_eq!(launch.0.get(), 1);
         server.join().unwrap();
+    }
+
+    struct Shown(Vec<String>);
+    impl MessageBox for Shown {
+        fn error(&mut self, _: &str, message: &str) {
+            self.0.push(message.into());
+        }
+    }
+    fn checked(tag: &str, current: &str) -> Updater {
+        struct Tag(String);
+        impl Transport for Tag {
+            fn releases(&self, _: &str) -> anyhow::Result<Vec<Release>> {
+                Ok(vec![serde_json::from_value(serde_json::json!({
+                    "tag_name": self.0,
+                    "assets": [{"name":"lively_setup_x86_full.exe","browser_download_url":"u",
+                        "digest": format!("sha256:{:x}", Sha256::digest(b"installer"))}]
+                }))?])
+            }
+            fn download(&self, _: &str, _: &Path) -> anyhow::Result<()> {
+                unreachable!()
+            }
+        }
+        let mut updater = Updater::new(Repositories {
+            stable: Some("someone/lively".into()),
+            beta: None,
+        });
+        let _ = updater.check(&Tag(tag.into()), current);
+        updater
+    }
+    #[test]
+    // UPD-04, UPD-05: letters are ignored in tags; x64 takes the x86 named installer.
+    fn tag_comparison_and_asset_fallback() {
+        assert_eq!(checked("v2.3.0.0", "2.2.1").status, 1);
+        assert_eq!(checked("v2.2.1.0", "2.2.1").status, 0);
+        assert_eq!(checked("2.0", "2.2.1").status, 2);
+        assert_eq!(checked("nightly", "2.2.1").status, 4);
+        if cfg!(target_arch = "x86_64") {
+            let candidate = checked("v9.0.0.0", "3.0.0").candidate.unwrap();
+            assert_eq!(candidate.asset.name, "lively_setup_x86_full.exe");
+        }
+    }
+    #[test]
+    // UPD-01: a packaged or debug build stays "not checked" without any request.
+    fn disabled_builds_never_check() {
+        let mut updater = checked("v9.0.0.0", "3.0.0");
+        updater.enabled = false;
+        updater.switch(Channel::Stable);
+        let fake = Fake {
+            requests: Cell::new(0),
+            bytes: Vec::new(),
+        };
+        updater.check(&fake, "3.0.0").unwrap();
+        assert_eq!((updater.status, fake.requests.get()), (3, 0));
+    }
+    #[test]
+    // UPD-06: the installer runs silently with the switches that restart the app.
+    fn installer_is_started_silently() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("setup.cmd");
+        std::fs::write(&script, "@echo %*> \"%~dp0args.txt\"\r\n").unwrap();
+        SystemInstaller.launch(&script).unwrap();
+        let record = folder.path().join("args.txt");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let args = std::fs::read_to_string(&record).unwrap_or_default();
+            if args.trim_end() == "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{args:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    #[test]
+    // UPD-07: an installer that cannot be fetched or started is reported, and the core stays.
+    fn failed_update_is_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let updater = checked("v9.0.0.0", "3.0.0");
+        let broken = Fake {
+            requests: Cell::new(0),
+            bytes: b"tampered".to_vec(),
+        };
+        let mut shown = Shown(Vec::new());
+        let launch = Launch(Cell::new(0));
+        assert!(!run_installer(
+            &updater,
+            &broken,
+            &launch,
+            folder.path(),
+            "Failed to update",
+            &mut shown
+        ));
+        assert_eq!(launch.0.get(), 0);
+        assert!(shown.0[0].starts_with("Failed to update"), "{:?}", shown.0);
     }
 }

@@ -10,20 +10,24 @@ Cargo binary `lively-screensaver.exe` is packaged as `Lively.scr`. The native en
 - `/p <hwnd>` or `/p:<hwnd>`: `screensaver --preview <hwnd>`, only with an existing core.
 - `/c`, `/c:<hwnd>` or no argument: `screensaver --configure true`, only with an existing core.
 - LockApp foreground guard: no action. Invalid arguments and malformed/zero/negative preview handles: no action.
-- Prefer sibling `Lively.exe` for a portable Rust deployment, otherwise read Inno uninstall `Inno Setup: App Path` in HKCU64, HKLM64, HKCU32, HKLM32 order.
+- Prefer sibling `Lively.exe`, including a replacement package identified by its adjacent `Lively.identity` marker. A standalone stub checks the side-by-side Rust Inno AppId first, then the upstream AppId. For each variant, it reads `Inno Setup: App Path` in HKCU64, HKLM64, HKCU32, HKLM32 order. An explicit upstream package marker restricts fallback to the upstream AppId. Invalid package markers stop selection. Registry paths must be absolute and contain a file named `Lively.exe`.
 - Without desktop installation, activate `12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App` through the Windows COM activation manager only when the core was already running. It never starts a missing packaged core.
 
 ## Mapping and parity limits
 
 `src/Lively/Lively.Utility.Screensaver/Program.cs` -> `Mode`, `parse`, `is_lock_process`, `foreground_locked`, `invocation`, `find_install`, `installed_executable`, `execute`; upstream COM activation -> `activate_packaged`.
 
-SCR2-01..08 have implementation and pure policy coverage for guard, argument forms/mapping, exclusive desktop startup decision, packaged/no-core refusal and registry precedence. Live MSIX activation, real foreground LockApp, installed registry data, actual desktop process launch, and Windows screensaver dialog remain manual/unverified.
+SCR2-01 through SCR2-07 have implementation and pure policy coverage for guard, argument forms/mapping, exclusive desktop startup decision and exact registry precedence. SCR2-08 remains open pending live MSIX activation. Real foreground LockApp, native installed launch and the Windows screensaver dialog remain unverified. Both Rust package identities use the existing per-user/session IPC endpoint.
 
-Deliberate fixes: preview parsing fails closed instead of throwing; HWND uses 64 bits rather than upstream Int32; the Inno uninstall key has one closing brace instead of the extra brace in upstream interpolation. Path selection additionally prefers a colocated deployment to avoid launching another installed version.
+Preview parsing fails closed and HWND uses 64 bits. The prior progress entry incorrectly described the extra closing brace in upstream's lookup as a bug. Upstream's actual Inno uninstall key ends in `{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}}_is1`, and the current side-by-side installer uses the same AppId escaping for `{A68C1F48-B5AB-4A8E-82B9-4BF076D186F9}}_is1`. A conventional single-brace key is a compatibility fallback after each canonical key.
 
-SCR2-09 remains open: native code removes the .NET runtime dependency, but this implementation links the shared Rust IPC/common code and has not met or claimed the few-kilobyte single-file size target. Native Windows dependency/import and clean-machine checks remain open.
+SCR2-09 remains open. The stub is native and its existing MSVC build script links the C runtime without the redistributable. The earlier release artifact in `target-lively-cli` measured 1,199,616 bytes before this lookup change. The release profile already uses Thin LTO and strips debuginfo. A few-kilobyte build would require replacing or moving substantial startup/IPC code. The current implementation shares the CLI adapter and IPC transport to preserve the existing core protocol. A clean-machine package verification remains open.
 
 ## Verification
+
+2026-12-17 lookup rerun uses `target-lively-cli` and at most two jobs. Package
+formatting and `cargo clippy -p lively-screensaver -j 2 --all-targets -- -D warnings`
+passed. Clippy finished in 1m 13s with two workspace manifest warnings.
 
 Verified on 2026-12-16, all builds use `target-lively-cli` with at most two jobs:
 

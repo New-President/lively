@@ -2,6 +2,10 @@
 #![cfg(windows)]
 mod support;
 
+use lively_ipc::{
+    CommandsClient,
+    commands::{ScreensaverRequest, ScreensaverState},
+};
 use lively_models::WallpaperArrangement;
 use std::{
     sync::mpsc,
@@ -75,25 +79,82 @@ fn show_and_stop() {
         players(&core, 1).await;
         core.wait_running(1).await;
 
-        // A fade can be called off before anything starts.
-        core.command(&["screensaver", "--show", "true", "--fadeIn", "true"])
-            .await
-            .unwrap();
-        assert_eq!(core.windows(COVER).len(), 1);
-        players(&core, 1).await;
-        core.command(&["screensaver", "--show", "false"])
-            .await
-            .unwrap();
-        assert!(core.windows(COVER).is_empty());
-
-        // Left alone, the fade ends in the screensaver.
+        // SCR-23: a stop request is ignored while fading; the fade ends in the screensaver.
         let started = Instant::now();
         core.command(&["screensaver", "--show", "true", "--fadeIn", "true"])
             .await
             .unwrap();
+        core.command(&["screensaver", "--show", "false"])
+            .await
+            .unwrap();
+        assert_eq!(core.windows(COVER).len(), 1);
         players(&core, 2).await;
         assert!(started.elapsed() >= Duration::from_secs(10));
         until("covers after the fade", || core.windows(COVER).len() == 2).await;
+        core.command(&["screensaver", "--show", "false"])
+            .await
+            .unwrap();
+        players(&core, 1).await;
+
+        // A display change calls a fade off before anything starts.
+        core.command(&["screensaver", "--show", "true", "--fadeIn", "true"])
+            .await
+            .unwrap();
+        assert_eq!(core.windows(COVER).len(), 1);
+        data.set_displays(1);
+        core.displays_changed();
+        until("the fade is called off", || core.windows(COVER).is_empty()).await;
+        core.shut_down().await;
+    });
+}
+
+async fn screensaver(core: &Core, state: ScreensaverState, preview: i32) {
+    CommandsClient::new(core.channel())
+        .screensaver(ScreensaverRequest {
+            state: state.into(),
+            preview_hwnd: preview,
+            fade_in: false,
+        })
+        .await
+        .unwrap();
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// RPC-05: the screensaver call starts, stops, previews and opens the UI to configure.
+fn screensaver_call() {
+    let (data, folder) = data(1);
+    let fake = example("fake_media");
+    let ui = example("preview_ui");
+    let record = data.temp.path().join("ui.txt");
+    let dialog = Dialog::open();
+    let handle = dialog.window as i32;
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "SaverCall",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &fake),
+                ("LIVELY_UI", &ui),
+                ("LIVELY_PREVIEW_RECORD", &record),
+            ],
+        )
+        .await;
+        core.set(&folder, 1).await.unwrap();
+        core.wait_running(1).await;
+        screensaver(&core, ScreensaverState::Start, 0).await;
+        assert_eq!(core.windows(COVER).len(), 1);
+        players(&core, 2).await;
+        screensaver(&core, ScreensaverState::Stop, 0).await;
+        assert!(core.windows(COVER).is_empty());
+        players(&core, 1).await;
+
+        screensaver(&core, ScreensaverState::Preview, handle).await;
+        assert!(dialog.has_preview());
+
+        assert!(!record.exists());
+        screensaver(&core, ScreensaverState::Configure, 0).await;
+        until("the UI was started", || record.exists()).await;
         core.shut_down().await;
     });
 }

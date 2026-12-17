@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+lively-common.workspace = true
+lively-models.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 reqwest = { version = "0.12", default-features = false, features = ["charset", "default-tls", "http2", "multipart", "stream"] }
 serde.workspace = true
@@ -25,4 +27,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 tempfile.workspace = true
+zip = { version = "4", default-features = false, features = ["deflate"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

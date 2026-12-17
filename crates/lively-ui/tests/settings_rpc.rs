@@ -504,7 +504,7 @@ fn dynamic_theme_follows_the_primary_wallpaper() {
     let cached = rig
         .data
         .path()
-        .join("cache/Lively Wallpaper/themes/plain.jpg");
+        .join("temp/Lively Wallpaper Rust/themes/plain.jpg");
     assert!(
         cached.is_file(),
         "the screenshot cache stays in the test folder"

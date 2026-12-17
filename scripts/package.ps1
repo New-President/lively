@@ -6,6 +6,11 @@ Stages already built Rust executables with their runtime filenames.
 Never builds. Takes a release build unless -Profile debug is given.
 Creates a new directory without replacing an older package. -Plan is read-only.
 The package manifest records file hashes; it does not certify feature parity.
+-Identity Rust (default) is a separate product: the app uses its own "Lively Wallpaper Rust"
+data folder, temp cache and Run value. -Identity Upstream is a deliberate replacement of an
+installed upstream Lively: the package carries Lively.identity beside Lively.exe, which makes
+the app use upstream's data folder and Run value. Setup's /DRelease requires that marker and
+/DSideBySide refuses it. Nothing is migrated or written outside the package.
 #>
 [CmdletBinding()]
 param(
@@ -15,6 +20,7 @@ param(
     [string]$OutputDirectory,
     [switch]$NoBuild, # Accepted for old command lines; the script never builds.
     [string]$RuntimeDirectory,
+    [ValidateSet('Rust', 'Upstream')][string]$Identity = 'Rust',
     [switch]$UseAgentTargets,
     [switch]$Plan
 )
@@ -50,22 +56,25 @@ $files = foreach ($binary in $binaries) {
     }
 }
 if ($Plan) {
-    [pscustomobject]@{ Profile = $Profile; Output = $OutputDirectory; Files = @($files) }
+    [pscustomobject]@{ Profile = $Profile; Identity = $Identity; Output = $OutputDirectory; Files = @($files) }
     return
 }
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
 $required = @($files.Source) + @((Join-Path $resources 'en-US.json'), (Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
 $runtimeRequired = @('plugins/mpv/mpv.exe', 'plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'onnxruntime.dll')
-if ($Profile -eq 'release' -and -not $RuntimeDirectory) { $required += @($runtimeRequired | ForEach-Object { "-RuntimeDirectory/$_" }) }
+# The core unpacks the bundled wallpapers and themes from these zip folders on first run.
+$bundleRequired = @('bundle/wallpapers', 'bundle/themes')
+if ($Profile -eq 'release' -and -not $RuntimeDirectory) { $required += @(($runtimeRequired + $bundleRequired) | ForEach-Object { "-RuntimeDirectory/$_" }) }
 if ($RuntimeDirectory) {
     $RuntimeDirectory = [IO.Path]::GetFullPath($RuntimeDirectory)
     $required += @($runtimeRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ })
     $required += Join-Path $RuntimeDirectory 'THIRD_PARTY_NOTICES.txt'
+    if ($Profile -eq 'release') { $required += @($bundleRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ }) }
     $required += Join-Path $RuntimeDirectory 'libvlc/win-x64/plugins'
     # Refuse collisions: optional payload may never replace app binaries/resources.
     foreach ($entry in Get-ChildItem -LiteralPath $RuntimeDirectory -ErrorAction SilentlyContinue) {
-        if ($entry.Name -notin @('plugins','libvlc','onnxruntime.dll','onnxruntime_providers_shared.dll','THIRD_PARTY_NOTICES.txt','wallpapers','themes','licenses')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
+        if ($entry.Name -notin @('plugins','libvlc','onnxruntime.dll','onnxruntime_providers_shared.dll','THIRD_PARTY_NOTICES.txt','bundle','licenses')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
     }
 }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
@@ -79,6 +88,8 @@ Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join
 Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')
 if ($RuntimeDirectory) { Get-ChildItem -LiteralPath $RuntimeDirectory | Copy-Item -Destination $OutputDirectory -Recurse }
 Copy-Item -LiteralPath (Join-Path $repo 'installer/THIRD_PARTY.md') -Destination $OutputDirectory
+# The marker the app reads (lively_common::identity::MARKER_FILE); absent means the Rust identity.
+if ($Identity -eq 'Upstream') { Set-Content -LiteralPath (Join-Path $OutputDirectory 'Lively.identity') -Value 'upstream' -Encoding ascii }
 $hashes = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | Sort-Object FullName | ForEach-Object {
     [ordered]@{
         path = [IO.Path]::GetRelativePath($OutputDirectory, $_.FullName).Replace('\', '/')
@@ -89,6 +100,7 @@ $hashes = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | Sort-Ob
 $manifest = [ordered]@{
     createdAt = [DateTimeOffset]::UtcNow.ToString('o')
     profile = $Profile
+    identity = $Identity
     prebuiltInputs = $true
     binaryInputs = @($files | ForEach-Object { [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = $_.Source } })
     status = 'Development package; feature parity and the performance target remain under validation.'

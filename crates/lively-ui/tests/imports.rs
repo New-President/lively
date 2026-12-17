@@ -14,13 +14,17 @@ fn package(root: &std::path::Path, main: &str) -> PathBuf {
     lively_common::archive::create_from_folders(&package, &[project]).unwrap();
     package
 }
+/// Folders of an isolated profile: cache and defaults stay inside `root`.
+fn paths(root: &std::path::Path) -> lively_common::CommonPaths {
+    lively_ui::profile_paths(Some(&root.join("profile"))).unwrap()
+}
 #[test]
 fn valid_package_is_committed_to_explicit_library_and_can_be_imported_twice() {
     let temp = tempfile::tempdir().unwrap();
     let package = package(temp.path(), "index.html");
     let library = temp.path().join("library");
-    let first = import_package(&package, &library, "en-US").unwrap();
-    let second = import_package(&package, &library, "en-US").unwrap();
+    let first = import_package(&package, &library, &paths(temp.path()), "en-US").unwrap();
+    let second = import_package(&package, &library, &paths(temp.path()), "en-US").unwrap();
     assert_ne!(first.id, second.id);
     assert_eq!(first.title, "Imported test");
     assert!(std::path::Path::new(&first.id).starts_with(library.join("wallpapers")));
@@ -33,7 +37,7 @@ fn invalid_metadata_leaves_no_partial_entry_or_existing_file_change() {
     let library = temp.path().join("library");
     std::fs::create_dir_all(library.join("wallpapers/existing")).unwrap();
     std::fs::write(library.join("wallpapers/existing/keep.txt"), "keep").unwrap();
-    assert!(import_package(&package, &library, "en-US").is_err());
+    assert!(import_package(&package, &library, &paths(temp.path()), "en-US").is_err());
     assert_eq!(
         std::fs::read_dir(library.join("wallpapers"))
             .unwrap()

@@ -23,6 +23,26 @@ pub fn reveal(target: &std::path::Path) -> Result<(), UiError> {
     open(&target.to_string_lossy())
 }
 
+/// A plain error box, for when there is no window yet.
+pub fn message_box(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::HSTRING;
+        // SAFETY: both strings outlive the call and no owner window is given.
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(text),
+                &HSTRING::from(title),
+                MB_OK | MB_ICONERROR,
+            )
+        };
+    }
+    #[cfg(not(windows))]
+    eprintln!("{title}: {text}");
+}
+
 /// The Windows screen saver dialog.
 pub fn screensaver_settings() -> Result<(), UiError> {
     spawn(

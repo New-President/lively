@@ -1,5 +1,26 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-17 11:50
+
+123 of 789 rows are verified. The whole workspace compiles and all suites pass; see the
+last sections of `PARITY_VERIFIED.md`. No agent is running. This section replaces
+the agent table below.
+
+Done since the first snapshot: the app has its own data folder and Run value by
+default (`crates/lively-common/IDENTITY.md`), input reaches web wallpapers, staged
+Create/Edit import, screensaver layout page, translated property texts, gallery
+client functions, real libVLC and mpv checks.
+
+Next, by crate:
+- core: section "Next" in `crates/lively-core/PARITY_EVIDENCE.md`, exit code 87,
+  routing for TYPE-09, 11 and 12, relayout on display changes.
+- UI: color picker (PROP-29), bug report window, gallery and depth pages.
+- gallery: cache folder from the identity (GAL-13). ML: ML-01, 03, 04, 06, 07, 08.
+- web player: WEB-32, storage separation with one WebView2 profile per wallpaper.
+- installer: compile with Inno Setup, third-party list.
+- manager: read the tests for the claimed MPV, VLC, PLAY, DESK and DISP rows; whole-app
+  comparison against the 50 % target (needs the user's agreement).
+
 ## Current work: Sonnet swarm, from 2026-12-16 23:00
 
 This section replaces the "current" and "active" statements below. The user's rule
@@ -21,6 +42,11 @@ target for now is 50 % less CPU for the whole app, so under about 5.36 % against
 the 10.72 % baseline. The original goal of more than 90 % comes later. New code
 must still avoid polling, extra processes and work while paused or hidden. The 50 %
 target also still needs the whole-app comparison before it counts as met.
+
+**Hosted fork:** `New-President/lively`, branch `rust-rewrite`. The first push was a
+work-in-progress snapshot. Raw benchmark results and test logs stay local because
+they contain user paths. Only the manager commits and pushes. Later statements that
+no fork exists or that everything is uncommitted are out of date.
 
 ## Earlier: Codex swarm continuation
 

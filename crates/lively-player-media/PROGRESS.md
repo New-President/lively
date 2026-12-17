@@ -1,5 +1,43 @@
 # Media player progress — session of 2026-12-16 evening (Sonnet)
 
+## libVLC audio parity (2026-12-17)
+
+`libvlc_volume_and_mute_reach_the_native_audio_session` covers startup volume
+(LVLC-01) and saved/live mute (LVLC-02). Media Foundation writes an H.264/AAC
+fixture with stereo silence. The test launches a copy of the player under a
+unique temporary path, moves its window off screen and reads only the active
+Core Audio session for that process ID. It uses the default console render
+endpoint, as libVLC 3.0.21's MMDevice output does.
+
+The focused run passed in 24.52 seconds. Native readback gave `(0.0, true)`
+at startup after ready and `(0.125, true)` after the volume command set 50
+percent. libVLC's MMDevice output cubes the percentage before passing it to
+Core Audio. Checkbox messages alternated mute while keeping the same volume.
+After the end notification and a fresh video frame, the active session still
+reported `(0.125, true)`. Unmute worked again after replay and the child exited
+with code 0. See `target-lively-player-media/audio-econsole-validation.txt`.
+An earlier attempt timed out before receiving the player's HWND.
+
+Upstream references are `Form1.cs::SetVolume`, `Form1.cs::SetMute`,
+`Form1.cs::MediaPlayer_EndReached`, and
+[libVLC 3.0.21 MMDevice](https://github.com/videolan/vlc/blob/3.0.21/modules/audio_output/mmdevice.c).
+This covers session state on the tested Windows endpoint and runtime. Other
+output backends and device changes during playback remain unverified.
+
+## Upstream behaviour: libVLC colour filters on D3D11 (resolved 2026-12-16)
+
+With hardware decoding, libVLC 3.0.21 hands the `adjust` filter to the D3D11
+video processor. On this machine saturation -100 leaves a tint (not neutral
+grey), and contrast -100 and hue 100 (180 degrees) give black after other
+adjustments. Direct libVLC calls, which is what upstream makes, show the same
+pixels as this player, so it is upstream and libVLC behaviour and is not
+corrected here. The neutral-grey expectations are replaced by comparisons with
+a libVLC window driven in step with the player
+(`libvlc_property_messages_change_what_is_shown`); the same values are also
+compared by `libvlc_property_output_matches_direct_native_calls`. The older
+notes below that call the grey assertion failing are superseded. All nine
+external-runtime tests pass (libVLC 3.0.21 and mpv).
+
 ## Saturation diagnosis (later continuation)
 
 Added and ran `libvlc_property_output_matches_direct_native_calls`, an ignored

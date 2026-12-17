@@ -71,6 +71,12 @@ pub enum Command {
     },
     SaveSettings(Box<SettingsModel>),
     Displays,
+    /// The wallpapers the core is running.
+    Running,
+    /// Size of one item's folder, for the details page.
+    FolderSize {
+        folder: String,
+    },
     SetWallpaper {
         wallpaper: String,
         display: String,
@@ -93,6 +99,10 @@ pub enum Command {
         value: serde_json::Value,
     },
     ResetProperties,
+    /// Delete the selected file of a folder control.
+    DeletePropertyFile {
+        name: String,
+    },
     ImportPropertyFiles {
         name: String,
         sources: Vec<PathBuf>,
@@ -103,6 +113,8 @@ pub enum Command {
     Create {
         path: String,
         category: i32,
+        /// Command line of a program wallpaper.
+        arguments: String,
     },
     ImportPackage {
         path: String,
@@ -130,6 +142,8 @@ pub enum Command {
     Screensaver {
         start: bool,
     },
+    /// Show, change or read again the screensaver tab of the control panel.
+    ScreensaverTab(Box<crate::screensaver::Request>),
 }
 
 impl Command {
@@ -166,10 +180,18 @@ pub enum Reply {
     Settings(Box<SettingsModel>),
     Displays(ipc::display::GetScreensResponse),
     Created(crate::LibraryEntry),
+    Edited(crate::LibraryEntry),
+    Running(Vec<desktop::GetWallpapersResponse>),
+    FolderSize {
+        folder: String,
+        bytes: u64,
+    },
     /// The user cancelled the preview of a new or edited wallpaper.
     Cancelled,
     Deleted(String),
     Customise(Box<crate::CustomiseViewModel>),
+    /// The wallpaper has controls the panel cannot show (PROP-12).
+    CustomiseFailed(String),
     Thumbnails {
         images: Vec<(String, thumbnails::Thumbnail)>,
         warnings: Vec<String>,
@@ -186,6 +208,16 @@ pub enum Reply {
         restart_needed: bool,
     },
     Update(ipc::update::UpdateResponse),
+    ScreensaverTab(Box<ScreensaverTab>),
+}
+
+/// The screensaver tab: each display with the picture it shows.
+#[derive(Debug)]
+pub struct ScreensaverTab {
+    pub tiles: Vec<(lively_models::DisplayMonitor, Option<thumbnails::Thumbnail>)>,
+    pub can_remove: bool,
+    /// Layout file and picture problems, for the notification.
+    pub warnings: Vec<String>,
 }
 
 /// Facts about this PC that only Windows knows.
@@ -329,6 +361,7 @@ fn run(
             if let Some((command, callback)) = pending.pop_front() {
                 creation = Some(start_creation(
                     pipe.to_owned(),
+                    session.options.data_root.clone(),
                     command,
                     callback,
                     wake.clone(),
@@ -351,6 +384,7 @@ fn run(
             } else {
                 creation = Some(start_creation(
                     pipe.to_owned(),
+                    session.options.data_root.clone(),
                     command,
                     callback,
                     wake.clone(),
@@ -361,12 +395,23 @@ fn run(
         let result = match command {
             Command::ShutdownWorker => break,
             // File work needs no core and must not count against its timeout.
-            Command::ImportPackage { path, library_root } => crate::imports::import_package(
-                Path::new(&path),
-                Path::new(&library_root),
-                &session.culture(),
-            )
-            .map(Reply::Created),
+            Command::ImportPackage { path, library_root } => session
+                .paths()
+                .map_err(|status| UiError(status_text(&status)))
+                .and_then(|paths| {
+                    crate::imports::import_package(
+                        Path::new(&path),
+                        Path::new(&library_root),
+                        &paths,
+                        &session.culture(),
+                    )
+                })
+                .map(Reply::Created),
+            Command::ScreensaverTab(request) => session
+                .paths()
+                .map_err(|status| UiError(status_text(&status)))
+                .and_then(|paths| crate::screensaver::apply(&paths, &request))
+                .map(|view| Reply::ScreensaverTab(Box::new(screensaver_tab(&mut cache, view)))),
             Command::Thumbnails(paths) => Ok(load_thumbnails(&mut cache, paths)),
             Command::Animation { id, path } => thumbnails::animation(Path::new(&path))
                 .map(|frames| Reply::Animation { id, frames }),
@@ -374,6 +419,10 @@ fn run(
             Command::AppFromPath(path) => {
                 crate::apps::from_path(&path).map(|app| Reply::App(Box::new(app)))
             }
+            Command::FolderSize { folder } => Ok(Reply::FolderSize {
+                bytes: crate::library::folder_size(Path::new(&folder)),
+                folder,
+            }),
             command @ (Command::MusicRules
             | Command::AddMusicRule(_)
             | Command::RemoveMusicRule { .. }) => session.music_rules(command),
@@ -418,6 +467,7 @@ impl Drop for CreationOperation {
 }
 fn start_creation(
     pipe: String,
+    data_root: Option<PathBuf>,
     command: Command,
     callback: Callback,
     wake: mpsc::Sender<(Command, Callback)>,
@@ -429,15 +479,20 @@ fn start_creation(
                 let call = async {
                     let channel = ipc::connect(&pipe, Duration::from_secs(3)).await.map_err(|e| UiError(e.to_string()))?;
                     let mut clients = Clients::new(channel);
+                    let paths = crate::profile_paths(data_root.as_deref());
                     let result = match command {
-                        Command::Create { path, category } => create_wallpaper(&mut clients, path, category).await,
+                        Command::Create { path, category, arguments } => {
+                            create_wallpaper(&mut clients, paths, path, category, arguments).await
+                        }
                         Command::Edit { wallpaper } => {
-                            edit_wallpaper(&mut clients, wallpaper).await
+                            edit_wallpaper(&mut clients, paths, wallpaper).await
                         }
                         Command::AddUrl { address } => {
-                            // This operation only uses settings RPCs; it never
-                            // resolves the default paths or machine services.
-                            Session::new(WorkerOptions::default()).add_url(&mut clients, &address).await
+                            // This operation only uses settings RPCs and the
+                            // profile's folders; it starts no machine service.
+                            let mut session = Session::new(WorkerOptions::default());
+                            session.options.data_root = data_root;
+                            session.add_url(&mut clients, &address).await
                         }
                         _ => unreachable!("creation command checked before dispatch"),
                     };
@@ -479,6 +534,34 @@ fn load_thumbnails(cache: &mut thumbnails::ThumbnailCache, paths: Vec<(String, S
     Reply::Thumbnails { images, warnings }
 }
 
+fn screensaver_tab(
+    cache: &mut thumbnails::ThumbnailCache,
+    view: crate::screensaver::View,
+) -> ScreensaverTab {
+    let mut warnings: Vec<String> = view.warning.into_iter().collect();
+    let tiles = view
+        .tiles
+        .into_iter()
+        .map(|tile| {
+            let picture = tile
+                .picture
+                .and_then(|path| match cache.load(Path::new(&path)) {
+                    Ok(picture) => Some(picture),
+                    Err(error) => {
+                        warnings.push(format!("{path}: {}", error.0));
+                        None
+                    }
+                });
+            (tile.display, picture)
+        })
+        .collect();
+    ScreensaverTab {
+        tiles,
+        can_remove: view.can_remove,
+        warnings,
+    }
+}
+
 struct Clients {
     channel: tonic::transport::Channel,
     settings: ipc::UserSettingsClient<tonic::transport::Channel>,
@@ -506,6 +589,9 @@ impl Clients {
 
 fn internal(error: impl std::fmt::Display) -> tonic::Status {
     tonic::Status::internal(error.to_string())
+}
+fn ui_status(status: tonic::Status) -> UiError {
+    UiError(status_text(&status))
 }
 fn ui(error: UiError) -> tonic::Status {
     tonic::Status::internal(error.0)
@@ -535,18 +621,10 @@ impl Session {
     }
 
     fn paths(&self) -> Result<lively_common::CommonPaths, tonic::Status> {
-        // An injected data folder also holds the cache, so that a test never
-        // writes to the temp folder an installed Lively uses.
-        if let Some(root) = &self.options.data_root {
-            return Ok(lively_common::CommonPaths::new(root, root.join("cache")));
-        }
-        match std::env::var_os("LIVELY_DATA_DIR").filter(|value| !value.is_empty()) {
-            Some(root) => Ok(lively_common::CommonPaths::new(
-                PathBuf::from(root),
-                std::env::temp_dir(),
-            )),
-            None => lively_common::CommonPaths::for_current_user().map_err(internal),
-        }
+        // An injected folder, else `LIVELY_DATA_DIR`, else the identity's own
+        // profile. The first two keep their cache inside themselves, so a test
+        // never writes to the temp folder of an installed Lively.
+        crate::profile_paths(self.options.data_root.as_deref()).map_err(|e| internal(e.0))
     }
 
     /// The exclusion list is a file of the UI itself; the core only reads it.
@@ -855,11 +933,14 @@ impl Session {
             | Command::Thumbnails(_)
             | Command::Animation { .. }
             | Command::ImportPackage { .. }
+            | Command::ScreensaverTab(_)
             | Command::RunningApps
             | Command::AppFromPath(_)
             | Command::MusicRules
             | Command::AddMusicRule(_)
-            | Command::RemoveMusicRule { .. } => Reply::Done,
+            | Command::RemoveMusicRule { .. }
+            | Command::FolderSize { .. } => Reply::Done,
+            Command::Running => Reply::Running(clients.running().await?),
             Command::Settings => Reply::Settings(Box::new(self.read_settings(clients).await?)),
             Command::SaveSettings(value) => {
                 Reply::Settings(Box::new(self.write_settings(clients, &value).await?))
@@ -925,8 +1006,9 @@ impl Session {
             }
             Command::AddUrl { address } => self.add_url(clients, &address).await?,
             Command::Library { root } => {
+                let paths = self.paths()?;
                 let (entries, warnings) =
-                    crate::library::scan(Path::new(&root), &self.culture()).map_err(ui)?;
+                    crate::library::scan(Path::new(&root), &paths, &self.culture()).map_err(ui)?;
                 Reply::Library { entries, warnings }
             }
             Command::CloseAll => {
@@ -975,29 +1057,59 @@ impl Session {
                     &running,
                 )
                 .map_err(|e| invalid(e.0))?;
-                // The runner supplies its active profile; WallpaperDir may have
-                // moved independently from the default-media controls.
-                let data_root = std::env::var_os("LIVELY_DATA_DIR")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| root.to_path_buf());
+                // WallpaperDir may have moved independently from the profile that
+                // holds the default-media controls.
                 let factory = lively_common::factories::WallpaperLibraryFactory {
-                    paths: lively_common::CommonPaths::new(data_root, std::env::temp_dir()),
+                    paths: self.paths()?,
                 };
                 let model = factory.create_from_directory(folder).map_err(invalid)?;
+                // A media wallpaper without translations of its own uses the
+                // default controls' ones.
+                let localization = model
+                    .lively_property_localization_path
+                    .as_deref()
+                    .map_or_else(|| folder.join("LivelyProperties.loc.json"), PathBuf::from);
                 let source = model.lively_property_path.ok_or_else(|| {
                     tonic::Status::failed_precondition(
                         "Customization is not supported by this wallpaper",
                     )
                 })?;
-                let mut vm = crate::CustomiseViewModel::load_at(
+                let loaded = crate::CustomiseViewModel::load_at(
                     wallpaper,
                     target.message_display,
                     Path::new(&source),
                     &target.copy_path,
                 )
-                .map_err(ui)?;
+                .and_then(|mut vm| vm.refresh_folder_items().map(|()| vm));
+                let mut vm = match loaded {
+                    Ok(vm) => vm,
+                    Err(error) => {
+                        self.customisation = None;
+                        return Ok(Reply::CustomiseFailed(error.0));
+                    }
+                };
+                for (name, file) in vm.missing_selections() {
+                    // The player may not be running; the copy is saved anyway.
+                    let _ = select_file(clients, &mut vm, &name, &file).await;
+                }
+                // The language may have changed since the last read.
+                self.read_settings(clients).await?;
+                vm.localize(&localization, &self.culture());
+                vm.refresh_previews();
+                self.customisation = Some(vm.clone());
+                Reply::Customise(Box::new(vm))
+            }
+            Command::DeletePropertyFile { name } => {
+                let mut vm = self.customising()?;
+                let (path, next) = vm.selected_file(&name).map_err(ui)?;
+                match next {
+                    // Away from the file first, so that the player releases it.
+                    Some(file) => select_file(clients, &mut vm, &name, &file).await?,
+                    None => vm.clear_selection(&name).map_err(ui)?,
+                }
+                std::fs::remove_file(&path).map_err(internal)?;
                 vm.refresh_folder_items().map_err(ui)?;
+                vm.refresh_previews();
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1029,6 +1141,7 @@ impl Session {
                     }
                 }
                 vm.copy_path = path;
+                vm.refresh_previews();
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1046,6 +1159,7 @@ impl Session {
                     .ok_or_else(|| internal("reset produced no message"))?;
                 send_property(clients, vm.wallpaper.clone(), vm.display.clone(), &message).await?;
                 vm.copy_path = path;
+                vm.refresh_previews();
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1060,11 +1174,27 @@ impl Session {
                             .await?;
                     }
                 }
+                vm.refresh_previews();
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
-            Command::Create { path, category } => create_wallpaper(clients, path, category).await?,
-            Command::Edit { wallpaper } => edit_wallpaper(clients, wallpaper).await?,
+            Command::Create {
+                path,
+                category,
+                arguments,
+            } => {
+                create_wallpaper(
+                    clients,
+                    self.paths().map_err(ui_status),
+                    path,
+                    category,
+                    arguments,
+                )
+                .await?
+            }
+            Command::Edit { wallpaper } => {
+                edit_wallpaper(clients, self.paths().map_err(ui_status), wallpaper).await?
+            }
             Command::Close { wallpaper } => {
                 clients
                     .desktop
@@ -1190,8 +1320,31 @@ impl Session {
         } else {
             WallpaperType::url
         };
-        create_wallpaper(clients, url, category.0).await
+        create_wallpaper(
+            clients,
+            self.paths().map_err(ui_status),
+            url,
+            category.0,
+            String::new(),
+        )
+        .await
     }
+}
+
+/// Select `file` in a folder control, telling the player.
+async fn select_file(
+    clients: &mut Clients,
+    vm: &mut crate::CustomiseViewModel,
+    name: &str,
+    file: &str,
+) -> Result<(), tonic::Status> {
+    let mut capture = PropertyCapture::default();
+    vm.change(&mut capture, name, serde_json::json!(file))
+        .map_err(ui)?;
+    if let Some(message) = capture.0 {
+        send_property(clients, vm.wallpaper.clone(), vm.display.clone(), &message).await?;
+    }
+    Ok(())
 }
 
 async fn send_property(
@@ -1213,15 +1366,17 @@ async fn send_property(
 
 async fn create_wallpaper(
     clients: &mut Clients,
+    paths: Result<lively_common::CommonPaths, UiError>,
     path: String,
     category: i32,
+    arguments: String,
 ) -> Result<Reply, tonic::Status> {
     let reply = clients
         .desktop
         .create_wallpaper(desktop::CreateWallpaperRequest {
             file_path: path,
             category,
-            arguments: String::new(),
+            arguments,
         })
         .await?
         .into_inner();
@@ -1232,19 +1387,27 @@ async fn create_wallpaper(
             Some(error) => Err(internal(error.error_msg)),
         };
     }
-    created(clients, Path::new(&reply.lively_info_path)).await
+    created(
+        clients,
+        &paths.map_err(ui)?,
+        Path::new(&reply.lively_info_path),
+    )
+    .await
 }
 
-async fn created(clients: &mut Clients, folder: &Path) -> Result<Reply, tonic::Status> {
+async fn created(
+    clients: &mut Clients,
+    paths: &lively_common::CommonPaths,
+    folder: &Path,
+) -> Result<Reply, tonic::Status> {
     let language = clients
         .settings
         .get_settings(())
         .await?
         .into_inner()
         .language;
-    let base = folder.parent().and_then(Path::parent).unwrap_or(folder);
     crate::library::entry(
-        base,
+        paths,
         folder,
         &crate::localization::metadata_culture(&language),
     )
@@ -1252,7 +1415,11 @@ async fn created(clients: &mut Clients, folder: &Path) -> Result<Reply, tonic::S
     .map_err(ui)
 }
 
-async fn edit_wallpaper(clients: &mut Clients, wallpaper: String) -> Result<Reply, tonic::Status> {
+async fn edit_wallpaper(
+    clients: &mut Clients,
+    paths: Result<lively_common::CommonPaths, UiError>,
+    wallpaper: String,
+) -> Result<Reply, tonic::Status> {
     let reply = clients
         .desktop
         .edit_wallpaper(desktop::EditWallpaperRequest {
@@ -1266,7 +1433,10 @@ async fn edit_wallpaper(clients: &mut Clients, wallpaper: String) -> Result<Repl
             Some(error) => Err(internal(error.error_msg)),
         };
     }
-    created(clients, Path::new(&wallpaper)).await
+    match created(clients, &paths.map_err(ui)?, Path::new(&wallpaper)).await? {
+        Reply::Created(entry) => Ok(Reply::Edited(entry)),
+        other => Ok(other),
+    }
 }
 
 /// Which players are absent next to the core. The `LIVELY_*` overrides are the

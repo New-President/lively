@@ -61,19 +61,24 @@ impl Thumbnail {
         Ok(())
     }
 }
+/// The NUL-terminated absolute form of `path` that the shell parses. The shell
+/// refuses the `\\?\` form which `canonicalize` returns.
+fn shell_path(path: &Path) -> Result<Vec<u16>> {
+    let full = std::path::absolute(path)?;
+    let full = full.to_string_lossy();
+    let full = match full.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => full.strip_prefix(r"\\?\").unwrap_or(&full).to_owned(),
+    };
+    Ok(full.encode_utf16().chain(Some(0)).collect())
+}
 /// Retrieve a thumbnail using Shell's installed codecs; flags are SIIGBF options.
 pub fn get_thumbnail(path: &Path, width: i32, height: i32, flags: SIIGBF) -> Result<Thumbnail> {
     if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
         return Err(Error::InvalidInput("invalid thumbnail dimensions".into()));
     }
     let _com = super::ComScope::enter()?;
-    let path = path.canonicalize()?;
-    let text: Vec<u16> = path
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let text = shell_path(path)?;
     // SAFETY: The path is null-terminated; COM returns a reference-counted interface.
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(text.as_ptr()), None)? };

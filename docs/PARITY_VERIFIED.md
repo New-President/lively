@@ -44,3 +44,81 @@ eight rows above, which had been reviewed without one.
 Reviewed and left open: IPC-03 (the media player's handling of an unknown type was not checked), GAL-02 (no
 test asserts the address), GAL-05 (the caller's file path is not proven), ML-03 (no test asserts that metadata
 is removed), ML-04 (output was not compared with upstream's), ML-08 (the UI does not show the error yet).
+
+## Launcher checks, 2026-12-17
+
+Ran `cargo test --locked -p lively-cli -p lively-screensaver -p lively-watchdog`
+on Windows. All 26 tests passed, including the CLI documentation test. Formatting
+and strict all-target Clippy passed for all three packages. These tests use
+private pipes, test processes and fixture arguments. They do not register a
+screensaver or start a wallpaper on the desktop.
+
+| Rows | Reviewed evidence |
+|---|---|
+| SCR2-01 | `lock_guard_and_absent_core_never_invoke_configuration_or_preview` recognizes LockApp case-insensitively, rejects a lookalike and shows that a locked session suppresses every invocation with and without a running app. |
+| SCR2-02, SCR2-03 | `parses_windows_arguments` and `commands_match_upstream_and_use_existing_cli_grammar` compare the exact command vectors for a running core and a new exclusive instance. The CLI parser accepts both. |
+| SCR2-04, SCR2-05 | The same tests exercise both preview syntaxes, configure with and without a window handle, and the no-argument default. The lock and absent-core test rules out starting a new process for these requests. |
+| SCR2-06 | `parses_windows_arguments` rejects unknown and malformed input. `needs_no_redistributable_and_ignores_unknown_arguments` runs the actual launcher with `/x` and checks its exit code. It also checks DLL imports, which leaves the clean-machine and size checks in SCR2-09 open. |
+| CLI-03 | `help_lists_every_verb_and_option` checks the index and every verb's help. The executable test `forwards_help_and_bad_arguments_after_rendering_local_diagnostics` also checks the output sent to the user. |
+| CLI-05 | `argument_table` and `matches_commandlineparser_2_9_1` exercise the default app command, the seven explicit verbs and their option names against the recorded C# parser results. The operator actions behind those commands have separate rows. |
+
+## Web player and media checks, 2026-12-17 11:18
+
+The manager read the tests against each row and ran the suites on the current
+tree: web player 19 unit, 27 parity and 6 WebView2 tests, all with a real
+WebView2 runtime; models 13; player-media 30 default tests. Formatting and strict
+Clippy passed for each.
+
+| Rows | Reviewed evidence |
+|---|---|
+| WEB-01, 05, 07 to 10, 14 to 16, 19, 27 to 29; JS-01 to 06, 10 to 13 | `crates/lively-player-web/PARITY_EVIDENCE.md` names the test for each row. JS-13 was held until `callbacks_wait_for_the_first_navigation` showed that nothing is delivered before the page has loaded. |
+| WEB-08 | Asked for a manual look. The test reads the window's pixels in both themes while the page never answers. |
+| IPC-03, WMF-01, WMF-02, MPV-19 | `docs/PARITY_EVIDENCE.md`; confirmed by a separate read-only review, then by this run. |
+
+Held: LVLC-01 to 05. Their tests need the libVLC runtime and were ignored in this
+run. WEB-16 leaves one untested case: WebView2 refusing to suspend a page.
+
+## Core process checks, 2026-12-17 11:29
+
+The manager read the tests and reran them on the current tree: the core's default
+suite and nine isolated integration files (29 tests with real processes, private
+pipes, temporary data and `--no-desktop`). All passed, as did formatting and strict
+Clippy. No test process was left and the Run key was unchanged.
+
+Rows: START-03, 05, 12, 17, 18; RUN-01, 02; CLI-08, 14, 41; PLAY-01, 02, 06, 07;
+RPC-04; FIRST-20. The test for each is in `crates/lively-core/PARITY_EVIDENCE.md`.
+
+Held: PLAY-10. Its test ignores whether the program wallpaper started, so a failed
+start would pass too.
+
+## Command line and gallery checks, 2026-12-17 11:32
+
+Tests read and rerun by the manager; format, strict Clippy, 15 CLI and 55 gallery
+tests pass. CLI-04: `tests/lifecycle.rs` with a real mutex and pipe. GAL-02, 05 and
+16: `tests/pages.rs`, and for GAL-05 also the exchange with .NET's ProtectedData.
+
+Held: GAL-13. `DiskCache::upstream_dir` is `%TEMP%\Lively Wallpaper\gallery`, which
+belongs to an installed upstream Lively. The folder must come from the identity's
+profile (`crates/lively-common/IDENTITY.md`).
+
+## libVLC checks, 2026-12-17 11:40
+
+All 11 tests that need the real libVLC 3.0.21 and mpv passed in one serial run
+(503 seconds), with no player left behind. Default media and desktop suites, format
+and strict Clippy pass too. LVLC-01 to 05 are verified: an earlier independent review
+held 01 and 02 for missing volume and mute readback, which
+`libvlc_volume_and_mute_reach_the_native_audio_session` now provides.
+
+Claimed as proven but still to be read by the manager: MPV-01 to 20, VLC-01 and 02,
+PLAY-13 and 14, and the DESK and DISP rows in
+`crates/lively-player-media/PARITY_EVIDENCE.md`.
+
+## Interface and combined checks, 2026-12-17 11:49
+
+With all agents stopped, one run covered the current tree: 98 interface tests, 66
+core tests, 33 isolated core integration tests (with the current web player, also
+`web_input`, `web_close` and `web_e2e`), format, strict Clippy for both crates and
+`cargo check --workspace --all-targets --locked`. All passed.
+
+Rows: SCR-26, 28, 29, 31 (`crates/lively-ui/tests/screensaver.rs`) and PROP-14
+(`crates/lively-ui/tests/property_localization.rs`).

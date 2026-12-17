@@ -56,13 +56,16 @@ fn attached_device(mut devices: impl Iterator<Item = DISPLAY_DEVICEW>) -> Option
 }
 unsafe extern "system" fn collect(handle: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
     // SAFETY: enumerate passes an exclusive live Vec for the synchronous callback.
-    let displays = unsafe { &mut *(data.0 as *mut Vec<Display>) };
+    let monitors = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
+    monitors.push(handle);
+    BOOL(1)
+}
+
+fn query_monitor(handle: HMONITOR) -> windows::core::Result<Display> {
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     // SAFETY: info begins with MONITORINFO and has the advertised size.
-    if !unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) }.as_bool() {
-        return BOOL(1);
-    }
+    unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) }.ok()?;
     let device = attached_device((0..).map_while(|index| {
         let mut device = DISPLAY_DEVICEW {
             cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
@@ -88,7 +91,7 @@ unsafe extern "system" fn collect(handle: HMONITOR, _: HDC, _: *mut RECT, data: 
         bounds,
         working_area: rect(info.monitorInfo.rcWork),
         device_name: Some(string(&info.szDevice)),
-        device_id: Some(if id.is_empty() {
+        device_id: Some(if id.trim().is_empty() {
             fallback_id(bounds, remote)
         } else {
             id
@@ -98,32 +101,46 @@ unsafe extern "system" fn collect(handle: HMONITOR, _: HDC, _: *mut RECT, data: 
             value: handle.0 as i64,
             ..Default::default()
         },
-        index: displays.len() as i32 + 1,
         is_primary: info.monitorInfo.dwFlags & 1 != 0,
         ..Default::default()
     };
-    let (mut x, mut y) = (96, 96);
+    let (mut x, mut y) = (0, 0);
     // SAFETY: The enumerated monitor is valid and output pointers are writable.
-    let _ = unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
-    displays.push(Display {
+    let dpi = unsafe { GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    Ok(Display {
         monitor,
-        dpi: (x, y),
-    });
-    BOOL(1)
+        dpi: dpi.map_or((96, 96), |()| (x, y)),
+    })
 }
+
+fn indexed_displays(
+    monitors: impl IntoIterator<Item = HMONITOR>,
+    mut query: impl FnMut(HMONITOR) -> windows::core::Result<Display>,
+) -> windows::core::Result<Vec<Display>> {
+    monitors
+        .into_iter()
+        .enumerate()
+        .map(|(index, handle)| {
+            let mut display = query(handle)?;
+            display.monitor.index = index as i32 + 1;
+            Ok(display)
+        })
+        .collect()
+}
+
 pub fn enumerate() -> windows::core::Result<Vec<Display>> {
-    let mut displays = Vec::new();
-    // SAFETY: displays lives through the synchronous enumeration and is not aliased.
+    let mut monitors = Vec::<HMONITOR>::new();
+    // SAFETY: monitors lives through the synchronous enumeration and is not aliased.
     unsafe {
         EnumDisplayMonitors(
             None,
             None,
             Some(collect),
-            LPARAM(&mut displays as *mut _ as isize),
+            LPARAM(&mut monitors as *mut _ as isize),
         )
         .ok()?;
     }
-    Ok(displays)
+    indexed_displays(monitors, query_monitor)
 }
 pub fn virtual_bounds(displays: &[DisplayMonitor]) -> Option<Rectangle> {
     let first = displays.first()?.bounds;
@@ -148,6 +165,13 @@ pub struct DisplayManager {
 }
 impl DisplayManager {
     pub fn refresh(&mut self) -> windows::core::Result<bool> {
+        self.refresh_from(enumerate)
+    }
+
+    fn refresh_from(
+        &mut self,
+        enumerate: impl FnOnce() -> windows::core::Result<Vec<Display>>,
+    ) -> windows::core::Result<bool> {
         let next = enumerate()?;
         let changed = self.displays.len() != next.len()
             || self
@@ -194,5 +218,57 @@ mod device_tests {
         let id = attached_device(devices.into_iter()).map(|d| string(&d.DeviceID));
         assert_eq!(id.as_deref(), Some("c"));
         assert!(attached_device(std::iter::once(devices[0])).is_none());
+    }
+
+    #[test]
+    fn refresh_keeps_enumeration_order_and_previous_displays_on_query_error() {
+        let mut manager = DisplayManager::default();
+        let mut second = 0_u8;
+        let mut first = 0_u8;
+        let handles = [
+            HMONITOR(std::ptr::from_mut(&mut second).cast()),
+            HMONITOR(std::ptr::from_mut(&mut first).cast()),
+        ];
+        let query = |handle: HMONITOR| {
+            Ok(Display {
+                monitor: DisplayMonitor {
+                    h_monitor: IntPtr {
+                        value: handle.0 as i64,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                dpi: (96, 96),
+            })
+        };
+        assert!(
+            manager
+                .refresh_from(|| indexed_displays(handles, query))
+                .unwrap()
+        );
+        let identities = |manager: &DisplayManager| {
+            manager
+                .displays
+                .iter()
+                .map(|d| (d.monitor.index, d.monitor.h_monitor.value))
+                .collect::<Vec<_>>()
+        };
+        let expected = [(1, handles[0].0 as i64), (2, handles[1].0 as i64)];
+        assert_eq!(identities(&manager), expected);
+        assert!(
+            !manager
+                .refresh_from(|| indexed_displays(handles, query))
+                .unwrap()
+        );
+        let result = manager.refresh_from(|| {
+            indexed_displays(handles, |handle| {
+                if handle == handles[1] {
+                    return Err(windows::core::Error::from(E_FAIL));
+                }
+                query(handle)
+            })
+        });
+        assert_eq!(result.unwrap_err().code(), E_FAIL);
+        assert_eq!(identities(&manager), expected);
     }
 }

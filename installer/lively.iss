@@ -1,20 +1,45 @@
 ﻿; Inno Setup
 ; https://jrsoftware.org/isinfo.php
 
-#define MyAppName "Lively Wallpaper Rust"
+; Choose the product identity; there is no default, so neither happens by accident.
+;   /DRelease     upstream's identity: AppId, folders, Run value and data. Setup REPLACES an
+;                 installed upstream Lively and keeps its library. The package must be built
+;                 with `scripts/package.ps1 -Identity Upstream`: it carries Lively.identity,
+;                 which makes the app itself use upstream's data folder and Run value.
+;   /DSideBySide  a development build installed next to upstream under its own names. The
+;                 app has its own default identity ("Lively Wallpaper Rust": its own data
+;                 folder, temp cache and Run value LivelyRust), so it gets no arguments and
+;                 behaves as a normal install: tray icon, first run, startup registration.
+;                 Its package must NOT carry Lively.identity.
+#if Defined(Release) == Defined(SideBySide)
+  #error Define exactly one of Release or SideBySide
+#endif
 #ifndef PackageDir
   #error Define PackageDir as an absolute staged package path
 #endif
 #ifndef PrerequisitesDir
   #error Define PrerequisitesDir with offline x64 prerequisite installers
 #endif
+#ifdef Release
+  #if !FileExists(PackageDir + "\Lively.identity")
+    #error A Release package needs Lively.identity: build it with package.ps1 -Identity Upstream
+  #endif
+#else
+  #if FileExists(PackageDir + "\Lively.identity")
+    #error A SideBySide package must not carry Lively.identity
+  #endif
+#endif
 #ifndef AppVersion
   #define AppVersion "3.0.0-alpha.1"
 #endif
-#ifdef UseUpstreamAppId
+#ifdef Release
+  #define MyAppName "Lively Wallpaper"
   #define InstallerAppId "{{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}}"
+  #define RunValue "Lively"
 #else
+  #define MyAppName "Lively Wallpaper Rust"
   #define InstallerAppId "{{A68C1F48-B5AB-4A8E-82B9-4BF076D186F9}}"
+  #define RunValue "LivelyRust"
 #endif
 #define MyAppVersion AppVersion
 #define MyAppPublisher "rocksdanister"
@@ -53,8 +78,11 @@ Compression=lzma
 ;Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-;Installer/Uninstaller will stop if application is running by checking mutex.
+;Upstream holds this mutex; a release upgrades it, so it must be closed. The Rust app has
+;no mutex and is detected by AppIsRunning below.
+#ifdef Release
 AppMutex=LIVELY:DESKTOPWALLPAPERSYSTEM
+#endif
 ;https://jrsoftware.org/ishelp/index.php?topic=winvernotes
 ;Win10 1903 or above
 MinVersion=10.0.18362
@@ -101,7 +129,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}";
 
 [Registry]
 ;current user only
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LivelyRust"; ValueData: """{app}\Lively.exe"" --data-dir ""{localappdata}\Lively Wallpaper Rust"""; Flags: uninsdeletevalue;
+;The value name is the one the app writes itself (Identity::run_value), so a startup toggle
+;in the app replaces this entry instead of adding a second one.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\Lively.exe"""; Flags: uninsdeletevalue;
 
 ;[UninstallDelete]
 
@@ -112,47 +142,17 @@ Source: "{#PrerequisitesDir}\VC_redist.x64.exe"; DestDir: "{tmp}"; Flags: delete
 Source: "{#PrerequisitesDir}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--data-dir ""{localappdata}\Lively Wallpaper Rust"""
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--data-dir ""{localappdata}\Lively Wallpaper Rust"""; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
 ;skipifsilent
 Filename: "{tmp}\VC_redist.x64.exe"; Parameters: /install /quiet /norestart; Flags: waituntilterminated; Check: VCRedistNeedsInstall; StatusMsg: Installing Visual C++ Redistributable...
 Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: /silent /install; Flags: waituntilterminated; StatusMsg: Installing WebView2 Runtime...
 
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--data-dir ""{localappdata}\Lively Wallpaper Rust"""; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall; Check: AutoLaunch 
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall; Check: AutoLaunch
 
 [Code]
-var
-  isAlreadyInstalled: Boolean;
-
-// Visual C++ redistributive component install.
-// ref: https://bell0bytes.eu/inno-setup-vc/
-type
-  INSTALLSTATE = Longint;
-
-  const
-  INSTALLSTATE_INVALIDARG = -2;  { An invalid parameter was passed to the function. }
-  INSTALLSTATE_UNKNOWN = -1;     { The product is neither advertised or installed. }
-  INSTALLSTATE_ADVERTISED = 1;   { The product is advertised but not installed. }
-  INSTALLSTATE_ABSENT = 2;       { The product is installed for a different user. }
-  INSTALLSTATE_DEFAULT = 5;      { The product is installed for the current user. }
-
-#IFDEF UNICODE
-  #DEFINE AW "W"
-#ELSE
-  #DEFINE AW "A"
-#ENDIF
-
-function MsiQueryProductState(szProduct: string): INSTALLSTATE; 
-  external 'MsiQueryProductState{#AW}@msi.dll stdcall';
-
-//ref: https://github.com/DomGries/InnoDependencyInstaller
-function VCVersionInstalled(const ProductID: string): Boolean;
-begin
-  Result := MsiQueryProductState(ProductID) = INSTALLSTATE_DEFAULT;
-end;
-
 function VCRedistNeedsInstall: Boolean;
 begin
   Result := not IsMsiProductInstalled('{36F68A90-239C-34DF-B58C-64B30153CE35}', PackVersionComponents(14, 30, 30704, 0));
@@ -166,112 +166,142 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     // query user to confirm deletion; if user chose "Yes", then...
-    if SuppressibleMsgBox(ExpandConstant('{cm:DeleteEverythigMsgBox}')+ ' ' + ExpandConstant('{localappdata}\Lively Wallpaper Rust') + ' ?',
+    if SuppressibleMsgBox(ExpandConstant('{cm:DeleteEverythigMsgBox}')+ ' ' + ExpandConstant('{localappdata}\{#MyAppName}') + ' ?',
       mbConfirmation, MB_YESNO, IDNO) = IDYES
     then
       // deletion confirmed by user.
       begin
-        // Delete the directory "C:\Users\<UserName>\AppData\Local\Lively Wallpaper" and everything inside it
-        DelTree(ExpandConstant('{localappdata}\Lively Wallpaper Rust'), True, True, True);
+        // Delete the data directory and everything inside it
+        DelTree(ExpandConstant('{localappdata}\{#MyAppName}'), True, True, True);
       end;
   end;
 end;
 
-//Uninstall previous install: https://stackoverflow.com/questions/2000296/inno-setup-how-to-automatically-uninstall-previous-installed-version
-//note: Inno does not delete files, it just overwrites & keeps the old ones if they have different name..it can get accumulated when program structure change!
-function GetUninstallString(): String;
+// Running-app detection. The Rust app has no mutex: it owns a window of this class and
+// serves a named pipe with this prefix, ending in the logon session number.
+const
+  CoreWindowClass = 'LivelyRust.Core.MessageWindow';
+  CorePipePrefix = 'Grpc_LIVELY-RS:';
+
+function GetCurrentProcessId(): DWORD;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(ProcessId: DWORD; var SessionId: DWORD): BOOL;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
+function CorePipeExists(): Boolean;
 var
-  sUnInstPath: String;
-  sUnInstallString: String;
+  Pattern: String;
+  Session: DWORD;
+  Found: TFindRec;
 begin
-  // Check the 64-bit registry location first
-  sUnInstPath := ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1');
-  if not RegQueryStringValue(HKLM, sUnInstPath, 'UninstallString', sUnInstallString) then
-    RegQueryStringValue(HKCU, sUnInstPath, 'UninstallString', sUnInstallString);
+  Pattern := '\\.\pipe\' + CorePipePrefix + '*';
+  // A per-user install is only in use by this session; an all-users install by any.
+  if (not IsAdminInstallMode) and ProcessIdToSessionId(GetCurrentProcessId(), Session) then
+    Pattern := Pattern + ':' + IntToStr(Session);
+  Result := FindFirst(Pattern, Found);
+  if Result then
+    FindClose(Found);
+end;
 
-  // If not found, check the 32-bit registry location
-  if sUnInstallString = '' then
+function AppIsRunning(): Boolean;
+begin
+  Result := (FindWindowByClassName(CoreWindowClass) <> 0) or CorePipeExists();
+#ifdef Release
+  Result := Result or CheckForMutexes('LIVELY:DESKTOPWALLPAPERSYSTEM');
+#endif
+end;
+
+// A silent update is started by the app as it quits, so wait up to 30 seconds for that.
+function WaitUntilClosed(Tries: Integer): Boolean;
+begin
+  while AppIsRunning() and (Tries > 0) do
   begin
-    sUnInstPath := ExpandConstant('Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1');
-    if not RegQueryStringValue(HKLM, sUnInstPath, 'UninstallString', sUnInstallString) then
-      RegQueryStringValue(HKCU, sUnInstPath, 'UninstallString', sUnInstallString);
+    Sleep(500);
+    Tries := Tries - 1;
   end;
-
-  Result := sUnInstallString;
-end;
-
-
-/////////////////////////////////////////////////////////////////////
-function IsUpgrade(): Boolean;
-begin
-  Result := (GetUninstallString() <> '');
-end;
-
-
-/////////////////////////////////////////////////////////////////////
-function UnInstallOldVersion(): Integer;
-var
-  sUnInstallString: String;
-  iResultCode: Integer;
-begin
-// Return Values:
-// 1 - uninstall string is empty
-// 2 - error executing the UnInstallString
-// 3 - successfully executed the UnInstallString
-
-  // default return value
-  Result := 0;
-  // get the uninstall string of the old app
-  sUnInstallString := GetUninstallString();
-  if sUnInstallString <> '' then begin
-    sUnInstallString := RemoveQuotes(sUnInstallString);
-    if Exec(sUnInstallString, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES','', SW_HIDE, ewWaitUntilTerminated, iResultCode) then
-      begin
-        isAlreadyInstalled := True;
-        if iResultCode = 0 then Result := 3 else Result := 2;
-      end
-    else
-      begin
-      isAlreadyInstalled := True;
-      Result := 2;
-      end
-  end else
-    isAlreadyInstalled := False;
-    Result := 1;
-end;
-
-/////////////////////////////////////////////////////////////////////
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if (CurStep=ssInstall) then
-  begin
-    if (IsUpgrade()) then
-    begin
-      if UnInstallOldVersion() <> 3 then RaiseException('Previous version could not be uninstalled.');
-    end;
-  end;
-end;
-
-function ShouldInstallWallpapers: Boolean;
-begin
-    Result := not isAlreadyInstalled;
-end;
-
-//////////////////////////////////////////////////////////////////////
-// Uninstaller promts user whether to close lively if running before proceeding.
-function InitializeUninstall(): Boolean;
-begin
-  Result := not CheckForMutexes('LIVELY:DESKTOPWALLPAPERSYSTEM') and
-    (FindWindowByClassName('LivelyRust.Core.MessageWindow') = 0);
-  if not Result then
-    SuppressibleMsgBox('Application is running. Please close Lively before uninstalling.', mbInformation, MB_OK, IDOK);
+  Result := not AppIsRunning();
 end;
 
 function InitializeSetup(): Boolean;
 begin
-  Result := FindWindowByClassName('LivelyRust.Core.MessageWindow') = 0;
+  if WizardSilent() then
+    Result := WaitUntilClosed(60)
+  else
+  begin
+    while AppIsRunning() do
+      if SuppressibleMsgBox(ExpandConstant('Please close {#MyAppName} before installing.'),
+        mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+        Break;
+    Result := not AppIsRunning();
+  end;
+end;
+
+// Ends the installed core only; a Lively.exe from another folder is left alone.
+procedure CloseInstalledApp();
+var
+  Locator, Service, Processes: Variant;
+  Path: String;
+  I: Integer;
+begin
+  Path := ExpandConstant('{app}\{#MyAppExeName}');
+  StringChangeEx(Path, '\', '\\', True);
+  StringChangeEx(Path, '''', '\''', True);
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Service := Locator.ConnectServer('.', 'root\cimv2');
+  Processes := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ExecutablePath = ''' + Path + '''');
+  for I := 0 to Processes.Count - 1 do
+    Processes.ItemIndex(I).Terminate();
+end;
+
+// Upstream offers to close a running app and then ends its process.
+function InitializeUninstall(): Boolean;
+begin
+  if AppIsRunning() then
+    if SuppressibleMsgBox('Application is running, do you want to close it?',
+      mbConfirmation, MB_OKCANCEL, IDOK) = IDOK then
+    begin
+      try
+        CloseInstalledApp();
+      except
+        Log('Could not end the running application: ' + GetExceptionMessage);
+      end;
+    end;
+  Result := WaitUntilClosed(20);
   if not Result then
-    SuppressibleMsgBox('Please close Lively Wallpaper Rust before installing.', mbInformation, MB_OK, IDOK);
+    SuppressibleMsgBox(ExpandConstant('Please close {#MyAppName} before uninstalling.'),
+      mbError, MB_OK, IDOK);
+end;
+
+// Uninstall a previous install first, so that files a new layout dropped do not pile up.
+// Its uninstaller keeps the data folder when message boxes are suppressed.
+function GetUninstallString(): String;
+var
+  Key: String;
+begin
+  Result := '';
+  Key := ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1');
+  if not RegQueryStringValue(HKLM, Key, 'UninstallString', Result) then
+    RegQueryStringValue(HKCU, Key, 'UninstallString', Result);
+  if Result = '' then
+  begin
+    Key := ExpandConstant('Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1');
+    if not RegQueryStringValue(HKLM, Key, 'UninstallString', Result) then
+      RegQueryStringValue(HKCU, Key, 'UninstallString', Result);
+  end;
+end;
+
+// A non-empty result aborts setup before any file is written.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Command: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  Command := RemoveQuotes(GetUninstallString());
+  if Command <> '' then
+    if not (Exec(Command, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode) and (ResultCode = 0)) then
+      Result := 'The previous version could not be uninstalled.';
 end;
 
 function CmdLineParamNotExists(const Value: string): Boolean;

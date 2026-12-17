@@ -1,8 +1,13 @@
 //! Windows `.scr` entrypoint policy. Decisions can be tested without touching a
 //! session, the registry, the real core, or the desktop.
-use std::path::{Path, PathBuf};
+use lively_common::identity::{Identity, identity_beside};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 pub const APP_ID: &str = "{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}";
+const RUST_APP_ID: &str = "{A68C1F48-B5AB-4A8E-82B9-4BF076D186F9}";
 pub const APP_USER_MODEL_ID: &str = "12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App";
 pub const INSTALL_VALUE: &str = "Inno Setup: App Path";
 
@@ -103,58 +108,78 @@ pub const INSTALL_LOOKUP_ORDER: [(Hive, View); 4] = [
     (Hive::LocalMachine, View::X86),
 ];
 
-pub fn install_key() -> String {
-    format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1")
-}
-
-pub fn find_install(mut read: impl FnMut(Hive, View) -> Option<PathBuf>) -> Option<PathBuf> {
-    INSTALL_LOOKUP_ORDER
-        .into_iter()
-        .find_map(|(hive, view)| read(hive, view))
+fn find_install(
+    identity: Identity,
+    mut read: impl FnMut(Hive, View, &str, &str) -> Option<PathBuf>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    // Inno expands the doubled opening brace in AppId and keeps both closing
+    // braces. Also accept the upstream GUID's conventional one-brace key.
+    let ids = [
+        (RUST_APP_ID, "}"),
+        (RUST_APP_ID, ""),
+        (APP_ID, "}"),
+        (APP_ID, ""),
+    ];
+    let start = if identity == Identity::Upstream { 2 } else { 0 };
+    ids[start..].iter().find_map(|(id, suffix)| {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{id}{suffix}_is1");
+        INSTALL_LOOKUP_ORDER.into_iter().find_map(|(hive, view)| {
+            let directory = read(hive, view, &key, INSTALL_VALUE)?;
+            let executable = directory.join("Lively.exe");
+            (directory.is_absolute() && is_file(&executable)).then_some(executable)
+        })
+    })
 }
 
 /// Read only; registry handles are managed by RegGetValueW itself.
-pub fn installed_executable() -> Option<PathBuf> {
+fn installed_executable(identity: Identity) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
     use windows::{Win32::System::Registry::*, core::HSTRING};
-    let key = HSTRING::from(install_key());
-    let value = HSTRING::from(INSTALL_VALUE);
-    find_install(|hive, view| {
-        let hive = match hive {
-            Hive::CurrentUser => HKEY_CURRENT_USER,
-            Hive::LocalMachine => HKEY_LOCAL_MACHINE,
-        };
-        let flags = RRF_RT_REG_SZ
-            | match view {
-                View::X64 => RRF_SUBKEY_WOW6464KEY,
-                View::X86 => RRF_SUBKEY_WOW6432KEY,
+    let mut buffer = vec![0u16; 32768];
+    find_install(
+        identity,
+        |hive, view, key, value| {
+            let key = HSTRING::from(key);
+            let value = HSTRING::from(value);
+            let hive = match hive {
+                Hive::CurrentUser => HKEY_CURRENT_USER,
+                Hive::LocalMachine => HKEY_LOCAL_MACHINE,
             };
-        let mut buffer = vec![0u16; 32768];
-        let mut size = (buffer.len() * 2) as u32;
-        // SAFETY: The predefined hive is borrowed. Buffer has size bytes and
-        // key/value are terminated UTF-16 strings alive for this read-only call.
-        let status = unsafe {
-            RegGetValueW(
-                hive,
-                &key,
-                &value,
-                flags,
-                None,
-                Some(buffer.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-        };
-        if status.is_err() {
-            return None;
-        }
-        let end = buffer
-            .iter()
-            .position(|ch| *ch == 0)
-            .unwrap_or(buffer.len());
-        if end == 0 {
-            return None;
-        }
-        Some(PathBuf::from(String::from_utf16_lossy(&buffer[..end])).join("Lively.exe"))
-    })
+            let flags = RRF_RT_REG_SZ
+                | match view {
+                    View::X64 => RRF_SUBKEY_WOW6464KEY,
+                    View::X86 => RRF_SUBKEY_WOW6432KEY,
+                };
+            let mut size = (buffer.len() * 2) as u32;
+            // SAFETY: The predefined hive is borrowed. Buffer has size bytes and
+            // key/value are terminated UTF-16 strings alive for this read-only call.
+            let status = unsafe {
+                RegGetValueW(
+                    hive,
+                    &key,
+                    &value,
+                    flags,
+                    None,
+                    Some(buffer.as_mut_ptr().cast()),
+                    Some(&mut size),
+                )
+            };
+            if status.is_err() {
+                return None;
+            }
+            let end = buffer
+                .iter()
+                .position(|ch| *ch == 0)
+                .unwrap_or(buffer.len());
+            if end == 0 {
+                return None;
+            }
+            Some(PathBuf::from(OsString::from_wide(&buffer[..end])))
+        },
+        Path::is_file,
+    )
 }
 
 pub fn foreground_locked() -> bool {
@@ -168,13 +193,25 @@ pub fn foreground_locked() -> bool {
         .is_ok_and(|app| app.app_name.as_deref().is_some_and(is_lock_process))
 }
 
-/// Prefer a colocated Rust deployment over the system's installed copy.
-pub fn desktop_executable(stub: &Path) -> Option<PathBuf> {
-    let sibling = stub.parent()?.join("Lively.exe");
+/// Prefer the package this stub came from. A standalone copy without a marker
+/// checks the side-by-side installer first, then the upstream installer.
+pub fn desktop_executable(stub: &Path) -> io::Result<Option<PathBuf>> {
+    resolve_executable(stub, installed_executable)
+}
+
+fn resolve_executable(
+    stub: &Path,
+    lookup: impl FnOnce(Identity) -> Option<PathBuf>,
+) -> io::Result<Option<PathBuf>> {
+    let Some(directory) = stub.parent() else {
+        return Ok(None);
+    };
+    let identity = identity_beside(directory)?;
+    let sibling = directory.join("Lively.exe");
     if sibling.is_file() {
-        Some(sibling)
+        Ok(Some(sibling))
     } else {
-        installed_executable()
+        Ok(lookup(identity))
     }
 }
 
@@ -321,18 +358,122 @@ mod tests {
 
     #[test]
     fn registry_lookup_is_read_only_and_preserves_precedence() {
-        for found_index in 0..=4 {
+        let keys = [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A68C1F48-B5AB-4A8E-82B9-4BF076D186F9}}_is1",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A68C1F48-B5AB-4A8E-82B9-4BF076D186F9}_is1",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}}_is1",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}_is1",
+        ];
+        let order: Vec<_> = keys
+            .into_iter()
+            .flat_map(|key| {
+                [
+                    (Hive::CurrentUser, View::X64, key),
+                    (Hive::LocalMachine, View::X64, key),
+                    (Hive::CurrentUser, View::X86, key),
+                    (Hive::LocalMachine, View::X86, key),
+                ]
+            })
+            .collect();
+        for found_index in 0..=order.len() {
             let mut calls = Vec::new();
-            let path = PathBuf::from("isolated");
-            let result = find_install(|hive, view| {
-                let index = calls.len();
-                calls.push((hive, view));
-                (index == found_index).then(|| path.clone())
-            });
-            assert_eq!(calls, INSTALL_LOOKUP_ORDER[..(found_index + 1).min(4)]);
-            assert_eq!(result, (found_index < 4).then_some(path));
+            let directory = PathBuf::from(r"C:\isolated");
+            let executable = directory.join("Lively.exe");
+            let result = find_install(
+                Identity::Rust,
+                |hive, view, key, value| {
+                    assert_eq!(value, "Inno Setup: App Path");
+                    calls.push((hive, view, key.to_owned()));
+                    (order.get(found_index) == Some(&(hive, view, key))).then(|| directory.clone())
+                },
+                |path| path == executable,
+            );
+            let calls: Vec<_> = calls.iter().map(|(h, v, k)| (*h, *v, k.as_str())).collect();
+            assert_eq!(calls, order[..(found_index + 1).min(order.len())]);
+            assert_eq!(result, (found_index < order.len()).then_some(executable));
         }
-        assert!(install_key().ends_with("{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}_is1"));
-        assert_eq!(INSTALL_VALUE, "Inno Setup: App Path");
+        let result = find_install(
+            Identity::Upstream,
+            |hive, view, key, _| {
+                assert_eq!((hive, view, key), order[8]);
+                Some(PathBuf::from(r"C:\release"))
+            },
+            |path| path == Path::new(r"C:\release\Lively.exe"),
+        );
+        assert_eq!(result.as_deref(), Some(Path::new(r"C:\release\Lively.exe")));
+    }
+
+    #[test]
+    fn lookup_skips_relative_and_stale_registry_paths() {
+        let mut calls = 0;
+        let result = find_install(
+            Identity::Rust,
+            |_, _, _, _| {
+                calls += 1;
+                Some(PathBuf::from(match calls {
+                    1 => "relative",
+                    2 => r"C:\stale",
+                    _ => r"C:\valid",
+                }))
+            },
+            |path| path != Path::new(r"C:\stale\Lively.exe"),
+        );
+        assert_eq!(calls, 3);
+        assert_eq!(result.as_deref(), Some(Path::new(r"C:\valid\Lively.exe")));
+    }
+
+    #[test]
+    fn local_package_precedes_lookup_and_marker_controls_fallback() {
+        let directory = std::env::temp_dir().join(format!(
+            "lively-screensaver-package-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("Lively.exe"));
+                let _ = std::fs::remove_file(self.0.join("Lively.identity"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let fixture = Fixture(directory);
+        let stub = fixture.0.join("Lively.scr");
+        let sibling = fixture.0.join("Lively.exe");
+        let marker = fixture.0.join("Lively.identity");
+        let registry = PathBuf::from(r"C:\installed\Lively.exe");
+        assert_eq!(
+            resolve_executable(&stub, |identity| {
+                assert_eq!(identity, Identity::Rust);
+                Some(registry.clone())
+            })
+            .unwrap(),
+            Some(registry.clone())
+        );
+        std::fs::write(&marker, b"upstream\r\n").unwrap();
+        assert_eq!(
+            resolve_executable(&stub, |identity| {
+                assert_eq!(identity, Identity::Upstream);
+                Some(registry.clone())
+            })
+            .unwrap(),
+            Some(registry)
+        );
+        std::fs::write(&sibling, b"never launched").unwrap();
+        assert_eq!(
+            resolve_executable(&stub, |_| panic!("lookup bypassed sibling")).unwrap(),
+            Some(sibling)
+        );
+        std::fs::write(&marker, b"unexpected").unwrap();
+        assert_eq!(
+            resolve_executable(&stub, |_| panic!("invalid marker allowed lookup"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

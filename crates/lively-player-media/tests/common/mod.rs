@@ -46,6 +46,23 @@ fn pair(high: u32, low: u32) -> u64 {
 
 /// Write an H.264 MP4 with the Windows encoder.
 pub fn write_video(path: &Path, width: u32, height: u32, fps: u32, frames: u32, pattern: Pattern) {
+    write_mp4(path, width, height, fps, frames, pattern, false);
+}
+
+/// Write video with a stereo track generated from zero-valued PCM samples.
+pub fn write_video_with_silent_audio(path: &Path) {
+    write_mp4(path, 320, 240, 30, 150, Pattern::Ring, true);
+}
+
+fn write_mp4(
+    path: &Path,
+    width: u32,
+    height: u32,
+    fps: u32,
+    frames: u32,
+    pattern: Pattern,
+    audio: bool,
+) {
     struct Initialized;
     impl Drop for Initialized {
         fn drop(&mut self) {
@@ -84,6 +101,29 @@ pub fn write_video(path: &Path, width: u32, height: u32, fps: u32, frames: u32, 
         writer
             .SetInputMediaType(stream, &video_type(MFVideoFormat_NV12), None)
             .unwrap();
+        let audio_stream = audio.then(|| {
+            let audio_type = |subtype| {
+                let kind = MFCreateMediaType().unwrap();
+                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).unwrap();
+                kind.SetGUID(&MF_MT_SUBTYPE, &subtype).unwrap();
+                kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).unwrap();
+                kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)
+                    .unwrap();
+                kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).unwrap();
+                kind
+            };
+            let encoded = audio_type(MFAudioFormat_AAC);
+            encoded
+                .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)
+                .unwrap();
+            let pcm = audio_type(MFAudioFormat_PCM);
+            pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).unwrap();
+            pcm.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48_000 * 4)
+                .unwrap();
+            let stream = writer.AddStream(&encoded).unwrap();
+            writer.SetInputMediaType(stream, &pcm, None).unwrap();
+            stream
+        });
         writer.BeginWriting().unwrap();
 
         let (w, h) = (width as usize, height as usize);
@@ -95,6 +135,24 @@ pub fn write_video(path: &Path, width: u32, height: u32, fps: u32, frames: u32, 
             }
         }
         let duration = 10_000_000 / i64::from(fps);
+        let silence = audio_stream.map(|_| {
+            assert_eq!(48_000 % fps, 0);
+            vec![0; (48_000 / fps * 4) as usize]
+        });
+        let write_sample = |stream, index, bytes: &[u8]| {
+            let size = bytes.len() as u32;
+            let buffer = MFCreateMemoryBuffer(size).unwrap();
+            let mut data = std::ptr::null_mut();
+            buffer.Lock(&mut data, None, None).unwrap();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+            buffer.Unlock().unwrap();
+            buffer.SetCurrentLength(size).unwrap();
+            let sample = MFCreateSample().unwrap();
+            sample.AddBuffer(&buffer).unwrap();
+            sample.SetSampleTime(i64::from(index) * duration).unwrap();
+            sample.SetSampleDuration(duration).unwrap();
+            writer.WriteSample(stream, &sample).unwrap();
+        };
         for index in 0..frames {
             for y in 0..h {
                 let row = &mut frame[y * w..(y + 1) * w];
@@ -116,17 +174,10 @@ pub fn write_video(path: &Path, width: u32, height: u32, fps: u32, frames: u32, 
                     }
                 }
             }
-            let buffer = MFCreateMemoryBuffer(size as u32).unwrap();
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None).unwrap();
-            std::ptr::copy_nonoverlapping(frame.as_ptr(), data, size);
-            buffer.Unlock().unwrap();
-            buffer.SetCurrentLength(size as u32).unwrap();
-            let sample = MFCreateSample().unwrap();
-            sample.AddBuffer(&buffer).unwrap();
-            sample.SetSampleTime(i64::from(index) * duration).unwrap();
-            sample.SetSampleDuration(duration).unwrap();
-            writer.WriteSample(stream, &sample).unwrap();
+            write_sample(stream, index, &frame);
+            if let Some((stream, silence)) = audio_stream.zip(silence.as_deref()) {
+                write_sample(stream, index, silence);
+            }
         }
         writer.Finalize().unwrap();
         drop(writer);
@@ -303,6 +354,21 @@ pub fn dpi_aware() {
     // SAFETY: Affects this process only.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// Whether the process that owns `window` is per-monitor (v2) DPI aware, which is
+/// what makes every coordinate a physical pixel at mixed scaling (DISP-05). The
+/// awareness belongs to the owning process, not to the calling test process.
+pub fn is_per_monitor_v2(window: HWND) -> bool {
+    use windows::Win32::UI::HiDpi::{AreDpiAwarenessContextsEqual, GetWindowDpiAwarenessContext};
+    // SAFETY: Read-only queries about a window of a child process.
+    unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetWindowDpiAwarenessContext(window),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+        .as_bool()
     }
 }
 

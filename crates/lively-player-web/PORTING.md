@@ -30,8 +30,16 @@ successful/failed paused captures, deferred properties and unchanged playback ev
 No player hardware/audio/now-playing samplers exist. Audio has the crate-local
 `{id,audio:[...]}` envelope extension, because the shared models have no audio message.
 
-Read README.md for the PARITY.md review and remaining dedicated/manual checks.
-CefSharp-specific WEB-19/30/31/32 are not claimed as completed by a WebView2 port.
+Upstream defects not ported:
+- A `file:` (or any other) link opened with a new window reached `ShellExecute`, so a
+  wallpaper could start a local program after one click. Only http, https and mailto
+  links go to the default browser.
+- A wallpaper file name containing `#`, `?` or `%` loaded the wrong address.
+- A callback declared with `const` or `let` is not a property of `window` and was skipped
+  by this port's first version; upstream calls it by name, and so does this host now.
+
+PARITY_EVIDENCE.md lists every row checked and what is left. Of the CefSharp behaviours,
+the error page (WEB-19) and in-view pop-ups (WEB-31) are ported; WEB-30 and WEB-32 are not.
 This port does not establish core packaging, desktop reparenting, subscription
 routing, multi-monitor DPI or the sampler's whole-app performance.
 

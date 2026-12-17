@@ -11,6 +11,7 @@ use lively_common::{
 use lively_models::*;
 use windows::Win32::{
     Foundation::HWND,
+    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
     System::Power::*,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
@@ -20,6 +21,7 @@ struct Coverage {
     /// `None` until computed, and again after `invalidate`. An empty list is a
     /// real observation: it must still clear what the displays showed before.
     previous: Option<Vec<(isize, Rectangle, bool)>>,
+    grid_settings: Option<(i32, u64)>,
     grid: CoverageGrid,
 }
 impl Coverage {
@@ -30,7 +32,14 @@ impl Coverage {
         next: Vec<(isize, Rectangle, bool)>,
         on_display: impl Fn(isize, &DisplayMonitor) -> bool,
     ) {
-        if self.previous.as_ref() == Some(&next) {
+        let grid_settings = (settings.process_monitor_algorithm == ProcessMonitorAlgorithm::grid)
+            .then_some((
+                settings.process_monitor_grid_tile_size,
+                settings
+                    .process_monitor_grid_tile_coverage_threshold
+                    .to_bits(),
+            ));
+        if self.previous.as_ref() == Some(&next) && self.grid_settings == grid_settings {
             return;
         }
         for display in displays {
@@ -43,8 +52,7 @@ impl Coverage {
                 })
                 .collect();
             display.has_windows = !windows.is_empty();
-            display.covered = if settings.process_monitor_algorithm == ProcessMonitorAlgorithm::grid
-            {
+            display.covered = if grid_settings.is_some() {
                 self.grid.is_display_covered_by_window_grid(
                     &windows,
                     display.display.working_area,
@@ -60,6 +68,7 @@ impl Coverage {
             };
         }
         self.previous = Some(next);
+        self.grid_settings = grid_settings;
     }
 }
 /// (on battery, battery saver on), as upstream's `PowerUtil` reads them.
@@ -114,19 +123,31 @@ impl PlaybackMonitor {
         &mut self,
         settings: &SettingsModel,
     ) -> Result<Vec<PlaybackCommand>, Box<dyn std::error::Error>> {
-        platform::visible_top_level_windows(&mut self.handles)?;
+        let algorithm = settings.process_monitor_algorithm;
+        let visible_windows = matches!(
+            algorithm,
+            ProcessMonitorAlgorithm::all | ProcessMonitorAlgorithm::grid
+        );
+        if visible_windows {
+            platform::visible_top_level_windows(&mut self.handles)?;
+        }
+        let foreground = if algorithm == ProcessMonitorAlgorithm::foreground {
+            // SAFETY: Read-only query; no handle ownership is transferred.
+            unsafe { GetForegroundWindow() }
+        } else {
+            HWND::default()
+        };
         if let Some(rules) = &self.app_rules {
             self.rule_pids.clear();
             if !rules.is_empty() {
-                if settings.process_monitor_algorithm == ProcessMonitorAlgorithm::foreground {
-                    // SAFETY: Read-only foreground query; no handle ownership is transferred.
-                    self.rule_pids
-                        .push(platform::window_pid(unsafe { GetForegroundWindow() }));
-                } else if settings.process_monitor_algorithm != ProcessMonitorAlgorithm::gamemode {
+                if algorithm == ProcessMonitorAlgorithm::foreground {
+                    self.rule_pids.push(platform::window_pid(foreground));
+                } else if visible_windows {
                     self.rule_pids
                         .extend(self.handles.iter().map(|h| platform::window_pid(*h)));
                 }
             }
+            self.rule_pids.retain(|pid| *pid != 0);
             self.rule_pids.sort_unstable();
             self.rule_pids.dedup();
             self.process_names.retain(&self.rule_pids);
@@ -139,72 +160,82 @@ impl PlaybackMonitor {
                 })
             });
         }
-        let next: Vec<_> = self
-            .handles
-            .iter()
-            .filter_map(|h| {
-                platform::window_rect(*h).ok().map(|r| {
-                    // SAFETY: Read-only query on a borrowed enumerated HWND.
-                    (h.0 as isize, r, unsafe { IsZoomed(*h).as_bool() })
+        if visible_windows {
+            let next = self
+                .handles
+                .iter()
+                .filter_map(|h| {
+                    platform::window_rect(*h).ok().map(|r| {
+                        // SAFETY: Read-only query on a borrowed enumerated HWND.
+                        (h.0 as isize, r, unsafe { IsZoomed(*h).as_bool() })
+                    })
                 })
-            })
-            .collect();
-        self.coverage.refresh(
-            &mut self.state.displays,
-            settings,
-            next,
-            |handle, display| {
-                // SAFETY: Read-only monitor query on a borrowed window; no ownership transfer.
-                let monitor = unsafe {
-                    windows::Win32::Graphics::Gdi::MonitorFromWindow(
-                        HWND(handle as *mut _),
-                        windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
-                    )
-                };
-                monitor.0 as i64 == display.h_monitor.value
-            },
-        );
-        // SAFETY: Foreground and power queries are read-only, with valid output storage.
-        unsafe {
-            let foreground = GetForegroundWindow();
+                .collect();
+            self.coverage.refresh(
+                &mut self.state.displays,
+                settings,
+                next,
+                |handle, display| {
+                    // SAFETY: Read-only monitor query on a borrowed window; no ownership transfer.
+                    let monitor = unsafe {
+                        MonitorFromWindow(HWND(handle as *mut _), MONITOR_DEFAULTTONEAREST)
+                    };
+                    monitor.0 as i64 == display.h_monitor.value
+                },
+            );
+        }
+        if algorithm == ProcessMonitorAlgorithm::foreground {
             self.state.foreground_valid = platform::is_visible_top_level_window(foreground);
             self.state.foreground_desktop =
                 lively_common::window::is_excluded_desktop_class(&platform::class_name(foreground));
             self.state.foreground_display = None;
             self.state.foreground_covered = false;
-            if let Ok(r) = platform::window_rect(foreground) {
+            if self.state.foreground_valid && !self.state.foreground_desktop {
+                // SAFETY: Read-only monitor query on a borrowed foreground HWND.
+                let monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) };
                 self.state.foreground_display = self
                     .state
                     .displays
                     .iter()
-                    .enumerate()
-                    .max_by_key(|(_, d)| {
-                        let b = d.display.bounds;
-                        (r.right().min(b.right()) - i64::from(r.x.max(b.x))).max(0)
-                            * (r.bottom().min(b.bottom()) - i64::from(r.y.max(b.y))).max(0)
-                    })
-                    .map(|(i, _)| i);
+                    .position(|display| display.display.h_monitor.value == monitor.0 as i64)
+                    .or_else(|| {
+                        self.state
+                            .displays
+                            .iter()
+                            .position(|display| display.display.is_primary)
+                    });
                 if let Some(i) = self.state.foreground_display {
-                    self.state.foreground_covered = IsZoomed(foreground).as_bool()
-                        || lively_common::window::is_window_covering_target(
-                            r,
-                            self.state.displays[i].display.working_area,
-                            0.95,
-                        );
+                    // SAFETY: Read-only query on the borrowed foreground HWND.
+                    self.state.foreground_covered = unsafe { IsZoomed(foreground).as_bool() }
+                        || platform::window_rect(foreground).is_ok_and(|rect| {
+                            lively_common::window::is_window_covering_target(
+                                rect,
+                                self.state.displays[i].display.working_area,
+                                0.95,
+                            )
+                        });
                 }
             }
-            let mut power = SYSTEM_POWER_STATUS::default();
-            GetSystemPowerStatus(&mut power)?;
-            (self.state.battery, self.state.power_saver) = power_flags(&power);
-            self.state.remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
-            self.state.game_fullscreen =
-                SHQueryUserNotificationState()? == QUNS_RUNNING_D3D_FULL_SCREEN;
         }
+        let mut power = SYSTEM_POWER_STATUS::default();
+        // SAFETY: These queries are read-only and power points to valid writable storage.
+        unsafe {
+            GetSystemPowerStatus(&mut power)?;
+            self.state.remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
+        }
+        (self.state.battery, self.state.power_saver) = power_flags(&power);
+        self.state.game_fullscreen = algorithm == ProcessMonitorAlgorithm::gamemode
+            // SAFETY: Read-only system query with no borrowed storage.
+            && game_fullscreen(unsafe { SHQueryUserNotificationState() });
         Ok(self.changes.update(
             &self.state.displays,
             playback::evaluate(settings, &self.state),
         ))
     }
+}
+
+fn game_fullscreen(state: windows::core::Result<QUERY_USER_NOTIFICATION_STATE>) -> bool {
+    state.is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 #[cfg(test)]
@@ -231,15 +262,25 @@ mod tests {
     // PAUSE-17, PAUSE-23: a pass with no windows after invalidation must not keep
     // the previous coverage.
     fn invalidated_coverage_is_recomputed_even_without_windows() {
-        let mut coverage = Coverage::default();
+        // Creating a monitor only reads the display list.
+        let mut monitor = PlaybackMonitor::new().unwrap();
         let mut displays = [display(0), display(1000)];
         let settings = SettingsModel::default();
         let full = vec![(1, Rectangle::new(0, 0, 1000, 950), false)];
-        coverage.refresh(&mut displays, &settings, full, on);
+        monitor
+            .coverage
+            .refresh(&mut displays, &settings, full.clone(), on);
         assert!(displays[0].covered && displays[0].has_windows);
         assert!(!displays[1].covered && !displays[1].has_windows);
-        coverage.previous = None;
-        coverage.refresh(&mut displays, &settings, Vec::new(), on);
+        // The same windows are evaluated again after invalidation.
+        displays[0].covered = false;
+        monitor.invalidate();
+        monitor.coverage.refresh(&mut displays, &settings, full, on);
+        assert!(displays[0].covered);
+        monitor.invalidate();
+        monitor
+            .coverage
+            .refresh(&mut displays, &settings, Vec::new(), on);
         assert!(!displays[0].covered && !displays[0].has_windows);
     }
 
@@ -252,10 +293,11 @@ mod tests {
             (1, Rectangle::new(0, 0, 500, 950), false),
             (2, Rectangle::new(500, 0, 400, 950), false),
         ];
-        let covered = |json: &str| {
+        let mut coverage = Coverage::default();
+        let mut displays = [display(0)];
+        let mut covered = |json: &str| {
             let settings: SettingsModel = lively_models::from_slice(json.as_bytes()).unwrap();
-            let mut displays = [display(0)];
-            Coverage::default().refresh(&mut displays, &settings, windows.clone(), on);
+            coverage.refresh(&mut displays, &settings, windows.clone(), on);
             displays[0].covered
         };
         // 1 = all, 3 = grid (2 is gamemode). Defaults: 50 px tiles, 5% allowed uncovered.
@@ -266,10 +308,33 @@ mod tests {
         assert!(covered(
             r#"{"ProcessMonitorAlgorithm":3,"ProcessMonitorGridTileCoverageThreshold":0.2}"#
         ));
+        assert!(!covered(r#"{"ProcessMonitorAlgorithm":3}"#));
         // One tile spanning the whole display is touched by any window.
         assert!(covered(
             r#"{"ProcessMonitorAlgorithm":3,"ProcessMonitorGridTileSize":1000}"#
         ));
+        assert!(!covered(r#"{"ProcessMonitorAlgorithm":1}"#));
+    }
+
+    #[test]
+    fn game_notification_state_requires_exclusive_d3d() {
+        for state in [
+            QUNS_NOT_PRESENT,
+            QUNS_BUSY,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+            QUNS_PRESENTATION_MODE,
+            QUNS_ACCEPTS_NOTIFICATIONS,
+            QUNS_QUIET_TIME,
+            QUNS_APP,
+        ] {
+            assert_eq!(
+                game_fullscreen(Ok(state)),
+                state == QUNS_RUNNING_D3D_FULL_SCREEN
+            );
+        }
+        assert!(!game_fullscreen(Err(windows::core::Error::from(
+            windows::Win32::Foundation::E_FAIL
+        ))));
     }
 
     #[test]

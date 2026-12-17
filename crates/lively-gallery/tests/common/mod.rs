@@ -1,3 +1,5 @@
+#![allow(dead_code, reason = "each test binary uses a part of the mock server")]
+
 //! A minimal HTTP server on the loopback address.
 
 use std::sync::{Arc, Mutex};

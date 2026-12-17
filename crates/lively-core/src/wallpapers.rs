@@ -7,7 +7,7 @@ use lively_models::*;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tokio::sync::mpsc::UnboundedSender;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
@@ -28,6 +28,70 @@ pub struct Running {
     pub window: Option<HWND>,
     /// A secondary instance in duplicate mode stays silent.
     pub muted: bool,
+    /// Where input is posted, found once per window; see [`input_window`].
+    pub input: std::cell::Cell<InputTarget>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct InputTarget {
+    window: Option<HWND>,
+    /// Lookups that found nothing, so a page that never gets one is not searched for ever.
+    misses: u8,
+}
+
+/// Lookups allowed to find no input window before the player window itself is used.
+const INPUT_LOOKUPS: u8 = 20;
+
+/// `WebWebView2`: the input window is `Chrome_WidgetWin_1` below `Chrome_WidgetWin_0` below the
+/// player window.
+fn widget_window(window: HWND) -> Option<HWND> {
+    use windows::{Win32::UI::WindowsAndMessaging::FindWindowExW, core::w};
+    // SAFETY: read-only lookups of child windows; a stale handle only finds nothing.
+    unsafe {
+        let outer = FindWindowExW(Some(window), None, w!("Chrome_WidgetWin_0"), None).ok()?;
+        FindWindowExW(Some(outer), None, w!("Chrome_WidgetWin_1"), None).ok()
+    }
+}
+
+/// The window input is posted to. It is looked up when the wallpaper first needs it and again
+/// only when that window is gone, not for every mouse move.
+fn input_window(
+    backend: Backend,
+    window: HWND,
+    cache: &std::cell::Cell<InputTarget>,
+    find: impl Fn(HWND) -> Option<HWND>,
+    alive: impl Fn(HWND) -> bool,
+) -> HWND {
+    let mut target = cache.get();
+    if let Some(found) = target.window.filter(|found| alive(*found)) {
+        return found;
+    }
+    if target.window.is_some() {
+        target = InputTarget::default();
+    }
+    if target.misses >= INPUT_LOOKUPS {
+        return window;
+    }
+    let found = match backend {
+        Backend::Web => find(window),
+        _ => lively_common::platform::last_child_window(window),
+    };
+    match found {
+        Some(found) => {
+            cache.set(InputTarget {
+                window: Some(found),
+                misses: 0,
+            });
+            found
+        }
+        None => {
+            cache.set(InputTarget {
+                window: None,
+                misses: target.misses + 1,
+            });
+            window
+        }
+    }
 }
 impl Running {
     fn category(&self) -> WallpaperType {
@@ -71,6 +135,8 @@ pub struct Wallpapers {
     sync_pending: bool,
     next: u64,
     no_desktop: bool,
+    /// The fresh browser profile of this engine, made when a web wallpaper first needs one.
+    temp_profile: Option<PathBuf>,
 }
 impl Wallpapers {
     pub fn new(
@@ -91,6 +157,7 @@ impl Wallpapers {
             sync_pending: false,
             next: 0,
             no_desktop: true,
+            temp_profile: None,
         }
     }
     /// A second engine sharing the players needs ids of its own.
@@ -149,12 +216,10 @@ impl Wallpapers {
         };
         base_options.wallpaper_url = model.file_path.clone();
         if !matches!(info.kind, WallpaperType::url | WallpaperType::videostream) {
+            let file = model.file_path.as_deref().unwrap_or_default();
             anyhow::ensure!(
-                model
-                    .file_path
-                    .as_ref()
-                    .is_some_and(|file| Path::new(file).is_file()),
-                "WallpaperFile: wallpaper file not found"
+                Path::new(file).is_file(),
+                "WallpaperNotFound: file not found: {file}"
             );
         }
         // Validate the selected plugin before replacing any currently running wallpaper.
@@ -239,7 +304,7 @@ impl Wallpapers {
             let mut options = base_options.clone();
             options.multi = false;
             options.wallpaper_url = model.file_path.clone();
-            options.wallpaper_type = if info.kind == WallpaperType::url {
+            options.wallpaper_type = if is_online(info.kind) {
                 "online"
             } else {
                 "local"
@@ -250,8 +315,33 @@ impl Wallpapers {
                 .then(|| property.to_string_lossy().into_owned());
             options.wallpaper_display = display.device_id.clone();
             options.wallpaper_geometry = format!("{}x{}", bounds.width, bounds.height);
-            options.wallpaper_user_data =
-                Some(paths.temp_webview2_dir.to_string_lossy().into_owned());
+            if backend == Backend::Web {
+                let temporary = self
+                    .temp_profile
+                    .get_or_insert_with(|| temporary_profile(paths))
+                    .clone();
+                let profile = web_profile(
+                    paths,
+                    settings.cef_disk_cache && !no_desktop,
+                    settings.wallpaper_arrangement,
+                    display.index,
+                    temporary,
+                );
+                std::fs::create_dir_all(&profile)?;
+                options.wallpaper_user_data = Some(profile.to_string_lossy().into_owned());
+                // A page's own `--scale` stays; upstream appends it last.
+                options.wallpaper_scale = options.wallpaper_scale.or_else(|| {
+                    web_scale(self.displays.len() > 1, no_desktop, || {
+                        lively_common::platform::system::display_scale(
+                            windows::Win32::Graphics::Gdi::HMONITOR(
+                                display.h_monitor.value as *mut _,
+                            ),
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                });
+            }
             let muted = settings.wallpaper_arrangement == WallpaperArrangement::duplicate
                 && !display.is_primary
                 && !matches!(
@@ -277,6 +367,8 @@ impl Wallpapers {
                 }
                 .into();
             }
+            // CefSharp's pop-up handler loads a pop-up in the same view.
+            options.wallpaper_popups_in_view |= settings.web_browser == LivelyWebBrowser::cef;
             options.validate()?;
             if backend == Backend::Web {
                 self.send(json!({"id":id,"create":options}))?;
@@ -323,6 +415,7 @@ impl Wallpapers {
                     now_playing: backend == Backend::Web && options.wallpaper_system_nowplaying,
                     window: None,
                     muted,
+                    input: Default::default(),
                 },
             );
         }
@@ -409,6 +502,10 @@ impl Wallpapers {
             }
         }
         Ok(())
+    }
+    /// Nothing runs and every close has been confirmed.
+    pub fn idle(&self) -> bool {
+        self.running.is_empty() && self.closing.is_empty()
     }
     pub fn take_close_requests(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.requested)
@@ -603,6 +700,7 @@ impl Wallpapers {
         if event["instance_exit"].as_bool() == Some(true) {
             running.ready = false;
             running.window = None;
+            running.input.set(InputTarget::default());
             running.pid = None;
             return Ok(true);
         }
@@ -617,6 +715,7 @@ impl Wallpapers {
                     lively_common::platform::remove_from_taskbar(HWND(handle as *mut _))?;
                 }
                 running.window = Some(HWND(handle as *mut _));
+                running.input.set(InputTarget::default());
                 let mut display = running.display.clone();
                 if let Some(bounds) = span_bounds {
                     display.bounds = bounds;
@@ -670,7 +769,13 @@ impl Wallpapers {
                 }
                 Ok(true)
             }
-            Some(1) if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1) => {
+            // A native player's error, or the host's own (`failed`), ends the wallpaper. What a
+            // web player reports about its page or a browser process that recovers is only
+            // logged: upstream's `WebWebView2` does the same with every console message.
+            Some(1)
+                if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1)
+                    && (running.backend != Backend::Web || event["failed"] == true) =>
+            {
                 anyhow::bail!(
                     "{}",
                     event
@@ -678,6 +783,17 @@ impl Wallpapers {
                         .and_then(Value::as_str)
                         .unwrap_or("web player failed")
                 )
+            }
+            // What a player prints, and the errors it does not die of.
+            Some(1) => {
+                if let Some(message) = event.pointer("/msg/Message").and_then(Value::as_str) {
+                    if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1) {
+                        tracing::error!(wallpaper = id, "player: {message}");
+                    } else {
+                        tracing::info!(wallpaper = id, "player: {message}");
+                    }
+                }
+                Ok(false)
             }
             _ => Ok(false),
         }
@@ -701,7 +817,13 @@ impl Wallpapers {
                     id: r.id,
                     window,
                     input: matches!(r.backend, Backend::Web | Backend::Application).then(|| {
-                        lively_common::platform::last_child_window(window).unwrap_or(window)
+                        input_window(r.backend, window, &r.input, widget_window, |found| {
+                            // SAFETY: a query of any handle value.
+                            unsafe {
+                                windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(found))
+                            }
+                            .as_bool()
+                        })
                     }),
                     category: r
                         .model
@@ -908,6 +1030,61 @@ fn dispatch(
     Ok(())
 }
 
+/// `WallpaperExtensions.IsOnlineWallpaper`: a stream the web player runs is online too.
+fn is_online(kind: WallpaperType) -> bool {
+    matches!(kind, WallpaperType::url | WallpaperType::videostream)
+}
+
+/// A profile no earlier run has seen (`WebView2UserDataFactory.GetTempUserDataFolder`), shared
+/// by this engine's web wallpapers so they use one browser. The startup cleanup empties the
+/// folder it lives in.
+fn temporary_profile(paths: &lively_common::CommonPaths) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    paths
+        .cef_root_cache_dir
+        .join(format!("{:x}{:x}", std::process::id(), nanos))
+}
+
+/// `WallpaperPluginFactory.GetWebView2UserDataDir` and `WebView2UserDataFactory`: with the
+/// disk cache on, a kept profile per display, `Span` or `Duplicate`; otherwise `temporary`.
+/// The folder name is the player's assembly name, so the profile of an upgraded installation is
+/// found again.
+fn web_profile(
+    paths: &lively_common::CommonPaths,
+    keep: bool,
+    arrangement: WallpaperArrangement,
+    display_index: i32,
+    temporary: PathBuf,
+) -> PathBuf {
+    if !keep {
+        return temporary;
+    }
+    let sub = match arrangement {
+        WallpaperArrangement::span => PathBuf::from("Span"),
+        WallpaperArrangement::duplicate => PathBuf::from("Duplicate"),
+        _ => Path::new("PerScreen").join(format!("Monitor_{display_index}")),
+    };
+    paths
+        .temp_webview2_dir
+        .join("Lively.Player.WebView2")
+        .join(sub)
+}
+
+/// `WallpaperPluginFactory.GetWebView2Scale`: only on several displays and never in a window,
+/// because a child of the desktop window does not see its display's scale.
+fn web_scale(
+    multi_screen: bool,
+    windowed: bool,
+    scale: impl FnOnce() -> Option<f64>,
+) -> Option<f64> {
+    if windowed || !multi_screen {
+        return None;
+    }
+    scale()
+}
+
 fn web_options(metadata: &str) -> anyhow::Result<lively_player_web::StartArgs> {
     let tokens = split_arguments(metadata)?;
     let mut args = vec!["player".to_owned()];
@@ -1088,6 +1265,161 @@ mod tests {
             bounds: Rectangle::new((index - 1) * 400, 0, 400, 300),
             ..Default::default()
         }
+    }
+    #[test]
+    // WEB-20: the kept profile is per display, `Span` or `Duplicate`, only with the disk
+    // cache on; otherwise the temporary one.
+    fn web_profile_folders() {
+        let paths = lively_common::CommonPaths::new("data", "temp");
+        let temporary = PathBuf::from("fresh");
+        let folder = |keep, arrangement, index| {
+            web_profile(&paths, keep, arrangement, index, temporary.clone())
+        };
+        let base = Path::new("data")
+            .join("WebView2")
+            .join("Lively.Player.WebView2");
+        assert_eq!(
+            folder(true, WallpaperArrangement::per, 2),
+            base.join("PerScreen").join("Monitor_2")
+        );
+        assert_eq!(
+            folder(true, WallpaperArrangement::span, 2),
+            base.join("Span")
+        );
+        assert_eq!(
+            folder(true, WallpaperArrangement::duplicate, 2),
+            base.join("Duplicate")
+        );
+        for arrangement in [
+            WallpaperArrangement::per,
+            WallpaperArrangement::span,
+            WallpaperArrangement::duplicate,
+        ] {
+            assert_eq!(folder(false, arrangement, 2), temporary);
+        }
+        let first = temporary_profile(&paths);
+        assert!(first.starts_with(&paths.cef_root_cache_dir));
+    }
+    #[test]
+    // WEB-21: the display's scale is asked for only on several displays, outside windows.
+    fn web_scale_only_on_several_displays_outside_windows() {
+        assert_eq!(web_scale(true, false, || Some(1.5)), Some(1.5));
+        assert_eq!(web_scale(true, false, || None), None);
+        let never = || -> Option<f64> { panic!("not asked") };
+        assert_eq!(web_scale(false, false, never), None);
+        assert_eq!(web_scale(true, true, never), None);
+    }
+    #[test]
+    // INP-02: the input window is searched for once, and again only when it is gone.
+    fn input_window_is_resolved_once_per_window() {
+        use std::cell::Cell;
+        let window = HWND(std::ptr::dangling_mut());
+        let widget = HWND(2 as *mut _);
+        let cache = Cell::new(InputTarget::default());
+        let lookups = Cell::new(0);
+        let alive = Cell::new(true);
+        let find = |_| {
+            lookups.set(lookups.get() + 1);
+            Some(widget)
+        };
+        for _ in 0..1000 {
+            assert_eq!(
+                input_window(Backend::Web, window, &cache, find, |_| alive.get()),
+                widget
+            );
+        }
+        assert_eq!(lookups.get(), 1);
+        alive.set(false);
+        input_window(Backend::Web, window, &cache, find, |_| alive.get());
+        assert_eq!(lookups.get(), 2);
+    }
+    #[test]
+    // INP-02: a page whose widget never appears falls back to its window and stops searching.
+    fn input_search_is_bounded() {
+        use std::cell::Cell;
+        let window = HWND(std::ptr::dangling_mut());
+        let cache = Cell::new(InputTarget::default());
+        let lookups = Cell::new(0);
+        let find = |_| {
+            lookups.set(lookups.get() + 1);
+            None
+        };
+        for _ in 0..100 {
+            assert_eq!(
+                input_window(Backend::Web, window, &cache, find, |_| true),
+                window
+            );
+        }
+        assert_eq!(lookups.get(), usize::from(INPUT_LOOKUPS));
+    }
+    #[test]
+    // WEB-30/31: streams are online for the web player; CEF pop-ups load in the view.
+    fn online_streams_and_cef_popups() {
+        assert!(is_online(WallpaperType::url) && is_online(WallpaperType::videostream));
+        assert!(!is_online(WallpaperType::web) && !is_online(WallpaperType::webaudio));
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type":1,"FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        for (browser, expected) in [
+            (LivelyWebBrowser::cef, true),
+            (LivelyWebBrowser::webview2, false),
+        ] {
+            let settings = SettingsModel {
+                web_browser: browser,
+                wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers =
+                Wallpapers::new(vec![display(1)], Box::new(Layer::default()), sender);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            let create = receiver.try_recv().unwrap();
+            assert_eq!(
+                create["create"]["wallpaper_popups_in_view"] == true,
+                expected
+            );
+            assert_eq!(create["create"]["wallpaper_type"], "local");
+        }
+    }
+    #[test]
+    // WEB-23 follow-up: what a web page or browser process reports does not end the
+    // wallpaper; the host's own verdict and a native player's error do.
+    fn web_console_errors_do_not_fail_the_wallpaper() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type":1,"FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(vec![display(1)], Box::new(Layer::default()), sender);
+        wallpapers
+            .set(&paths, &settings, &folder, "test-1", true)
+            .unwrap();
+        let arrangement = settings.wallpaper_arrangement;
+        let page =
+            json!({"id":"1","msg":{"Type":1,"Category":1,"Message":"WebView2 process failed"}});
+        assert!(wallpapers.event(page, arrangement).is_ok());
+        let host = json!({"id":"1","failed":true,"msg":{"Type":1,"Category":1,"Message":"web player restart limit reached"}});
+        let error = wallpapers.event(host, arrangement).unwrap_err();
+        assert!(error.to_string().contains("restart limit"));
     }
     #[test]
     // RPC-12, RPC-13, RPC-15, RPC-18, START-17: real library metadata, fake DesktopLayer.

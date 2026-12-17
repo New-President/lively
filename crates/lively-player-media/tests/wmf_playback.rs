@@ -110,6 +110,39 @@ fn video_first_frame_two_loops_pause_resume_volume_malformed_ipc_and_clean_shutd
 }
 
 #[test]
+// DISP-05 (automated part) and PLAY-13: the player process is per-monitor v2 DPI
+// aware, and it refuses to end with the session for both logoff and shutdown.
+fn player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session() {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_QUERYENDSESSION};
+    let folder = tempfile::tempdir().unwrap();
+    let picture = folder.path().join("image.bmp");
+    write_bmp(&picture, 64, 64, [30, 90, 170]);
+    let mut player = start(&picture, WallpaperScaler::uniform);
+    let window = player.window();
+    place(window, -9999, 0, 640, 360);
+    assert!(player.loaded(), "{:?}", player.seen);
+    assert!(
+        is_per_monitor_v2(window),
+        "the test process itself must not be the one that is aware"
+    );
+    // ENDSESSION_LOGOFF is 0x80000000 and a shutdown carries no flag.
+    for flags in [0x8000_0000u32 as isize, 0] {
+        // SAFETY: A synchronous scalar message to a window this test's child owns.
+        let answer = unsafe {
+            SendMessageW(
+                window,
+                WM_QUERYENDSESSION,
+                None,
+                Some(windows::Win32::Foundation::LPARAM(flags)),
+            )
+        };
+        assert_eq!(answer.0, 0, "the player must cancel the session end");
+    }
+    assert!(exists(window), "the player went away with the session");
+    close(&mut player, window);
+}
+
+#[test]
 fn pictures_render_all_scalers_and_stdin_eof_closes_the_process() {
     dpi_aware();
     let folder = tempfile::tempdir().unwrap();

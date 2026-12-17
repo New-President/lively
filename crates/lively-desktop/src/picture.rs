@@ -34,17 +34,7 @@ impl PictureWallpaper {
     ) -> windows::core::Result<()> {
         let id = wide(device);
         let path = wide(path);
-        let position = if arrangement == WallpaperArrangement::span {
-            DWPOS_SPAN
-        } else if scaler == WallpaperScaler::none {
-            DWPOS_CENTER
-        } else if scaler == WallpaperScaler::fill {
-            DWPOS_STRETCH
-        } else if scaler == WallpaperScaler::uniform {
-            DWPOS_FIT
-        } else {
-            DWPOS_FILL
-        };
+        let position = position(arrangement, scaler);
         // SAFETY: Explicit setter passes valid NUL-terminated strings. Null monitor means all monitors for span mode.
         unsafe {
             self.desktop.SetPosition(position)?;
@@ -57,6 +47,25 @@ impl PictureWallpaper {
                 PCWSTR(path.as_ptr()),
             )
         }
+    }
+}
+/// The Windows wallpaper position for the video scaler and arrangement
+/// (`WinDesktopCore.SetDesktopPictureOrLockscreen`, `PictureWinAPI` constructor).
+/// Upstream's uniform-to-fill is "not exactly the same": Windows centres it.
+pub fn position(
+    arrangement: WallpaperArrangement,
+    scaler: WallpaperScaler,
+) -> DESKTOP_WALLPAPER_POSITION {
+    if arrangement == WallpaperArrangement::span {
+        DWPOS_SPAN
+    } else if scaler == WallpaperScaler::none {
+        DWPOS_CENTER
+    } else if scaler == WallpaperScaler::fill {
+        DWPOS_STRETCH
+    } else if scaler == WallpaperScaler::uniform {
+        DWPOS_FIT
+    } else {
+        DWPOS_FILL
     }
 }
 fn wide(s: &str) -> Vec<u16> {

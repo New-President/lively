@@ -11,10 +11,12 @@ pub mod music_exclusion;
 pub mod pickers;
 pub mod preview;
 pub mod property_target;
+pub mod screensaver;
 pub mod settings_controls;
 pub mod settings_effects;
 pub mod settings_environment;
 pub mod shell;
+pub mod shell_image;
 pub mod themes;
 pub mod thumbnails;
 pub mod wallpaper_dir;
@@ -22,6 +24,14 @@ pub mod worker;
 use lively_models::{ControlModel, LivelyProperties, SettingsModel};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
+
+/// The folders of the running product: `explicit`, else `LIVELY_DATA_DIR`, else
+/// the identity's own profile. An isolated folder keeps its cache inside itself.
+pub fn profile_paths(explicit: Option<&Path>) -> Result<lively_common::CommonPaths, UiError> {
+    lively_common::Profile::resolve(explicit)
+        .map(|profile| profile.paths())
+        .map_err(|error| UiError(error.to_string()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiError(pub String);
@@ -129,6 +139,10 @@ pub struct CustomiseViewModel {
     pub display: String,
     pub controls: LivelyProperties,
     pub folder_items: BTreeMap<String, Vec<String>>,
+    /// `controls` with the texts of the UI language; empty until `localize`.
+    pub shown: LivelyProperties,
+    /// Picture of each folder control's selected file.
+    pub folder_previews: BTreeMap<String, thumbnails::Thumbnail>,
     defaults: LivelyProperties,
     copy_path: Option<std::path::PathBuf>,
 }
@@ -141,7 +155,84 @@ impl CustomiseViewModel {
             copy_path: None,
             controls,
             folder_items: BTreeMap::new(),
+            shown: Default::default(),
+            folder_previews: BTreeMap::new(),
         }
+    }
+    /// Read the translations in `localization` for `code` (PROP-14): the
+    /// wallpaper's own `LivelyProperties.loc.json`, or the default media
+    /// controls' for a video, gif or picture. Only the shown texts change;
+    /// values and the stored copy stay as they are.
+    pub fn localize(&mut self, localization: &Path, code: &str) {
+        self.shown = self.controls.clone();
+        lively_common::properties::localize_controls_from_file(&mut self.shown, localization, code);
+    }
+    /// Folder controls whose saved file is gone, with the file that takes its
+    /// place (PROP-32).
+    pub fn missing_selections(&self) -> Vec<(String, String)> {
+        self.controls
+            .iter()
+            .filter_map(|(name, control)| {
+                let ControlModel::FolderDropdownModel(folder) = control else {
+                    return None;
+                };
+                let selected = folder.value.as_ref()?;
+                let files = self.folder_items.get(name)?;
+                let first = files.first()?;
+                (!files.contains(selected)).then(|| (name.clone(), first.clone()))
+            })
+            .collect()
+    }
+    /// The selected file of a folder control, and the one to select when it
+    /// is deleted: the next, else the previous (PROP-35).
+    pub fn selected_file(
+        &self,
+        name: &str,
+    ) -> Result<(std::path::PathBuf, Option<String>), UiError> {
+        let Some(ControlModel::FolderDropdownModel(folder)) = self.controls.get(name) else {
+            return Err(UiError("Not a folder control".into()));
+        };
+        let files = self.folder_items.get(name).map_or(&[][..], Vec::as_slice);
+        let index = folder
+            .value
+            .as_ref()
+            .and_then(|selected| files.iter().position(|file| file == selected))
+            .ok_or_else(|| UiError("No file is selected".into()))?;
+        let next = files
+            .get(index + 1)
+            .or_else(|| index.checked_sub(1).and_then(|i| files.get(i)))
+            .cloned();
+        let path = property_asset_directory(
+            Path::new(&self.wallpaper),
+            folder.folder.as_deref().unwrap_or_default(),
+        )?
+        .join(&files[index]);
+        lively_common::file_util::reject_link(&path).map_err(|e| UiError(e.to_string()))?;
+        Ok((path, next))
+    }
+    /// Forget a folder control's selection and store the copy.
+    pub fn clear_selection(&mut self, name: &str) -> Result<(), UiError> {
+        if let Some(ControlModel::FolderDropdownModel(folder)) = self.controls.get_mut(name) {
+            folder.value = None;
+        }
+        if let Some(path) = &self.copy_path {
+            lively_common::JsonStorage::store(path, &self.controls)
+                .map_err(|e| UiError(e.to_string()))?;
+        }
+        Ok(())
+    }
+    /// Shell pictures of the selected files (PROP-31). A file without one
+    /// shows none.
+    pub fn refresh_previews(&mut self) {
+        self.folder_previews = self
+            .controls
+            .keys()
+            .filter_map(|name| {
+                let (path, _) = self.selected_file(name).ok()?;
+                let picture = shell_image::load(&path, 96, false).ok()?;
+                Some((name.clone(), picture))
+            })
+            .collect();
     }
     /// Load the exact running copy, or a core-compatible index/span/duplicate copy.
     pub fn load_at(
@@ -183,6 +274,8 @@ impl CustomiseViewModel {
             defaults,
             copy_path: Some(path.to_path_buf()),
             folder_items: BTreeMap::new(),
+            shown: Default::default(),
+            folder_previews: BTreeMap::new(),
         })
     }
     pub fn change(
@@ -301,6 +394,10 @@ impl CustomiseViewModel {
                     folder.folder.as_deref().unwrap_or_default(),
                 )?;
                 let mut files = Vec::new();
+                // A missing folder is created, so that files can be added.
+                if !directory.exists() && Path::new(&self.wallpaper).is_dir() {
+                    std::fs::create_dir_all(&directory).map_err(|e| UiError(e.to_string()))?;
+                }
                 if directory.exists() {
                     lively_common::file_util::reject_link(&directory)
                         .map_err(|e| UiError(e.to_string()))?;

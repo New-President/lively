@@ -140,6 +140,7 @@ impl InputForwarder {
     ) -> lively_common::Result<()> {
         let mut button_events = Vec::new();
         if let RawEvent::Mouse { buttons, .. } = event
+            && buttons & 0x0f != 0
             && allowed(context.mode, context.desktop, false, false, false)
         {
             button_events = button_messages(
@@ -152,6 +153,9 @@ impl InputForwarder {
             let Some(window) = surface.input else {
                 continue;
             };
+            if !lively_common::factories::is_device_input_allowed(surface.category) {
+                continue;
+            }
             if context.arrangement != WallpaperArrangement::span
                 && !crate::display::same_display(
                     &surface.display,
@@ -162,7 +166,7 @@ impl InputForwarder {
                 continue;
             }
             match event {
-                RawEvent::Mouse { x, y, buttons: _ } => {
+                RawEvent::Mouse { x, y, buttons } => {
                     let (x, y) = map_position(
                         x,
                         y,
@@ -170,13 +174,15 @@ impl InputForwarder {
                         context.virtual_bounds,
                         context.arrangement,
                     );
-                    if allowed(
-                        context.mode,
-                        context.desktop,
-                        context.movement_always,
-                        false,
-                        true,
-                    ) {
+                    if buttons == 0
+                        && allowed(
+                            context.mode,
+                            context.desktop,
+                            context.movement_always,
+                            false,
+                            true,
+                        )
+                    {
                         self.moves.push(surface.id, x, y);
                     }
                     if allowed(context.mode, context.desktop, false, false, false) {
@@ -211,9 +217,11 @@ impl InputForwarder {
     ) -> lively_common::Result<()> {
         let mut result = Ok(());
         self.moves.pending.retain(|id, _| {
-            surfaces
-                .iter()
-                .any(|surface| surface.id == *id && surface.input.is_some())
+            surfaces.iter().any(|surface| {
+                surface.id == *id
+                    && surface.input.is_some()
+                    && lively_common::factories::is_device_input_allowed(surface.category)
+            })
         });
         let held = self.held;
         self.moves.frame(|id, x, y| {
@@ -315,5 +323,70 @@ impl MoveCoalescer {
     }
     pub fn remove(&mut self, id: WallpaperId) {
         self.pending.remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::WallpaperSurface;
+    use lively_models::{DisplayMonitor, WallpaperType};
+    use windows::Win32::Foundation::HWND;
+
+    #[test]
+    fn movement_routes_to_eligible_surfaces_and_wheel_queues_nothing() {
+        let display = DisplayMonitor {
+            device_id: Some("source".into()),
+            bounds: Rectangle::new(-100, 0, 100, 100),
+            ..Default::default()
+        };
+        let other = DisplayMonitor {
+            device_id: Some("other".into()),
+            ..Default::default()
+        };
+        let surface = |id, category, display, input| WallpaperSurface {
+            id: WallpaperId(id),
+            window: HWND::default(),
+            input,
+            category,
+            display,
+            pid: None,
+        };
+        let input = Some(HWND::default());
+        let surfaces = [
+            surface(1, WallpaperType::web, display.clone(), input),
+            surface(2, WallpaperType::web, other, input),
+            surface(3, WallpaperType::video, display.clone(), input),
+            surface(4, WallpaperType::web, display.clone(), None),
+        ];
+        let mut context = InputContext {
+            mode: InputForwardMode::mouse,
+            desktop: false,
+            movement_always: true,
+            arrangement: WallpaperArrangement::per,
+            source_display: &display,
+            virtual_bounds: Rectangle::new(-200, 0, 200, 100),
+            surfaces: &surfaces,
+        };
+        let mut forwarder = InputForwarder::default();
+        let packet = |buttons| RawEvent::Mouse {
+            x: -25,
+            y: 25,
+            buttons,
+        };
+        // This uses the event router and drains the queue without calling a native sender.
+        forwarder.event(packet(0x0400), &context).unwrap();
+        forwarder
+            .moves
+            .frame(|_, _, _| panic!("wheel enqueued movement"));
+        forwarder.event(packet(0), &context).unwrap();
+        let mut sent = Vec::new();
+        forwarder.moves.frame(|id, x, y| sent.push((id, x, y)));
+        assert_eq!(sent, [(WallpaperId(1), 75, 25)]);
+        context.arrangement = WallpaperArrangement::span;
+        forwarder.event(packet(0), &context).unwrap();
+        sent.clear();
+        forwarder.moves.frame(|id, x, y| sent.push((id, x, y)));
+        assert_eq!(sent, [(WallpaperId(1), 175, 25), (WallpaperId(2), 175, 25)]);
     }
 }

@@ -15,7 +15,7 @@ The application is GPL-3.0-only (root LICENSE and Cargo.toml). Distribute the ex
 | libmpv | Not used: Rust media uses mpv.exe JSON IPC, no libmpv import/link | Do not bundle an unused libmpv DLL |
 | ONNX Runtime | MIT upstream | Copyright, licence and ThirdPartyNotices for exact build; no general source offer; selected build not supplied |
 | Depth model weights | Separate model licences, not covered by ONNX Runtime's MIT licence | Not automatically bundled; obtain and audit exact model licence before redistribution |
-| Wallpapers/themes | No release assets selected | Do not infer licences from application GPL; audit each supplied asset |
+| Wallpapers/themes | Release staging requires `bundle/wallpapers` and `bundle/themes` in the runtime payload; no assets are supplied or selected | Do not infer licences from application GPL; audit each supplied asset |
 
 Release staging requires THIRD_PARTY_NOTICES.txt in the caller-supplied runtime tree. Its existence is checked, its legal completeness is not. Native libraries are not downloaded by the packager.
 

@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 lively-ipc.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Pipes"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_Security"] }
 
 [dev-dependencies]
 serde_json.workspace = true

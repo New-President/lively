@@ -22,16 +22,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Whether a core is listening on `pipe`. Does not connect or wait for it.
 pub fn core_running(pipe: &str) -> bool {
-    use windows::{
-        Win32::{Foundation::ERROR_FILE_NOT_FOUND, System::Pipes::WaitNamedPipeW},
-        core::HSTRING,
-    };
-    let name = HSTRING::from(pipe);
-    // SAFETY: `name` is a terminated string that outlives the call.
-    let available = unsafe { WaitNamedPipeW(&name, 1) };
-    // Any failure but "no such pipe" (all instances busy) means a server exists.
-    available.as_bool()
-        || std::io::Error::last_os_error().raw_os_error() != Some(ERROR_FILE_NOT_FOUND.0 as i32)
+    crate::lifecycle::pipe_exists(pipe)
 }
 
 /// Send `args` to the core as one `AutomationCommand`.

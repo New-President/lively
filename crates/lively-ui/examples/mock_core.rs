@@ -268,7 +268,11 @@ impl desktop::desktop_service_server::DesktopService for Mock {
         let folder =
             lively_common::file_util::next_available_filename(&root.join("Imported wallpaper"));
         let factory = lively_common::factories::WallpaperLibraryFactory {
-            paths: lively_common::CommonPaths::new(root, std::env::temp_dir()),
+            paths: lively_common::CommonPaths::for_identity(
+                lively_common::Identity::Rust,
+                root,
+                root.join("temp"),
+            ),
         };
         factory
             .create_wallpaper_package(
@@ -298,7 +302,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ROOT.set(root.clone())
         .map_err(|_| "mock root already set")?;
     let factory = lively_common::factories::WallpaperLibraryFactory {
-        paths: lively_common::CommonPaths::new(&root, std::env::temp_dir()),
+        paths: lively_common::CommonPaths::for_identity(
+            lively_common::Identity::Rust,
+            &root,
+            root.join("temp"),
+        ),
     };
     for index in 1..=100 {
         factory.create_wallpaper_package(

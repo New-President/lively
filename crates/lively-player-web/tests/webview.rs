@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[test]
 fn real_webview_property_system_audio_pause_screenshot() {
@@ -612,25 +612,48 @@ window.result=null;
             let _ = tx.send(line);
         }
     });
-    writeln!(input,"{}",json!({"id":"test","create":{"wallpaper_url":path,"wallpaper_user_data":dir.path().join("profile"),"wallpaper_geometry":"320x240","show":true}})).unwrap();
+    writeln!(input,"{}",json!({"id":"test","create":{"wallpaper_url":path,"wallpaper_user_data":dir.path().join("profile"),"wallpaper_geometry":"320x240","show":true,
+        // Off every monitor, and without native occlusion tracking: a window at the bottom of the
+        // real desktop is covered by the user's windows and Chromium then stops delivering frames,
+        // which would measure the desktop and not the scheduler (same setup as tests/parity.rs).
+        "window_x":-9999,"browser_flags":"--disable-features=CalculateNativeWinOcclusion"}})).unwrap();
     loop {
         let v: Value =
             serde_json::from_str(&rx.recv_timeout(Duration::from_secs(45)).unwrap()).unwrap();
         assert_ne!(v["msg"]["Category"], 1, "{v}");
         if v["msg"]["Type"] == 2 {
+            assert_eq!(v["msg"]["Success"], true, "{v}");
             break;
         }
     }
-    std::thread::sleep(Duration::from_secs(4));
-    writeln!(input,"{}",json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"window.result","returnByValue":true}})).unwrap();
-    loop {
-        let v: Value =
-            serde_json::from_str(&rx.recv_timeout(Duration::from_secs(15)).unwrap()).unwrap();
-        if v["msg"]["devtools"] == "Runtime.evaluate" {
-            assert_eq!(v["msg"]["result"]["result"]["value"]["ok"], true, "{v}");
-            break;
+    // The page publishes `window.result` when its ~3.5 s script finishes; poll, bounded, rather
+    // than sleep a fixed time. A page that is not done yet reads as null.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        assert!(Instant::now() < deadline, "scheduler page never finished");
+        writeln!(input,"{}",json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"window.result","returnByValue":true}})).unwrap();
+        input.flush().unwrap();
+        let v = loop {
+            let v: Value = serde_json::from_str(
+                &rx.recv_timeout(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                )
+                .expect("no reply to Runtime.evaluate"),
+            )
+            .unwrap();
+            if v["msg"]["devtools"] == "Runtime.evaluate" {
+                break v;
+            }
+        };
+        let value = v["msg"]["result"]["result"]["value"].clone();
+        if !value.is_null() {
+            break value;
         }
-    }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    assert_eq!(result["ok"], true, "{result}");
     drop(input);
     assert!(child.0.wait().unwrap().success());
 }

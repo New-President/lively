@@ -1,6 +1,11 @@
-//! Reads real counters; nothing on the machine is changed.
+//! Reads real counters. The opt-in GPU test supplies a bounded offscreen load.
 #![cfg(windows)]
+
+#[path = "fixtures/offscreen.rs"]
+mod offscreen;
+
 use lively_sysinfo::{HardwareSampler, NetworkSelection};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::Win32::System::{Performance::*, SystemInformation::*};
 use windows::core::w;
@@ -9,20 +14,24 @@ use windows::core::w;
 // HW-01: about one sample a second, CPU as a percentage.
 fn samples_arrive_about_once_a_second_with_cpu_in_percent() {
     let source = HardwareSampler::source(NetworkSelection::DefaultRoute);
-    let subscription = source.subscribe();
+    let (send, receive) = mpsc::channel();
+    // Timestamp on the source worker so delayed receiver scheduling cannot
+    // compress the apparent gap between two independently published samples.
+    let _subscription = source.subscribe_with(move |sample| {
+        let cpu = sample
+            .as_ref()
+            .map(|sample| sample.current_cpu)
+            .map_err(Clone::clone);
+        let _ = send.send((Instant::now(), cpu));
+    });
     let mut times = Vec::new();
     for _ in 0..3 {
-        let sample = subscription
-            .receiver
+        let (time, cpu) = receive
             .recv_timeout(Duration::from_secs(30))
-            .expect("no sample")
-            .expect("sampling failed");
-        times.push(Instant::now());
-        assert!(
-            (0.0..=100.0).contains(&sample.current_cpu),
-            "cpu {}",
-            sample.current_cpu
-        );
+            .expect("no sample");
+        let cpu = cpu.expect("sampling failed");
+        times.push(time);
+        assert!((0.0..=100.0).contains(&cpu), "cpu {cpu}");
     }
     for pair in times.windows(2) {
         let gap = pair[1] - pair[0];
@@ -64,34 +73,50 @@ struct Reference {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
 }
+
+#[derive(Debug, Default)]
+struct ReferenceLoad {
+    total_3d: f64,
+    fixture_3d: f64,
+    active_3d_instances: usize,
+}
+
 impl Reference {
     fn start() -> Self {
         let mut query = PDH_HQUERY::default();
-        let mut counter = PDH_HCOUNTER::default();
         // SAFETY: writable outputs and static NUL-terminated paths.
         unsafe {
             assert_eq!(PdhOpenQueryW(None, 0, &mut query), 0);
+            let mut reference = Self {
+                query,
+                counter: PDH_HCOUNTER::default(),
+            };
             assert_eq!(
                 PdhAddEnglishCounterW(
-                    query,
+                    reference.query,
                     w!("\\GPU Engine(*)\\Utilization Percentage"),
                     0,
-                    &mut counter
+                    &mut reference.counter
                 ),
                 0
             );
-            assert_eq!(PdhCollectQueryData(query), 0);
+            assert_eq!(PdhCollectQueryData(reference.query), 0);
+            reference
         }
-        Self { query, counter }
     }
-    fn sum(&self) -> f64 {
+    fn read(&self) -> ReferenceLoad {
         let (mut bytes, mut count) = (0, 0);
-        let format = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000); // no cap at 100
+        const PDH_FMT_NOCAP100: u32 = 0x8000;
+        let format = PDH_FMT(PDH_FMT_DOUBLE.0 | PDH_FMT_NOCAP100);
+        let fixture_prefix = format!("pid_{}_", std::process::id());
         // SAFETY: the first call asks for the size; the second gets a buffer that
         // large, aligned for the items, and the names point into it.
         unsafe {
             assert_eq!(PdhCollectQueryData(self.query), 0);
-            PdhGetFormattedCounterArrayW(self.counter, format, &mut bytes, &mut count, None);
+            assert_eq!(
+                PdhGetFormattedCounterArrayW(self.counter, format, &mut bytes, &mut count, None),
+                PDH_MORE_DATA
+            );
             let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
             let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
             assert_eq!(
@@ -104,12 +129,22 @@ impl Reference {
                 ),
                 0
             );
-            std::slice::from_raw_parts(items, count as usize)
-                .iter()
-                .filter(|item| item.FmtValue.CStatus <= 1)
-                .filter(|item| item.szName.to_string().unwrap().ends_with("engtype_3D"))
-                .map(|item| item.FmtValue.Anonymous.doubleValue)
-                .sum()
+            let mut result = ReferenceLoad::default();
+            for item in std::slice::from_raw_parts(items, count as usize) {
+                if item.FmtValue.CStatus > 1 {
+                    continue;
+                }
+                let name = item.szName.to_string().unwrap();
+                if name.ends_with("engtype_3D") {
+                    let value = item.FmtValue.Anonymous.doubleValue;
+                    result.total_3d += value;
+                    result.active_3d_instances += usize::from(value > 0.0);
+                    if name.starts_with(&fixture_prefix) {
+                        result.fixture_3d += value;
+                    }
+                }
+            }
+            result
         }
     }
 }
@@ -123,21 +158,31 @@ impl Drop for Reference {
 }
 
 #[test]
-// HW-02: compare with the PDH wildcard query over the same second.
-fn gpu_load_matches_the_wildcard_query() {
+#[ignore = "requires a hardware D3D11 device and briefly runs offscreen GPU work"]
+// HW-02: compare steady active samples against a separate PDH wildcard query.
+fn active_gpu_load_matches_the_wildcard_query() {
     let mut sampler = HardwareSampler::new(NetworkSelection::DefaultRoute).unwrap();
+    let load = offscreen::Offscreen::new();
+    load.draw_for(Duration::from_secs(1));
+    let reference = Reference::start();
+    sampler.sample().unwrap();
     let mut seen = Vec::new();
-    // Load changes between the two reads; one close second out of five is enough.
-    for _ in 0..5 {
-        sampler.sample().unwrap();
-        let reference = Reference::start();
-        std::thread::sleep(Duration::from_secs(1));
-        let expected = reference.sum();
+    for _ in 0..3 {
+        load.draw_for(Duration::from_secs(1));
+        let expected = reference.read();
         let actual = sampler.sample().unwrap().current_gpu_3d;
-        if (actual - expected).abs() <= 2.0 + expected * 0.2 {
-            return;
-        }
+        eprintln!("production_3d={actual:.4} reference={expected:?}");
         seen.push((actual, expected));
     }
-    panic!("GPU load never matched: {seen:?}");
+    for (actual, expected) in seen {
+        assert!(
+            expected.fixture_3d >= 1.0,
+            "the offscreen workload did not produce enough sustained hardware 3D activity"
+        );
+        let tolerance = (0.5 + expected.total_3d * 0.15).min(expected.total_3d / 2.0);
+        assert!(
+            (actual - expected.total_3d).abs() <= tolerance,
+            "GPU sum differed by more than {tolerance:.4} percentage points"
+        );
+    }
 }

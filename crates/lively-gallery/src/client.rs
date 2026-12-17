@@ -157,6 +157,55 @@ impl GalleryClient {
         Ok(())
     }
 
+    /// `MainViewModel.GalleryInit`: restore the stored session at start-up and
+    /// skip quietly when there is none or it has expired. Returns whether the
+    /// user is signed in now. Makes no request without a stored token.
+    pub async fn restore_session(&self) -> bool {
+        match self.initialize().await {
+            Ok(()) => self.is_logged_in(),
+            Err(error) if error.is_unauthorized() => {
+                tracing::info!("Skipping login: {error}");
+                false
+            }
+            Err(error) => {
+                tracing::error!("Failed to login: {error}");
+                false
+            }
+        }
+    }
+
+    /// Whether the share dialog may upload: only in debug builds, and only
+    /// signed in (`ShareWallpaperViewModel`).
+    pub fn can_upload(&self) -> bool {
+        self.inner.config.login_enabled && self.is_logged_in()
+    }
+
+    /// Uploads the exported package `zip` and deletes that file afterwards,
+    /// whether or not the upload worked.
+    pub async fn upload_and_remove(&self, zip: &Path) -> Result<WallpaperDto, GalleryError> {
+        let result = self.upload_wallpaper(zip).await;
+        let _ = std::fs::remove_file(zip);
+        result
+    }
+
+    /// The end of `LibraryViewModel.WallpaperDelete`: a wallpaper deleted from the
+    /// library is also unsubscribed, unless `unsubscribe` is false (deleting
+    /// from the subscriptions page) or the user is not signed in. An error is
+    /// logged and does not stop the deletion. Returns whether the unsubscribe
+    /// request succeeded.
+    pub async fn unsubscribe_deleted(&self, id: &str, unsubscribe: bool) -> bool {
+        if !unsubscribe || id.is_empty() || !self.is_logged_in() {
+            return false;
+        }
+        match self.unsubscribe_from_wallpaper(id).await {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::error!("Failed to unsubscribe wallpaper: {error}");
+                false
+            }
+        }
+    }
+
     fn set_user(&self, user: Option<ProfileDto>) {
         let signed_in = user.is_some();
         *self

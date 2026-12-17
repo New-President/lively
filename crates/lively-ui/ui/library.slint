@@ -1,0 +1,160 @@
+// The library grid with its context menu, and the pages of one wallpaper.
+import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
+import { Card } from "settings.slint";
+import { UiText } from "text.slint";
+
+export struct TileRow {
+    titles: [string],
+    ids: [string],
+    images: [image],
+    customisable: [bool],
+    subscribed: [bool],
+    // Runs on the selected display.
+    active: [bool],
+}
+
+export component LibraryPage inherits VerticalBox {
+    in property <UiText> text;
+    in property <[TileRow]> tiles;
+    in property <int> columns: 3;
+    in property <bool> core-busy;
+    in property <int> wallpaper-count;
+    callback action(string, string);
+    callback open-page(string);
+    callback search(string);
+    callback thumbnail-range(int, int);
+    callback tile-hover(string, bool);
+    padding: 0;
+
+    if root.core-busy: Text { text: root.text.restoring; wrap: word-wrap; }
+    LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
+    HorizontalBox {
+        padding: 0;
+        Button { text: root.text.add-wallpaper; clicked => { root.open-page("Add wallpaper"); } }
+        Button {
+            text: root.wallpaper-count > 0 ? root.text.control-panel + " (" + root.wallpaper-count + ")" : root.text.control-panel;
+            clicked => { root.open-page("Control panel"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    ListView {
+        changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / 244px)) * root.columns, (ceil(self.height / 244px) + 1) * root.columns); }
+        for row in root.tiles: HorizontalBox {
+            height: 244px;
+            padding: 4px;
+            // Clear of the scroll bar.
+            padding-right: 16px;
+            spacing: 12px;
+            for title[index] in row.titles: Card {
+                horizontal-stretch: 1;
+                border-width: row.active[index] ? 2px : 1px;
+                border-color: row.active[index] ? Palette.accent-background : Palette.border;
+                menu := ContextMenuArea {
+                    Menu {
+                        MenuItem { title: root.text.about-wallpaper; activated => { root.action("Details", row.ids[index]); } }
+                        MenuItem { title: root.text.set; activated => { root.action("set", row.ids[index]); } }
+                        MenuItem { title: root.text.preview; activated => { root.action("Preview", row.ids[index]); } }
+                        MenuItem { title: root.text.customise; enabled: row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
+                        MenuItem { title: root.text.show-on-disk; activated => { root.action("Show", row.ids[index]); } }
+                        MenuItem { title: root.text.share; activated => { root.action("Share", row.ids[index]); } }
+                        MenuItem { title: root.text.delete; activated => { root.action("Delete", row.ids[index]); } }
+                        MenuItem { title: root.text.edit-metadata; activated => { root.action("Edit", row.ids[index]); } }
+                    }
+                    hover := TouchArea {
+                        changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
+                        clicked => { root.action("set", row.ids[index]); }
+                        VerticalBox {
+                            padding: 10px;
+                            spacing: 8px;
+                            Image { source: row.images[index]; image-fit: cover; height: 135px; min-width: 0; }
+                            Text { text: row.subscribed[index] ? "☁ " + title : title; font-size: 15px; overflow: elide; vertical-stretch: 1; }
+                            HorizontalBox {
+                                padding: 0;
+                                spacing: 6px;
+                                Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }
+                                more := Button {
+                                    text: "…";
+                                    width: 40px;
+                                    accessible-label: title;
+                                    clicked => { menu.show({ x: more.absolute-position.x - menu.absolute-position.x, y: more.absolute-position.y - menu.absolute-position.y }); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Keeps the last row's cards as wide as the others.
+            for spare in max(0, root.columns - row.titles.length): Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+// `LibraryViewModel.ShowWallpaperInfo`: what a wallpaper is.
+export component DetailsPage inherits VerticalBox {
+    in property <UiText> text;
+    in property <string> heading;
+    in property <string> description;
+    in property <string> kind;
+    in property <string> author;
+    in property <string> website;
+    in property <string> size;
+    callback activate(string);
+    callback back();
+    padding: 0;
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-right: 16px;
+            Text { text: root.heading; font-size: 18px; wrap: word-wrap; }
+            if root.description != "": Text { text: root.description; wrap: word-wrap; }
+            Text { text: root.text.type + ": " + root.kind; wrap: word-wrap; }
+            if root.author != "": Text { text: root.text.metadata-author + ": " + root.author; wrap: word-wrap; }
+            if root.size != "": Text { text: root.text.size + ": " + root.size; }
+            if root.website != "": Text { text: root.website; wrap: word-wrap; }
+            if root.website != "": HorizontalLayout {
+                Button { text: root.text.website; clicked => { root.activate("link:" + root.website); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+    HorizontalBox {
+        padding: 0;
+        Button { text: root.text.back; clicked => { root.back(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+// The bar of a running import (several files, or a large package).
+export component ImportBar inherits Card {
+    in property <string> label;
+    in property <float> fraction;
+    in property <string> cancel;
+    in property <bool> can-cancel;
+    callback cancelled();
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            alignment: center;
+            Text { text: root.label; overflow: elide; }
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Palette.border;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(root.fraction, 0, 1);
+                    border-radius: 3px;
+                    background: Palette.accent-background;
+                }
+            }
+        }
+        if root.can-cancel: VerticalLayout {
+            alignment: center;
+            Button { text: root.cancel; clicked => { root.cancelled(); } }
+        }
+    }
+}

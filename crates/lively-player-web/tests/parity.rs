@@ -1,0 +1,1164 @@
+//! Parity rows of docs/PARITY.md that the web host can be checked for on its own.
+//! Every test runs the built player with a temporary wallpaper and profile. Windows are
+//! placed off every monitor, so nothing appears on the desktop.
+#![cfg(windows)]
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+
+struct Player {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    seen: Vec<Value>,
+    dir: tempfile::TempDir,
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Player {
+    fn new() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
+            .arg("--multi")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let output = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
+                let _ = tx.send(line);
+            }
+        });
+        Self {
+            child,
+            input,
+            lines,
+            seen: Vec::new(),
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+    /// Write a file of a wallpaper; `name` may contain one folder level.
+    fn file(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+    fn send(&mut self, value: Value) {
+        let input = self.input.as_mut().unwrap();
+        writeln!(input, "{value}").unwrap();
+        input.flush().unwrap();
+    }
+    fn message(&mut self, id: &str, msg: Value) {
+        self.send(json!({"id":id,"msg":msg}));
+    }
+    fn next(&mut self, wait: Duration) -> Option<Value> {
+        let line = self.lines.recv_timeout(wait).ok()?;
+        let value: Value = serde_json::from_str(&line).unwrap();
+        self.seen.push(value.clone());
+        Some(value)
+    }
+    /// The next reply that matches. An error message fails the test unless it matches.
+    fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let value = self
+                .next(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|| panic!("no matching reply; seen {:?}", self.seen));
+            if matches(&value) {
+                return value;
+            }
+            assert_ne!(value["msg"]["Category"], 1, "{value}");
+        }
+    }
+    fn wait_type(&mut self, id: &str, kind: i64) -> Value {
+        self.until(|v| v["id"] == id && v["msg"]["Type"] == kind)
+    }
+    /// Arguments of a `create` for a page, with the extra keys on top.
+    fn arguments(&self, id: &str, page: &Path, extra: Value) -> Value {
+        let mut create = json!({
+            "wallpaper_url": page,
+            "wallpaper_user_data": self.dir.path().join("profile"),
+            "wallpaper_geometry": "320x240",
+            "wallpaper_volume": 0,
+            "browser_flags": "--disable-features=CalculateNativeWinOcclusion",
+            "show": true,
+            "window_x": -9999,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            create[key] = value.clone();
+        }
+        json!({"id":id,"create":create})
+    }
+    /// Create a page and wait until it is loaded; returns its window handle.
+    fn create(&mut self, id: &str, page: &Path, extra: Value) -> i64 {
+        let request = self.arguments(id, page, extra);
+        self.send(request);
+        let hwnd = self.wait_type(id, 0)["msg"]["Hwnd"].as_i64().unwrap();
+        assert_eq!(self.wait_type(id, 2)["msg"]["Success"], true);
+        hwnd
+    }
+    fn eval(&mut self, id: &str, expression: &str) -> Value {
+        self.send(json!({"id":id,"devtools":"Runtime.evaluate","params":{
+            "expression":expression,"returnByValue":true,"awaitPromise":true}}));
+        let reply = self.until(|v| v["id"] == id && v["msg"]["devtools"] == "Runtime.evaluate");
+        let result = &reply["msg"]["result"];
+        assert!(
+            result.get("exceptionDetails").is_none(),
+            "{expression}: {reply}"
+        );
+        result["result"]["value"].clone()
+    }
+    /// Poll the page until the expression is true.
+    fn wait_page(&mut self, id: &str, expression: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.eval(id, expression) != true {
+            assert!(Instant::now() < deadline, "page never reached {expression}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    fn state(&mut self, id: &str) -> Value {
+        self.send(json!({"id":id,"state":true}));
+        self.until(|v| v["id"] == id && v["msg"]["state"].is_object())["msg"]["state"].clone()
+    }
+    fn descendants(&self) -> Vec<(u32, String)> {
+        descendants(self.child.id())
+    }
+}
+
+/// Process tree below `root`, with command lines. Windows PowerShell is always present.
+fn descendants(root: u32) -> Vec<(u32, String)> {
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress")
+        .output()
+        .unwrap();
+    let all: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let mut owned = vec![root];
+    let mut index = 0;
+    while index < owned.len() {
+        for process in &all {
+            let pid = process["ProcessId"].as_u64().unwrap() as u32;
+            if process["ParentProcessId"] == owned[index] && !owned.contains(&pid) {
+                owned.push(pid);
+            }
+        }
+        index += 1;
+    }
+    all.iter()
+        .filter_map(|p| {
+            let pid = p["ProcessId"].as_u64()? as u32;
+            (pid != root && owned.contains(&pid))
+                .then(|| (pid, p["CommandLine"].as_str().unwrap_or("").to_owned()))
+        })
+        .collect()
+}
+/// Ten seconds of silence: audible to the media pipeline, not to anyone.
+fn silent_wav() -> Vec<u8> {
+    let samples = 80_000u32;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + samples).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(8_000u32.to_le_bytes());
+    wav.extend(8_000u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(8u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(samples.to_le_bytes());
+    wav.extend(std::iter::repeat_n(128u8, samples as usize));
+    wav
+}
+/// Minimal HTTP server on the loopback: `/missing` answers 404, everything else a page.
+fn server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let (status, body) = if request.starts_with("GET /missing") {
+                    (
+                        "404 Not Found",
+                        "<title>server's own 404</title>nothing here",
+                    )
+                } else {
+                    ("200 OK", "<title>online page</title>served")
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    address
+}
+/// Listens and never answers, so a page stays in its loading state.
+fn stalled_server() -> (std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    (listener, address)
+}
+
+/// Loopback server that records every request line with its headers. `/slow.js` is held until
+/// `release()`; `/cached.js` is cacheable for an hour and says how many times it was served.
+struct Gate {
+    address: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    released: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Gate {
+    fn new(page: &str) -> Self {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let released = Arc::new(AtomicBool::new(false));
+        let html = Arc::new(Mutex::new(page.to_string()));
+        let (log, flag, html) = (requests.clone(), released.clone(), html);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let (log, flag, html) = (log.clone(), flag.clone(), html.clone());
+                std::thread::spawn(move || {
+                    let mut request = [0; 8192];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    log.lock().unwrap().push(request);
+                    let (kind, control, body) = match path.as_str() {
+                        "/slow.js" => {
+                            let give_up = Instant::now() + Duration::from_secs(60);
+                            while !flag.load(Ordering::SeqCst) && Instant::now() < give_up {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            (
+                                "application/javascript",
+                                "no-store",
+                                "window.slow=1;".into(),
+                            )
+                        }
+                        "/cached.js" => {
+                            let served = log
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .filter(|r| r.starts_with("GET /cached.js"))
+                                .count();
+                            (
+                                "application/javascript",
+                                "max-age=3600",
+                                format!("window.served={served};"),
+                            )
+                        }
+                        _ => ("text/html", "no-store", html.lock().unwrap().clone()),
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: {control}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        Self {
+            address,
+            requests,
+            released,
+        }
+    }
+    fn count(&self, path: &str) -> usize {
+        let start = format!("GET {path} ");
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with(&start))
+            .count()
+    }
+    fn wait_for(&self, path: &str, total: usize) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.count(path) < total {
+            assert!(Instant::now() < deadline, "{path} was never requested");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn release(&self) {
+        self.released
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+const RECORDER: &str = r#"<!doctype html><script>
+window.calls=[];
+function livelyPropertyListener(n,v){calls.push([n,v,typeof v])}
+</script>"#;
+
+/// JS-01, JS-06, PROP-01, WEB-29: saved properties load in file order, without buttons and
+/// labels, and again after a reload.
+#[test]
+fn saved_properties_load_in_order_and_again_after_reload() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        format!("{RECORDER}<script>localStorage.loads=1+Number(localStorage.loads||0)</script>"),
+    );
+    player.file("pictures/one.png", b"x");
+    let properties = player.file(
+        "LivelyProperties.json",
+        r##"{
+        "a_slider":{"type":"slider","min":0,"max":10,"value":4},
+        "heading":{"type":"label","value":"not sent"},
+        "a_dropdown":{"type":"Dropdown","items":["x","y"],"value":1},
+        "a_scaler":{"type":"scalerDropdown","items":["x","y"],"value":1},
+        "a_folder":{"type":"FolderDropdown","folder":"pictures","filter":"*.png","value":"one.png"},
+        "gone_folder":{"type":"folderDropdown","folder":"pictures","filter":"*.png","value":"two.png"},
+        "unset_folder":{"type":"folderDropdown","folder":"pictures","filter":"*.png"},
+        "press":{"type":"button","value":"not sent"},
+        "a_check":{"type":"checkbox","value":true},
+        "a_text":{"type":"textbox","value":"hello"},
+        "a_colour":{"type":"color","value":"#102030"}
+    }"##,
+    );
+    player.create("a", &page, json!({"wallpaper_property":properties}));
+    let expected = json!([
+        ["a_slider", 4, "number"],
+        ["a_dropdown", 1, "number"],
+        ["a_scaler", 1, "number"],
+        ["a_folder", "pictures\\one.png", "string"],
+        ["gone_folder", null, "object"],
+        ["unset_folder", null, "object"],
+        ["a_check", true, "boolean"],
+        ["a_text", "hello", "string"],
+        ["a_colour", "#102030", "string"]
+    ]);
+    assert_eq!(player.eval("a", "calls"), expected);
+    assert_eq!(player.eval("a", "localStorage.loads"), "1");
+    player.message("a", json!({"Type":4}));
+    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
+    assert_eq!(player.eval("a", "localStorage.loads"), "2");
+    assert_eq!(player.eval("a", "calls"), expected);
+}
+
+/// JS-02..JS-05, PROP-25, PROP-27: live changes, buttons and restoring defaults.
+#[test]
+fn changes_reach_the_listener_with_upstream_types() {
+    let mut player = Player::new();
+    let page = player.file("index.html", RECORDER);
+    player.file("pictures/one.png", b"x");
+    let properties = player.file(
+        "LivelyProperties.json",
+        r#"{"a_slider":{"type":"slider","value":3},"press":{"type":"button","value":"Go"}}"#,
+    );
+    player.create("a", &page, json!({"wallpaper_property":properties}));
+    player.eval("a", "calls.length=0");
+    for message in [
+        json!({"Type":12,"Name":"s","Value":2.5,"Step":0.5}),
+        json!({"Type":13,"Name":"t","Value":"text"}),
+        json!({"Type":14,"Name":"d","Value":2}),
+        json!({"Type":19,"Name":"ds","Value":3}),
+        json!({"Type":17,"Name":"c","Value":"#ff0000"}),
+        json!({"Type":18,"Name":"x","Value":true}),
+        json!({"Type":15,"Name":"f","Value":"pictures\\one.png"}),
+        json!({"Type":15,"Name":"missing","Value":"pictures\\two.png"}),
+        json!({"Type":15,"Name":"unset","Value":null}),
+        json!({"Type":16,"Name":"press","IsDefault":false}),
+    ] {
+        player.message("a", message);
+    }
+    assert_eq!(
+        player.eval("a", "calls"),
+        json!([
+            ["s", 2.5, "number"],
+            ["t", "text", "string"],
+            ["d", 2, "number"],
+            ["ds", 3, "number"],
+            ["c", "#ff0000", "string"],
+            ["x", true, "boolean"],
+            ["f", "pictures\\one.png", "string"],
+            ["missing", null, "object"],
+            ["unset", null, "object"],
+            ["press", true, "boolean"]
+        ])
+    );
+    // The UI copies the original file over the copy, then asks for a reload of values.
+    player.file(
+        "LivelyProperties.json",
+        r#"{"a_slider":{"type":"slider","value":7}}"#,
+    );
+    player.eval("a", "calls.length=0");
+    player.message(
+        "a",
+        json!({"Type":16,"Name":"lively_default_settings_reload","IsDefault":true}),
+    );
+    assert_eq!(
+        player.eval("a", "calls"),
+        json!([["a_slider", 7, "number"]])
+    );
+}
+
+/// PROP-12: one unsupported control fails the whole file, as upstream does.
+#[test]
+fn unsupported_control_fails_the_whole_property_file() {
+    let mut player = Player::new();
+    let page = player.file("index.html", RECORDER);
+    let properties = player.file(
+        "LivelyProperties.json",
+        r#"{"a_slider":{"type":"slider","value":3},"odd":{"type":"foo","value":1}}"#,
+    );
+    let request = player.arguments("a", &page, json!({"wallpaper_property":properties}));
+    player.send(request);
+    let error = player.until(|v| v["msg"]["Category"] == 1);
+    assert!(
+        error["msg"]["Message"].as_str().unwrap().contains("foo"),
+        "{error}"
+    );
+    player.wait_type("a", 2);
+    assert_eq!(player.eval("a", "calls"), json!([]));
+}
+
+/// JS-07, JS-08, JS-09, JS-13: payload shapes, callbacks declared with `const`, and pages
+/// without any callback.
+#[test]
+fn callback_payloads_match_upstream_and_missing_callbacks_are_harmless() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><script>
+window.got={};
+const livelySystemInformation=v=>{got.system=[typeof v,JSON.parse(v)]};
+let livelyCurrentTrack=v=>{got.tracks=(got.tracks||[]).concat([JSON.parse(v)])};
+const livelyAudioListener=a=>{got.audio=[Array.isArray(a),a.length,a[1]]};
+</script>"#,
+    );
+    let silent = player.file("plain/index.html", "<!doctype html><p>no callbacks</p>");
+    player.create("a", &page, json!({}));
+    player.create("b", &silent, json!({"wallpaper_pause_event":true}));
+    let system = json!({"NameCpu":"c","NameGpu":"g","NameNetCard":"n","CurrentCpu":1.5,
+        "CurrentGpu3D":2.5,"CurrentRamAvail":3.5,"CurrentNetDown":4.5,"CurrentNetUp":5.5,
+        "TotalRam":6});
+    let track = json!({"AlbumArtist":"aa","AlbumTitle":"at","AlbumTrackCount":1,"Artist":"a",
+        "Genres":["g"],"PlaybackType":"Music","Subtitle":"s","Thumbnail":"AA==","Title":"t",
+        "TrackNumber":2});
+    let audio: Vec<f64> = (0..128).map(|i| f64::from(i) / 4.0).collect();
+    for id in ["a", "b"] {
+        player.message(id, json!({"Type":10,"Info":system}));
+        player.message(id, json!({"Type":11,"Info":track}));
+        player.message(id, json!({"Type":11,"Info":null}));
+        player.send(json!({"id":id,"audio":audio}));
+        player.message(id, json!({"Type":13,"Name":"n","Value":"v"}));
+        player.message(id, json!({"Type":7}));
+        player.message(id, json!({"Type":8}));
+    }
+    player.wait_page("a", "!!got.audio");
+    assert_eq!(player.eval("a", "got.system"), json!(["string", system]));
+    // The second null is the latest track, sent again on resume.
+    assert_eq!(player.eval("a", "got.tracks"), json!([track, null, null]));
+    assert_eq!(player.eval("a", "got.audio"), json!([true, 128, 0.25]));
+    assert_eq!(
+        player.eval("b", "document.body.textContent"),
+        "no callbacks"
+    );
+    let errors: Vec<_> = player
+        .seen
+        .iter()
+        .filter(|v| v["msg"]["Category"] == 1)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// JS-10, JS-11, JS-12, WEB-22: pause events only for pages that asked, nothing else
+/// while paused, and the latest track again on resume.
+#[test]
+fn paused_pages_get_no_data_and_the_track_returns_on_resume() {
+    let mut player = Player::new();
+    let body = r#"<!doctype html><script>
+window.got=[];
+function livelyWallpaperPlaybackChanged(v){got.push('playback '+JSON.parse(v).IsPaused)}
+function livelySystemInformation(v){got.push('system '+JSON.parse(v).CurrentCpu)}
+function livelyCurrentTrack(v){const t=JSON.parse(v);got.push('track '+(t&&t.Title))}
+function livelyAudioListener(a){got.push('audio '+a[0])}
+function livelyPropertyListener(n,v){got.push(n+' '+v)}
+</script>"#;
+    let asked = player.file("asked/index.html", body);
+    let plain = player.file("plain/index.html", body);
+    player.create(
+        "asked",
+        &asked,
+        json!({"wallpaper_pause_event":true,"wallpaper_system_nowplaying":true}),
+    );
+    player.create("plain", &plain, json!({}));
+    for id in ["asked", "plain"] {
+        player.message(id, json!({"Type":7}));
+        player.message(id, json!({"Type":7}));
+        player.message(id, json!({"Type":10,"Info":{"CurrentCpu":1}}));
+        player.message(id, json!({"Type":11,"Info":{"Title":"first"}}));
+        player.message(id, json!({"Type":11,"Info":{"Title":"latest"}}));
+        player.send(json!({"id":id,"audio":[1.0]}));
+        player.message(
+            id,
+            json!({"Type":13,"Name":"changed","Value":"while paused"}),
+        );
+        assert_eq!(player.state(id)["paused"], true);
+        player.message(id, json!({"Type":8}));
+        player.message(id, json!({"Type":8}));
+        player.message(id, json!({"Type":10,"Info":{"CurrentCpu":2}}));
+    }
+    assert_eq!(
+        player.eval("asked", "got"),
+        json!([
+            "playback true",
+            "changed while paused",
+            "playback false",
+            "track latest",
+            "system 2"
+        ])
+    );
+    assert_eq!(
+        player.eval("plain", "got"),
+        json!(["changed while paused", "track latest", "system 2"])
+    );
+}
+
+/// JS-12: with now-playing on and no session, `null` is sent again on resume.
+#[test]
+fn resume_reports_that_there_is_no_track() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        "<!doctype html><script>window.got=[];function livelyCurrentTrack(v){got.push(v)}</script>",
+    );
+    player.create("a", &page, json!({"wallpaper_system_nowplaying":true}));
+    player.message("a", json!({"Type":7}));
+    player.message("a", json!({"Type":8}));
+    assert_eq!(player.eval("a", "got"), json!(["null"]));
+}
+
+const MOTION: &str = r#"<!doctype html><audio id="sound" src="silent.wav" autoplay loop></audio><script>
+window.frames_=[];window.marks=[];
+(function loop(){frames_.push(performance.now());requestAnimationFrame(loop)})();
+function livelyWallpaperPlaybackChanged(v){marks.push([JSON.parse(v).IsPaused,performance.now(),sound.currentTime,sound.paused])}
+</script>"#;
+/// Frames drawn strictly between the pause and the resume notification.
+const FRAMES_WHILE_PAUSED: &str = "frames_.filter(t=>t>marks[0][1]+100&&t<marks[1][1]).length";
+
+/// WEB-05, WEB-16: media starts without a gesture; pause stops frames and media.
+#[test]
+fn pause_stops_frames_and_media() {
+    let mut player = Player::new();
+    player.file("silent.wav", silent_wav());
+    let page = player.file("index.html", MOTION);
+    player.create(
+        "a",
+        &page,
+        json!({"wallpaper_pause_event":true,"wallpaper_pause_media":true}),
+    );
+    player.wait_page(
+        "a",
+        "!sound.paused&&sound.currentTime>0.3&&frames_.length>10",
+    );
+    player.message("a", json!({"Type":7}));
+    std::thread::sleep(Duration::from_secs(2));
+    player.message("a", json!({"Type":8}));
+    player.wait_page("a", "marks.length===2");
+    assert!(player.eval("a", FRAMES_WHILE_PAUSED).as_i64().unwrap() <= 2);
+    let marks = player.eval("a", "marks");
+    assert_eq!(marks[0][3], true, "media not paused: {marks}");
+    let advanced = marks[1][2].as_f64().unwrap() - marks[0][2].as_f64().unwrap();
+    assert!(
+        advanced.abs() < 0.3,
+        "media advanced {advanced} s while paused"
+    );
+    player.wait_page(
+        "a",
+        "!sound.paused&&frames_[frames_.length-1]>marks[1][1]+200",
+    );
+}
+
+/// WEB-16, WEB-18: a pause sent before the page has loaded is applied after it.
+#[test]
+fn pause_before_load_is_not_lost() {
+    let mut player = Player::new();
+    player.file("silent.wav", silent_wav());
+    let page = player.file("index.html", MOTION);
+    let request = player.arguments("a", &page, json!({"wallpaper_pause_event":true}));
+    player.send(request);
+    player.message("a", json!({"Type":7}));
+    player.wait_type("a", 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(player.state("a")["paused"], true);
+    assert_eq!(player.state("a")["visible"], false);
+    player.message("a", json!({"Type":8}));
+    player.wait_page("a", "marks.length===2");
+}
+
+/// A page producing sound through Web Audio pauses like any other.
+#[test]
+fn a_page_playing_web_audio_still_pauses() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><script>
+const audio=new AudioContext(),tone=audio.createOscillator(),gain=audio.createGain();
+gain.gain.value=0.001;tone.connect(gain).connect(audio.destination);tone.start();
+window.frames_=[];window.marks=[];
+(function loop(){frames_.push(performance.now());requestAnimationFrame(loop)})();
+function livelyWallpaperPlaybackChanged(v){marks.push([JSON.parse(v).IsPaused,performance.now()])}
+</script>"#,
+    );
+    player.create("a", &page, json!({"wallpaper_pause_event":true}));
+    player.wait_page("a", "audio.state==='running'&&frames_.length>10");
+    std::thread::sleep(Duration::from_secs(1));
+    player.message("a", json!({"Type":7}));
+    let state = player.state("a");
+    assert_eq!(state["paused"], true);
+    assert_eq!(state["visible"], false);
+    std::thread::sleep(Duration::from_secs(2));
+    player.message("a", json!({"Type":8}));
+    player.wait_page("a", "marks.length===2");
+    assert!(player.eval("a", FRAMES_WHILE_PAUSED).as_i64().unwrap() <= 2);
+}
+
+/// Pause and `visible:false` are independent; neither may undo the other.
+#[test]
+fn hidden_and_paused_do_not_resume_each_other() {
+    let mut player = Player::new();
+    player.file("silent.wav", silent_wav());
+    let page = player.file("index.html", MOTION);
+    player.create("a", &page, json!({"wallpaper_pause_event":true}));
+    player.wait_page("a", "frames_.length>10");
+    player.message("a", json!({"Type":7}));
+    player.send(json!({"id":"a","visible":true}));
+    let state = player.state("a");
+    assert_eq!(
+        (&state["paused"], &state["visible"]),
+        (&json!(true), &json!(false))
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    player.message("a", json!({"Type":8}));
+    assert_eq!(player.state("a")["visible"], true);
+    player.wait_page("a", "marks.length===2");
+    assert!(player.eval("a", FRAMES_WHILE_PAUSED).as_i64().unwrap() <= 2);
+    player.send(json!({"id":"a","visible":false}));
+    player.message("a", json!({"Type":7}));
+    player.message("a", json!({"Type":8}));
+    assert_eq!(player.state("a")["visible"], false);
+    player.eval("a", "window.from=performance.now()+300");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        player
+            .eval("a", "frames_.filter(t=>t>from).length")
+            .as_i64()
+            .unwrap()
+            <= 2
+    );
+    // A screenshot of a hidden page works and leaves it hidden.
+    let shot = player.dir.path().join("hidden.png");
+    player.message("a", json!({"Type":6,"Format":1,"FilePath":shot}));
+    assert_eq!(player.wait_type("a", 3)["msg"]["Success"], true);
+    assert_eq!(player.state("a")["visible"], false);
+    player.send(json!({"id":"a","visible":true}));
+    assert_eq!(player.state("a")["visible"], true);
+}
+
+/// WEB-07, PLAY-04: no taskbar or Alt+Tab entry, and off screen until the core places it.
+#[test]
+fn window_is_a_hidden_tool_window_until_placed() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>x</p>");
+    let hwnd = player.create("a", &page, json!({"show":false,"window_x":0}));
+    let hwnd = HWND(hwnd as _);
+    // SAFETY: read-only queries of a window of the player this test started.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(style & WS_EX_NOACTIVATE.0, 0);
+        assert_eq!(style & WS_EX_APPWINDOW.0, 0);
+        assert!(!IsWindowVisible(hwnd).as_bool());
+        let mut rect = Default::default();
+        GetWindowRect(hwnd, &mut rect).unwrap();
+        assert_eq!(rect.left, -9999);
+    }
+}
+
+/// WEB-10, WEB-11, AUD-05 (player part): volume 0 mutes; no developer or browser UI.
+#[test]
+fn volume_mutes_and_browser_ui_is_disabled() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>x</p>");
+    player.create("a", &page, json!({"wallpaper_volume":0}));
+    let state = player.state("a");
+    assert_eq!(state["muted"], true);
+    assert_eq!(state["devTools"], false);
+    assert_eq!(state["contextMenus"], false);
+    assert_eq!(state["acceleratorKeys"], false);
+    player.message("a", json!({"Type":9,"Volume":50}));
+    assert_eq!(player.state("a")["muted"], false);
+    player.message("a", json!({"Type":9,"Volume":0}));
+    assert_eq!(player.state("a")["muted"], true);
+    // A volume change while paused applies on resume, not before.
+    player.message("a", json!({"Type":7}));
+    player.message("a", json!({"Type":9,"Volume":50}));
+    assert_eq!(player.state("a")["muted"], true);
+    player.message("a", json!({"Type":8}));
+    assert_eq!(player.state("a")["muted"], false);
+}
+
+/// WEB-09 and WEB-21: colour scheme and rasterization scale.
+#[test]
+fn colour_scheme_and_scale_reach_the_page() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>x</p>");
+    let dark = "matchMedia('(prefers-color-scheme: dark)').matches";
+    player.create(
+        "dark",
+        &page,
+        json!({"wallpaper_color_scheme":"Dark","wallpaper_scale":1.5}),
+    );
+    assert_eq!(player.eval("dark", dark), true);
+    assert_eq!(player.eval("dark", "devicePixelRatio"), 1.5);
+    player.create("light", &page, json!({"wallpaper_color_scheme":"Light"}));
+    assert_eq!(player.eval("light", dark), false);
+}
+
+fn window_colour(hwnd: i64) -> [u8; 3] {
+    use windows::Win32::Graphics::Gdi::*;
+    windows::core::link!("user32.dll" "system" fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> windows::core::BOOL);
+    // SAFETY: all GDI objects are created, used and released here.
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, 320, 240);
+        let old = SelectObject(memory, HGDIOBJ(bitmap.0));
+        assert!(PrintWindow(HWND(hwnd as _), memory, 2).as_bool());
+        let pixel = GetPixel(memory, 160, 120).0;
+        SelectObject(memory, old);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        [pixel as u8, (pixel >> 8) as u8, (pixel >> 16) as u8]
+    }
+}
+
+/// WEB-08: while a page loads, the window is dark or light grey by theme.
+#[test]
+fn background_before_load_follows_the_theme() {
+    let mut player = Player::new();
+    let (_listener, address) = stalled_server();
+    for (id, scheme, grey) in [("dark", "Dark", 30u8), ("light", "Light", 240u8)] {
+        let request = player.arguments(
+            id,
+            Path::new(&address),
+            json!({"wallpaper_type":"online","wallpaper_color_scheme":scheme}),
+        );
+        player.send(request);
+        let hwnd = player.wait_type(id, 0)["msg"]["Hwnd"].as_i64().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while window_colour(hwnd) != [grey; 3] {
+            assert!(
+                Instant::now() < deadline,
+                "{scheme}: {:?}",
+                window_colour(hwnd)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// WEB-31 and the blocked half of WEB-13. No user gesture is ever simulated, so the
+/// default browser is not started.
+#[test]
+fn pop_ups_load_in_view_only_when_asked_to() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><title>first</title>");
+    player.file("second.html", "<!doctype html><title>second</title>");
+    player.create("blocked", &page, json!({}));
+    assert_eq!(
+        player.eval("blocked", "window.open('second.html')===null"),
+        true
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(player.eval("blocked", "document.title"), "first");
+    player.create("view", &page, json!({"wallpaper_popups_in_view":true}));
+    player.eval("view", "window.open('second.html');true");
+    player.wait_type("view", 2);
+    assert_eq!(player.eval("view", "document.title"), "second");
+}
+
+/// WEB-14: a download started by the page writes no file.
+#[test]
+fn downloads_are_cancelled() {
+    let mut player = Player::new();
+    let name = format!("lively-download-test-{}.txt", std::process::id());
+    let page = player.file("index.html", "<!doctype html><p>x</p>");
+    player.create("a", &page, json!({}));
+    player.eval(
+        "a",
+        &format!("const l=document.createElement('a');l.href='data:text/plain,x';l.download='{name}';document.body.append(l);l.click();true"),
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    fn holds(folder: &Path, name: &str) -> bool {
+        std::fs::read_dir(folder).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name().to_string_lossy() == name
+                    || (entry.path().is_dir() && holds(&entry.path(), name))
+            })
+        })
+    }
+    assert!(
+        !holds(player.dir.path(), &name),
+        "download reached the profile"
+    );
+    let downloads = PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join("Downloads");
+    assert!(
+        !downloads.join(&name).exists(),
+        "download reached Downloads"
+    );
+}
+
+/// WEB-15: a killed render process is reported as an error.
+#[test]
+fn a_dead_render_process_is_reported() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>x</p>");
+    player.create("a", &page, json!({}));
+    // Target our own WebView directly. A process list can be stale by the time
+    // the renderer is stopped, and a recycled PID could belong to another app.
+    player.send(json!({"id":"a","devtools":"Page.crash","params":{}}));
+    // The pending DevTools call can fail as its renderer exits. Only the
+    // separate WebView2 ProcessFailed notification proves player reporting.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let message = player
+            .next(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|| panic!("missing ProcessFailed notification: {:?}", player.seen));
+        if message["id"] == "a"
+            && message["msg"]["Category"] == 1
+            && message["msg"]["Message"]
+                .as_str()
+                .is_some_and(|s| s.contains("WebView2 process failed"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no renderer failure: {:?}",
+            player.seen
+        );
+    }
+}
+
+/// TYPE-07, WEB-19: an address loads directly; an unreachable one shows the error page
+/// and counts as loaded; a server's own error page is shown as it is.
+#[test]
+fn online_pages_load_and_failures_show_the_error_page() {
+    let mut player = Player::new();
+    let address = server();
+    let online = json!({"wallpaper_type":"online"});
+    player.create("ok", Path::new(&format!("{address}/")), online.clone());
+    assert_eq!(player.eval("ok", "document.title"), "online page");
+    player.create(
+        "404",
+        Path::new(&format!("{address}/missing")),
+        online.clone(),
+    );
+    assert_eq!(player.eval("404", "document.title"), "server's own 404");
+    // Nothing listens on port 1.
+    player.create("gone", Path::new("http://127.0.0.1:1/x?<b>"), online);
+    let text = player.eval("gone", "document.body.innerText");
+    let text = text.as_str().unwrap();
+    assert!(text.contains("Unable to load webpage :'("), "{text}");
+    assert!(text.contains("http://127.0.0.1:1/x?<b>"), "{text}");
+    assert!(!player.seen.iter().any(|v| v["msg"]["Category"] == 1));
+}
+
+/// WEB-01: relative loads work on the virtual host, also for a file name with `#`.
+#[test]
+fn entry_files_with_reserved_characters_load() {
+    let mut player = Player::new();
+    player.file("data.json", r#"{"ok":true}"#);
+    let page = player.file(
+        "a #1 100%.html",
+        "<!doctype html><script>fetch('data.json').then(r=>r.json()).then(v=>window.ok=v.ok)</script>",
+    );
+    player.create("a", &page, json!({}));
+    player.wait_page("a", "window.ok===true");
+}
+
+/// WEB-28: each format is written and Chromium can decode it again.
+#[test]
+fn screenshots_decode_in_every_format() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        "<!doctype html><style>body{background:linear-gradient(red,blue)}</style>",
+    );
+    player.create("a", &page, json!({}));
+    for (format, name) in ["shot.jpg", "shot.png", "shot.webp", "shot.bmp"]
+        .iter()
+        .enumerate()
+    {
+        let path = player.dir.path().join(name);
+        player.message("a", json!({"Type":6,"Format":format,"FilePath":path}));
+        assert_eq!(player.wait_type("a", 3)["msg"]["Success"], true, "{name}");
+        let head = std::fs::read(&path).unwrap();
+        let magic: &[u8] = [b"\xff\xd8".as_slice(), b"\x89PNG", b"RIFF", b"BM"][format];
+        assert!(head.starts_with(magic), "{name}");
+        let width = player.eval(
+            "a",
+            &format!("new Promise(done=>{{const i=new Image();i.onload=()=>done(i.naturalWidth);i.onerror=()=>done(0);i.src='{name}'}})"),
+        );
+        assert_eq!(width, 320, "{name}");
+    }
+}
+
+/// WEB-27, PLAY-06: closing standard input ends the player and its browser processes.
+#[test]
+fn closing_input_leaves_no_process() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>x</p>");
+    player.create("a", &page, json!({}));
+    let children = player.descendants();
+    assert!(!children.is_empty());
+    drop(player.input.take());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while player.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "player did not exit");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(player.child.wait().unwrap().success());
+    loop {
+        // SAFETY: opening with no access only tests whether the process still runs.
+        let alive: Vec<_> = children
+            .iter()
+            .filter(|(pid, _)| unsafe { running(*pid) })
+            .collect();
+        if alive.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "left behind: {alive:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+/// # Safety
+/// Safe for any number; a reused process id could only report a false survivor.
+unsafe fn running(pid: u32) -> bool {
+    windows::core::link!("kernel32.dll" "system" fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize);
+    windows::core::link!("kernel32.dll" "system" fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32);
+    windows::core::link!("kernel32.dll" "system" fn CloseHandle(handle: isize) -> i32);
+    // SAFETY: the handle is used only here and closed again; SYNCHRONIZE access.
+    unsafe {
+        let handle = OpenProcess(0x0010_0000, 0, pid);
+        if handle == 0 {
+            return false;
+        }
+        let waiting = WaitForSingleObject(handle, 0) == 258;
+        CloseHandle(handle);
+        waiting
+    }
+}
+
+/// INP-02, INP-05, INP-06 (player part): messages the core posts to the last child window
+/// reach the page.
+#[test]
+fn posted_mouse_and_keyboard_input_reaches_the_page() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><script>
+window.got={};
+for(const t of ['mousemove','mousedown','mouseup'])addEventListener(t,e=>got[t]=[e.clientX,e.clientY,e.button]);
+for(const t of ['keydown','keyup'])addEventListener(t,e=>got[t]=e.key);
+</script>"#,
+    );
+    let hwnd = player.create("a", &page, json!({}));
+    std::thread::sleep(Duration::from_secs(1));
+    // Upstream's input window (WebWebView2.cs), reached with the core's posting functions.
+    // SAFETY: read-only window lookups below the player's own window.
+    let target = unsafe {
+        let outer = FindWindowExW(
+            Some(HWND(hwnd as _)),
+            None,
+            windows::core::w!("Chrome_WidgetWin_0"),
+            None,
+        )
+        .unwrap();
+        FindWindowExW(
+            Some(outer),
+            None,
+            windows::core::w!("Chrome_WidgetWin_1"),
+            None,
+        )
+        .unwrap()
+    };
+    let forward = |x, message, buttons| {
+        lively_common::platform::forward_mouse(target, x, 40, message, buttons).unwrap()
+    };
+    forward(50, WM_MOUSEMOVE, 0);
+    forward(60, WM_MOUSEMOVE, 0);
+    forward(60, WM_LBUTTONDOWN, 1);
+    forward(60, WM_LBUTTONUP, 0);
+    lively_common::platform::forward_keyboard(target, WM_KEYDOWN, 0x41, 0x1e, true).unwrap();
+    lively_common::platform::forward_keyboard(target, WM_KEYUP, 0x41, 0x1e, false).unwrap();
+    player.wait_page("a", "!!(got.mouseup&&got.keyup&&got.mousemove)");
+    assert_eq!(player.eval("a", "got.mousedown"), json!([60, 40, 0]));
+    assert_eq!(player.eval("a", "got.keydown"), "a");
+}
+
+/// One wallpaper stuck in a script must not stop the others or the close messages.
+#[test]
+fn a_hung_page_does_not_stall_the_host() {
+    let mut player = Player::new();
+    let hang = player.file(
+        "hang/index.html",
+        "<!doctype html><script>function livelyAudioListener(){for(;;);}\
+         function livelyPropertyListener(){for(;;);}</script>",
+    );
+    let other = player.file("other/index.html", RECORDER);
+    player.create("hang", &hang, json!({}));
+    player.create("other", &other, json!({}));
+    player.send(json!({"id":"hang","audio":[1.0]}));
+    player.send(json!({"id":"hang","audio":[1.0]}));
+    player.message("hang", json!({"Type":13,"Name":"n","Value":"v"}));
+    player.message("other", json!({"Type":13,"Name":"n","Value":"v"}));
+    assert_eq!(player.eval("other", "calls.length"), 1);
+    player.message("hang", json!({"Type":5}));
+    player.until(|v| v["id"] == "hang" && v["closed"] == true);
+}
+
+/// WEB-25: without a WebView2 runtime the player exits with upstream's code 2.
+#[test]
+fn missing_runtime_exits_with_code_two() {
+    let empty = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
+        .arg("--multi")
+        .env("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", empty.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("WebView2 not found"));
+}
+
+/// PLAY-14: a panic reaches the core as an error console message.
+#[test]
+fn a_panic_is_reported_before_the_player_dies() {
+    let output = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
+        .arg("--multi")
+        .env("LIVELY_WEB_TEST_PANIC", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!((&line["Type"], &line["Category"]), (&json!(1), &json!(1)));
+    assert!(
+        line["Message"]
+            .as_str()
+            .unwrap()
+            .contains("requested by the test")
+    );
+}
+
+/// WEB-29: a reload command reloads the page and bypasses the cache, like upstream's CefSharp
+/// player (`Page.reload` with `ignoreCache`). A script the server marks cacheable for an hour
+/// is fetched again; an ordinary reload would reuse it.
+#[test]
+fn reload_fetches_cached_resources_again() {
+    let mut player = Player::new();
+    let gate = Gate::new(
+        "<!doctype html><script src=\"/cached.js\"></script><script>window.visit=1+Number(sessionStorage.visit||0);sessionStorage.visit=window.visit</script>",
+    );
+    let online = json!({"wallpaper_type":"online"});
+    player.create("a", Path::new(&format!("{}/", gate.address)), online);
+    assert_eq!(player.eval("a", "window.served"), 1);
+    assert_eq!(player.eval("a", "window.visit"), 1);
+    assert_eq!(gate.count("/cached.js"), 1);
+    player.message("a", json!({"Type":4}));
+    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
+    assert_eq!(player.eval("a", "window.visit"), 2, "page was not reloaded");
+    assert_eq!(player.eval("a", "window.served"), 2);
+    assert_eq!(gate.count("/cached.js"), 2, "reload used the cache");
+    assert_eq!(gate.count("/"), 2);
+}
+
+/// JS-13: nothing reaches the page's callbacks before the first navigation has completed.
+/// The page is held in loading by a script the server does not answer; messages sent meanwhile
+/// are delivered, in order, only after the load, and audio samples sent meanwhile are dropped.
+#[test]
+fn callbacks_wait_for_the_first_navigation() {
+    let mut player = Player::new();
+    let gate = Gate::new(
+        "<!doctype html><script>window.calls=[];window.loaded=false;
+addEventListener('load',()=>{loaded=true});
+const note=name=>calls.push([name,document.readyState,loaded]);
+function livelySystemInformation(){note('system')}
+function livelyCurrentTrack(){note('track')}
+function livelyPropertyListener(n){note(n)}
+function livelyAudioListener(){note('audio')}
+</script><script src=\"/slow.js\"></script>",
+    );
+    let online = json!({"wallpaper_type":"online"});
+    let request = player.arguments("a", Path::new(&format!("{}/", gate.address)), online);
+    player.send(request);
+    player.wait_type("a", 0);
+    gate.wait_for("/slow.js", 1);
+    player.message("a", json!({"Type":10,"Info":{"NameCpu":"c"}}));
+    player.message("a", json!({"Type":11,"Info":null}));
+    player.message("a", json!({"Type":13,"Name":"early","Value":"v"}));
+    player.send(json!({"id":"a","audio":[0.5]}));
+    // The page is still loading: the player must not have reported it loaded.
+    let quiet = Instant::now() + Duration::from_millis(1000);
+    while let Some(v) = player.next(quiet.saturating_duration_since(Instant::now())) {
+        assert_ne!(
+            v["msg"]["Type"], 2,
+            "reported loaded while a script was pending"
+        );
+        assert_ne!(v["msg"]["Category"], 1, "{v}");
+    }
+    gate.release();
+    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
+    player.wait_page("a", "calls.length>=3");
+    player.message("a", json!({"Type":13,"Name":"late","Value":"v"}));
+    player.wait_page("a", "calls.length>=4");
+    // Every call ran after the load event, in the order sent; the early audio never arrived.
+    assert_eq!(
+        player.eval("a", "calls"),
+        json!([
+            ["system", "complete", true],
+            ["track", "complete", true],
+            ["early", "complete", true],
+            ["late", "complete", true]
+        ])
+    );
+}

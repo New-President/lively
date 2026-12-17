@@ -37,6 +37,15 @@ pub enum GalleryError {
     LoginFailed(String),
     #[error("bad gallery configuration: {0}")]
     Config(String),
+    /// The downloaded archive has no `LivelyInfo.json` at its root.
+    #[error("not a Lively wallpaper package")]
+    NotWallpaperPackage,
+    /// A download of this wallpaper is already running.
+    #[error("wallpaper {0} is already downloading")]
+    AlreadyDownloading(String),
+    /// The archive could not be unpacked or its info file could not be updated.
+    #[error("cannot install the wallpaper: {0}")]
+    Install(String),
     /// Encrypting or decrypting the token file failed.
     #[error("token file: {0}")]
     TokenStore(String),

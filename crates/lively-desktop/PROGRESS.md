@@ -25,6 +25,10 @@ desktop attachment, picture mutation or Explorer hook has been executed.
 - PAUSE-17/18/19: common's coverage implementation is reused; desktop regression
   checks exact 5% uncovered boundary, both sides, non-default threshold/tile size,
   negative coordinates and maximized shortcut. The native collector is separate.
+- PAUSE-09/14/22: opposing foreground and per-display snapshots select distinct
+  outcomes, a secondary display can cause a global pause, and only exclusive
+  Direct3D pauses in game mode. The coverage cache tracks grid settings so an
+  algorithm or threshold change recalculates coverage with stationary windows.
 - AUD-01/02/03/04: volume selection, desktop muting and unplugged-selection primary
   fallback for all/grid. Upstream foreground ignores audio selection; preserved.
 - APPR-01/02/03: pure case-insensitive, last-match-wins app-name rule evaluator.
@@ -35,6 +39,8 @@ desktop attachment, picture mutation or Explorer hook has been executed.
 - INP-01/03/04/05/07: gating, swapped buttons, combined-button packets, physical
   coordinate mapping, bounded latest-position coalescing. Only the primary
   button is forwarded, as upstream does.
+- INP-08/09: the router and frame flush use common's category allowlist.
+  Wheel packets emit neither a scroll nor a synthetic movement message.
 - DESK-05/07/16/21/22, DISP-15: layer choice/geometry decisions; actual native
   parent/style/z-order changes remain unverified.
 - DESK-10: generic hook replacement regression covers repeated WorkerW
@@ -48,6 +54,8 @@ desktop attachment, picture mutation or Explorer hook has been executed.
 
 - `display`: DISP-01/02/03/04, enumeration, interface/fallback IDs, work area,
   primary, virtual bounds, DPI, WM_DISPLAYCHANGE/SETTINGCHANGE/DPICHANGED refresh.
+  A monitor-info failure propagates and the previous list survives a failed
+  refresh. A failed effective-DPI query explicitly falls back to 96 DPI.
 - `layer::WinDesktopLayer`: DESK-01/02/03/04/05/07/10/16/21/22/23.
   `watch_explorer` must be called once to enable destruction notifications;
   core handles the posted message and calls `rebuild` on its message thread.
@@ -57,13 +65,13 @@ desktop attachment, picture mutation or Explorer hook has been executed.
   notification registration, remote-connect/disconnect and lock/unlock changes.
 - `monitor`: foreground/window rectangle snapshot, nearest-monitor grouping,
   reused common coverage, power, remote state and game notification state. Grid
-  work is skipped if rectangles/maximized state did not change. Visible-window
-  enumeration still occurs per tick; no process enumeration occurs.
+  work is skipped if rectangles, maximized state, and grid settings are unchanged.
+  Only all/grid enumerate visible windows. Foreground uses the native nearest
+  monitor and gamemode falls back to normal playback if the shell query fails.
 - `input`: INP-02/06/09, scoped raw registration, decoding and forwarding through
   common helpers. Caller supplies cursor display, desktop state and schedules
   one `frame` call per rendered frame. Registration must exist only for active
-  input consumers. InputHandle=None is skipped; category eligibility belongs to
-  the caller/common factory. Mouse wheel remains unforwarded.
+  input consumers. InputHandle=None and ineligible categories are skipped.
 - PIC-01/02: `PictureWallpaper`, explicit COM setter, no player process, no restore
   on close/drop, matching upstream's disabled restore. COM apartment is caller-owned.
 - PIC-03: owned DWM registration and updates; caller provides destination window.
@@ -80,17 +88,17 @@ rows need implementation or core/UI/player wiring and integration tests:
   attempts to reattach windows, rather than immediately returning all IDs for
   player restart. Startup retry after 500ms is not implemented in this crate.
 - DISP-05 (process DPI manifest/setup), DISP-06/07/08/09/10/12/13/14/16/17/18/19/20/21
-  require core/player/UI behavior. Display enumeration currently uses the first
-  child display device; filtering/retrying alternate attached device IDs open.
-  Failed DPI query currently uses 96 DPI; native error propagation remains open.
-- PAUSE-01 timer ownership, PAUSE-05 startup lock verification, PAUSE-14 dedicated
-  all-display table, PAUSE-20/21 common predicate verification and live pause/resume.
+  require core/player/UI behavior. Display enumeration selects the first attached,
+  non-mirroring child device. Hotplug, actual mixed DPI and live native errors
+  remain unverified.
+- PAUSE-01 timer ownership, PAUSE-05 startup lock verification, PAUSE-20/21 common
+  predicate verification and live pause/resume.
 - APPR-02 live per-app pause integration; APPR-03 JSON round trip and APPR-04 are
   provided by models/common and not independently verified here.
 - AUD-05 duplicate-primary audio enforcement belongs to core; AUD-06 belongs to
   sysinfo. AUD-04 foreground selection differs from the prose parity row because
   upstream foreground evaluation always sets one global volume.
-- INP-08 category filtering needs caller wiring. INP-10 always-on registration
+- INP-08 registration lifetime needs caller wiring. INP-10 always-on registration
   intentionally differs: the task explicitly requires registration only while
   an input consumer is active; a screensaver is another possible consumer.
 - The 0.02% total CPU budget is unverified. Read-only example timing is provisional
@@ -112,6 +120,26 @@ this does not constitute proof of full desktop-state rollback.
 ## Validation
 
 All commands use CARGO_TARGET_DIR=D:\lively-rs\target-lively-desktop.
+
+2026-12-17 rerun after the coverage, display and input changes. Package
+formatting and `cargo clippy -p lively-desktop -j 2 --all-targets -- -D warnings`
+passed. Clippy finished in 3.02s with two workspace manifest warnings.
+`cargo test -p lively-desktop -j 2` passed with 28 tests and one supervised
+WorkerW test ignored. Exact result:
+
+```text
+test result: ok. 28 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.18s
+```
+
+New and expanded coverage includes `tests::fullscreen_focus_table`,
+`tests::all_display_pause_follows_the_affected_secondary`,
+`monitor::tests::grid_settings_and_algorithm_choose_the_coverage_check`,
+`monitor::tests::game_notification_state_requires_exclusive_d3d`,
+`tests::only_the_primary_button_is_forwarded`,
+`input::tests::movement_routes_to_eligible_surfaces_and_wheel_queues_nothing`,
+and `display::device_tests::refresh_keeps_enumeration_order_and_previous_displays_on_query_error`.
+
+Earlier verification:
 
 - `cargo fmt -p lively-desktop`: passed.
 - `cargo check -p lively-desktop`: passed standalone (3m 13s initial build).

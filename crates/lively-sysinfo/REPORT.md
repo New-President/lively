@@ -86,3 +86,36 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ```
 
 Logs: native-startup-clippy.log, native-startup-test.log, native-startup-probe.log and native-startup-reference.json. The five added unit tests cover combined metric/overflow, exact name substitutions, COM balance for existing STA/MTA, COM cleanup on a fresh thread, and demand/resource restart behavior. Existing real-playback/audio/NPSM integration limits above are unchanged. The workspace emits its existing unused workspace dependency warnings for lively-gallery/lively-ml; this crate has no clippy diagnostic.
+
+## Hardware parity validation, 2026-12-17
+
+- HW-02, `HardwareUsageService.cs::GetGPUUsage` → `hardware.rs::Query::collect`: `active_gpu_load_matches_the_wildcard_query` uses a hardware D3D11 device, a small offscreen render target and staging readback. The fixture waits 25 ms after each eight-draw batch and runs for about four seconds with no window or swap chain. Each of three consecutive one-second windows requires at least 1 percentage point of independently measured 3D activity from the test process before comparing the production sum with a separate PDH wildcard query. The error allowance is at most half the reference value, so a constant zero cannot pass. Run explicitly with `cargo test -p lively-sysinfo -j 2 --test hardware active_gpu_load_matches_the_wildcard_query -- --ignored --exact --nocapture`.
+- HW-05, `SystemInfo.cs::GetCpu/GetGpu` → `hardware/metadata.rs::processor_and_gpu`: `examples/verify_startup.ps1` matched all six name comparisons across the default and IPv4 route network selection modes. CPU was Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz. Windows returned the video controllers in this order: MuMuPlayer Virtual Display Adapter, NVIDIA GeForce RTX 2070 Super, Intel(R) UHD Graphics. Both Rust modes selected MuMuPlayer, the first video controller. They both use upstream GPU naming. The separate most-active physical GPU preference was outside this comparison.
+
+The startup reference and video controller order are in `target-lively-sysinfo/parity-startup-reference.json` and `target-lively-sysinfo/parity-wmi-gpu-order.json`.
+
+The first live calibration with four draws per batch reported 2.5334% production and 2.5356% reference in the first interval, with 0.8638% from the fixture process. The activity floor correctly failed. The eight-draw run kept the same 25 ms pause and validation criteria, and passed:
+
+| Window | Production 3D | Independent 3D sum | Fixture process 3D | Active 3D instances |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2.7448% | 2.7431% | 1.2843% | 8 |
+| 2 | 2.9724% | 2.9742% | 1.3637% | 8 |
+| 3 | 2.8936% | 2.9584% | 1.3775% | 8 |
+
+Live logs are `target-lively-sysinfo/parity-gpu-load.log` and `target-lively-sysinfo/parity-gpu-load-2.log`. The run proves agreement on this machine under modest aggregate load. It does not establish behavior above 100%, exercise each GPU individually, or measure sampler performance. HW-04's startup samples had active Wi-Fi traffic, but no controlled download independently verified byte rates.
+
+An HW-01 default-suite rerun recorded a 581 ms gap on the receiver thread. The test now records publication time on the sampling worker to remove receiver scheduling from the measurement. It still requires each gap to be 700–1800 ms and each CPU percentage to be 0–100.
+
+Final verification used `CARGO_TARGET_DIR=D:\lively-rs\target-lively-sysinfo`, with `bench/QUIET` checked before each command:
+
+```text
+cargo fmt -p lively-sysinfo
+cargo clippy -p lively-sysinfo -j 2 --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.18s
+cargo test -p lively-sysinfo -j 2
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.21s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+Final output is in `target-lively-sysinfo/parity-clippy.log` and `target-lively-sysinfo/parity-test-final.log`. The hardware GPU test is opt-in and passed its separate live run.

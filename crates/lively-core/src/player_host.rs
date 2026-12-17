@@ -83,6 +83,8 @@ const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Restarts after crashes before the wallpapers are given up.
 const RESTART_LIMIT: u32 = 3;
 const STABLE_RUN: Duration = Duration::from_secs(60);
+/// The web player's exit code when WebView2 is not installed.
+const RUNTIME_MISSING: i32 = 2;
 
 type Output = Lines<BufReader<ChildStdout>>;
 
@@ -134,7 +136,10 @@ impl WebHost {
     }
 
     fn error(&self, id: &str, error: impl std::fmt::Display) {
-        (self.emit)(json!({"id":id,"msg":{"Type":1,"Category":1,"Message":error.to_string()}}));
+        // `failed` is the host's own verdict; the same message from a page or browser is not.
+        (self.emit)(
+            json!({"id":id,"failed":true,"msg":{"Type":1,"Category":1,"Message":error.to_string()}}),
+        );
     }
 
     fn screenshot_failed(&self, id: &str, name: &str, reason: &str) {
@@ -319,6 +324,10 @@ impl WebHost {
         if let Some(pid) = pid {
             (self.emit)(json!({"player_exited":pid}));
         }
+        // `WebWebView2.Proc_Exited`: exit code 2 (file not found) is the player saying that the
+        // WebView2 runtime is missing, which no restart can fix.
+        let runtime_missing =
+            matches!(&status, Ok(Ok(status)) if status.code() == Some(RUNTIME_MISSING));
         let reason = match status {
             Ok(Ok(status)) => format!("web player exited: {status}"),
             _ => format!("web player exited: {reason}"),
@@ -334,6 +343,11 @@ impl WebHost {
         self.error("", &reason);
         for ((id, name), _) in std::mem::take(&mut self.screenshots) {
             self.screenshot_failed(&id, &name, "player exited");
+        }
+        if runtime_missing {
+            self.restarts = 0;
+            self.give_up("WebView2NotFound: WebView2 not found");
+            return;
         }
         if self.desired.is_empty() {
             self.restarts = 0;

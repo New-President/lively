@@ -81,6 +81,10 @@ pub fn error_category(message: &str) -> i32 {
         6
     } else if message.contains("MsixNotAllowed:") {
         5
+    } else if message.contains("WallpaperNotFound:") {
+        1
+    } else if message.contains("WebView2NotFound:") {
+        8
     } else if message.contains("WallpaperFile:") {
         9
     } else {
@@ -90,6 +94,22 @@ pub fn error_category(message: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    // RPC-17: the category a subscriber receives, in upstream's numbering.
+    fn error_categories() {
+        for (message, category) in [
+            ("WallpaperNotFound: file not found: a.mp4", 1),
+            ("PluginNotFound: mpv.exe", 3),
+            ("MediaCodecMissing: hevc", 4),
+            ("MsixNotAllowed: applications", 5),
+            ("ScreenNotFound: 2", 6),
+            ("WebView2NotFound: WebView2 not found", 8),
+            ("anything else", 7),
+            ("WallpaperFile: cannot play", 9),
+        ] {
+            assert_eq!(error_category(message), category, "{message}");
+        }
+    }
     #[test]
     // TYPE-01..14: every wallpaper category, explicit deprecation, packaged app restriction and safe no-desktop pictures.
     fn routing_matches_upstream_and_keeps_desktop_picture_tests_isolated() {

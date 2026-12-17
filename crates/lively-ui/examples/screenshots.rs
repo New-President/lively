@@ -62,6 +62,9 @@ fn tiles() -> ModelRc<TileRow> {
                         .collect(),
                 ),
                 ids: model(vec!["test".into(); 3]),
+                customisable: model(vec![true, false, true]),
+                subscribed: model(vec![false, row == 0, false]),
+                active: model(vec![row == 0, false, false]),
             })
             .collect(),
     )
@@ -85,6 +88,59 @@ fn contrasting_picture() -> slint::Image {
         pixel.copy_from_slice(&[shade, shade, shade, 255]);
     }
     slint::Image::from_rgba8(pixels)
+}
+
+/// What a display shows: a diagonal blend of two colours.
+fn gradient(from: [u8; 3], to: [u8; 3]) -> slint::Image {
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 180);
+    for (index, pixel) in pixels
+        .make_mut_bytes()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let t = ((index % 320) + (index / 320)) as f32 / 500.;
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+        pixel.copy_from_slice(&[
+            mix(from[0], to[0]),
+            mix(from[1], to[1]),
+            mix(from[2], to[2]),
+            255,
+        ]);
+    }
+    slint::Image::from_rgba8(pixels)
+}
+
+/// The screensaver tab of two side by side displays; only the first has a
+/// wallpaper chosen.
+fn display_tiles(arrangement: lively_models::WallpaperArrangement) -> ModelRc<DisplayTile> {
+    use lively_models::Rectangle;
+    let bounds = [
+        Rectangle::new(0, 0, 1920, 1080),
+        Rectangle::new(1920, 0, 2560, 1440),
+    ];
+    let (placements, _) = lively_ui::screensaver::placements(arrangement, &bounds);
+    model(
+        placements
+            .iter()
+            .enumerate()
+            .map(|(index, place)| DisplayTile {
+                x: place.x,
+                y: place.y,
+                w: place.width,
+                h: place.height,
+                label: format!("{}", index + 1).into(),
+                has_picture: index == 0,
+                picture: if index == 0 {
+                    gradient([20, 60, 140], [230, 150, 60])
+                } else {
+                    Default::default()
+                },
+                selected: lively_ui::screensaver::is_selected(arrangement, index, 0),
+            })
+            .collect(),
+    )
 }
 
 fn icon(shade: u8) -> slint::Image {
@@ -112,6 +168,7 @@ fn properties() -> ModelRc<PropertyRow> {
     };
     model(vec![
         PropertyRow {
+            help: "How fast the animation runs.".into(),
             number: 1.,
             minimum: 0.25,
             maximum: 5.,
@@ -187,6 +244,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("System", 1000, 760, ""),
         ("Add wallpaper", 1000, 760, ""),
         ("Control panel", 1000, 760, ""),
+        // The screensaver tab in custom mode, per screen and span.
+        ("Control panel", 1000, 1000, "-screensaver"),
+        ("Control panel", 1000, 1000, "-screensaver-span"),
+        ("Library", 1000, 760, "-selecting"),
         ("Choose display", 1000, 760, ""),
         ("Customise", 1000, 760, ""),
         ("App rules", 1000, 760, ""),
@@ -197,8 +258,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("Library preview", 1000, 760, ""),
         ("App rules", 760, 480, "-small"),
         ("Library preview", 760, 480, "-small"),
-        ("Wallpaper actions", 1000, 760, ""),
+        ("Details", 1000, 760, ""),
+        ("Details", 760, 480, "-small"),
+        ("Launch options", 1000, 760, ""),
+        // The error, runtime and import bars over the grid.
+        ("Library", 1000, 760, "-bars"),
+        ("Library", 760, 480, "-bars-small"),
+        ("Library", 760, 480, "-small"),
         ("Confirm delete", 1000, 760, ""),
+        ("Confirm delete", 760, 480, "-external"),
         ("Updates", 1000, 760, ""),
         ("Gallery", 1000, 760, ""),
         ("About", 1000, 760, ""),
@@ -207,6 +275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The minimum window size.
         ("Wallpaper", 760, 480, "-small"),
         ("Control panel", 760, 480, "-small"),
+        ("Control panel", 760, 480, "-screensaver-small"),
         // A picture theme behind a busy and a sparse page.
         ("General", 1000, 760, "-theme"),
         ("Library", 1000, 760, "-theme"),
@@ -259,6 +328,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 window.set_preview_website("https://example.com/wallpaper".into());
                 window.set_preview_source_folder(r"C:\Users\Example\Projects\Landscape".into());
             }
+            if suffix.starts_with("-screensaver") {
+                let span = suffix.contains("span");
+                let arrangement = if span {
+                    lively_models::WallpaperArrangement::span
+                } else {
+                    lively_models::WallpaperArrangement::per
+                };
+                window.set_screensaver_type(1);
+                window.set_screensaver_arrangement(arrangement.0);
+                window.set_screensaver_tiles(display_tiles(arrangement));
+                window.set_screensaver_aspect(if span { 2880. / 1080. } else { 4480. / 1440. });
+                window.set_screensaver_selectable(!span);
+                window.set_screensaver_can_remove(true);
+            }
+            window.set_screensaver_picking(suffix == "-selecting");
             window.set_theme(theme);
             if suffix == "-theme" {
                 window.set_has_background(true);
@@ -267,6 +351,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window.set_page(page.into());
             window.set_selected_title("Wallpaper 1".into());
             window.set_update_banner(page == "Updates");
+            window.set_wallpaper_count(2);
+            window.set_update_available(true);
+            window.set_details_description(
+                "A calm landscape that follows the time of day, with rain and drifting clouds."
+                    .into(),
+            );
+            window.set_details_kind("Website".into());
+            window.set_details_author("Wallpaper author".into());
+            window.set_details_website("https://example.com/wallpaper".into());
+            window.set_details_size("12.40 MB".into());
+            window.set_delete_external(suffix == "-external");
+            if suffix.starts_with("-bars") {
+                window.set_error_message(
+                    "The wallpaper player could not be started.\n\nException:\nWallpaperPluginException"
+                        .into(),
+                );
+                window.set_webview_missing(true);
+                window.set_import_active(true);
+                window.set_import_cancellable(true);
+                window.set_import_label("a-long-wallpaper-package-name.zip (2/5)".into());
+                window.set_import_fraction(0.4);
+            }
             window.set_settings(ui_model::setting_rows(
                 &settings, page, &resources, &context,
             ));

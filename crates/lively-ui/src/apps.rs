@@ -4,7 +4,7 @@ use crate::{UiError, thumbnails};
 use lively_common::factories::ApplicationsFactory;
 use std::path::{Path, PathBuf};
 
-const ICON: u32 = 32;
+const ICON: i32 = 32;
 
 #[derive(Debug, Clone)]
 pub struct App {
@@ -45,42 +45,11 @@ pub fn from_path(path: &Path) -> Result<App, UiError> {
     })
 }
 
-#[cfg(windows)]
+/// A missing icon leaves the entry usable.
 fn icon(path: &Path) -> Option<thumbnails::Thumbnail> {
-    use lively_common::platform::thumbnail::get_thumbnail;
-    // A missing icon leaves the entry usable.
-    let icon = get_thumbnail(
-        path,
-        ICON as i32,
-        ICON as i32,
-        windows::Win32::UI::Shell::SIIGBF_ICONONLY,
-    )
-    .ok()?;
-    Some(thumbnails::Thumbnail {
-        width: u32::try_from(icon.width).ok()?,
-        height: u32::try_from(icon.height).ok()?,
-        rgba: straight_alpha(&icon.bgra).into(),
-    })
+    crate::shell_image::load(path, ICON, true).ok()
 }
 
-/// The shell returns premultiplied BGRA.
-#[cfg(windows)]
-fn straight_alpha(bgra: &[u8]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(bgra.len());
-    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-        let straight = |c: u8| match a {
-            0 => 0,
-            _ => (u32::from(c) * 255 / u32::from(a)).min(255) as u8,
-        };
-        rgba.extend([straight(r), straight(g), straight(b), a]);
-    }
-    rgba
-}
-
-#[cfg(not(windows))]
-fn icon(_: &Path) -> Option<thumbnails::Thumbnail> {
-    None
-}
 /// Programs with a visible top-level window, without Store (UWP) apps, whose
 /// windows belong to a shared frame host.
 #[cfg(windows)]
@@ -164,6 +133,5 @@ mod tests {
         for app in running().unwrap() {
             assert!(!app.name.is_empty() && app.path.is_absolute());
         }
-        assert_eq!(straight_alpha(&[10, 20, 30, 128]), [59, 39, 19, 128]);
     }
 }

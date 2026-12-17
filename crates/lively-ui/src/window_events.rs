@@ -1,0 +1,134 @@
+// What the core and Windows tell the window. Included by the window binary.
+use super::*;
+use lively_ui::events::{CoreEvent, error_name};
+use slint::winit_030::{EventResult, winit::event::WindowEvent};
+
+/// Shown when no core answers, as upstream words it.
+pub const NO_CORE: &str = "Wallpaper core is not running, run Lively.exe first before opening UI.";
+
+/// Follow the core's change streams until the returned listener is dropped.
+pub fn listen(app: &App) -> Result<lively_ui::events::Listener, lively_ui::UiError> {
+    let handle = app.clone();
+    lively_ui::events::listen(app.pipe.clone(), move |event| {
+        let app = handle.clone();
+        handle
+            .window
+            .upgrade_in_event_loop(move |ui| apply(&app, &ui, event))
+            .is_ok()
+    })
+}
+
+pub fn apply(app: &App, ui: &MainWindow, event: CoreEvent) {
+    let minimized = ui.window().is_minimized();
+    match event {
+        // While minimized nothing is read or drawn; `restored` catches up.
+        CoreEvent::Wallpapers if minimized => app.state().stale_wallpapers = true,
+        CoreEvent::Displays if minimized => app.state().stale_displays = true,
+        CoreEvent::Wallpapers => wallpapers_changed(app),
+        CoreEvent::Displays => app.send(Command::SettingsUi),
+        CoreEvent::Update => update_status(app),
+        CoreEvent::Error { category: 8, .. } => ui.set_webview_missing(true),
+        CoreEvent::Error { category, message } => {
+            let name = error_name(category);
+            ui.set_error_message(format!("{message}\n\nException:\n{name}").into());
+        }
+        CoreEvent::Disconnected => ui.set_notification(NO_CORE.into()),
+    }
+}
+
+/// Read what runs now; a dynamic theme follows it (THEME-19).
+fn wallpapers_changed(app: &App) {
+    app.send_then(Command::Running, |app, _, succeeded| {
+        let dynamic = app.state().settings.application_theme_background
+            == lively_models::AppThemeBackground::dynamic;
+        if succeeded && dynamic {
+            app.send(Command::SettingsUi);
+        }
+    });
+}
+
+/// The badge of the Updates item. A core that cannot say shows none.
+pub fn update_status(app: &App) {
+    let window = app.window.clone();
+    let _ = app.queue.send(Command::UpdateStatus, move |result| {
+        if let Ok(Reply::Update(update)) = result {
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                ui.set_update_available(update.status == UPDATE_AVAILABLE);
+            });
+        }
+    });
+}
+
+/// `AppUpdateStatus.available`.
+pub const UPDATE_AVAILABLE: i32 = 1;
+
+fn restored(app: &App) {
+    let (wallpapers, displays) = {
+        let mut state = app.state();
+        (
+            std::mem::take(&mut state.stale_wallpapers),
+            std::mem::take(&mut state.stale_displays),
+        )
+    };
+    if displays {
+        app.send(Command::SettingsUi);
+    }
+    if wallpapers {
+        wallpapers_changed(app);
+    }
+}
+
+/// Dropped files, and no timers while minimized.
+pub fn watch(window: &MainWindow, app: &App) {
+    let handle = app.clone();
+    window.window().on_winit_window_event(move |window, event| {
+        match event {
+            WindowEvent::DroppedFile(file) => window_library::dropped(&handle, file.clone()),
+            WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
+                if let Some(ui) = handle.window.upgrade() {
+                    stop_animation(&handle, &ui);
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::Focused(true) if !window.is_minimized() => {
+                restored(&handle);
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
+/// The control-panel badge and the marked tiles (UI-09, LIB-43).
+pub fn show_running(ui: &MainWindow, state: &State) {
+    let displays: std::collections::BTreeSet<_> = state
+        .running
+        .iter()
+        .filter_map(|wallpaper| wallpaper.screen.as_ref())
+        .map(|screen| screen.device_id.as_str())
+        .collect();
+    ui.set_wallpaper_count(displays.len() as i32);
+    for row in ui.get_tiles().iter() {
+        for (index, id) in row.ids.iter().enumerate() {
+            row.active.set_row_data(index, is_active(state, &id));
+        }
+    }
+}
+
+/// Whether the grid marks `id`: it runs on the display library clicks go to.
+pub fn is_active(state: &State, id: &str) -> bool {
+    use lively_models::WallpaperArrangement as Arrangement;
+    if !state.settings.remember_selected_screen {
+        return false;
+    }
+    let same = |wallpaper: &lively_ipc::desktop::GetWallpapersResponse| {
+        wallpaper.lively_info_path.eq_ignore_ascii_case(id)
+    };
+    if state.settings.wallpaper_arrangement == Arrangement::span {
+        return state.running.first().is_some_and(same);
+    }
+    let selected = state.selected_screen().map(|screen| screen.device_id);
+    state.running.iter().any(|wallpaper| {
+        same(wallpaper)
+            && wallpaper.screen.as_ref().map(|screen| &screen.device_id) == selected.as_ref()
+    })
+}

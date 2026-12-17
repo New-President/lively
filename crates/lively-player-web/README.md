@@ -30,8 +30,20 @@ Create keys are Rust argument names (underscores). Defaults match the command li
 Replies are `{"id":"left","msg":<upstream message>}`. `msg_hwnd` returns the owned
 host HWND as a 64-bit integer, which the core can reparent and size; there is no
 unique process-main-window assumption in multi mode. `msg_wploaded` follows local
-property restoration. `msg_console` Category 1 reports failures. A failed instance
-request does not exit the host. An unknown or duplicate ID is an error.
+property restoration. `msg_console` Category 1 reports failures, including a panic or a
+fatal host error (the latter two have no `id`); Category 0 is for the log only and is
+also used to echo requests of an instance with `wallpaper_verbose_log`. A failed
+instance request does not exit the host. An unknown or duplicate ID is an error.
+
+An `online` address that cannot be loaded shows "Unable to load webpage :'(" and then
+reports loaded, so that it stays on screen; a server's own error page is shown as it is.
+A new-window request from a user click opens `http`, `https` and `mailto` links in the
+default browser. With `wallpaper_popups_in_view` (set it for `WebBrowser=cef`) every
+new-window request loads in the wallpaper itself. Downloads are cancelled.
+
+Callbacks, property changes and audio are queued without waiting, so a page stuck in a
+script does not stall the other wallpapers or close requests. Pause, resume and property
+restoration still wait for their page.
 
 Audio frames are a **player protocol extension** because `lively-models` has no
 audio variant. Values are finite JSON numbers; the argument to
@@ -74,15 +86,21 @@ All picture-changing options default off:
 * `{"id":"left","visible":false}` hides just this controller, without suspension;
   `true` shows it. Core coverage policy is responsible for calling this only when
   an opaque window fully covers the monitor.
+* `{"id":"left","state":true}` returns `msg:{"state":{"paused","visible","muted",
+  "devTools","contextMenus","acceleratorKeys"}}`, read only, for tests and diagnosis.
 * `{"id":"left","devtools":"SystemInfo.getInfo","params":{}}` forwards a CDP
   method and returns `msg:{"devtools":method,"result":<JSON>}`. Unsupported domains
   report console errors. This is a trusted core diagnostic interface.
 
-Pause first delivers the playback event and pauses page media, hides the controller,
-and waits for per-WebView `TrySuspend`. Resume calls `Resume`, shows the controller,
-replays the latest supplied track and delivers playback/media events. No debugger
-attaches to any Chromium process. CPU/GPU claims require a quiet measured run;
-implementation alone is not evidence of zero resource use.
+Pause (`Type` 7) first pauses page media (when asked to, and always for YouTube) and
+delivers the playback event, then hides the controller, mutes it and asks for
+`TrySuspend`. If WebView2 refuses, this is logged and the page stays paused, hidden and
+muted. Resume (8) calls `Resume`, shows the controller unless `visible:false` holds,
+restores the volume, applies what arrived while paused (properties, a reload), delivers
+media and playback events and sends the latest track again. `visible` and pause are
+independent: neither undoes the other. No debugger attaches to any Chromium process.
+CPU/GPU claims require a quiet measured run; implementation alone is not evidence of
+zero resource use.
 
 A screenshot requested during pause temporarily wakes/shows that controller, then
 hides and suspends it again before replying. Logical pause, queued properties and
@@ -94,7 +112,8 @@ playback/media events remain unchanged. Capture/write errors return correlated
 `cargo test -p lively-player-web` includes a real WebView2 integration test using a
 temporary HTML/profile directory and ordinary nonactivating window. It asserts the
 screenshot pixel turns green only after property, system, audio and pause callbacks
-all receive expected data. All windows/processes are closed by guards. A separate integration test reopens the same virtual origin and browser profile across process restarts to verify localStorage survives.
+all receive expected data. `tests/parity.rs` covers the rows of `docs/PARITY.md`; see
+`PARITY_EVIDENCE.md`. All windows/processes are closed by guards. A separate integration test reopens the same virtual origin and browser profile across process restarts to verify localStorage survives.
 
 `python crates/lively-player-web/benchmark.py --seconds 3 --smoke --repeats 1` checks variants;
 `--only shared-native-default` limits the selection. Window 1 uses

@@ -29,6 +29,9 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Media_Audio"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 windows = { workspace = true, features = [

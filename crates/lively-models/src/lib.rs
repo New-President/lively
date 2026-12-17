@@ -232,25 +232,42 @@ model! { SettingsModel {
     is_worker_w_parent: bool => "IsWorkerWParent" = false,
 } }
 
+/// The Rust product's folder below `%LOCALAPPDATA%` (`lively_common::Identity::Rust`).
+/// A default must never point at an installed upstream Lively.
+pub const RUST_DATA_FOLDER: &str = "Lively Wallpaper Rust";
+/// Upstream's folder, for a fixture or a deliberate replacement install only.
+pub const UPSTREAM_DATA_FOLDER: &str = "Lively Wallpaper";
+
 fn default_wallpaper_dir() -> String {
     std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("Lively Wallpaper")
+        .join(RUST_DATA_FOLDER)
         .join("Library")
         .to_string_lossy()
         .into_owned()
 }
 impl SettingsModel {
-    /// Supply host assembly version and local application-data root explicitly.
+    /// Supply host assembly version and local application-data root explicitly, with
+    /// upstream's data folder: the layout of a legacy fixture. A real default profile uses
+    /// [`Self::for_data_folder`] with [`RUST_DATA_FOLDER`].
     pub fn for_environment(
         version: impl Into<String>,
         local_app_data: impl AsRef<std::path::Path>,
+    ) -> Self {
+        Self::for_data_folder(version, local_app_data, UPSTREAM_DATA_FOLDER)
+    }
+    /// As [`Self::for_environment`], naming the data folder below the local application-data
+    /// root.
+    pub fn for_data_folder(
+        version: impl Into<String>,
+        local_app_data: impl AsRef<std::path::Path>,
+        folder: &str,
     ) -> Self {
         Self {
             app_version: Some(version.into()),
             wallpaper_dir: Some(
                 local_app_data
                     .as_ref()
-                    .join("Lively Wallpaper")
+                    .join(folder)
                     .join("Library")
                     .to_string_lossy()
                     .into_owned(),

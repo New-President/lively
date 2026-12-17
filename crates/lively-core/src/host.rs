@@ -1,8 +1,11 @@
 use crate::{
     rpc::{Bridge, Call},
-    state::{State, data_directory},
+    state::State,
 };
-use lively_common::CommonPaths;
+use lively_common::{
+    CommonPaths,
+    identity::{DataSource, Profile},
+};
 use lively_ipc::{commands, desktop, settings};
 use lively_shell::{logging, native::system, startup};
 use prost::Message;
@@ -115,16 +118,15 @@ pub fn run() -> anyhow::Result<()> {
         pipe = args.remove(index + 1);
         args.remove(index);
     }
-    // An explicit data directory, like `--no-desktop`, is a private profile.
-    let private_profile = no_desktop
-        || args.iter().any(|s| s == "--data-dir")
-        || std::env::var_os("LIVELY_DATA_DIR").is_some_and(|s| !s.is_empty());
     if let Some(index) = args.iter().position(|s| s == "--data-dir") {
         anyhow::ensure!(index + 1 < args.len(), "--data-dir requires a path");
         root = Some(PathBuf::from(args.remove(index + 1)));
         args.remove(index);
     }
-    let root = data_directory(root.as_deref())?;
+    // `--data-dir`, then `LIVELY_DATA_DIR`, then the package identity's own folder. Any
+    // folder but the last, like `--no-desktop`, is a private profile.
+    let profile = Profile::resolve(root.as_deref())?;
+    let private_profile = no_desktop || profile.source != DataSource::Default;
     // SAFETY: PeekMessage initializes this thread's queue before the IPC thread can post.
     let thread = unsafe {
         let mut msg = MSG::default();
@@ -227,7 +229,7 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     // Only the primary instance creates logs and directories.
-    let _log = open_log(&CommonPaths::new(&root, root.join("temp")))?;
+    let _log = open_log(&profile.paths())?;
     let shutdown = std::rc::Rc::new(std::cell::RefCell::new(Some(shutdown)));
     let mut started = false;
     let result = (|| -> anyhow::Result<()> {
@@ -237,12 +239,17 @@ pub fn run() -> anyhow::Result<()> {
                 "upstream Lively is running; use --no-desktop and an isolated --data-dir"
             );
         }
-        let mut state = State::open(&root, no_desktop)?;
-        state.private_profile = private_profile;
-        prepare_directories(&mut state, &root)?;
+        let mut state = State::open_profile(profile.clone(), no_desktop)?;
+        prepare_directories(&mut state, &profile.data_dir)?;
+        crate::initializer::first_run_or_update(
+            &mut state,
+            std::env::current_exe()?
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?,
+        )?;
         if !private_profile
             && let Err(error) = system::apply_windows_startup(
-                crate::state::RUN_VALUE,
+                state.run_value(),
                 state.settings.startup,
                 &std::env::current_exe()?,
             )
@@ -252,10 +259,15 @@ pub fn run() -> anyhow::Result<()> {
         let mut watchdog = crate::watchdog::Watchdog::new(watchdog_commands);
         let mut watchdog_active = false;
         let mut watched = std::collections::BTreeSet::new();
-        state.runner = Some(crate::runner::Runner::new(
+        let mut runner = crate::runner::Runner::new(
             ui_pipe,
-            state.paths.app_data_dir.clone(),
-        ));
+            (profile.source != DataSource::Default).then(|| profile.data_dir.clone()),
+        );
+        runner.quiet = private_profile;
+        if crate::runner::elevated() {
+            tracing::warn!("Process is running elevated, UI may not function properly.");
+        }
+        state.runner = Some(runner);
         let mut ui_pid = None;
         let window = crate::message_window::MessageWindow::create(!no_desktop)?;
         let mut playback = crate::playback::Playback::new(window.handle())?;
@@ -322,8 +334,13 @@ pub fn run() -> anyhow::Result<()> {
             native_sender.clone(),
             private_profile,
         ));
+        let mut viewers = crate::viewer::Viewers::new(web_sender.clone(), native_sender.clone());
         let mut preview =
             crate::preview::Preview::new(window.handle(), web_sender.clone(), native_sender);
+        if let (Some(runner), Some(wallpapers)) = (state.runner.as_mut(), state.wallpapers.as_ref())
+        {
+            runner.displays.clone_from(&wallpapers.displays);
+        }
         if let Some(library) = state.settings.wallpaper_dir.as_deref() {
             crate::preview::remove_leftovers(std::path::Path::new(library));
         }
@@ -379,7 +396,8 @@ pub fn run() -> anyhow::Result<()> {
             Some(glue)
         };
         // Upstream shows the UI on the first run.
-        if !private_profile
+        // A private profile has no UI to show unless one was named.
+        if (!private_profile || std::env::var_os("LIVELY_UI").is_some())
             && state.settings.is_first_run
             && let Some(runner) = state.runner.as_mut()
             && let Err(error) = runner.show(&[])
@@ -481,7 +499,11 @@ pub fn run() -> anyhow::Result<()> {
                 && let Some(wallpapers) = state.wallpapers.as_mut()
             {
                 playback.tick(&state.settings, wallpapers)?;
-                telemetry.refresh_many([&*wallpapers, preview.players()]);
+                telemetry.refresh_many(
+                    [&*wallpapers, preview.players()]
+                        .into_iter()
+                        .chain(viewers.players()),
+                );
             }
             if msg.message == WM_TIMER && msg.hwnd == window.handle() {
                 if msg.wParam.0 == crate::screensaver::IDLE_TIMER {
@@ -521,6 +543,9 @@ pub fn run() -> anyhow::Result<()> {
                 if let Some(layer) = real_layer.as_ref() {
                     layer.borrow_mut().displays = displays.clone();
                 }
+                if let Some(runner) = state.runner.as_mut() {
+                    runner.displays.clone_from(&displays);
+                }
                 if state
                     .wallpapers
                     .as_ref()
@@ -545,7 +570,11 @@ pub fn run() -> anyhow::Result<()> {
                             .encode_to_vec(),
                         );
                     }
-                    telemetry.refresh_many([&*wallpapers, preview.players()]);
+                    telemetry.refresh_many(
+                        [&*wallpapers, preview.players()]
+                            .into_iter()
+                            .chain(viewers.players()),
+                    );
                     playback.monitor.state.displays = wallpapers
                         .displays
                         .iter()
@@ -611,6 +640,7 @@ pub fn run() -> anyhow::Result<()> {
                 };
                 if let Some(event) = player_event.as_ref() {
                     preview.event(event);
+                    viewers.event(event);
                     if let Some(pid) = event["player_started"].as_u64() {
                         watched.remove(&(pid as u32));
                         if !watchdog_active {
@@ -706,6 +736,20 @@ pub fn run() -> anyhow::Result<()> {
                     )));
                     continue;
                 }
+                if call.method == "desktop.preview_wallpaper" {
+                    let opened = decode::<desktop::PreviewWallpaperRequest>(&call.payload)
+                        .and_then(|request| {
+                            viewers
+                                .open(&state, std::path::Path::new(&request.lively_info_path))
+                                .map_err(internal)
+                        });
+                    // Upstream logs a preview it cannot show and answers the call.
+                    if let Err(error) = opened {
+                        tracing::error!(%error, "wallpaper preview");
+                    }
+                    let _ = call.reply.send(Ok(vec![]));
+                    continue;
+                }
                 let response = handle(&mut state, &call, &mut quit);
                 let screenshot = screenshot.or_else(|| state.pending_screenshot.take());
                 let (requested, results) = match state.wallpapers.as_mut() {
@@ -769,15 +813,8 @@ pub fn run() -> anyhow::Result<()> {
                         .and_then(serde_json::Value::as_i64)
                         == Some(2)
                         && response.is_ok();
-                    let failure = event
-                        .pointer("/msg/Type")
-                        .and_then(serde_json::Value::as_i64)
-                        == Some(1)
-                        && event
-                            .pointer("/msg/Category")
-                            .and_then(serde_json::Value::as_i64)
-                            == Some(1)
-                        || response.is_err();
+                    // The engine decides what fails a wallpaper; a page's own error does not.
+                    let failure = response.is_err();
                     let mut keep = Vec::new();
                     for mut pending in loads.drain(..) {
                         if failure && pending.ids.contains(id) {
@@ -866,7 +903,11 @@ pub fn run() -> anyhow::Result<()> {
                     }),
                 )?;
                 if let Some(wallpapers) = state.wallpapers.as_ref() {
-                    telemetry.refresh_many([wallpapers, preview.players()]);
+                    telemetry.refresh_many(
+                        [wallpapers, preview.players()]
+                            .into_iter()
+                            .chain(viewers.players()),
+                    );
                 }
                 if let Some(glue) = glue.as_mut() {
                     if call.method == "__player.event" {
@@ -916,6 +957,11 @@ pub fn run() -> anyhow::Result<()> {
                         reply: call.reply,
                         failures: Vec::new(),
                     });
+                } else if let Some(key) = screenshot
+                    && response.is_ok()
+                {
+                    // Also the command line's screenshot: the reply follows the capture.
+                    screenshots.insert(key, call.reply);
                 } else if let Some(before) = before
                     && response.is_ok()
                 {
@@ -944,21 +990,19 @@ pub fn run() -> anyhow::Result<()> {
                             reply: call.reply,
                         });
                     }
-                } else if let Some(key) = screenshot
-                    && response.is_ok()
-                {
-                    screenshots.insert(key, call.reply);
                 } else {
                     let _ = call.reply.send(response);
                 }
             }
             subscribers.retain(|(_, s)| !s.is_closed());
             preview.tick(&mut state);
+            viewers.tick();
             telemetry.refresh_many(
                 state
                     .wallpapers
                     .iter()
                     .chain(std::iter::once(preview.players()))
+                    .chain(viewers.players())
                     .chain(state.screensaver.iter().map(|s| &s.players)),
             );
             if let Some(glue) = glue.as_mut() {
@@ -973,7 +1017,11 @@ pub fn run() -> anyhow::Result<()> {
         }
         if let Some(wallpapers) = state.wallpapers.as_mut() {
             wallpapers.close_all()?;
-            telemetry.refresh_many([&*wallpapers, preview.players()]);
+            telemetry.refresh_many(
+                [&*wallpapers, preview.players()]
+                    .into_iter()
+                    .chain(viewers.players()),
+            );
         }
         // The players' channels close with their last sender.
         state.screensaver = None;
@@ -1247,6 +1295,36 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 .ok_or_else(|| Status::not_found("no displays"))?;
             Ok(rectangle_to_wire(bounds).encode_to_vec())
         }
+        "commands.show_debugger" => {
+            state.show_diagnostic().map_err(internal)?;
+            Ok(vec![])
+        }
+        "commands.screensaver" => {
+            let request: commands::ScreensaverRequest = decode(&call.payload)?;
+            match commands::ScreensaverState::try_from(request.state)
+                .map_err(|_| Status::invalid_argument("unknown screensaver state"))?
+            {
+                commands::ScreensaverState::Start => state
+                    .with_screensaver(|s, state| s.start(state, request.fade_in))
+                    .map_err(internal)?,
+                commands::ScreensaverState::Stop => state
+                    .with_screensaver(|s, state| s.request_stop(state))
+                    .map_err(internal)?,
+                commands::ScreensaverState::Preview => {
+                    let parent = HWND(request.preview_hwnd as isize as *mut _);
+                    state
+                        .with_screensaver(|s, state| s.show_preview(state, parent))
+                        .map_err(internal)?;
+                }
+                commands::ScreensaverState::Configure => state
+                    .runner
+                    .as_mut()
+                    .ok_or_else(|| Status::unavailable("UI runner unavailable"))?
+                    .show(&[])
+                    .map_err(internal)?,
+            }
+            Ok(vec![])
+        }
         "commands.shut_down" => {
             *quit = true;
             Ok(vec![])
@@ -1279,7 +1357,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
             // A private profile records the choice and registers nothing.
             if next.startup != state.settings.startup && !state.private_profile {
                 system::apply_windows_startup(
-                    crate::state::RUN_VALUE,
+                    state.run_value(),
                     next.startup,
                     &std::env::current_exe().map_err(internal)?,
                 )
@@ -1348,7 +1426,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 .unwrap_or(std::path::Path::new("."))
                 .to_string_lossy()
                 .into_owned(),
-            assembly_version: env!("CARGO_PKG_VERSION").into(),
+            assembly_version: lively_models::default_app_version(),
             is_core_initialized: true,
         }
         .encode_to_vec()),
@@ -1414,7 +1492,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 .updater
                 .check(
                     &lively_common::network::HttpDownloadService::default(),
-                    env!("CARGO_PKG_VERSION"),
+                    &lively_models::default_app_version(),
                 )
                 .map_err(internal)?;
             Ok(vec![])
@@ -1435,27 +1513,41 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
             }
             .encode_to_vec())
         }
+        // Upstream ignores a switch to the channel in use; otherwise it installs the other
+        // channel's newest release.
         "update.switch_release_channel" => {
             let request: lively_ipc::update::SwitchReleaseChannelRequest = decode(&call.payload)?;
             let channel = update_channel(request.channel)?;
+            if lively_shell::native::system::packaged() {
+                return Err(Status::failed_precondition("msix not supported."));
+            }
+            if channel == state.updater.channel {
+                return Ok(vec![]);
+            }
+            let mut other = state.updater.clone();
+            other.switch(channel);
+            let candidate = other
+                .latest(
+                    &lively_common::network::HttpDownloadService::default(),
+                    channel,
+                )
+                .map_err(|e| Status::failed_precondition(e.to_string()))?;
+            other.candidate = Some(candidate);
             let old = state.settings.is_beta_opt_in;
             state.settings.is_beta_opt_in = channel == crate::updater::Channel::Beta;
             if let Err(e) = state.save_settings() {
                 state.settings.is_beta_opt_in = old;
                 return Err(internal(e));
             }
-            state.updater.switch(channel);
+            state.updater = other;
+            install_update(state);
             Ok(vec![])
         }
         "update.start_update" => {
-            state
-                .updater
-                .install(
-                    &lively_common::network::HttpDownloadService::default(),
-                    &crate::updater::SystemInstaller,
-                    &state.paths.temp_dir.join("updates"),
-                )
-                .map_err(|e| Status::failed_precondition(e.to_string()))?;
+            // Nothing happens unless a newer version was found.
+            if state.updater.candidate.is_some() {
+                install_update(state);
+            }
             Ok(vec![])
         }
         _ => Err(Status::unimplemented(format!(
@@ -1497,6 +1589,51 @@ fn screenshot_key(state: &State, payload: &[u8]) -> Result<(String, String), Sta
 }
 fn persist_running_layout(state: &mut State) -> Result<(), Status> {
     state.sync_layouts().map_err(internal)
+}
+/// Download and run the installer off the main thread, then end the message loop.
+fn install_update(state: &State) {
+    let updater = state.updater.clone();
+    let directory = state.paths.temp_dir.join("updates");
+    let message = state
+        .resources
+        .get("LivelyExceptionAppUpdateFail")
+        .to_owned();
+    let quiet = state.private_profile;
+    // SAFETY: a query of this thread's id; this is the thread that owns the message loop.
+    let main = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    std::thread::spawn(move || {
+        struct Silent;
+        impl startup::MessageBox for Silent {
+            fn error(&mut self, _: &str, _: &str) {}
+        }
+        let transport = lively_common::network::HttpDownloadService::default();
+        let installer = crate::updater::SystemInstaller;
+        let quit = if quiet {
+            crate::updater::run_installer(
+                &updater,
+                &transport,
+                &installer,
+                &directory,
+                &message,
+                &mut Silent,
+            )
+        } else {
+            crate::updater::run_installer(
+                &updater,
+                &transport,
+                &installer,
+                &directory,
+                &message,
+                &mut system::ErrorBox,
+            )
+        };
+        if quit {
+            // SAFETY: a message without pointers to the core's main thread.
+            if let Err(error) = unsafe { PostThreadMessageW(main, WM_QUIT, WPARAM(0), LPARAM(0)) } {
+                tracing::error!(%error, "cannot quit for the installer");
+            }
+        }
+    });
 }
 fn update_channel(value: i32) -> Result<crate::updater::Channel, Status> {
     match value {
@@ -1586,5 +1723,22 @@ mod tests {
         let roundtrip = settings_from_wire(wire, &model).unwrap();
         assert_eq!(roundtrip, model);
         assert!(idle_from_wire(99).is_err());
+    }
+    #[test]
+    // FIRST-20: a disconnected or unset display resolves to the primary one.
+    fn selected_display_resolution() {
+        let display = |id: &str, primary| lively_models::DisplayMonitor {
+            device_id: Some(id.into()),
+            is_primary: primary,
+            bounds: lively_models::Rectangle::new(0, 0, 10, 10),
+            ..Default::default()
+        };
+        let connected = [display("a", false), display("b", true)];
+        let id = |selected: Option<&lively_models::DisplayMonitor>| {
+            resolve_display(selected, &connected).unwrap().device_id
+        };
+        assert_eq!(id(Some(&connected[0])).as_deref(), Some("a"));
+        assert_eq!(id(Some(&display("gone", false))).as_deref(), Some("b"));
+        assert_eq!(id(None).as_deref(), Some("b"));
     }
 }

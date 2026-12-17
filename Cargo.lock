@@ -2819,7 +2819,6 @@ dependencies = [
  "lively-shell",
  "lively-sysinfo",
  "prost",
- "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -2828,6 +2827,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tracing",
+ "url",
  "windows",
 ]
 
@@ -2846,6 +2846,8 @@ name = "lively-gallery"
 version = "3.0.0-alpha.1"
 dependencies = [
  "chrono",
+ "lively-common",
+ "lively-models",
  "reqwest",
  "serde",
  "serde_json",
@@ -2855,6 +2857,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

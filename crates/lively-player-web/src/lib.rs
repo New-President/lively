@@ -56,6 +56,8 @@ pub struct StartArgs {
     /// `WebBrowser=cef`: links asking for a new window load in the wallpaper itself,
     /// as under upstream's CefSharp player, instead of opening the default browser.
     #[arg(long, num_args=0..=1, default_missing_value="true")]
+    // Left out when off, so that a player built before this option accepts the request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wallpaper_popups_in_view: bool,
 }
 impl Default for StartArgs {
@@ -470,12 +472,17 @@ mod tests {
     use super::*;
     #[test]
     fn online_addresses_are_rewritten_like_upstream() {
-        let shader = "https://www.shadertoy.com/embed/XsXXDn?gui=false&t=10&paused=false&muted=true";
+        let shader =
+            "https://www.shadertoy.com/embed/XsXXDn?gui=false&t=10&paused=false&muted=true";
         for url in [
             "https://www.shadertoy.com/view/XsXXDn",
             "shadertoy.com/view/XsXXDn/",
         ] {
-            assert_eq!(online_target(url), Target::Shadertoy(shader.into()), "{url}");
+            assert_eq!(
+                online_target(url),
+                Target::Shadertoy(shader.into()),
+                "{url}"
+            );
         }
         let video = "https://www.youtube.com/embed/dQw4w9WgXcQ?version=3&rel=0&autoplay=1&loop=1&controls=0&playlist=dQw4w9WgXcQ";
         for url in [
@@ -525,6 +532,15 @@ mod tests {
         }
     }
     #[test]
+    fn options_an_older_player_does_not_know_are_left_out_when_off() {
+        let mut args = StartArgs::default();
+        let value = serde_json::to_value(&args).unwrap();
+        assert!(value.get("wallpaper_popups_in_view").is_none(), "{value}");
+        args.wallpaper_popups_in_view = true;
+        let value = serde_json::to_value(&args).unwrap();
+        assert_eq!(value["wallpaper_popups_in_view"], true);
+    }
+    #[test]
     fn upstream_launch_arguments_are_accepted() {
         // What the core makes of `LivelyInfo.Arguments` such as `--audio --pause-event true`.
         let a = StartArgs::try_parse_from([
@@ -567,7 +583,10 @@ mod tests {
     }
     #[test]
     fn local_file_names_stay_one_path_segment() {
-        assert_eq!(local_url("h.localhost", "index.html"), "https://h.localhost/index.html");
+        assert_eq!(
+            local_url("h.localhost", "index.html"),
+            "https://h.localhost/index.html"
+        );
         assert_eq!(
             local_url("h.localhost", "50% #1?.html"),
             "https://h.localhost/50%25 %231%3F.html"

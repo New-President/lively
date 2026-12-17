@@ -254,3 +254,22 @@ fn executable_exit_codes() {
     assert_eq!(code, i32::from(EXIT_USAGE));
     assert!(err.contains("Required option 'value' is missing."), "{err}");
 }
+
+/// CLI-08, the part owned by the command line: `app --showApp` parses to the
+/// option the core acts on and reaches the core's command channel unchanged.
+/// The core must call its UI runner on `show_app` (`Some(true)` shows, `Some(false)` closes).
+#[test]
+fn show_app_is_parsed_and_forwarded() {
+    use lively_cli::{Command, parse};
+    let pipe = pipe_name("showapp");
+    let received = mock_core(&pipe);
+    for (word, value) in [("true", true), ("false", false)] {
+        let args = ["app", "--showApp", word];
+        let Ok(Command::App(options)) = parse(&args) else {
+            panic!("not an app command: {args:?}");
+        };
+        assert_eq!(options.show_app, Some(value));
+        assert_eq!(livelycu(&pipe, &args).0, EXIT_OK);
+        assert_eq!(received.try_recv().unwrap(), args);
+    }
+}

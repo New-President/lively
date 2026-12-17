@@ -193,8 +193,8 @@ unsafe extern "system" fn preview_procedure(
         let mut area = RECT::default();
         if GetClientRect(window, &mut area).is_ok() {
             static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            let turn = STARTED.get_or_init(Instant::now).elapsed().as_secs_f32()
-                / SPIN.as_secs_f32();
+            let turn =
+                STARTED.get_or_init(Instant::now).elapsed().as_secs_f32() / SPIN.as_secs_f32();
             let pixels = spun_icon(turn.fract() * std::f32::consts::TAU);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -252,7 +252,7 @@ fn spun_icon(angle: f32) -> Vec<u8> {
     };
     let (sin, cos) = angle.sin_cos();
     let middle = (SPIN_SIZE - 1) as f32 / 2.0;
-    for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+    for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (index as i32 % SPIN_SIZE) as f32 - middle;
         let y = (index as i32 / SPIN_SIZE) as f32 - middle;
         // Each target pixel takes the source pixel that turns onto it.
@@ -262,7 +262,7 @@ fn spun_icon(angle: f32) -> Vec<u8> {
         if inside.contains(&from_x) && inside.contains(&from_y) {
             let [red, green, blue, alpha] = icon.get_pixel(from_x as u32, from_y as u32).0;
             let over_black = |value: u8| (u16::from(value) * u16::from(alpha) / 255) as u8;
-            pixel.copy_from_slice(&[over_black(blue), over_black(green), over_black(red), 0]);
+            *pixel = [over_black(blue), over_black(green), over_black(red), 0];
         }
     }
     pixels
@@ -597,7 +597,12 @@ impl Screensaver {
     }
 
     /// The fade-in layer stays over the loading players, then fades away.
-    fn reveal(&mut self, since: Instant, input: u32, reveal: Option<Instant>) -> anyhow::Result<()> {
+    fn reveal(
+        &mut self,
+        since: Instant,
+        input: u32,
+        reveal: Option<Instant>,
+    ) -> anyhow::Result<()> {
         let Some(cover) = self.fade.as_ref() else {
             return Ok(());
         };

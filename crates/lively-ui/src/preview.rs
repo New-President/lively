@@ -1,7 +1,60 @@
 //! Core-owned windowed preview lifecycle. This client never joins the worker queue.
 use crate::UiError;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
+
+/// Lines of the tree; the rest is summed up in one line.
+const TREE_LINES: usize = 40;
+
+/// Two levels of `folder`, folders first. Empty when it holds a single entry.
+/// Runs on the command reader thread.
+pub fn project_tree(folder: &Path) -> Vec<String> {
+    let list = |folder: &Path| {
+        let mut entries: Vec<(bool, String, std::path::PathBuf)> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let file = !entry.file_type().is_ok_and(|kind| kind.is_dir());
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (file, name, entry.path())
+            })
+            .collect();
+        entries.sort_by_cached_key(|(file, name, _)| (*file, name.to_lowercase()));
+        entries
+    };
+    let top = list(folder);
+    if top.len() < 2 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for (file, name, path) in top {
+        if file {
+            lines.push(name);
+            continue;
+        }
+        lines.push(format!("{name}\\"));
+        for (file, child, _) in list(&path) {
+            lines.push(format!("      {child}{}", if file { "" } else { "\\" }));
+        }
+    }
+    if lines.len() > TREE_LINES {
+        let hidden = lines.len() - TREE_LINES;
+        lines.truncate(TREE_LINES);
+        lines.push(format!("… +{hidden}"));
+    }
+    lines
+}
+
+/// Upstream's limits of the three fields.
+pub const LIMITS: [usize; 3] = [100, 100, 5000];
+
+/// `text` cut to `limit` characters.
+pub fn limited(text: &str, limit: usize) -> &str {
+    text.char_indices()
+        .nth(limit)
+        .map_or(text, |(end, _)| &text[..end])
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
@@ -14,6 +67,8 @@ pub struct Preview {
     pub hwnd: i64,
     pub gif_capture: bool,
     pub source_folder: Option<String>,
+    /// What `source_folder` holds, when it is more than the one file.
+    pub source_tree: Vec<String>,
 }
 impl Preview {
     pub fn parse(value: Value) -> Option<Self> {
@@ -24,8 +79,12 @@ impl Preview {
             return None;
         }
         let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let source_folder = value["source_folder"].as_str().map(str::to_owned);
         Some(Self {
-            source_folder: value["source_folder"].as_str().map(str::to_owned),
+            source_tree: source_folder
+                .as_deref()
+                .map_or_else(Vec::new, |folder| project_tree(Path::new(folder))),
+            source_folder,
             session,
             folder,
             hwnd,
@@ -67,9 +126,9 @@ impl Decision {
     pub fn arguments(&self) -> Result<Vec<String>, UiError> {
         if self.session.is_empty()
             || (self.accept
-                && (self.title.chars().count() > 100
-                    || self.author.chars().count() > 100
-                    || self.description.chars().count() > 5000))
+                && (self.title.chars().count() > LIMITS[0]
+                    || self.author.chars().count() > LIMITS[1]
+                    || self.description.chars().count() > LIMITS[2]))
         {
             return Err(UiError(
                 "Title and author are limited to 100 characters; description to 5000".into(),
@@ -78,6 +137,9 @@ impl Decision {
         Ok(vec!["library-preview".into(), json!({ "session": self.session, "project_confirmed": self.project_confirmed, "action": if self.accept { "accept" } else { "cancel" }, "title": self.title, "author": self.author, "description": self.description, "website": self.website }).to_string()])
     }
 }
+
+/// How long a decision waits for the core's answer before it counts as failed.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Fresh transport/runtime: both the long Create/Edit RPC and ordinary queue
 /// requests can be in flight. No success is inferred before this RPC answers.
@@ -104,7 +166,7 @@ pub fn decide(
                             .map_err(|e| UiError(e.message().into()))?;
                         Ok(())
                     };
-                    tokio::time::timeout(Duration::from_secs(10), call)
+                    tokio::time::timeout(ANSWER_TIMEOUT, call)
                         .await
                         .unwrap_or_else(|_| {
                             Err(UiError(

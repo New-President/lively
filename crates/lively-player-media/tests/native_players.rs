@@ -331,6 +331,20 @@ struct Vlc {
 
 impl Vlc {
     fn start(video: &Path, hardware_decoding: bool, properties: Option<&Path>) -> Self {
+        Self::start_binary(
+            Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media")),
+            video,
+            hardware_decoding,
+            properties,
+        )
+    }
+
+    fn start_binary(
+        binary: &Path,
+        video: &Path,
+        hardware_decoding: bool,
+        properties: Option<&Path>,
+    ) -> Self {
         dpi_aware();
         let native = std::env::var_os("LIVELY_TEST_LIBVLC_DIR").expect("LIVELY_TEST_LIBVLC_DIR");
         let launch = launch::LibVlcLaunch {
@@ -344,11 +358,7 @@ impl Vlc {
         };
         let mut arguments = launch::libvlc_player_args(&launch);
         arguments.push("--wallpaper-verbose-log".into());
-        let mut player = PlayerProcess::start(
-            Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media")),
-            &arguments,
-            video.parent(),
-        );
+        let mut player = PlayerProcess::start(binary, &arguments, video.parent());
         let window = player.window();
         assert!(player.loaded(), "{:?}", player.seen);
         place(window, -9999, 0, 640, 360);
@@ -422,16 +432,121 @@ impl Vlc {
     }
 }
 
+#[test]
+#[ignore = "Requires libVLC 3 runtime and a Windows audio render endpoint"]
+fn libvlc_volume_and_mute_reach_the_native_audio_session() {
+    use windows::Win32::Media::Audio::{
+        AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+        ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::core::Interface;
+
+    let folder = tempfile::tempdir().unwrap();
+    let video = folder.path().join("silent-audio.mp4");
+    write_video_with_silent_audio(&video);
+    let properties = folder.path().join("LivelyProperties.json");
+    std::fs::write(&properties, br#"{"mute":{"type":"checkbox","value":true}}"#).unwrap();
+    // Give the test child its own executable path and audio-session identity.
+    let binary = folder.path().join("LivelyMediaAudioTest.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_Lively_Player_Media"), &binary).unwrap();
+    let mut vlc = Vlc::start_binary(&binary, &video, true, Some(&properties));
+    let pid = vlc.player.pid();
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: Balances this test thread's successful CoInitializeEx.
+            unsafe { CoUninitialize() }
+        }
+    }
+    // SAFETY: Initializes COM for the test thread. Interfaces below are dropped
+    // before the apartment, and only the child session is read.
+    let _apartment = unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        Apartment
+    };
+    // SAFETY: Standard COM activation and read-only endpoint discovery on the
+    // initialized thread.
+    let manager: IAudioSessionManager2 = unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+        let endpoint = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .unwrap();
+        endpoint.Activate(CLSCTX_ALL, None).unwrap()
+    };
+    let wait_audio = |volume: f32, muted: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            // SAFETY: All interfaces are live on the initialized thread. Only
+            // reads are performed, and only the owned child's state is sampled.
+            let actual = unsafe {
+                let sessions = manager.GetSessionEnumerator().unwrap();
+                (0..sessions.GetCount().unwrap()).find_map(|index| {
+                    let session = sessions.GetSession(index).unwrap();
+                    let control: IAudioSessionControl2 = session.cast().unwrap();
+                    if control.GetProcessId().unwrap() != pid
+                        || session.GetState().unwrap() != AudioSessionStateActive
+                    {
+                        return None;
+                    }
+                    let audio: ISimpleAudioVolume = session.cast().unwrap();
+                    Some((
+                        audio.GetMasterVolume().unwrap(),
+                        audio.GetMute().unwrap().as_bool(),
+                    ))
+                })
+            };
+            if actual.is_some_and(|(actual_volume, actual_muted)| {
+                (actual_volume - volume).abs() < 0.01 && actual_muted == muted
+            }) {
+                eprintln!("libVLC child audio session: {actual:?}");
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "libVLC child audio session: expected ({volume}, {muted}), got {actual:?}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    let mute = |vlc: &mut Vlc, value| {
+        vlc.player
+            .send(&IpcMessage::LivelyCheckbox(lively_models::LivelyCheckbox {
+                name: Some("mute".into()),
+                value,
+                ..Default::default()
+            }));
+    };
+
+    wait_audio(0.0, true);
+    vlc.player
+        .send(&IpcMessage::LivelyVolumeCmd(LivelyVolumeCmd {
+            volume: 50,
+            ..Default::default()
+        }));
+    // libVLC 3's MMDevice output cubes its linear volume for Core Audio.
+    let half_volume = 0.5_f32.powi(3);
+    wait_audio(half_volume, true);
+    mute(&mut vlc, false);
+    wait_audio(half_volume, false);
+    mute(&mut vlc, true);
+    wait_audio(half_volume, true);
+    vlc.next_loop();
+    vlc.shows("dark frame after replay", (320, 180), |[r, g, b]| {
+        (40..80).contains(&r) && r.abs_diff(g) < 5 && r.abs_diff(b) < 5
+    });
+    wait_audio(half_volume, true);
+    mute(&mut vlc, false);
+    wait_audio(half_volume, false);
+    vlc.close();
+}
+
 fn reddish([r, g, b]: [u8; 3]) -> bool {
     r > 120 && r > g.saturating_add(40) && r > b.saturating_add(40)
-}
-
-fn grey([r, g, b]: [u8; 3]) -> bool {
-    r > 40 && r.abs_diff(g) < 12 && r.abs_diff(b) < 12
-}
-
-fn dark(pixel: [u8; 3]) -> bool {
-    pixel.iter().all(|v| *v < 40)
 }
 
 #[test]
@@ -449,7 +564,11 @@ fn libvlc_property_messages_change_what_is_shown() {
         .unwrap(),
     )
     .unwrap();
-    let minimum = native_minimum_saturation(&video);
+    let long = folder.path().join("reference.mp4");
+    write_video(&long, 320, 240, 30, 1800, Pattern::Colour);
+    let native = Native::start(&long);
+    let minimum = native.changed(4, 0.0);
+    assert!(!reddish(minimum), "saturation kept the colour: {minimum:?}");
     let desaturated = |pixel| same_colour(pixel, minimum);
     let mut vlc = Vlc::start(&video, true, Some(&properties));
     let centre = (320, 180);
@@ -465,18 +584,22 @@ fn libvlc_property_messages_change_what_is_shown() {
     vlc.shows("restore button", centre, desaturated);
     vlc.slider("saturation", 0.0);
     vlc.shows("saturation restored again", centre, reddish);
-    vlc.slider("brightness", -100.0);
-    vlc.shows("brightness", centre, dark);
-    vlc.slider("brightness", 0.0);
-    vlc.shows("brightness restored", centre, reddish);
-    vlc.slider("contrast", -100.0);
-    vlc.shows("contrast", centre, grey);
-    vlc.slider("contrast", 0.0);
-    vlc.shows("contrast restored", centre, reddish);
-    vlc.slider("hue", 100.0);
-    vlc.shows("hue", centre, |[r, g, _]| g > r);
-    vlc.slider("hue", 0.0);
-    vlc.shows("hue restored", centre, reddish);
+    native.set(4, 1.0);
+    for (name, slider, option, value, default) in [
+        ("brightness", -100.0, 2, 0.0, 1.0),
+        ("contrast", -100.0, 1, 0.0, 1.0),
+        ("hue", 100.0, 3, 180.0, 0.0),
+    ] {
+        let expected = native.changed(option, value);
+        vlc.slider(name, slider);
+        vlc.shows(&format!("{name} (native {expected:?})"), centre, |pixel| {
+            same_colour(pixel, expected)
+        });
+        native.set(option, default);
+        vlc.slider(name, 0.0);
+        vlc.shows(&format!("{name} restored"), centre, reddish);
+    }
+    drop(native);
     // An unknown type and a mute without an audio track change nothing.
     vlc.player.send_line(r#"{"Type":99}"#);
     vlc.player
@@ -558,19 +681,64 @@ fn libvlc_screenshot_answers_success_or_failure() {
     write_video(&video, 320, 240, 30, 300, Pattern::Ring);
     for hardware in [true, false] {
         let mut vlc = Vlc::start(&video, hardware, None);
+        assert!(is_per_monitor_v2(vlc.window), "DISP-05: libVLC player");
         let good = folder.path().join(format!("shot-{hardware}.png"));
         let (name, success) = vlc.screenshot(&good);
         assert!(success, "{:?}", vlc.player.seen);
         assert_eq!(name.as_deref(), good.file_name().unwrap().to_str());
         assert_eq!(&std::fs::read(&good).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
+        // The core always asks for `.jpg` (VideoLibVlcPlayer.cs:283). Upstream
+        // hands that name to libVLC unchanged and libVLC writes PNG data into
+        // it (see `libvlc_direct_snapshot_to_a_jpg_name_shows_what_upstream_writes`),
+        // so the file is kept as upstream makes it; it has to decode as the
+        // frame, which is what every consumer of it (WIC, WPF) needs.
+        let jpeg = folder.path().join(format!("shot-{hardware}.jpg"));
+        let (name, success) = vlc.screenshot(&jpeg);
+        assert!(success, "{:?}", vlc.player.seen);
+        assert_eq!(name.as_deref(), jpeg.file_name().unwrap().to_str());
+        let centre = snapshot_pixel(&jpeg);
+        assert!(
+            centre.iter().all(|c| (30..230).contains(c)) && centre[0].abs_diff(centre[2]) < 12,
+            "the .jpg snapshot is not the grey centre of the ring clip: {centre:?}"
+        );
         let bad = folder.path().join("no such folder").join("shot.png");
         let (name, success) = vlc.screenshot(&bad);
         assert!(!success && !bad.exists());
         assert_eq!(name.as_deref(), Some("shot.png"));
+        let bad_jpeg = folder.path().join("no such folder").join("shot.jpg");
+        let (_, success) = vlc.screenshot(&bad_jpeg);
+        assert!(!success && !bad_jpeg.exists());
         // The failure is reported, so `close` would find it.
         vlc.player.seen.clear();
         vlc.close();
     }
+}
+
+/// What upstream's own call writes for a `.jpg` name: it hands the path to
+/// `libvlc_video_take_snapshot` unchanged (Form1.cs:228), so this is the file
+/// the original program produces. Printed so the evidence file can state it.
+#[test]
+#[ignore = "Requires libVLC 3 runtime; set LIVELY_TEST_LIBVLC_DIR and run --ignored"]
+fn libvlc_direct_snapshot_to_a_jpg_name_shows_what_upstream_writes() {
+    let folder = tempfile::tempdir().unwrap();
+    let video = folder.path().join("ring.mp4");
+    write_video(&video, 320, 240, 30, 300, Pattern::Ring);
+    let (reference, _host) = native_reference(&video);
+    std::thread::sleep(Duration::from_millis(1500));
+    let target = folder.path().join("direct.jpg");
+    let path = CString::new(target.to_str().unwrap()).unwrap();
+    // SAFETY: The reference owns the live player; the path is null terminated.
+    let result =
+        unsafe { (reference.library.take_snapshot)(reference.player, 0, path.as_ptr(), 0, 0) };
+    assert_eq!(result, 0);
+    let start = std::time::Instant::now();
+    while !target.exists() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let head = std::fs::read(&target).unwrap();
+    eprintln!("upstream call writes {:02X?} for a .jpg name", &head[..4]);
+    assert!(head.starts_with(b"\x89PNG") || head.starts_with(b"\xFF\xD8"));
 }
 
 /// libVLC driven by the calls upstream makes, without any code of ours, so the
@@ -614,9 +782,7 @@ fn settled_pixel(window: windows::Win32::Foundation::HWND, allow_dark: bool) -> 
         }
         let pixel = capture(window).pixel(320, 180);
         stable = if pixel == previous { stable + 1 } else { 0 };
-        if start.elapsed() > Duration::from_secs(1)
-            && stable >= 5
-            && (allow_dark || pixel[0] > 40)
+        if start.elapsed() > Duration::from_secs(1) && stable >= 5 && (allow_dark || pixel[0] > 40)
         {
             return pixel;
         }
@@ -669,27 +835,51 @@ fn same_colour(a: [u8; 3], b: [u8; 3]) -> bool {
     a.into_iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
 }
 
-/// What libVLC itself shows for this video with saturation at its minimum. Some
-/// drivers (libVLC 3.0.21 on D3D11 here) leave a colour tint where a neutral
-/// grey is expected; upstream shows the same, so it is what the player must show.
-fn native_minimum_saturation(video: &Path) -> [u8; 3] {
-    let (reference, host) = native_reference(video);
-    let default = settled_pixel(host.hwnd(), false);
-    assert!(
-        reddish(default),
-        "reference did not decode colour: {default:?}"
-    );
-    // SAFETY: The reference owns the live player; option 4 is Saturation.
-    unsafe { (reference.library.set_adjust_float)(reference.player, 4, 0.0) };
-    let minimum = settled_pixel(host.hwnd(), false);
-    assert!(
-        !reddish(minimum) && !same_colour(minimum, default),
-        "native saturation had no effect: {default:?} -> {minimum:?}"
-    );
-    minimum
+/// libVLC driven directly, as upstream drives it. Its picture is what the player
+/// must show for the same adjust calls: some drivers (libVLC 3.0.21 on D3D11
+/// here) tint a picture without saturation and turn it black at zero contrast or
+/// a reversed hue, where neutral grey or other colours would be expected.
+struct Native {
+    // Declared before the window so libVLC is released first.
+    reference: Reference,
+    host: HostWindow,
+    default: [u8; 3],
 }
 
-/// Compare IPC/property-file output with the native calls used by upstream.
+impl Native {
+    /// `video` has to be longer than the test: the reference does not loop.
+    fn start(video: &Path) -> Self {
+        let (reference, host) = native_reference(video);
+        let default = settled_pixel(host.hwnd(), false);
+        assert!(
+            reddish(default),
+            "reference did not decode colour: {default:?}"
+        );
+        Self {
+            reference,
+            host,
+            default,
+        }
+    }
+
+    /// Set one adjust option and report the picture, which has to differ from
+    /// the default one.
+    fn changed(&self, option: u32, value: f32) -> [u8; 3] {
+        self.set(option, value);
+        let pixel = settled_pixel(self.host.hwnd(), true);
+        assert!(
+            !same_colour(pixel, self.default),
+            "native option {option} had no effect: {pixel:?}"
+        );
+        pixel
+    }
+
+    fn set(&self, option: u32, value: f32) {
+        // SAFETY: The reference owns the live player; the option is one of its own.
+        unsafe { (self.reference.library.set_adjust_float)(self.reference.player, option, value) };
+    }
+}
+
 #[test]
 #[ignore = "Requires libVLC 3 runtime; set LIVELY_TEST_LIBVLC_DIR and run --ignored"]
 fn libvlc_property_output_matches_direct_native_calls() {

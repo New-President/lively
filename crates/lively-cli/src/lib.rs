@@ -12,6 +12,7 @@
 pub mod client;
 mod grammar;
 mod help;
+pub mod lifecycle;
 mod options;
 
 pub use grammar::{ParseError, Rejection, Verb, parse};

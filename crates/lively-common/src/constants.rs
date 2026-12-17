@@ -31,9 +31,22 @@ pub struct CommonPaths {
 }
 impl CommonPaths {
     /// Supply both roots explicitly so tests never touch the installed application.
+    /// The cache folder is upstream's name, which fixtures pin; use [`Self::for_identity`] for
+    /// a real profile.
     pub fn new(app_data: impl AsRef<Path>, temporary: impl AsRef<Path>) -> Self {
+        Self::named(APPLICATION_NAME, app_data, temporary)
+    }
+    /// As [`Self::new`], with the temp cache folder named for the product identity.
+    pub fn for_identity(
+        identity: crate::identity::Identity,
+        app_data: impl AsRef<Path>,
+        temporary: impl AsRef<Path>,
+    ) -> Self {
+        Self::named(identity.application_name(), app_data, temporary)
+    }
+    fn named(cache_name: &str, app_data: impl AsRef<Path>, temporary: impl AsRef<Path>) -> Self {
         let a = app_data.as_ref();
-        let t = temporary.as_ref().join(APPLICATION_NAME);
+        let t = temporary.as_ref().join(cache_name);
         Self {
             app_data_dir: a.into(),
             log_dir: a.join("logs"),
@@ -57,15 +70,17 @@ impl CommonPaths {
             midas_dir: a.join("ML/Midas"),
         }
     }
-    /// Derive paths from the current user's LOCALAPPDATA, without touching disk.
+    /// The default profile of the running package's identity, without touching disk: the
+    /// Rust product's own folders, or upstream's only for a marked replacement package.
+    /// Neither `--data-dir` nor `LIVELY_DATA_DIR` is consulted; use
+    /// [`crate::identity::Profile::resolve`] for the full precedence.
     pub fn for_current_user() -> std::io::Result<Self> {
-        let local = std::env::var_os("LOCALAPPDATA").ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "LOCALAPPDATA missing")
-        })?;
-        Ok(Self::new(
-            PathBuf::from(local).join(APPLICATION_NAME),
-            std::env::temp_dir(),
-        ))
+        let identity = crate::identity::current_identity()?;
+        let environment = crate::identity::Environment {
+            data_dir: None,
+            ..crate::identity::Environment::current()
+        };
+        Ok(crate::identity::Profile::resolve_with(None, identity, &environment)?.paths())
     }
 }
 /// The named-pipe name retained for Lively 1.9+ clients.

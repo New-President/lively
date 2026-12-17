@@ -17,6 +17,18 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         lively_ui::localization::text(resources, key).into()
     };
     UiText {
+        about_wallpaper: get("about_wallpaper"),
+        show_on_disk: get("show_on_disk"),
+        r#type: get("type"),
+        size: get("size"),
+        launch_options: get("launch_options"),
+        external_app_warning: get("external_app_warning"),
+        error: get("error"),
+        learn_more: get("learn_more"),
+        close: get("close"),
+        webview_required: get("webview_required"),
+        download: get("download"),
+        delete_permanent: get("delete_permanent"),
         app_rules: get("app_rules"),
         app_rules_description: get("app_rules_description"),
         choose_application: get("choose_application"),
@@ -66,6 +78,8 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         screensaver_same: get("screensaver_same"),
         screensaver_custom: get("screensaver_custom"),
         screensaver: get("screensaver"),
+        select_screensaver: get("select_screensaver"),
+        screensaver_settings: get("screensaver_settings"),
         wallpaper: get("wallpaper"),
         volume: get("volume"),
         close_wallpapers: get("close_wallpapers"),

@@ -6,6 +6,13 @@ use std::{
     time::Duration,
 };
 fn main() -> anyhow::Result<()> {
+    // The real player's way of saying that the WebView2 runtime is missing.
+    if let Some(code) = std::env::var("LIVELY_FAKE_WEB_EXIT")
+        .ok()
+        .and_then(|code| code.parse().ok())
+    {
+        std::process::exit(code);
+    }
     let mut modes = BTreeMap::<String, String>::new();
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
