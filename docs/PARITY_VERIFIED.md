@@ -202,3 +202,11 @@ DISP-17, LIB-37, UPD-07. Reload now closes the old player before it replies, lik
 
 Open: the single "watchdog receipt timed out" was not reproduced in 16 more runs, half of
 them under CPU load. No cause was found and the 5-second limit is unchanged.
+
+## Unused settings (Gemini 4 Neon trial), 2026-12-17 15:30
+
+21 rows: SET-05, 06, 07, 17, 18, 19, 22, 25, 26, 29, 30, 37, 45, 48, 53, 54, 56, 62, 63,
+70, 74. Test: `crates/lively-models/tests/unused_settings.rs`. The manager compared all 21
+defaults with the C# constructor and enums, ran the crate's tests and strict Clippy, and saw
+the test fail for a wrong number, a wrong enum default and a wrong name. Only the formatting
+was corrected.
