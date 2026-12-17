@@ -99,9 +99,10 @@ pub enum Command {
         value: serde_json::Value,
     },
     ResetProperties,
-    /// Delete the selected file of a folder control.
+    /// Delete one file of a folder control, selected or not.
     DeletePropertyFile {
         name: String,
+        file: String,
     },
     ImportPropertyFiles {
         name: String,
@@ -1127,13 +1128,17 @@ impl Session {
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
-            Command::DeletePropertyFile { name } => {
+            Command::DeletePropertyFile { name, file } => {
                 let mut vm = self.customising()?;
-                let (path, next) = vm.selected_file(&name).map_err(ui)?;
-                match next {
+                let (path, after) = vm.deletion(&name, &file).map_err(ui)?;
+                match after {
                     // Away from the file first, so that the player releases it.
-                    Some(file) => select_file(clients, &mut vm, &name, &file).await?,
-                    None => vm.clear_selection(&name).map_err(ui)?,
+                    crate::FileDeletion::Select(file) => {
+                        select_file(clients, &mut vm, &name, &file).await?
+                    }
+                    crate::FileDeletion::Clear => vm.clear_selection(&name).map_err(ui)?,
+                    // Another file: the selection and the player stay as they are.
+                    crate::FileDeletion::Keep => {}
                 }
                 std::fs::remove_file(&path).map_err(internal)?;
                 vm.refresh_folder_items().map_err(ui)?;

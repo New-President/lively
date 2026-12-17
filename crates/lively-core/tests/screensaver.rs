@@ -138,12 +138,12 @@ fn show_and_stop() {
     });
 }
 
-async fn screensaver(core: &Core, state: ScreensaverState, preview: i32) {
+async fn screensaver(core: &Core, state: ScreensaverState, preview: i32, fade_in: bool) {
     CommandsClient::new(core.channel())
         .screensaver(ScreensaverRequest {
             state: state.into(),
             preview_hwnd: preview,
-            fade_in: false,
+            fade_in,
         })
         .await
         .unwrap();
@@ -172,19 +172,26 @@ fn screensaver_call() {
         .await;
         core.set(&folder, 1).await.unwrap();
         core.wait_running(1).await;
-        screensaver(&core, ScreensaverState::Start, 0).await;
-        assert_eq!(core.windows(COVER).len(), 1);
+        screensaver(&core, ScreensaverState::Start, 0, false).await;
+        let covers = core.windows(COVER);
+        assert_eq!(covers.len(), 1);
+        assert_eq!(frame(covers[0]).2 & WS_EX_LAYERED.0, 0);
         players(&core, 2).await;
-        screensaver(&core, ScreensaverState::Stop, 0).await;
+        screensaver(&core, ScreensaverState::Stop, 0, false).await;
         assert!(core.windows(COVER).is_empty());
         players(&core, 1).await;
 
-        screensaver(&core, ScreensaverState::Preview, handle).await;
+        screensaver(&core, ScreensaverState::Preview, handle, false).await;
         assert!(dialog.has_preview());
 
         assert!(!record.exists());
-        screensaver(&core, ScreensaverState::Configure, 0).await;
+        screensaver(&core, ScreensaverState::Configure, 0, false).await;
         until("the UI was started", || record.exists()).await;
+
+        screensaver(&core, ScreensaverState::Start, 0, true).await;
+        let covers = core.windows(COVER);
+        assert_eq!(covers.len(), 1);
+        assert_ne!(frame(covers[0]).2 & WS_EX_LAYERED.0, 0);
         core.shut_down().await;
     });
 }

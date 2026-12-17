@@ -345,3 +345,64 @@ fn ipc_handshake_attaches_hwnd_honors_wploaded_and_applies_default_volume() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+fn simultaneous_sets_wait_for_the_first_load_before_replacing_it() {
+    use lively_ipc::desktop::SetWallpaperRequest;
+
+    let data = Data::new(1, |settings| {
+        media(settings);
+        settings.wallpaper_wait_time = 10_000;
+    });
+    let first = video(&data, "held-load");
+    let second = video(&data, "clean");
+    let args = Path::new(&first).join("held-load.mp4.args");
+    let release = Path::new(&first).join("held-load.mp4.release");
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "SetQueue", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        let mut client = core.desktop.clone();
+        let first_load = tokio::spawn(async move {
+            client
+                .set_wallpaper(SetWallpaperRequest {
+                    lively_info_path: first,
+                    monitor_id: "virtual-1".into(),
+                    ..Default::default()
+                })
+                .await
+        });
+        until("first player reached its load gate", || args.is_file()).await;
+        let mut client = core.desktop.clone();
+        let mut second_load = tokio::spawn(async move {
+            client
+                .set_wallpaper(SetWallpaperRequest {
+                    lively_info_path: second,
+                    monitor_id: "virtual-1".into(),
+                    ..Default::default()
+                })
+                .await
+        });
+        let pending = tokio::time::timeout(Duration::from_millis(500), &mut second_load).await;
+        std::fs::write(release, "").unwrap();
+        assert!(
+            pending.is_err(),
+            "second set completed while first was loading"
+        );
+        tokio::time::timeout(Duration::from_secs(12), first_load)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(12), second_load)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(core.running().await, ["virtual-1"]);
+        let players = core.wait_players(PLAYER, 1).await;
+        assert_eq!(players.len(), 1);
+        players.into_iter().for_each(support::Pinned::release);
+        core.shut_down().await;
+    });
+}

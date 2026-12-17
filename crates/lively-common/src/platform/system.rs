@@ -25,6 +25,17 @@ pub fn power_status() -> Result<SYSTEM_POWER_STATUS> {
     }
     Ok(status)
 }
+/// Pure battery-state decision from Windows `SYSTEM_POWER_STATUS` (`PowerUtil.cs:25-27`).
+/// Returns `true` only when `ACLineStatus` is `Offline` (`0`) and a system battery is present;
+/// `Online` (`1`), `Unknown` (`255`), desktops with `NoSystemBattery` (`128`), and API failures
+/// all return `false`.
+pub fn is_on_battery_status(status: Option<SYSTEM_POWER_STATUS>) -> bool {
+    status.is_some_and(|s| s.ACLineStatus == 0 && s.BatteryFlag != 128)
+}
+/// Whether this machine is currently running on battery power (`PowerUtil.GetACPowerStatus`).
+pub fn is_on_battery() -> bool {
+    is_on_battery_status(power_status().ok())
+}
 /// Read the DPI awareness of the calling thread.
 pub fn thread_dpi_awareness() -> DPI_AWARENESS {
     // SAFETY: Both APIs inspect only the calling thread.
@@ -53,20 +64,26 @@ pub fn display_scale(monitor: HMONITOR) -> Result<Option<f64>> {
 }
 /// Read AppsUseLightTheme without modifying the registry.
 pub fn windows_theme() -> AppTheme {
-    let mut value = 0u32;
-    let mut size = 4;
-    // SAFETY: RegGetValueW copies a DWORD into value; HKEY_CURRENT_USER is predefined.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&mut value as *mut u32).cast()),
-            Some(&mut size),
-        )
-    };
+    windows_theme_with(|| {
+        let mut value = 0u32;
+        let mut size = 4;
+        // SAFETY: RegGetValueW copies a DWORD into value; HKEY_CURRENT_USER is predefined.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        (status, value)
+    })
+}
+fn windows_theme_with(read: impl FnOnce() -> (WIN32_ERROR, u32)) -> AppTheme {
+    let (status, value) = read();
     let value = if status == ERROR_FILE_NOT_FOUND {
         Ok(None)
     } else if status.ok().is_ok() {
@@ -85,29 +102,34 @@ pub fn package_family_name() -> Result<Option<String>> {
     package_name(true)
 }
 fn package_name(family: bool) -> Result<Option<String>> {
-    let mut size = 0;
-    // SAFETY: The initial call requests the buffer size, the second has that many UTF-16 units.
-    unsafe {
-        let call = |size: &mut u32, buffer: Option<PWSTR>| {
+    package_name_with(|size, buffer| {
+        let ptr = buffer.map(|buf| PWSTR(buf.as_mut_ptr()));
+        // SAFETY: `ptr` is either None for a size query or points to `*size` writable UTF-16 units.
+        unsafe {
             if family {
-                GetCurrentPackageFamilyName(size, buffer)
+                GetCurrentPackageFamilyName(size, ptr)
             } else {
-                GetCurrentPackageFullName(size, buffer)
+                GetCurrentPackageFullName(size, ptr)
             }
-        };
-        let status = call(&mut size, None);
-        if status == APPMODEL_ERROR_NO_PACKAGE {
-            return Ok(None);
         }
-        if status != ERROR_INSUFFICIENT_BUFFER {
-            status.ok()?;
-        }
-        let mut buffer = vec![0u16; size as usize];
-        call(&mut size, Some(PWSTR(buffer.as_mut_ptr()))).ok()?;
-        Ok(Some(String::from_utf16_lossy(
-            &buffer[..size.saturating_sub(1) as usize],
-        )))
+    })
+}
+fn package_name_with(
+    mut call: impl FnMut(&mut u32, Option<&mut [u16]>) -> WIN32_ERROR,
+) -> Result<Option<String>> {
+    let mut size = 0;
+    let status = call(&mut size, None);
+    if status == APPMODEL_ERROR_NO_PACKAGE {
+        return Ok(None);
     }
+    if status != ERROR_INSUFFICIENT_BUFFER {
+        status.ok()?;
+    }
+    let mut buffer = vec![0u16; size as usize];
+    call(&mut size, Some(&mut buffer)).ok()?;
+    Ok(Some(String::from_utf16_lossy(
+        &buffer[..size.saturating_sub(1) as usize],
+    )))
 }
 /// Resolve the packaged LocalCache path below the supplied local-data root.
 pub fn packaged_local_app_data(local: &Path) -> Result<PathBuf> {
@@ -336,5 +358,92 @@ pub fn wait_for_process_or_game_window(
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // PARITY: THEME-04 (missing AppsUseLightTheme -> Light, >0 -> Light, 0 -> Dark, read error -> Dark).
+    fn windows_theme_maps_registry_status_and_value() {
+        assert_eq!(
+            windows_theme_with(|| (ERROR_FILE_NOT_FOUND, 0)),
+            AppTheme::Light
+        );
+        assert_eq!(windows_theme_with(|| (ERROR_SUCCESS, 1)), AppTheme::Light);
+        assert_eq!(windows_theme_with(|| (ERROR_SUCCESS, 2)), AppTheme::Light);
+        assert_eq!(windows_theme_with(|| (ERROR_SUCCESS, 0)), AppTheme::Dark);
+        assert_eq!(
+            windows_theme_with(|| (ERROR_ACCESS_DENIED, 1)),
+            AppTheme::Dark
+        );
+        assert_eq!(
+            windows_theme_with(|| (ERROR_UNSUPPORTED_TYPE, 1)),
+            AppTheme::Dark
+        );
+    }
+
+    #[test]
+    // PARITY: PKG-01 (APPMODEL_ERROR_NO_PACKAGE -> unpackaged; ERROR_INSUFFICIENT_BUFFER + ERROR_SUCCESS -> packaged; other error -> Err).
+    fn package_identity_follows_win32_result_codes() {
+        let unpackaged = package_name_with(|_, _| APPMODEL_ERROR_NO_PACKAGE).unwrap();
+        assert_eq!(unpackaged, None);
+
+        let expected = "12030rocksdanister.LivelyWallpaper_2.2.1.0_x64__97hta09mmv6hy";
+        let utf16: Vec<u16> = expected.encode_utf16().chain(Some(0)).collect();
+        let mut calls = 0u32;
+        let packaged = package_name_with(|size, buffer| {
+            calls += 1;
+            match buffer {
+                None => {
+                    *size = utf16.len() as u32;
+                    ERROR_INSUFFICIENT_BUFFER
+                }
+                Some(buf) => {
+                    assert_eq!(buf.len(), utf16.len());
+                    buf.copy_from_slice(&utf16);
+                    *size = utf16.len() as u32;
+                    ERROR_SUCCESS
+                }
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(packaged.as_deref(), Some(expected));
+
+        let err = package_name_with(|_, _| ERROR_ACCESS_DENIED).unwrap_err();
+        assert!(matches!(err, Error::Windows(_)));
+    }
+
+    #[test]
+    // PARITY: PAUSE-07 (battery state from SYSTEM_POWER_STATUS: offline, online, unknown, no-battery desktop, API failure).
+    fn battery_state_handles_online_offline_unknown_desktop_and_failure() {
+        let sps = |ac: u8, battery: u8| {
+            Some(SYSTEM_POWER_STATUS {
+                ACLineStatus: ac,
+                BatteryFlag: battery,
+                ..Default::default()
+            })
+        };
+        // Running on battery (Offline = 0) with high, low, critical, normal, or unknown battery flag.
+        for flag in [0u8, 1, 2, 4, 255] {
+            assert!(is_on_battery_status(sps(0, flag)), "ac=0 flag={flag}");
+        }
+        // Plugged in / charging (Online = 1).
+        for flag in [0u8, 1, 8, 128, 255] {
+            assert!(!is_on_battery_status(sps(1, flag)), "ac=1 flag={flag}");
+        }
+        // Unknown AC line status (255), including unknown battery or no battery.
+        for flag in [0u8, 1, 128, 255] {
+            assert!(!is_on_battery_status(sps(255, flag)), "ac=255 flag={flag}");
+        }
+        // Desktop without a system battery (BatteryFlag::NoSystemBattery = 128) never pauses.
+        assert!(!is_on_battery_status(sps(0, 128)));
+        // GetSystemPowerStatus failure defaults to Online (not on battery), matching PowerUtil.cs:27.
+        assert!(!is_on_battery_status(None));
+        // Live read succeeds without panicking.
+        let _ = is_on_battery();
     }
 }

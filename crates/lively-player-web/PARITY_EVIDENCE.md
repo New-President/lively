@@ -155,3 +155,85 @@ Every behaviour of the setup program itself is therefore untested. The tests nam
    take a data folder without that.
 10. The core's Run value is `LivelyRust`; a release build needs `Lively`, or the startup
     setting and the installer manage two different entries (INST-09).
+
+## Real player follow-up
+
+The test names below refer to `tests/parity.rs` except where noted. Each cited row failed
+an intentional production mutation and passed with the original behavior restored.
+WEB-32 has no player test. Online fixtures return local HTML inside the real WebView2 request
+event after the production URL and header code has run. The tests use temporary profiles and
+block external requests. Debug-only stand-ins record requests to show DevTools or launch the
+browser after the player makes those decisions.
+
+| Row | Status | Test | Production call site | What is unproven |
+| --- | --- | --- | --- | --- |
+| WEB-11 | Proven | `volume_mutes_and_browser_ui_is_disabled`, `numeric_debug_port_enables_browser_ui_and_requests_devtools` | `src/host.rs:549` | |
+| WEB-18 | Partly | `pause_before_load_is_not_lost` | `src/host.rs:890`, `src/host.rs:1086` | Core send order and the upstream CEF transition delay. |
+| WEB-24 | Partly | `prefixed_command_line_options_reach_the_player` | `src/main.rs:22`, `src/host.rs:1133` | Core argument conversion and selecting a real audio device. |
+| WEB-25 | Partly | `missing_runtime_exits_with_code_two` | `src/main.rs:50` | Core error display after exit 2. |
+| WEB-12 | Partly | `numeric_debug_port_enables_browser_ui_and_requests_devtools` | `src/host.rs:556` | Opening and interacting with DevTools. |
+| WEB-13 | Partly | `only_user_popup_reaches_the_browser_launcher` | `src/host.rs:583`, `src/host.rs:605` | Desktop mouse forwarding and the OS browser launch. |
+| WEB-31 | Partly | `pop_ups_load_in_view_only_when_asked_to` | `src/host.rs:592` | Core launch from the CEF compatibility setting. |
+| WEB-17 | Partly | `youtube_url_pauses_and_resumes_media_by_default` | `src/host.rs:795`, `src/host.rs:836` | Pause and resume of live YouTube playback. |
+| WEB-06 | Partly | `browser_disables_hardware_media_keys_with_extra_features` | `src/host.rs:373`, `src/lib.rs:352` | Hardware media keys with another player active. |
+| WEB-22 | Partly | `paused_pages_get_no_data_and_the_track_returns_on_resume` | `src/host.rs:801`, `src/host.rs:842` | Core subscription and isolation for hardware and now-playing data. |
+| WEB-23 | Partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | `src/host.rs:1298` | Core routing for both `--audio` and `webaudio`, including live capture. |
+| JS-07 | Partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | `src/host.rs:896`, `src/lib.rs:460` | Live hardware samples. The page received all fixture fields with their types. |
+| JS-08 | Partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | `src/host.rs:896`, `src/lib.rs:464` | Live sessions and artwork. The page received the fixture and the string `"null"`. |
+| JS-09 | Partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | `src/host.rs:1298` | Capture rate with a real output device. The page received three ordered 128-bin arrays. |
+| WEB-02 | Partly | `tests/webview.rs::virtual_origin_storage_survives_restart` | `src/host.rs:714` | Migration of the original profile in a real upgrade. The test verifies the actual origin and storage across two processes. |
+| WEB-03 | Partly | `shadertoy_embed_loads_and_hides_controls` | `src/host.rs:726`, `src/host.rs:1078` | Playback, mute and GUI against the live Shadertoy site. |
+| WEB-04 | Partly | `youtube_embed_navigates_with_fallback_referer` | `src/host.rs:726`, `src/host.rs:740` | Live embed playback and YouTube acceptance of the referrer. |
+| WEB-32 | Not done | | `lively-common/src/logging.rs:54` exports an existing log. | WebView2 does not produce or truncate the CEF browser log. A replacement needs a production logging contract and a path shared with the exporter. |
+| PLAY-13 | Partly | `web_player_leaves_session_shutdown_to_the_core` | `src/host.rs:232` | Actual Windows session ending and core shutdown order. |
+| DISP-05 | Partly | `web_player_window_is_per_monitor_dpi_aware` | `src/host.rs:998`, `src/host.rs:1319` | Core DPI mode and physical placement on mixed-scale displays. |
+
+The host applies the pending pause on navigation completion. Upstream CEF delays its
+content-ready signal one second for transitions. The numeric debug setting requests built-in
+DevTools as upstream WebView2 does. Upstream CEF uses a remote debugging port. For YouTube the
+host preserves a present Referer and supplies the fallback when absent, matching upstream
+WebView2. Upstream CEF assigns the fallback unconditionally. The core owns system data
+subscriptions and selected audio-device capture.
+
+One full web run found two still-running WebView2 helpers at the existing stdin-close test's
+deadline. The host now closes its views and pumps COM for at most one second for the
+environment's browser-exit signal (`src/host.rs:174`). A shared profile can keep its browser
+alive past that interval. The shutdown test passed in the full run with this change.
+[Microsoft WebView2 BrowserProcessExited](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environment5#add_browserprocessexited)
+
+Manual checks, on a disposable Windows installation with a test profile:
+
+- Apply one local page with `WebDebugPort=9222` and inspect its DOM in DevTools. Clear the
+  setting, enable mouse forwarding, then click a local `target="_blank"` link and check
+  that the configured browser receives the URL. In CEF compatibility mode call `window.open`
+  with a local destination and verify that the wallpaper window navigates.
+- Apply a Shadertoy view URL and observe moving visuals, mute and hidden controls. Apply a
+  YouTube watch URL and verify autoplay, looping, hidden controls, and pause and resume of its
+  video and audio. With a separate music player active, use hardware playback keys and
+  confirm the music player receives them.
+- Apply paired pages with and without `--system-information`, `--system-nowplaying` and
+  `--pause-event`. Check callbacks through a playback transition, a media session with artwork
+  and the end of that session. Play a test tone on the selected output, apply an `--audio` page
+  and a `webaudio` page, and measure array lengths and arrival times in each page.
+- In a clean upgrade test, write a localStorage value in upstream, keep the wallpaper at the
+  same path, upgrade and check the value with the inherited profile. On a machine without
+  WebView2 verify the core displays the missing-runtime error after selecting a web wallpaper.
+- Start the core with a web wallpaper, log off and review logs for a core-initiated close.
+  Apply wallpaper on 100% and 150% monitors and inspect whether both reach their physical
+  edges.
+
+The debug `cargo fmt -p lively-player-web -- --check` and
+`cargo clippy -p lively-player-web --all-targets --locked -- -D warnings` checks passed.
+`cargo test -p lively-player-web --locked` reported 19 library tests and 37 parity tests
+passing. The WebView2 suite reported five passing and one failing. The existing
+`real_webview_native_frame_scheduler_semantics` test returned `Error: []` before teardown,
+the same symptom recorded earlier in this file. Its cause is not proven. Output tail:
+
+```text
+failures:
+    real_webview_native_frame_scheduler_semantics
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.67s
+
+error: test failed, to rerun pass `-p lively-player-web --test webview`
+```

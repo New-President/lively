@@ -184,6 +184,7 @@ mod tests {
                     model: Default::default(),
                     display: Default::default(),
                     property: String::new(),
+                    exited: false,
                     ready: false,
                     paused: false,
                     hardware: true,

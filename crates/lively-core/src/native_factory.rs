@@ -135,6 +135,18 @@ pub fn set_picture(
     model: &LibraryModel,
     settings: &SettingsModel,
 ) -> anyhow::Result<()> {
+    let path = model
+        .file_path
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("WallpaperFile: missing path"))?;
+    set_picture_file(display, path, settings)
+}
+
+pub(crate) fn set_picture_file(
+    display: &DisplayMonitor,
+    path: &str,
+    settings: &SettingsModel,
+) -> anyhow::Result<()> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -155,10 +167,7 @@ pub fn set_picture(
     let _apartment = Apartment;
     lively_desktop::picture::PictureWallpaper::new()?.set(
         display.device_id.as_deref().unwrap_or_default(),
-        model
-            .file_path
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("WallpaperFile: missing path"))?,
+        path,
         settings.wallpaper_arrangement,
         settings.wallpaper_scaling,
     )?;

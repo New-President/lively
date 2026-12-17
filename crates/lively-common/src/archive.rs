@@ -86,31 +86,39 @@ pub fn extract_reader<R: Read + Seek>(
         }
         ancestor = p.parent();
     }
+    let created = !destination.exists();
     fs::create_dir_all(destination)?;
-    for i in 0..z.len() {
-        let mut f = z.by_index(i)?;
-        let relative = safe_relative_path(f.name())?;
-        let mut target = destination.to_path_buf();
-        for component in relative.iter() {
-            target.push(component);
-            if target.exists() {
-                reject_link(&target)?;
+    let mut extract_entries = || -> Result<()> {
+        for i in 0..z.len() {
+            let mut f = z.by_index(i)?;
+            let relative = safe_relative_path(f.name())?;
+            let mut target = destination.to_path_buf();
+            for component in relative.iter() {
+                target.push(component);
+                if target.exists() {
+                    reject_link(&target)?;
+                }
             }
+            if f.is_dir() {
+                fs::create_dir_all(target)?;
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            // Atomic replacement also prevents opening an existing target through a hard link.
+            let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(destination))?;
+            std::io::copy(&mut f, &mut temp)?;
+            temp.as_file().sync_all()?;
+            temp.persist(target).map_err(|e| e.error)?;
         }
-        if f.is_dir() {
-            fs::create_dir_all(target)?;
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        // Atomic replacement also prevents opening an existing target through a hard link.
-        let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(destination))?;
-        std::io::copy(&mut f, &mut temp)?;
-        temp.as_file().sync_all()?;
-        temp.persist(target).map_err(|e| e.error)?;
+        Ok(())
+    };
+    let result = extract_entries();
+    if result.is_err() && created {
+        let _ = fs::remove_dir_all(destination);
     }
-    Ok(())
+    result
 }
 /// Create a package with relative names; files outside their root are rejected.
 pub fn create(path: &Path, groups: &[FileData]) -> Result<()> {

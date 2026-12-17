@@ -266,3 +266,146 @@ fn default_wallpaper_dir_is_the_rust_product_folder_never_upstream() {
             .join("Library")
     );
 }
+
+// PARITY: JS-07 JS-08 (IpcMessage deserialization and JSON serialization of HardwareUsageEventArgs
+// and NowPlayingEventArgs as produced by C# JsonConvert.SerializeObject and received by web player).
+#[test]
+fn js07_and_js08_ipc_payloads_match_csharp_serialization() {
+    // JS-07: HardwareUsageEventArgs exact C# keys, types and null handling.
+    let hw_json = br#"{
+        "Type": 10,
+        "Info": {
+            "NameCpu": "Fixture CPU",
+            "NameGpu": "Fixture GPU",
+            "NameNetCard": null,
+            "CurrentCpu": 12.5,
+            "CurrentGpu3D": 34.25,
+            "CurrentRamAvail": 8192.0,
+            "CurrentNetDown": 1024.5,
+            "CurrentNetUp": 512.75,
+            "TotalRam": 16384
+        }
+    }"#;
+    let hw_expected: Value = from_slice(hw_json).unwrap();
+    let hw_msg: IpcMessage = from_slice(hw_json).unwrap();
+    let IpcMessage::LivelySystemInformation(ref sys_info) = hw_msg else {
+        panic!("expected LivelySystemInformation, got {hw_msg:?}");
+    };
+    assert_eq!(sys_info.kind, MessageType::lsp_perfcntr);
+    assert!(sys_info.extra.is_empty());
+    let hw = sys_info.info.as_ref().unwrap();
+    assert!(hw.extra.is_empty());
+    assert_eq!(hw.name_cpu.as_deref(), Some("Fixture CPU"));
+    assert_eq!(hw.name_gpu.as_deref(), Some("Fixture GPU"));
+    assert_eq!(hw.name_net_card, None);
+    assert_eq!(hw.current_cpu, 12.5);
+    assert_eq!(hw.current_gpu3_d, 34.25);
+    assert_eq!(hw.current_ram_avail, 8192.0);
+    assert_eq!(hw.current_net_down, 1024.5);
+    assert_eq!(hw.current_net_up, 512.75);
+    assert_eq!(hw.total_ram, 16384);
+
+    let hw_roundtrip = serde_json::to_value(&hw_msg).unwrap();
+    assert_eq!(hw_roundtrip, hw_expected);
+    assert_eq!(
+        hw_roundtrip["Info"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "NameCpu",
+            "NameGpu",
+            "NameNetCard",
+            "CurrentCpu",
+            "CurrentGpu3D",
+            "CurrentRamAvail",
+            "CurrentNetDown",
+            "CurrentNetUp",
+            "TotalRam"
+        ]
+    );
+    assert!(hw_roundtrip["Info"]["NameNetCard"].is_null());
+    assert!(hw_roundtrip["Info"]["TotalRam"].is_i64());
+
+    // JS-08: NowPlayingEventArgs with base64 thumbnail, Genres array, null fields, and Info: null.
+    let np_json = br#"{
+        "Type": 11,
+        "Info": {
+            "AlbumArtist": "Fixture Album Artist",
+            "AlbumTitle": "Fixture Album",
+            "AlbumTrackCount": 12,
+            "Artist": "Fixture Artist",
+            "Genres": ["Ambient", "Electronic"],
+            "PlaybackType": "Audio",
+            "Subtitle": null,
+            "Thumbnail": "iVBORw0KGgo=",
+            "Title": "Fixture Song",
+            "TrackNumber": 3
+        }
+    }"#;
+    let np_expected: Value = from_slice(np_json).unwrap();
+    let np_msg: IpcMessage = from_slice(np_json).unwrap();
+    let IpcMessage::LivelySystemNowPlaying(ref np_wrap) = np_msg else {
+        panic!("expected LivelySystemNowPlaying, got {np_msg:?}");
+    };
+    assert_eq!(np_wrap.kind, MessageType::lsp_nowplaying);
+    assert!(np_wrap.extra.is_empty());
+    let np = np_wrap.info.as_ref().unwrap();
+    assert!(np.extra.is_empty());
+    assert_eq!(np.album_artist.as_deref(), Some("Fixture Album Artist"));
+    assert_eq!(np.album_title.as_deref(), Some("Fixture Album"));
+    assert_eq!(np.album_track_count, 12);
+    assert_eq!(np.artist.as_deref(), Some("Fixture Artist"));
+    assert_eq!(
+        np.genres.as_deref(),
+        Some(&["Ambient".to_string(), "Electronic".to_string()][..])
+    );
+    assert_eq!(np.playback_type.as_deref(), Some("Audio"));
+    assert_eq!(np.subtitle, None);
+    assert_eq!(np.thumbnail.as_deref(), Some("iVBORw0KGgo="));
+    assert_eq!(np.title.as_deref(), Some("Fixture Song"));
+    assert_eq!(np.track_number, 3);
+
+    let np_roundtrip = serde_json::to_value(&np_msg).unwrap();
+    assert_eq!(np_roundtrip, np_expected);
+    assert_eq!(
+        np_roundtrip["Info"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "AlbumArtist",
+            "AlbumTitle",
+            "AlbumTrackCount",
+            "Artist",
+            "Genres",
+            "PlaybackType",
+            "Subtitle",
+            "Thumbnail",
+            "Title",
+            "TrackNumber"
+        ]
+    );
+    assert!(
+        !np_roundtrip["Info"]
+            .as_object()
+            .unwrap()
+            .contains_key("Colors")
+    );
+    assert!(np_roundtrip["Info"]["Subtitle"].is_null());
+
+    // JS-08: no active media session -> Info is literal null.
+    let np_null_json = br#"{"Type":11,"Info":null}"#;
+    let np_null_msg: IpcMessage = from_slice(np_null_json).unwrap();
+    assert!(matches!(
+        np_null_msg,
+        IpcMessage::LivelySystemNowPlaying(LivelySystemNowPlaying { info: None, .. })
+    ));
+    let np_null_val = serde_json::to_value(&np_null_msg).unwrap();
+    assert_eq!(np_null_val["Info"], Value::Null);
+    assert_eq!(np_null_val["Info"].to_string(), "null");
+}

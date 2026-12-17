@@ -332,3 +332,59 @@ fn wallpaper_type_labels_keep_product_names_untranslated() {
         );
     }
 }
+
+// THEME-12, THEME-13, L10N-09, SET-40: what the buttons and links of the pages hand to Windows.
+// The row's own key is what the window passes to the hand-off, so each target is found through
+// the page's rows.
+#[test]
+fn buttons_and_links_hand_windows_the_upstream_target() {
+    let mut settings = SettingsModel {
+        wallpaper_dir: Some(r"D:\Library".into()),
+        ..Default::default()
+    };
+    let mut machine = context();
+    let target = |settings: &SettingsModel, machine: &Context, key: &str| {
+        let row = row(settings, machine, key)?;
+        lively_ui::shell::open_target(&row.key, settings)
+    };
+    // THEME-13: the link to the Windows accent colour settings.
+    assert_eq!(
+        target(&settings, &machine, "theme:colors").as_deref(),
+        Some("ms-settings:colors")
+    );
+    // L10N-09: the translation help of the General page.
+    assert_eq!(
+        target(
+            &settings,
+            &machine,
+            "link:https://rocksdanister.github.io/lively/translation"
+        )
+        .as_deref(),
+        Some("https://rocksdanister.github.io/lively/translation")
+    );
+    // SET-40: the library folder.
+    let folder = row(&settings, &machine, "WallpaperDir").unwrap();
+    assert!(matches!(folder.kind, Kind::Folder));
+    assert_eq!(
+        lively_ui::shell::open_target(&format!("{}:open", folder.key), &settings).as_deref(),
+        Some(r"D:\Library")
+    );
+    // THEME-12: a built-in entry has nothing to show; a user theme shows its own folder.
+    assert!(row(&settings, &machine, "theme:show").is_none());
+    assert_eq!(lively_ui::shell::open_target("theme:show", &settings), None);
+    machine.themes = vec![themes::Theme {
+        directory: "C:/themes/one".into(),
+        name: "One".into(),
+        description: String::new(),
+        picture: None,
+    }];
+    themes::select(&mut settings, 2, &machine.themes);
+    assert_eq!(
+        target(&settings, &machine, "theme:show").as_deref(),
+        Some(machine.themes[0].directory.to_str().unwrap())
+    );
+    // Keys that open nothing.
+    for key in ["theme:open", "theme:delete", "debug:show", "unknown"] {
+        assert_eq!(lively_ui::shell::open_target(key, &settings), None, "{key}");
+    }
+}

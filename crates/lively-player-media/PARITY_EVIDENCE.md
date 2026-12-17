@@ -85,3 +85,41 @@ done: the remaining rows are listed under "Next".
 - media: `cargo test -p lively-player-media` (not ignored) passed, including the new tests;
   `libvlc_screenshot_answers_success_or_failure` (ign) passed after the change (30 s).
 - Strict clippy was not run in this pass.
+
+## Real player follow-up
+
+| Row | Status | Test in `tests/wmf_playback.rs` | Production call site | What is unproven |
+| --- | --- | --- | --- | --- |
+| WMF-03 | Partly | `png_picture_is_shown_with_transparency_over_the_background` | `src/wmf.rs:61`, `src/wmf.rs:93`, `src/picture.rs:122` | Selection and placement through the core on the desktop. |
+| WMF-04 | Not done | | `lively-core/src/native_players.rs:456` | The core must capture the WMF window and save the JPEG. The WMF picture test reads window pixels only. |
+| PLAY-13 | Partly | `player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session` | `src/window.rs:310` | Real Windows logoff and shutdown with the core running. |
+| DISP-05 | Partly | `player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session` | `src/wmf.rs:36`, `src/window.rs:84` | Physical placement across mixed-scale monitors. |
+
+The owned WMF process displayed opaque PNG pixels and composited transparent pixels over its
+background. Its window reported per-monitor v2 awareness, rejected synthetic logoff and shutdown
+queries, and then closed on IPC. Each test caught a separate production mutation for each row
+it proves. Discarding the underlying pixel color failed the transparency assertion. Accepting
+a session query failed the cancellation assertion. Disabling DPI awareness failed the DPI
+context assertion. The original production code was restored for every run.
+
+On a disposable Windows installation, set PicturePlayer to WMF and apply a PNG. Check that
+it fills the selected display according to the scaler. Take a screenshot through the core
+and open the JPEG to verify its dimensions and content. Put wallpapers on monitors at 100%
+and 150% scaling and inspect both physical bounds. Log off with a WMF video running, then
+review logs for a core-initiated close of the player.
+
+The debug `cargo fmt -p lively-player-media -- --check` and
+`cargo clippy -p lively-player-media --all-targets --locked -- -D warnings` checks passed.
+`cargo test -p lively-player-media --locked` passed 32 tests with 11 existing ignored
+native-runtime cases. Output tail:
+
+```text
+   Doc-tests lively_player_media
+
+running 1 test
+test crates\lively-player-media\src\mpv\mod.rs - mpv (line 5) - compile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 6.81s; merged doctests compilation took 6.58s
+```

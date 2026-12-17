@@ -2,6 +2,20 @@
 //! Never called from tests.
 use crate::UiError;
 
+/// What the control with `key` asks Windows to open, if anything: the Windows colour settings
+/// (THEME-13), the folder of the chosen user theme (THEME-12), the library folder (SET-40) or the
+/// address of a link row such as the translation help (L10N-09). Nothing for a theme or folder
+/// that is not set, and for every other key.
+pub fn open_target(key: &str, settings: &lively_models::SettingsModel) -> Option<String> {
+    let folder = |path: &Option<String>| path.clone().filter(|path| !path.is_empty());
+    match key {
+        "theme:colors" => Some("ms-settings:colors".into()),
+        "theme:show" => folder(&settings.application_theme_background_path),
+        "WallpaperDir:open" => folder(&settings.wallpaper_dir),
+        _ => key.strip_prefix("link:").map(str::to_owned),
+    }
+}
+
 /// Open a web page, a `ms-settings:` page or a folder.
 pub fn open(target: &str) -> Result<(), UiError> {
     spawn("explorer.exe", &[target])

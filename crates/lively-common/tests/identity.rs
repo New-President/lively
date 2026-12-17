@@ -159,3 +159,44 @@ fn identity_folders_match_the_models_defaults() {
         lively_models::UPSTREAM_DATA_FOLDER
     );
 }
+
+// PARITY: FIRST-23 (production Profile::paths -> CommonPaths::for_identity matches every Constants.CommonPaths and Constants.MachineLearning path).
+#[test]
+fn upstream_identity_paths_match_all_constants() {
+    let profile = Profile::resolve_with(None, Identity::Upstream, &environment(None)).unwrap();
+    let paths = profile.paths();
+    let app_data = Path::new(r"C:\fixture\Local\Lively Wallpaper");
+    assert_eq!(paths.app_data_dir, app_data);
+    for (actual, relative) in [
+        (&paths.log_dir, "logs"),
+        (&paths.log_dir_ui, "UI"),
+        (&paths.temp_dir, "temp"),
+        (&paths.temp_cef_dir, "Cef"),
+        (&paths.temp_webview2_dir, "WebView2"),
+        (&paths.temp_video_dir, "Mpv"),
+        (&paths.app_rules_path, "AppRules.json"),
+        (&paths.wallpaper_layout_path, "WallpaperLayout.json"),
+        (&paths.screensaver_layout_path, "ScreenSaverLayout.json"),
+        (&paths.user_settings_path, "Settings.json"),
+        (
+            &paths.music_app_exclusion_rules_path,
+            "MusicAppExclusionRules.json",
+        ),
+        (&paths.weather_settings_path, "WeatherSettings.json"),
+        (&paths.theme_dir, "Themes"),
+        (&paths.tokens_path, "Tokens.dat"),
+        (&paths.screenshot_dir, "Screenshots"),
+        (&paths.ml_dir, "ML"),
+        (&paths.midas_dir, r"ML\Midas"),
+    ] {
+        assert_eq!(actual, &app_data.join(relative), "{relative}");
+    }
+    assert_eq!(
+        paths.theme_cache_dir,
+        Path::new(r"C:\fixture\Temp\Lively Wallpaper\themes")
+    );
+    assert_eq!(
+        paths.cef_root_cache_dir,
+        Path::new(r"C:\fixture\Temp\Lively Wallpaper\CEF")
+    );
+}

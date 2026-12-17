@@ -9,15 +9,14 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 pub const NOT_A_PACKAGE: &str = "The ZIP is not a Lively wallpaper package";
 
 /// The folder new items go into, refusing one that is reached through a link.
-fn wallpapers_folder(library_root: &Path) -> Outcome<PathBuf> {
-    let wallpapers = library_root.join("wallpapers");
-    for ancestor in wallpapers.ancestors() {
+fn prepare_install_folder(folder: PathBuf) -> Outcome<PathBuf> {
+    for ancestor in folder.ancestors() {
         if ancestor.exists() {
             lively_common::file_util::reject_link(ancestor)?;
         }
     }
-    std::fs::create_dir_all(&wallpapers)?;
-    Ok(wallpapers)
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
 }
 
 fn staging(wallpapers: &Path) -> std::io::Result<tempfile::TempDir> {
@@ -49,7 +48,7 @@ pub fn import_package(
         if !lively_common::archive::is_wallpaper_package(package)? {
             return Err(NOT_A_PACKAGE.into());
         }
-        let wallpapers = wallpapers_folder(library_root)?;
+        let wallpapers = prepare_install_folder(library_root.join("wallpapers"))?;
         let staging = staging(&wallpapers)?;
         lively_common::archive::extract(package, staging.path(), true)?;
         let info: lively_models::LivelyInfoModel =
@@ -102,8 +101,8 @@ pub fn import_media(
         if !is_media(source) {
             return Err("Expected a local video, GIF or picture".into());
         }
-        let wallpapers = wallpapers_folder(library_root)?;
-        let staging = staging(&wallpapers)?;
+        let temporary_items = prepare_install_folder(library_root.join("SaveData/wptmp"))?;
+        let staging = staging(&temporary_items)?;
         let name = source.file_name().ok_or("File has no name")?;
         let copy = staging.path().join(name);
         std::fs::copy(source, &copy)?;
@@ -128,7 +127,7 @@ pub fn import_media(
             ..Default::default()
         };
         lively_common::JsonStorage::store(staging.path().join("LivelyInfo.json"), &info)?;
-        let destination = publish(staging.path(), &wallpapers)?;
+        let destination = publish(staging.path(), &temporary_items)?;
         Ok(crate::library::entry(paths, &destination, culture).map_err(|e| e.0)?)
     };
     operation().map_err(|error| UiError(error.to_string()))

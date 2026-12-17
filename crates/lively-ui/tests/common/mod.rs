@@ -29,6 +29,8 @@ pub struct Core {
     pub fail_rule_read: bool,
     pub canonical_rule_name: Option<String>,
     pub log: Vec<String>,
+    /// Display and text of every message sent to a wallpaper, in order.
+    pub messages: Vec<(String, String)>,
     pub running: Vec<desktop::GetWallpapersResponse>,
     pub reject_settings: Option<String>,
     pub create_unimplemented: bool,
@@ -371,7 +373,11 @@ impl desktop::desktop_service_server::DesktopService for Fake {
         &self,
         request: Request<desktop::WallpaperMessageRequest>,
     ) -> Result<Response<()>, Status> {
-        self.record(format!("message {}", request.into_inner().msg));
+        let request = request.into_inner();
+        self.core()
+            .messages
+            .push((request.monitor_id, request.msg.clone()));
+        self.record(format!("message {}", request.msg));
         ok(())
     }
     async fn get_core_stats(

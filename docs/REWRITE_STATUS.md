@@ -1,5 +1,20 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-17 23:40
+
+484 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance was not measured again
+since the 14:30 checkpoint.
+
+Next: connect the new shared functions listed as held in `PARITY_VERIFIED.md` (23:40).
+
+Not in this commit: the first run of a model comparison (Sonnet 5.5 medium) in `lively-core`
+and `lively-ui`, not reviewed yet.
+
+Open problems: those of 18:40 below, and `real_webview_native_frame_scheduler_semantics`,
+which failed once with `Error: []` and passed on repeats, with the old code too.
+`pause_stops_frames_and_media` failed once in four full runs (more than 2 frames counted
+while paused) and then passed 10 of 10. Both web player tests need a cause.
+
 ## Checkpoint 2026-12-17 18:40
 
 420 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance was not measured again

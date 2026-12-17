@@ -1,5 +1,20 @@
 # lively-ui implementation checkpoint
 
+## 2026-12-17 evidence pass (property panel, display choice, themes)
+
+- TASK-02: the taskbar section follows `taskbar_theme_supported_in` (older than 10.0.22621.1343, as
+  `lively_shell::taskbar::supported`) with the real four-part version including the update revision.
+  This deliberately follows the documented limit, not .NET's revision of 0, so the UI offers the
+  setting exactly when the core honours it. The UBR is read like the core does (a missing value is 0).
+- PROP-35: every file of a folder control can be deleted (`Delete...` opens the list, each file has its
+  own Delete), selected or not; the selected one keeps the next/previous rule.
+- Fixed differences: the unsupported-control error text (PROP-12), the display used by a library click
+  when "remember the selected screen" is off and nothing can be chosen (SET-71), `--trayWidget` before
+  `--appUpdate` (UI-22), and `open_target` no longer opens Explorer with an empty path.
+- New tests: tests/property_messages.rs, `property_files.rs` (2), `settings_controls.rs`
+  `buttons_and_links_*`, `view_models.rs` `start_flags_*`, settings_environment unit tests and six window
+  tests in main.rs. Rows and what is still manual: PARITY_EVIDENCE.md.
+
 ## 2026-12-17 depth wallpaper and library checkpoint
 
 - Gallery image caching uses the resolved profile's identity-specific temp

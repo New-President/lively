@@ -164,6 +164,10 @@ fn virtual_origin_storage_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let html = dir.path().join("index.html");
     std::fs::write(&html, "<!doctype html><p>storage test</p>").unwrap();
+    let origin = format!(
+        "https://{}.localhost",
+        lively_common::links::stable_host_name(&html)
+    );
     for round in 0..2 {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
             .arg("--multi")
@@ -200,9 +204,9 @@ fn virtual_origin_storage_survives_restart() {
             }
         }
         let expression = if round == 0 {
-            "localStorage.setItem('upgrade-test','persistent');localStorage.getItem('upgrade-test')"
+            "localStorage.setItem('upgrade-test','persistent');[location.origin,localStorage.getItem('upgrade-test')]"
         } else {
-            "localStorage.getItem('upgrade-test')"
+            "[location.origin,localStorage.getItem('upgrade-test')]"
         };
         writeln!(input,"{}",json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":expression,"returnByValue":true}})).unwrap();
         input.flush().unwrap();
@@ -211,7 +215,10 @@ fn virtual_origin_storage_survives_restart() {
             let v: Value = serde_json::from_str(&line).unwrap();
             assert_ne!(v["msg"]["Category"], 1, "{line}");
             if v["msg"]["devtools"] == "Runtime.evaluate" {
-                assert_eq!(v["msg"]["result"]["result"]["value"], "persistent");
+                assert_eq!(
+                    v["msg"]["result"]["result"]["value"],
+                    json!([origin, "persistent"])
+                );
                 break;
             }
         }

@@ -87,6 +87,13 @@ fn crop_artwork(bytes: Vec<u8>, windows_11: bool) -> Vec<u8> {
     }
 }
 
+/// Crop transparent Windows 10 borders if needed and encode as raw standard Base64
+/// (`NpsmNowPlayingService.CreateThumbnail`: `Convert.ToBase64String`, no data-URI prefix).
+fn encode_thumbnail(bytes: Vec<u8>, windows_11: bool) -> String {
+    let bytes = crop_artwork(bytes, windows_11);
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn RtlGetVersion(info: *mut windows::Win32::System::SystemInformation::OSVERSIONINFOW) -> i32;
@@ -114,6 +121,58 @@ use windows::{
     },
     Storage::Streams::DataReader,
 };
+/// Timeout for one-shot media playback checks (`SystemIdleUtil.IsSmtcPlayingAsync`, 5 s).
+pub const MEDIA_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether any reported GSMTC session playback status is `Playing` (`4`).
+fn any_playing_status(statuses: &[i32]) -> bool {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+    statuses.contains(&Status::Playing.0)
+}
+
+fn any_session_playing_with(
+    timeout: std::time::Duration,
+    query: impl FnOnce() -> Result<Vec<i32>, String> + Send + 'static,
+) -> Result<bool, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(query());
+    });
+    match receiver.recv_timeout(timeout) {
+        Ok(Ok(statuses)) => Ok(any_playing_status(&statuses)),
+        Ok(Err(error)) => Err(error),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "GSMTC query timed out after {}s",
+            timeout.as_secs()
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("GSMTC query thread exited without a result".into())
+        }
+    }
+}
+
+/// Whether any system media session is currently `Playing`, giving Windows at most
+/// [`MEDIA_QUERY_TIMEOUT`] (5 seconds) before failing (`SystemIdleUtil.IsSmtcPlayingAsync`).
+pub fn any_session_playing() -> Result<bool, String> {
+    any_session_playing_with(MEDIA_QUERY_TIMEOUT, || {
+        let _apartment = crate::audio::ComApartment::new().map_err(|e| e.to_string())?;
+        let manager = Manager::RequestAsync()
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|e| e.to_string())?;
+        let sessions = manager.GetSessions().map_err(|e| e.to_string())?;
+        let mut statuses = Vec::new();
+        for session in sessions {
+            if let Ok(info) = session.GetPlaybackInfo()
+                && let Ok(status) = info.PlaybackStatus()
+            {
+                statuses.push(status.0);
+            }
+        }
+        Ok(statuses)
+    })
+}
+
 /// GSMTC has documented session events and exposes all active upstream fields.
 /// No polling is used. Event tokens are removed before the worker exits.
 pub fn source() -> EventSource<Result<Option<NowPlaying>, String>> {
@@ -205,8 +264,7 @@ fn read(session: &Session) -> windows::core::Result<Option<NowPlaying>> {
             reader.LoadAsync(size)?.join()?;
             let mut bytes = vec![0; size as usize];
             reader.ReadBytes(&mut bytes)?;
-            let bytes = crop_artwork(bytes, windows_11_or_later());
-            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+            Some(encode_thumbnail(bytes, windows_11_or_later()))
         }
         Err(_) => None,
     };
@@ -385,5 +443,171 @@ mod tests {
             apply_session_state(&mut last, Some(Err("session closed".into()))),
             Some(Err("session closed".into()))
         );
+    }
+
+    #[test]
+    // PARITY: SCR-05 (any Playing session blocks idle start; all other statuses allow it; errors surface).
+    fn media_playing_decision_blocks_only_when_any_session_is_playing() {
+        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+        let timeout = std::time::Duration::from_secs(1);
+
+        assert!(!any_session_playing_with(timeout, || Ok(vec![])).unwrap());
+        for non_playing in [
+            Status::Closed.0,
+            Status::Opened.0,
+            Status::Changing.0,
+            Status::Stopped.0,
+            Status::Paused.0,
+        ] {
+            assert!(
+                !any_session_playing_with(timeout, move || Ok(vec![non_playing])).unwrap(),
+                "status {non_playing} must not block idle start"
+            );
+        }
+        assert!(
+            !any_session_playing_with(timeout, || Ok(vec![
+                Status::Closed.0,
+                Status::Stopped.0,
+                Status::Paused.0
+            ]))
+            .unwrap()
+        );
+        assert!(any_session_playing_with(timeout, || Ok(vec![Status::Playing.0])).unwrap());
+        assert!(
+            any_session_playing_with(timeout, || Ok(vec![Status::Paused.0, Status::Playing.0]))
+                .unwrap()
+        );
+        assert!(
+            any_session_playing_with(timeout, || Ok(vec![
+                Status::Stopped.0,
+                Status::Closed.0,
+                Status::Playing.0
+            ]))
+            .unwrap()
+        );
+        assert_eq!(
+            any_session_playing_with(timeout, || Err("gsmtc unavailable".into())),
+            Err("gsmtc unavailable".into())
+        );
+    }
+
+    #[test]
+    // PARITY: SCR-05 (hung GSMTC query times out after 5 seconds and unblocks caller).
+    fn media_playing_query_times_out_after_five_seconds() {
+        assert_eq!(MEDIA_QUERY_TIMEOUT, std::time::Duration::from_secs(5));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let result = any_session_playing_with(MEDIA_QUERY_TIMEOUT, move || {
+            let _ = release_rx.recv();
+            Ok(vec![])
+        });
+        let elapsed = started.elapsed();
+        let _ = release_tx.send(());
+
+        let err = result.unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            elapsed >= std::time::Duration::from_millis(4800)
+                && elapsed < std::time::Duration::from_secs(8),
+            "timeout elapsed {elapsed:?}"
+        );
+    }
+
+    #[test]
+    // PARITY: JS-08 (exact key names, order, types, null session and base64 thumbnail from NowPlayingEventArgs.cs).
+    fn js08_now_playing_json_matches_csharp_event_args_null_and_base64_thumbnail() {
+        let expected_keys = [
+            "AlbumArtist",
+            "AlbumTitle",
+            "AlbumTrackCount",
+            "Artist",
+            "Genres",
+            "PlaybackType",
+            "Subtitle",
+            "Thumbnail",
+            "Title",
+            "TrackNumber",
+        ];
+
+        // No active session: telemetry.rs:137 sends Info: null -> web player passes "null".
+        let no_session = serde_json::json!({"Type": 11, "Info": Option::<NowPlaying>::None});
+        assert_eq!(no_session["Info"].to_string(), "null");
+
+        // Default/unset fields: nullable fields are explicit null, integers are 0, no Colors key.
+        let empty = serde_json::to_value(NowPlaying::default()).unwrap();
+        let obj = empty.as_object().unwrap();
+        assert_eq!(
+            obj.keys().map(String::as_str).collect::<Vec<_>>(),
+            expected_keys
+        );
+        assert!(!obj.contains_key("Colors"));
+        for key in [
+            "AlbumArtist",
+            "AlbumTitle",
+            "Artist",
+            "Genres",
+            "PlaybackType",
+            "Subtitle",
+            "Thumbnail",
+            "Title",
+        ] {
+            assert!(obj[key].is_null(), "{key} must serialize as null");
+        }
+        assert_eq!(obj["AlbumTrackCount"].as_i64(), Some(0));
+        assert_eq!(obj["TrackNumber"].as_i64(), Some(0));
+
+        // Populated track with raw standard Base64 thumbnail (no data: prefix) and Windows 10 crop.
+        let raw_png = png(4, 4, 255);
+        let b64 = encode_thumbnail(raw_png.clone(), true);
+        assert!(!b64.starts_with("data:"));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&b64)
+                .unwrap(),
+            raw_png
+        );
+
+        let bordered_b64 = encode_thumbnail(png(300, 250, 0), false);
+        let decoded_cropped = base64::engine::general_purpose::STANDARD
+            .decode(&bordered_b64)
+            .unwrap();
+        assert_eq!(
+            image::load_from_memory(&decoded_cropped)
+                .unwrap()
+                .into_rgba8()
+                .dimensions(),
+            (233, 233)
+        );
+
+        let track = NowPlaying {
+            album_artist: Some("Fixture Album Artist".into()),
+            album_title: Some("Fixture Album".into()),
+            album_track_count: 12,
+            artist: Some("Fixture Artist".into()),
+            genres: Some(vec!["Ambient".into(), "Electronic".into()]),
+            playback_type: Some(playback_type_name(1).into()),
+            subtitle: Some("Remaster".into()),
+            thumbnail: Some(b64.clone()),
+            title: Some("Fixture Song".into()),
+            track_number: 3,
+        };
+        let envelope = serde_json::json!({"Type": 11, "Info": Some(track)});
+        let info_str = envelope["Info"].to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&info_str).unwrap();
+        let obj = parsed.as_object().unwrap();
+        assert_eq!(
+            obj.keys().map(String::as_str).collect::<Vec<_>>(),
+            expected_keys
+        );
+        assert_eq!(obj["AlbumArtist"].as_str(), Some("Fixture Album Artist"));
+        assert_eq!(obj["AlbumTitle"].as_str(), Some("Fixture Album"));
+        assert_eq!(obj["AlbumTrackCount"].as_i64(), Some(12));
+        assert_eq!(obj["Artist"].as_str(), Some("Fixture Artist"));
+        assert_eq!(obj["Genres"], serde_json::json!(["Ambient", "Electronic"]));
+        assert_eq!(obj["PlaybackType"].as_str(), Some("Audio"));
+        assert_eq!(obj["Subtitle"].as_str(), Some("Remaster"));
+        assert_eq!(obj["Thumbnail"].as_str(), Some(b64.as_str()));
+        assert_eq!(obj["Title"].as_str(), Some("Fixture Song"));
+        assert_eq!(obj["TrackNumber"].as_i64(), Some(3));
     }
 }

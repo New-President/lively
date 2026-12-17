@@ -97,6 +97,16 @@ fn main() -> anyhow::Result<()> {
         if mode == "chatty" {
             say(json!({"Type":1,"Category":0,"Message":"chatty says hello"}));
         }
+        if mode == "held-load" {
+            let release = format!("{media}.release");
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while !std::path::Path::new(&release).is_file() {
+                if std::time::Instant::now() >= deadline {
+                    std::process::exit(4);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         say(json!({"Type":2,"Success":mode != "load-fail"}));
         if mode == "crash-loop" {
             std::thread::sleep(Duration::from_millis(200));

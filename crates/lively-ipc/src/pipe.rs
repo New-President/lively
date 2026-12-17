@@ -274,28 +274,22 @@ impl tokio::io::AsyncWrite for PipeIo {
 mod tests {
     use super::*;
     use std::os::windows::io::AsRawHandle;
-    #[tokio::test(flavor = "current_thread")]
-    async fn acl_has_only_current_user_and_election_is_exclusive() {
-        let name = format!(r"\\.\pipe\Grpc_LIVELY-RS:acl-test:{}", std::process::id());
-        let listener = PipeListener::bind(name.clone()).unwrap();
-        assert_eq!(
-            PipeListener::bind(name).err().unwrap().raw_os_error(),
-            Some(5)
-        );
-        // SAFETY: the pipe handle remains owned by listener; Windows allocates the
-        // returned descriptor/string and LocalAllocation frees them after use.
+
+    fn dacl_sddl(handle: HANDLE) -> String {
+        // SAFETY: caller owns the live kernel handle; Windows allocates the returned
+        // descriptor and string and LocalAllocation releases both on drop.
         unsafe {
             let mut descriptor = core::ptr::null_mut();
             assert_eq!(
                 GetSecurityInfo(
-                    listener.next.as_raw_handle(),
+                    handle,
                     SE_KERNEL_OBJECT,
                     DACL_SECURITY_INFORMATION,
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
-                    &mut descriptor
+                    &mut descriptor,
                 ),
                 0
             );
@@ -307,7 +301,7 @@ mod tests {
                     SDDL_REVISION_1,
                     DACL_SECURITY_INFORMATION,
                     &mut text,
-                    core::ptr::null_mut()
+                    core::ptr::null_mut(),
                 ),
                 0
             );
@@ -316,8 +310,39 @@ mod tests {
             while *text.add(len) != 0 {
                 len += 1;
             }
-            let sddl = String::from_utf16_lossy(core::slice::from_raw_parts(text, len));
-            assert_eq!(sddl, format!("D:P(A;;FA;;;{})", identity().unwrap().0));
+            String::from_utf16_lossy(core::slice::from_raw_parts(text, len))
         }
+    }
+
+    #[test]
+    // PARITY: RPC-01 (production default_pipe_name scopes the Rust pipe to current user SID and session).
+    fn default_pipe_name_is_scoped_to_current_user_and_session() {
+        let (sid, session) = identity().unwrap();
+        assert!(sid.starts_with("S-1-"), "unexpected SID shape");
+        let name = default_pipe_name().unwrap();
+        assert_eq!(name, format!(r"\\.\pipe\Grpc_LIVELY-RS:{sid}:{session}"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    // PARITY: RPC-02 (first and spare pipe instances grant access exclusively to the current user SID).
+    async fn acl_has_only_current_user_and_election_is_exclusive() {
+        let name = format!(r"\\.\pipe\Grpc_LIVELY-RS:acl-test:{}", std::process::id());
+        let mut listener = PipeListener::bind(name.clone()).unwrap();
+        assert_eq!(
+            PipeListener::bind(name.clone())
+                .err()
+                .unwrap()
+                .raw_os_error(),
+            Some(5)
+        );
+        let expected = format!("D:P(A;;FA;;;{})", identity().unwrap().0);
+        assert_eq!(dacl_sddl(listener.next.as_raw_handle()), expected);
+
+        let connect_name = name.clone();
+        let client = tokio::spawn(async move { ClientOptions::new().open(&connect_name).unwrap() });
+        let accepted = listener.accept().await.unwrap();
+        let _client = client.await.unwrap();
+        assert_eq!(dacl_sddl(accepted.as_raw_handle()), expected);
+        assert_eq!(dacl_sddl(listener.next.as_raw_handle()), expected);
     }
 }

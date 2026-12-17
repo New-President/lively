@@ -10,6 +10,7 @@ use lively_ipc::{
     },
     update::{GetLatestReleaseRequest, SwitchReleaseChannelRequest},
 };
+use prost::Message;
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -51,6 +52,59 @@ fn starts(record: &Path) -> Vec<String> {
         .into_iter()
         .filter(|line| line.starts_with("STARTED"))
         .collect()
+}
+
+#[test]
+#[ignore = "starts the private core; build lively-watchdog first"]
+fn settings_and_rules_round_trip_upstream_wire_values() {
+    use lively_ipc::settings::AppRulesSettings;
+
+    // Wire tags and enum values from the upstream settings.proto. Requests must also
+    // carry the live core's other required values, which are left intact by merge.
+    let settings_bytes: &[u8] = &[
+        0x38, 0x02, // app_focus_pause (7), kill (2)
+        0x80, 0x01, 0x02, // wallpaper_arrangement (16), duplicate (2)
+        0x90, 0x01, 0xfa, 0x01, // process_timer_interval (18), 250 ms
+        0xb8, 0x03, 0x03, // process_monitor_alogorithm (55), grid (3)
+    ];
+    let rules_bytes = b"\x0a\x0a\x0a\x06Editor\x10\x01\x0a\x06\x0a\x04Play";
+    let data = Data::new(1, |_| {});
+    lively_ipc::runtime().unwrap().block_on(async {
+        let core = Core::start(&data, "SettingsGolden", &[]).await;
+        let mut client = UserSettingsClient::new(core.channel());
+        let mut wanted = client.get_settings(()).await.unwrap().into_inner();
+        wanted.merge(settings_bytes).unwrap();
+        client.set_settings(wanted).await.unwrap();
+        let got = client.get_settings(()).await.unwrap().into_inner();
+        assert_eq!(got.app_focus_pause, 2);
+        assert_eq!(got.wallpaper_arrangement, 2);
+        assert_eq!(got.process_timer_interval, 250);
+        assert_eq!(got.process_monitor_alogorithm, 3);
+        let saved: serde_json::Value =
+            lively_common::JsonStorage::load(data.temp.path().join("Settings.json")).unwrap();
+        assert_eq!(saved["AppFocusPause"], 2);
+        assert_eq!(saved["WallpaperArrangement"], 2);
+        assert_eq!(saved["ProcessTimerInterval"], 250);
+        assert_eq!(saved["ProcessMonitorAlgorithm"], 3);
+
+        client
+            .set_app_rules_settings(AppRulesSettings::decode(rules_bytes.as_slice()).unwrap())
+            .await
+            .unwrap();
+        let rules = client
+            .get_app_rules_settings(())
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(rules.encode_to_vec(), rules_bytes);
+        let saved: Vec<lively_models::ApplicationRulesModel> =
+            lively_common::JsonStorage::load(data.temp.path().join("AppRules.json")).unwrap();
+        assert_eq!(saved[0].app_name.as_deref(), Some("Editor"));
+        assert_eq!(saved[0].rule, lively_models::AppRules::ignore);
+        assert_eq!(saved[1].app_name.as_deref(), Some("Play"));
+        assert_eq!(saved[1].rule, lively_models::AppRules::pause);
+        core.shut_down().await;
+    });
 }
 
 #[test]

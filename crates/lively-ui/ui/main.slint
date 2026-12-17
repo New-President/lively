@@ -187,7 +187,7 @@ export component MainWindow inherits Window {
     callback pick-property(string, string);
     // A slider being dragged.
     callback property-live(string, string);
-    callback property-delete(string);
+    callback property-delete(string, string);
     in property <string> property-error;
     in property <bool> property-empty;
     callback edit(string, string);
@@ -531,6 +531,8 @@ export component MainWindow inherits Window {
                             spacing: 6px;
                             padding-right: 16px;
                             for control in root.controls: VerticalLayout {
+                                // Folder controls: whether the list of files with a Delete button each is open.
+                                property <bool> files-open: false;
                                 spacing: 6px;
                                 padding-top: 4px;
                                 padding-bottom: 4px;
@@ -557,7 +559,16 @@ export component MainWindow inherits Window {
                                     if control.preview.width > 0: Image { source: control.preview; width: 32px; height: 32px; image-fit: contain; }
                                     ComboBox { model: control.items; current-index: control.index; accessible-label: control.label; horizontal-stretch: 1; selected => { root.property-change(control.name, control.items[self.current-index]); } }
                                     Button { text: root.text.browse; accessible-label: root.text.browse + " " + control.label; clicked => { root.pick-property(control.name, "folder"); } }
-                                    Button { text: root.text.delete; accessible-label: root.text.delete + " " + control.label; enabled: control.index >= 0; clicked => { root.property-delete(control.name); } }
+                                    Button { text: root.text.delete + "…"; accessible-label: root.text.delete + " " + control.label; enabled: control.items.length > 0; clicked => { files-open = !files-open; } }
+                                }
+                                // Upstream puts a Delete button on every file of its list: any file can go.
+                                if control.kind == "folderDropdown" && files-open: VerticalLayout {
+                                    spacing: 2px;
+                                    for file in control.items: HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: file; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; font-weight: file == control.value ? 700 : 400; }
+                                        Button { text: root.text.delete; accessible-label: root.text.delete + " " + file; clicked => { root.property-delete(control.name, file); } }
+                                    }
                                 }
                                 // Upstream shows this as a tooltip.
                                 // Kinds without a name line of their own keep the help visible.

@@ -243,3 +243,45 @@ processes it had ended were gone (WDOG-06, still manual). It now waits up to 2 s
 Deviation kept, TASK-01: the version limit includes the update revision, as the row says.
 Upstream compares a .NET version whose revision is always 0, so it accepts every 22621
 build. INST-07 is held: the language list is tested, the manual part is not done.
+
+## Core, web player and interface pass, 2026-12-17 23:00
+
+50 rows. Core, 21: TRAY-07, DESK-08, 14, 19, 27, AUD-05, INP-04, CLI-13, START-20, SET-67,
+68, 69, 86, SCR-02, 04, PAUSE-01, 05, APPR-02, RPC-05, 07, 20. Web player, 6: WEB-02, 11,
+18, 24, JS-07, 08. Interface, 23: TASK-02, PROP-05, 06, 09, 10, 18, 20, 22, 24, 25, 33, 35,
+SET-38, 71, UI-13, 22, 30, LIB-16, 18, 19, 21, 48, 49.
+
+Written by GPT 6.2 Sol (core, player, part of the interface) and Sonnet 5.5 (interface).
+The manager read the whole diff and ran format, strict Clippy and tests on an export of
+this commit. A row is marked only when the check in its own `PARITY.md` line was done;
+where that check is manual, a passing automated test is not counted. The reach of each
+test is in the PARITY_EVIDENCE files. The last core work has no entry there: its tests are
+in `commandline.rs`, `host.rs`, `playback.rs`, `screensaver.rs` and `tests/rpc.rs`.
+
+Held although code and automated tests exist: TRAY-06, 20, 21, START-25, DESK-15 (no check
+that the WorkerW is still valid), DESK-24, 26, INP-03, 10, SCR-21, RPC-08, WEB-03, 04, 06,
+12, 13, 17, 22, 23, 25, 31, JS-09, PLAY-13, DISP-05, LIB-22, 32 (animated WebP), LIB-33.
+
+PLAY-13: the web player answers no to the Windows logoff question, as upstream's WMF player
+does. It could delay a logoff and needs a check on a real one.
+
+## Shared library, pipe and data format pass, 2026-12-17 23:40
+
+14 rows: TYPE-02, 03, 04, APPR-01, FIRST-22, 23, SCR-30, THEME-04, 07, PKG-01, UPD-09, RPC-02,
+PLAY-11, LIB-31. Written by Gemini 4 Neon. The manager read the whole diff, compared the link
+rules with `WebContentUtil.cs`, and ran the workspace checks on an export of this commit.
+The same pass adds the wire format of every settings field to RPC-05, 07 and 20.
+
+Behaviour changed: YouTube links follow upstream for repeated, empty and `u=` parameters and
+for old path forms; a stream link must be a full address; a wallpaper package that fails
+half way no longer leaves its new folder behind.
+
+Held because the app does not call the new code yet: PAUSE-07 (`is_on_battery_status`),
+SCR-05 (`any_session_playing`), DESK-02 (`classic_worker_w`), LIB-50 to 52
+(`WallpaperLibraryFactory::export`), APPR-04 (`pause_rule`), PKG-04
+(`validate_and_resolve_path`). Also held: FIRST-26 (Edit rejects a `LivelyInfo.json` with a
+byte order mark), APPR-03 (no test that `kill` does nothing), RPC-01 and UPD-03 (deliberate
+differences of the fork), ML-04 (no comparison with the real model), and FIRST-25, INP-06,
+WEB-03, WEB-04 (manual part). The places to connect are in `crates/lively-common/PROGRESS.md`.
+
+Known difference: a Shadertoy link with more path after the id is refused; upstream accepts it.

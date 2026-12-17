@@ -208,3 +208,131 @@ fn json_total_deadline_is_enforced() {
     assert!(result.is_err());
     worker.join().unwrap();
 }
+#[test]
+// PARITY: UPD-03 (fake GitHub releases JSON parsed through HttpDownloadService::get_json + installer_asset).
+fn github_releases_json_parses_upstream_feed_and_selects_installer_asset() {
+    let feed = serde_json::json!([
+        {
+            "tag_name": "v2.2.2.0",
+            "draft": false,
+            "prerelease": false,
+            "body": "Release notes",
+            "assets": [
+                {
+                    "name": "lively_setup_x86_full_v2220.exe",
+                    "browser_download_url": concat!("https", "://fixture.invalid/lively_setup_x86_full_v2220.exe"),
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                {
+                    "name": "lively_setup_arm64_full_v2220.exe",
+                    "browser_download_url": concat!("https", "://fixture.invalid/lively_setup_arm64_full_v2220.exe")
+                }
+            ]
+        },
+        {
+            "tag_name": "v2.2.1.0",
+            "draft": false,
+            "prerelease": false,
+            "body": "Older",
+            "assets": []
+        }
+    ])
+    .to_string();
+    let (address, worker) = server(vec![response(
+        "200 OK",
+        "Content-Type: application/json\r\n",
+        &feed,
+    )]);
+    let releases: Vec<Release> = HttpDownloadService::default()
+        .get_json(&format!("{address}/repos/fixture/lively/releases"))
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(releases.len(), 2);
+    assert_eq!(releases[0].tag_name, "v2.2.2.0");
+    assert_eq!(releases[0].body.as_deref(), Some("Release notes"));
+    assert_eq!(releases[0].extra["draft"], false);
+    assert_eq!(releases[0].extra["prerelease"], false);
+    let x64 = installer_asset(&releases[0], "x64").unwrap();
+    assert_eq!(x64.name, "lively_setup_x86_full_v2220.exe");
+    assert!(x64.extra["digest"].as_str().unwrap().starts_with("sha256:"));
+    let arm64 = installer_asset(&releases[0], "arm64").unwrap();
+    assert_eq!(arm64.name, "lively_setup_arm64_full_v2220.exe");
+}
+#[test]
+// PARITY: UPD-09 (aborting mid-download, truncated stream, or HTTP error leaves no partial or temp file).
+fn aborted_and_truncated_downloads_leave_no_partial_file() {
+    use std::sync::atomic::Ordering;
+
+    // 1. Multi-chunk stream aborted mid-download into a fresh path.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/abort", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_request(&mut socket);
+        let chunk = vec![b'A'; 16 * 1024];
+        let total = chunk.len() * 4;
+        let _ = write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+        );
+        for _ in 0..4 {
+            if socket.write_all(&chunk).is_err() {
+                break;
+            }
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("setup.exe");
+    let cancel = AtomicBool::new(false);
+    let mut chunks_seen = 0u32;
+    let err = HttpDownloadService::default()
+        .download_file(&address, &dest, &cancel, |written, total| {
+            assert_eq!(total, Some(64 * 1024));
+            if written > 0 {
+                chunks_seen += 1;
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap_err();
+    worker.join().unwrap();
+    assert!(matches!(err, lively_common::Error::Cancelled), "{err:?}");
+    assert_eq!(chunks_seen, 1);
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // 2. Truncated stream (server closes socket early with Content-Length mismatch).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/truncated", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_request(&mut socket);
+        let _ = socket.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial-body",
+        );
+    });
+    let err = HttpDownloadService::default()
+        .download_file(&address, &dest, &AtomicBool::new(false), |_, _| {})
+        .unwrap_err();
+    worker.join().unwrap();
+    assert!(
+        matches!(
+            err,
+            lively_common::Error::Io(_) | lively_common::Error::Http(_)
+        ),
+        "{err:?}"
+    );
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // 3. HTTP error response into a fresh path.
+    let (address, worker) = server(vec![response("404 Not Found", "", "missing")]);
+    let err = HttpDownloadService::default()
+        .download_file(&address, &dest, &AtomicBool::new(false), |_, _| {})
+        .unwrap_err();
+    worker.join().unwrap();
+    assert!(matches!(err, lively_common::Error::Http(_)), "{err:?}");
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

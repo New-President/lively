@@ -226,10 +226,8 @@ impl App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = lively_ui::StartArgs::parse(std::env::args().skip(1)).map_err(|e| e.0)?;
     let window = MainWindow::new()?;
-    if args.app_update {
-        window.set_page("Updates".into());
-    } else if args.tray_widget {
-        window.set_page("Control panel".into());
+    if let Some(page) = args.start_page() {
+        window.set_page(page.into());
     }
     let pipe = std::env::var("LIVELY_UI_TEST_PIPE").unwrap_or(lively_ipc::default_pipe_name()?);
     if let Err(error) = require_core(&pipe) {
@@ -387,8 +385,11 @@ fn connect(window: &MainWindow, app: &App) {
     let handle = app.clone();
     window.on_property_live(move |name, text| drag_property(&handle, name.into(), text.into()));
     let handle = app.clone();
-    window.on_property_delete(move |name| {
-        handle.send(Command::DeletePropertyFile { name: name.into() });
+    window.on_property_delete(move |name, file| {
+        handle.send(Command::DeletePropertyFile {
+            name: name.into(),
+            file: file.into(),
+        });
     });
     let handle = app.clone();
     window
@@ -903,18 +904,10 @@ fn activate(app: &App, key: &str) {
             open_page(&ui, page);
             Ok(())
         }
-        "theme:colors" => lively_ui::shell::open("ms-settings:colors"),
         "theme:open" => {
             launch_picker(app, PickerRequest::Theme);
             Ok(())
         }
-        "theme:show" => lively_ui::shell::open(
-            app.state()
-                .settings
-                .application_theme_background_path
-                .as_deref()
-                .unwrap_or_default(),
-        ),
         "theme:delete" => {
             app.save(Command::DeleteTheme);
             Ok(())
@@ -936,17 +929,10 @@ fn activate(app: &App, key: &str) {
             launch_picker(app, PickerRequest::WallpaperDir);
             Ok(())
         }
-        "WallpaperDir:open" => lively_ui::shell::open(
-            app.state()
-                .settings
-                .wallpaper_dir
-                .as_deref()
-                .unwrap_or_default(),
-        ),
-        _ => match key.strip_prefix("link:") {
-            Some(url) => lively_ui::shell::open(url),
-            None => Ok(()),
-        },
+        _ => {
+            let target = lively_ui::shell::open_target(key, &app.state().settings);
+            target.map_or(Ok(()), |target| lively_ui::shell::open(&target))
+        }
     };
     if let Err(error) = opened {
         ui.set_notification(error.0.into());
@@ -1033,10 +1019,21 @@ fn perform(app: &App, action: &str, id: &str) {
             let choose = !state.settings.remember_selected_screen
                 && state.settings.wallpaper_arrangement.0 == ARRANGEMENT_PER_SCREEN
                 && state.displays.len() > 1;
+            // Without a remembered display the primary one is used, unless several can be chosen
+            // from (LibraryView.xaml.cs:63-70).
+            let target = if state.settings.remember_selected_screen {
+                Some(display)
+            } else {
+                state
+                    .displays
+                    .iter()
+                    .find(|screen| screen.is_primary)
+                    .map(|screen| screen.device_id.clone())
+            };
             if choose {
                 state.pending = Some(id.into());
                 ui.set_page("Choose display".into());
-            } else {
+            } else if let Some(display) = target {
                 drop(state);
                 set_wallpaper(app, id.into(), display);
             }
@@ -2092,6 +2089,7 @@ mod command_integration {
         rig: crate::common::Rig,
         window: MainWindow,
         app: App,
+        software: Rc<MinimalSoftwareWindow>,
     }
 
     #[cfg(windows)]
@@ -2099,8 +2097,9 @@ mod command_integration {
         fn new(edit: impl FnOnce(&mut lively_models::SettingsModel)) -> Self {
             let (sender, events) = mpsc::channel();
             let (_unused, receiver) = mpsc::channel();
+            let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
             slint::platform::set_platform(Box::new(Headless {
-                window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+                window: software.clone(),
                 sender,
                 receiver,
             }))
@@ -2123,7 +2122,23 @@ mod command_integration {
                 rig,
                 window,
                 app,
+                software,
             }
+        }
+
+        /// The colour of the window's top left corner, drawn by the software renderer.
+        fn corner(&self) -> slint::Rgb8Pixel {
+            let (width, height) = (240u32, 160u32);
+            self.software
+                .set_size(slint::PhysicalSize::new(width, height));
+            self.window.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            self.window.window().request_redraw();
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            self.software.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width as usize);
+            });
+            pixels[3 * width as usize + 3]
         }
 
         /// Run the event loop until `done`.
@@ -2781,6 +2796,70 @@ mod command_integration {
 
     #[cfg(windows)]
     #[test]
+    fn dropped_paths_without_an_extension_are_ignored() {
+        if !in_own_process("dropped_paths_without_an_extension_are_ignored") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        for name in ["notes", "notes."] {
+            window_library::dropped(&h.app, h.rig.data.path().join(name));
+            assert!(h.app.state().dropped.is_empty(), "queued {name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_zip_without_root_metadata_shows_the_localized_refusal() {
+        if !in_own_process("a_zip_without_root_metadata_shows_the_localized_refusal") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let folder = h.rig.data.path().join("archive");
+        crate::common::wallpaper(&folder.join("nested"), "Nested");
+        let package = h.rig.data.path().join("plain.zip");
+        lively_common::archive::create_from_folders(&package, &[folder]).unwrap();
+        h.window
+            .invoke_action("import".into(), package.to_str().unwrap().into());
+        h.until("ZIP refusal", || !h.window.get_notification().is_empty());
+        assert_eq!(h.window.get_notification(), "Not Lively wallpaper file");
+        assert!(h.app.state().library.entries.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn still_webp_uses_the_picture_import() {
+        if !in_own_process("still_webp_uses_the_picture_import") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let picture = h.rig.data.path().join("still.webp");
+        crate::common::picture(&picture);
+        h.window
+            .invoke_action("import".into(), picture.to_str().unwrap().into());
+        assert_eq!(h.window.get_page(), "Create wallpaper");
+        h.window.invoke_action("picture-open".into(), "".into());
+        h.until("create requested", || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.starts_with("create "))
+        });
+        let expected = format!(
+            "create {} {}",
+            lively_models::WallpaperType::picture.0,
+            picture.display()
+        );
+        let log = h.rig.take_log();
+        assert!(log.contains(&expected), "{log:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn single_picture_offers_depth_or_normal_import() {
         if !in_own_process("single_picture_offers_depth_or_normal_import") {
             return;
@@ -2909,8 +2988,9 @@ mod command_integration {
         assert!(!profile.paths().temp_dir.join("gallery").exists());
     }
 
-    // PROP-35: the Delete button of a folder control removes the selected file, and the panel
-    // shows the next file, then the previous one, then none.
+    // PROP-35: the delete callback of a folder control's file list removes the file it names. A
+    // file that is not selected leaves the selection alone; the selected one is replaced by the
+    // next file, then the previous one, then none.
     #[cfg(windows)]
     #[test]
     fn deleting_a_folder_file_from_the_panel_moves_the_selection() {
@@ -2934,7 +3014,7 @@ mod command_integration {
             .to_string(),
         )
         .unwrap();
-        for name in ["a", "b", "c"] {
+        for name in ["a", "b", "c", "d"] {
             image::RgbImage::from_pixel(48, 48, image::Rgb([20, 200, 20]))
                 .save(images.join(format!("{name}.png")))
                 .unwrap();
@@ -2951,8 +3031,21 @@ mod command_integration {
             row().preview.size().width > 0,
             "the selected file has a preview"
         );
-        for (expected, remaining, index) in [("c.png", 2, 1), ("a.png", 1, 0), ("", 0, -1)] {
-            h.window.invoke_property_delete("image".into());
+        // The last file is not selected: it goes, the selection and its picture stay.
+        h.window
+            .invoke_property_delete("image".into(), "d.png".into());
+        h.until("unselected file deleted", || row().items.row_count() == 3);
+        assert!(!images.join("d.png").exists());
+        assert_eq!(row().value, "b.png");
+        assert_eq!(row().index, 1);
+        assert!(row().preview.size().width > 0);
+        for (deleted, expected, remaining, index) in [
+            ("b.png", "c.png", 2, 1),
+            ("c.png", "a.png", 1, 0),
+            ("a.png", "", 0, -1),
+        ] {
+            h.window
+                .invoke_property_delete("image".into(), deleted.into());
             h.until("selection moved", || row().value == expected);
             assert_eq!(std::fs::read_dir(&images).unwrap().count(), remaining);
             assert_eq!(row().items.row_count(), remaining);
@@ -2960,6 +3053,470 @@ mod command_integration {
         }
         // Nothing is left, so no preview of a deleted file stays.
         assert_eq!(row().preview.size().width, 0);
+    }
+
+    // SET-38, SET-71: a library click applies to the display chosen in the control panel when
+    // "remember the selected screen" is on, in every arrangement; with it off, the primary display
+    // gets it unless several displays can be chosen from, in which case the user is asked.
+    #[cfg(windows)]
+    #[test]
+    fn a_library_click_applies_to_the_remembered_display_or_asks() {
+        if !in_own_process("a_library_click_applies_to_the_remembered_display_or_asks") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.remember_selected_screen = true;
+            settings.control_panel_opened = true;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let wall = h.rig.data.path().join("Library/wallpapers/one");
+        crate::common::wallpaper(&wall, "One");
+        let id = wall.to_string_lossy().into_owned();
+        let sets = || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .filter(|line| line.starts_with("set "))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let edit = |key: &str, input: &str| {
+            h.window.invoke_edit(key.into(), input.into());
+            h.until(key, || !h.window.get_settings_busy());
+        };
+        h.window.set_page("Library".into());
+
+        // Remembered display 1: no question, the wallpaper goes there (SET-71).
+        assert!(h.app.state().settings.remember_selected_screen);
+        h.window.invoke_action("set".into(), id.clone().into());
+        h.until("set on display 1", || sets().len() == 1);
+        assert_eq!(sets(), [format!("set {id} on display-1")]);
+        assert_eq!(h.window.get_page(), "Library");
+
+        // Display 2 is selected and stored (SET-38); the next click goes there.
+        h.window.invoke_select_display(1);
+        h.until("selected display saved", || {
+            h.rig
+                .stored()
+                .selected_display
+                .is_some_and(|display| display.device_id.as_deref() == Some("display-2"))
+        });
+        h.until("saved", || !h.window.get_settings_busy());
+        h.window.invoke_action("set".into(), id.clone().into());
+        h.until("set on display 2", || sets().len() == 2);
+        assert_eq!(sets()[1], format!("set {id} on display-2"));
+
+        // Remembering off with two displays: the user is asked, nothing is set yet.
+        edit("RememberSelectedScreen", "false");
+        assert!(!h.rig.stored().remember_selected_screen);
+        // UI-30: the control panel's "ask which screen" is the inverse of the setting.
+        assert!(h.window.get_pick_screen());
+        h.window.invoke_action("set".into(), id.clone().into());
+        assert_eq!(h.window.get_page(), "Choose display");
+        assert_eq!(sets().len(), 2);
+        h.window.invoke_action("set-on-display".into(), "0".into());
+        h.until("set on the chosen display", || sets().len() == 3);
+        assert_eq!(sets()[2], format!("set {id} on display-1"));
+        assert_eq!(h.window.get_page(), "Library");
+
+        // Span: there is nothing to choose, and the primary display is used although display 2
+        // is selected.
+        edit("WallpaperArrangement", "1");
+        h.window.invoke_action("set".into(), id.clone().into());
+        h.until("set on the primary display", || sets().len() == 4);
+        assert_eq!(sets()[3], format!("set {id} on display-1"));
+        assert_eq!(h.window.get_page(), "Library");
+
+        // Remembering on again: the selected display, also in span.
+        edit("RememberSelectedScreen", "true");
+        assert!(h.rig.stored().remember_selected_screen);
+        assert!(!h.window.get_pick_screen());
+        h.window.invoke_action("set".into(), id.clone().into());
+        h.until("set on display 2 again", || sets().len() == 5);
+        assert_eq!(sets()[4], format!("set {id} on display-2"));
+    }
+
+    // THEME-02, THEME-03, SET-75, SET-76: the window is drawn with the palette of
+    // `ApplicationTheme` at once, and over the picture of the chosen background kind. The pixel is
+    // the window's own corner, drawn by the software renderer.
+    #[cfg(windows)]
+    #[test]
+    fn the_palette_and_the_background_follow_the_settings() {
+        if !in_own_process("the_palette_and_the_background_follow_the_settings") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let brightness =
+            |pixel: slint::Rgb8Pixel| u32::from(pixel.r) + u32::from(pixel.g) + u32::from(pixel.b);
+        let edit = |key: &str, input: &str| {
+            h.window.invoke_edit(key.into(), input.into());
+            h.until(key, || !h.window.get_settings_busy());
+        };
+
+        // Dark and Light are applied without restarting (THEME-02, THEME-03).
+        edit("ApplicationTheme", "2");
+        assert_eq!(h.window.get_theme(), 2);
+        let dark = h.corner();
+        assert!(brightness(dark) < 200, "{dark:?}");
+        edit("ApplicationTheme", "1");
+        assert_eq!(h.window.get_theme(), 1);
+        let light = h.corner();
+        assert!(brightness(light) > 600, "{light:?}");
+
+        // The default background draws no picture (SET-76).
+        assert!(!h.window.get_has_background());
+
+        // A picture theme is drawn behind the page, tinted by the picture, and stays chosen when
+        // the settings are read again, as a restarted window does (SET-75).
+        let source = h.rig.data.path().join("source/sky.png");
+        crate::common::picture(&source);
+        h.app.send(Command::AddTheme { picture: source });
+        h.until("picture theme", || h.window.get_has_background());
+        let tinted = h.corner();
+        assert!(
+            tinted.b > tinted.r + 10 && brightness(tinted) < brightness(light),
+            "{tinted:?} over {light:?}"
+        );
+        let folder = h.rig.stored().application_theme_background_path.unwrap();
+        h.app.send(Command::SettingsUi);
+        h.until("read again", || h.window.get_has_background());
+        assert_eq!(
+            h.rig.stored().application_theme_background,
+            lively_models::AppThemeBackground::custom
+        );
+        assert_eq!(
+            h.rig.stored().application_theme_background_path.as_deref(),
+            Some(folder.as_str())
+        );
+
+        // Dynamic follows the primary display's wallpaper: nothing running, nothing drawn; with a
+        // wallpaper running, its screenshot is.
+        edit("ApplicationThemeBackground", "1");
+        h.until("dynamic without wallpaper", || {
+            !h.window.get_has_background()
+        });
+        let wall = h.rig.data.path().join("Library/wallpapers/plain");
+        crate::common::wallpaper(&wall, "Plain");
+        h.rig.core().running = vec![crate::common::running(
+            &wall.to_string_lossy(),
+            1,
+            "display-1",
+        )];
+        h.app.send(Command::SettingsUi);
+        h.until("dynamic with wallpaper", || h.window.get_has_background());
+        assert!(h.corner().b > h.corner().r + 10);
+
+        // Back to the default: the picture goes.
+        edit("ApplicationThemeBackground", "0");
+        h.until("default", || !h.window.get_has_background());
+        assert_eq!(h.corner(), light);
+    }
+
+    // PROP-02, 06, 08, 09, 10, 12, 13: what the customise panel shows for each kind of control, for
+    // an unsupported control type, and for a file without controls.
+    #[cfg(windows)]
+    #[test]
+    fn the_customise_panel_shows_each_control_error_and_empty_state() {
+        if !in_own_process("the_customise_panel_shows_each_control_error_and_empty_state") {
+            return;
+        }
+        let h = depth_harness();
+        let make = |name: &str, controls: Value| {
+            let folder = h.rig.data.path().join("Library/wallpapers").join(name);
+            crate::common::wallpaper(&folder, name);
+            std::fs::write(folder.join("LivelyProperties.json"), controls.to_string()).unwrap();
+            folder.to_string_lossy().into_owned()
+        };
+        let open = |folder: &str| {
+            h.window.set_page("Library".into());
+            h.window.invoke_action("Customise".into(), folder.into());
+            h.until("panel", || {
+                h.window.get_page() == "Customise" && !h.app.state().opening_customise
+            });
+        };
+
+        // PROP-12: the type is unknown, so no control is shown; the upstream text is.
+        open(&make(
+            "bad",
+            json!({"a": {"type": "foo", "text": "A"}, "b": {"type": "checkbox", "value": true}}),
+        ));
+        assert_eq!(
+            h.window.get_property_error(),
+            "Control type 'foo' is not supported."
+        );
+        assert_eq!(h.window.get_controls().row_count(), 0);
+        assert!(!h.window.get_property_empty());
+
+        // PROP-13: a file without controls says so.
+        open(&make("none", json!({})));
+        assert_eq!(h.window.get_property_error(), "");
+        assert!(h.window.get_property_empty());
+        assert_eq!(h.window.get_controls().row_count(), 0);
+
+        // The kinds, in the file's order, with their texts.
+        open(&make(
+            "kinds",
+            json!({
+                "a_label": {"type": "label", "text": "Section", "help": "About the section", "value": "Look and feel"},
+                "b_check": {"type": "checkbox", "text": "Enabled", "help": "Turns it on", "value": true},
+                "c_text": {"type": "textbox", "text": "Message", "help": "Shown on top", "value": "long text that wraps"},
+                "d_button": {"type": "button", "text": "Reset heading", "help": "", "value": "Do it"}
+            }),
+        ));
+        assert!(!h.window.get_property_empty());
+        assert_eq!(h.window.get_property_error(), "");
+        let rows = h.window.get_controls().iter().collect::<Vec<_>>();
+        let shown = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.kind.to_string(),
+                    row.label.to_string(),
+                    row.value.to_string(),
+                    row.help.to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                // A label shows its value as the heading, and sends nothing.
+                ("label", "Section", "Look and feel", "About the section"),
+                // A checkbox shows its text beside the box.
+                ("checkbox", "Enabled", "", "Turns it on"),
+                // A text box holds the stored string; the window wraps it.
+                ("textbox", "Message", "long text that wraps", "Shown on top"),
+                // A button shows its text as the heading and its value as the caption.
+                ("button", "Reset heading", "Do it", ""),
+            ]
+            .map(|(a, b, c, d)| (
+                a.to_string(),
+                b.to_string(),
+                c.to_string(),
+                d.to_string()
+            ))
+        );
+        assert!(rows[1].checked);
+    }
+
+    /// `false` until `wait` has passed since the first call, then `true`.
+    fn false_after(wait: std::time::Duration) -> bool {
+        thread_local! {
+            static FIRST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+        }
+        FIRST.with(|first| {
+            let start = first.get().unwrap_or_else(std::time::Instant::now);
+            first.set(Some(start));
+            start.elapsed() >= wait
+        })
+    }
+
+    // UI-13, LIB-33: several files import with a progress bar named after the file and its place
+    // in the list, and its Cancel button stops the import after the current file, leaving no
+    // half-finished item.
+    #[cfg(windows)]
+    #[test]
+    fn importing_many_files_shows_progress_and_can_be_cancelled() {
+        if !in_own_process("importing_many_files_shows_progress_and_can_be_cancelled") {
+            return;
+        }
+        let h = depth_harness();
+        let packages = |count: usize, prefix: &str| {
+            (0..count)
+                .map(|index| {
+                    let project = h.rig.data.path().join(format!("{prefix}-src-{index}"));
+                    std::fs::create_dir_all(&project).unwrap();
+                    std::fs::write(project.join("index.html"), "<p>x</p>").unwrap();
+                    std::fs::write(
+                        project.join("LivelyInfo.json"),
+                        json!({"Title": format!("{prefix} {index}"), "FileName": "index.html", "Type": 1})
+                            .to_string(),
+                    )
+                    .unwrap();
+                    let package = h.rig.data.path().join(format!("{prefix}-{index:02}.zip"));
+                    lively_common::archive::create_from_folders(&package, &[project]).unwrap();
+                    package
+                })
+                .collect::<Vec<_>>()
+        };
+        let wallpapers = h.rig.data.path().join("Library/wallpapers");
+        let folders = || {
+            std::fs::read_dir(&wallpapers)
+                .map(|entries| entries.filter_map(Result::ok).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+
+        // Three files: the bar is shown with a Cancel button, names the file and its number.
+        window_library::start_import(&h.app, &h.window, packages(3, "full"));
+        assert!(h.window.get_import_active() && h.window.get_import_cancellable());
+        let labels = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        h.until("first import", || {
+            let label = h.window.get_import_label().to_string();
+            if !label.is_empty() {
+                labels.borrow_mut().insert(label);
+            }
+            !h.window.get_import_active()
+        });
+        assert_eq!(
+            labels
+                .borrow()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "full-00.zip (1/3)",
+                "full-01.zip (2/3)",
+                "full-02.zip (3/3)"
+            ]
+        );
+        assert_eq!(folders().len(), 3);
+
+        // Cancelled at once: fewer items arrive, and every folder is a whole item.
+        window_library::start_import(&h.app, &h.window, packages(40, "many"));
+        assert!(h.window.get_import_active());
+        h.window.invoke_import_cancel();
+        h.until("cancelled import", || !h.window.get_import_active());
+        let imported = folders().len() - 3;
+        assert!(imported < 40, "cancel stopped the import after {imported}");
+        for folder in folders() {
+            assert!(
+                folder.path().join("LivelyInfo.json").is_file(),
+                "{:?} is a half item",
+                folder.path()
+            );
+        }
+        // The next import is accepted again.
+        window_library::start_import(&h.app, &h.window, packages(2, "again"));
+        h.until("import after cancel", || !h.window.get_import_active());
+        assert_eq!(folders().len(), 3 + imported + 2);
+    }
+
+    // UI-21: without a running core the UI is refused with upstream's text and does not start.
+    #[cfg(windows)]
+    #[test]
+    fn starting_without_a_core_is_refused_with_the_upstream_text() {
+        let rig = crate::common::Rig::new(|_| {});
+        assert!(require_core(&rig.pipe).is_ok());
+        let missing = format!(
+            r"\\.\pipe\Grpc_LIVELY-RS:test:no-core-{}",
+            std::process::id()
+        );
+        let started = std::time::Instant::now();
+        assert!(require_core(&missing).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(
+            window_events::NO_CORE,
+            "Wallpaper core is not running, run Lively.exe first before opening UI."
+        );
+    }
+
+    // PROP-05, 21, 22, 24, 25: the panel's callbacks turn what the controls report into the
+    // messages the wallpaper receives, as they are made: a drag is sent live (at most every 50 ms,
+    // the latest position), a text box on every edit, the others when changed, a button every press.
+    #[cfg(windows)]
+    #[test]
+    fn the_panel_sends_each_change_as_it_is_made() {
+        if !in_own_process("the_panel_sends_each_change_as_it_is_made") {
+            return;
+        }
+        let h = depth_harness();
+        let folder = h.rig.data.path().join("Library/wallpapers/kinds");
+        crate::common::wallpaper(&folder, "Kinds");
+        std::fs::write(
+            folder.join("LivelyProperties.json"),
+            json!({
+                "on": {"type": "checkbox", "text": "On", "value": false},
+                "speed": {"type": "slider", "text": "Speed", "min": 0, "max": 10, "step": 1, "value": 3},
+                "title": {"type": "textbox", "text": "Title", "value": "ab"},
+                "mode": {"type": "dropdown", "text": "Mode", "items": ["a", "b", "c"], "value": 0},
+                "fit": {"type": "scalerDropdown", "text": "Fit", "items": ["x", "y", "z"], "value": 0},
+                "tint": {"type": "color", "text": "Tint", "value": "#ff0000"},
+                "go": {"type": "button", "text": "Run", "value": "Start"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        h.window
+            .invoke_action("Customise".into(), folder.to_string_lossy().as_ref().into());
+        h.until("panel", || {
+            h.window.get_page() == "Customise" && h.window.get_controls().row_count() == 7
+        });
+        let messages = || {
+            h.rig
+                .core()
+                .messages
+                .iter()
+                .map(|(_, text)| serde_json::from_str::<Value>(text).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(messages().is_empty());
+        let change = |name: &str, text: &str, expected: usize| {
+            h.window.invoke_property_change(name.into(), text.into());
+            h.until(name, || messages().len() == expected);
+            messages().pop().unwrap()
+        };
+        assert_eq!(
+            change("on", "true", 1),
+            json!({"Type": 18, "Name": "on", "Value": true})
+        );
+        assert_eq!(
+            change("mode", "2", 2),
+            json!({"Type": 14, "Name": "mode", "Value": 2})
+        );
+        assert_eq!(
+            change("fit", "1", 3),
+            json!({"Type": 19, "Name": "fit", "Value": 1})
+        );
+        assert_eq!(
+            change("tint", "#00ff00", 4),
+            json!({"Type": 17, "Name": "tint", "Value": "#00ff00"})
+        );
+        // Every edit of a text box goes out, not the last one only.
+        assert_eq!(
+            change("title", "abc", 5),
+            json!({"Type": 13, "Name": "title", "Value": "abc"})
+        );
+        assert_eq!(
+            change("title", "abcd", 6),
+            json!({"Type": 13, "Name": "title", "Value": "abcd"})
+        );
+        // A button every time it is pressed, with no value.
+        for sent in [7, 8] {
+            assert_eq!(
+                change("go", "null", sent),
+                json!({"Type": 16, "Name": "go", "IsDefault": false})
+            );
+        }
+
+        // Dragging a slider: three positions in a row become one message with the latest, sent
+        // while the drag goes on; the final position follows when it is released.
+        for position in ["4", "5", "6"] {
+            h.window
+                .invoke_property_live("speed".into(), position.into());
+        }
+        assert_eq!(
+            messages().len(),
+            8,
+            "nothing is sent before the interval ends"
+        );
+        h.until("live position", || messages().len() == 9);
+        assert_eq!(
+            messages()[8],
+            json!({"Type": 12, "Name": "speed", "Value": 6, "Step": 1.0})
+        );
+        assert_eq!(
+            change("speed", "7", 10),
+            json!({"Type": 12, "Name": "speed", "Value": 7, "Step": 1.0})
+        );
+        // Nothing is left pending after the release.
+        h.until("quiet", || {
+            false_after(std::time::Duration::from_millis(150))
+        });
+        assert_eq!(messages().len(), 10);
     }
 
     // UI-05, UI-09, UI-11, UI-12, UI-13, UI-18, THEME-19, LIB-15, LIB-16,
@@ -3061,9 +3618,15 @@ mod command_integration {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("a.txt"), "a").unwrap();
         lively_common::archive::create_from_folders(&plain, &[other]).unwrap();
+        let project = rig.data.path().join("project");
+        crate::common::wallpaper(&project, "Packaged");
+        let package = rig.data.path().join("packaged.zip");
+        lively_common::archive::create_from_folders(&package, std::slice::from_ref(&project))
+            .unwrap();
+        let page = project.join("index.html");
         window.set_page("Library".into());
         window.set_notification("".into());
-        for file in [&picture, &plain, &text] {
+        for file in [&picture, &plain, &text, &package, &page] {
             window_library::dropped(app, file.clone());
         }
         harness.until("bulk import", || {
@@ -3073,31 +3636,91 @@ mod command_integration {
             window.get_notification(),
             "plain.zip: Not Lively wallpaper file"
         );
-        let titles: Vec<String> = app
-            .state()
-            .library
-            .entries
-            .iter()
-            .map(|entry| entry.title.clone())
-            .collect();
-        assert!(titles.contains(&"photo".to_owned()), "{titles:?}");
-        assert!(rig.take_log().iter().all(|line| !line.starts_with("set ")));
+        {
+            let state = app.state();
+            let entries = &state.library.entries;
+            let mut titles: Vec<_> = entries.iter().map(|entry| entry.title.as_str()).collect();
+            titles.sort_unstable();
+            assert_eq!(titles, ["Created", "One", "Packaged", "photo"]);
+            let packaged = entries
+                .iter()
+                .find(|entry| entry.title == "Packaged")
+                .unwrap();
+            assert!(Path::new(&packaged.id).starts_with(library.join("wallpapers")));
+            let media = entries.iter().find(|entry| entry.title == "photo").unwrap();
+            assert!(Path::new(&media.id).starts_with(library.join("SaveData/wptmp")));
+            assert!(!media.external);
+            assert_eq!(
+                std::fs::read(&media.file).unwrap(),
+                std::fs::read(&picture).unwrap()
+            );
+            assert!(image::open(media.thumbnail.as_deref().unwrap()).is_ok());
+        }
+        assert!(
+            rig.take_log()
+                .iter()
+                .all(|line| !line.starts_with("set ") && !line.starts_with("create "))
+        );
 
         // Delete asks first, then closes the wallpaper and removes the folder.
+        let saved_properties = library.join("SaveData/wpdata/one/1/LivelyProperties.json");
+        std::fs::create_dir_all(saved_properties.parent().unwrap()).unwrap();
+        std::fs::write(&saved_properties, "{}").unwrap();
         window.invoke_action("Delete".into(), id.clone().into());
         assert_eq!(window.get_page(), "Confirm delete");
         assert!(!window.get_delete_external());
         assert!(wall.is_dir());
+        assert!(saved_properties.is_file());
+        assert!(!rig.core().log.iter().any(|line| line.starts_with("close ")));
         window.invoke_action("confirm-delete".into(), id.clone().into());
         harness.until("deleted", || {
             !wall.exists() && window.get_page() == "Library"
         });
         assert!(rig.take_log().contains(&format!("close {id}")));
+        assert!(!library.join("SaveData/wpdata/one").exists());
 
         rig.core().disconnect();
         harness.until("core gone", || {
             window.get_notification() == window_events::NO_CORE
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deleting_an_external_item_preserves_the_original_project() {
+        if !in_own_process("deleting_an_external_item_preserves_the_original_project") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        let original = h.rig.data.path().join("project");
+        let file = original.join("index.html");
+        std::fs::create_dir(&original).unwrap();
+        std::fs::write(&file, "original project").unwrap();
+        let item = h
+            .rig
+            .data
+            .path()
+            .join("Library")
+            .join("wallpapers")
+            .join("link");
+        std::fs::create_dir_all(&item).unwrap();
+        std::fs::write(
+            item.join("LivelyInfo.json"),
+            serde_json::json!({"Title":"External", "Type":1, "FileName": file,
+                "IsAbsolutePath": true})
+            .to_string(),
+        )
+        .unwrap();
+        h.app.send(Command::SettingsUi);
+        h.until("external item", || h.app.state().library.entries.len() == 1);
+        let id = item.to_str().unwrap();
+        h.window.invoke_action("Delete".into(), id.into());
+        assert!(h.window.get_delete_external());
+        assert_eq!(h.window.get_page(), "Confirm delete");
+        h.window.invoke_action("confirm-delete".into(), id.into());
+        h.until("delete replied", || h.window.get_page() == "Library");
+        assert!(!item.exists());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "original project");
     }
 
     /// The screensaver tab on the real event loop: choosing a library item for

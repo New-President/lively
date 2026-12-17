@@ -453,3 +453,56 @@ Validation (`CARGO_TARGET_DIR=D:\lively-rs\target-lively-core`, `bench/QUIET` ab
 - After `APP`/`CLI-39`/`primary`: `cargo clippy` (ok), `--lib` (81 passed), `--test app_wallpapers -- --include-ignored --test-threads=1` (2 passed).
 - Review pass 2026-12-17 (`LIVELY_MPV` unset): `cargo fmt -- --check`, `cargo clippy -p lively-core --all-targets --locked -- -D warnings` (ok), `cargo test -p lively-core --locked` (lib 84 passed; `pipes` 1, `screenshot_timeout` 1, `web_runtime` 1 passed; the rest ignored), `--test app_wallpapers --test playback --test rpc -- --ignored --test-threads=1` after `cargo build -p lively-core -p lively-watchdog -p lively-player-media -p lively-player-web --bins --examples` (2 + 7 + 1 passed, 0 failed).
 - Final after `primary: bool`, `L10N`, and `UPD-08`: `cargo fmt -p lively-core -- --check`, `cargo clippy -p lively-core -j 2 --all-targets -- -D warnings` (ok), `cargo test -p lively-core -j 2 --lib` (83 passed, 0 failed), `--test playback -- --include-ignored --test-threads=1` (7 passed, 0 failed), `--test watchdog_crash -- --include-ignored --test-threads=1` (2 passed, 0 failed), `--test app_wallpapers -- --include-ignored --test-threads=1` (2 passed, 0 failed).
+
+### Tray, desktop reset, capture, and raw input pass (2026-12-17)
+
+The C# references are the corresponding rows in `docs/PARITY.md`. The isolated tests reached the core handlers and intercepted the system setters where the real desktop was required. Each focused test failed under a temporary production-code mutation and passed with the production behavior restored.
+
+| row | status | test | production call site | unproven |
+| --- | --- | --- | --- | --- |
+| TRAY-06 | partly | `tray_close_stops_all_displays_and_saves_layout` | `shell.rs:220`, `shell.rs:360` | Real tray click and on-screen close |
+| TRAY-07 | partly | `tray_pause_toggles_between_always_paused_and_automatic` | `shell.rs:366`, `host.rs:1168` | Real tray indicator and pause rules after clicking Resume |
+| TRAY-20 | partly | `tray_report_bug_opens_one_diagnostic_window` | `shell.rs:220`, `shell.rs:368` | Real tray click |
+| TRAY-21 | partly | `tray_exit_requests_core_shutdown`, `shutdown_closes_both_players_ui_and_private_rpc_pipe` | `shell.rs:373`, `host.rs:1193` | Exit from the actual tray icon |
+| START-25 | partly | `shutdown_closes_both_players_ui_and_private_rpc_pipe` | `host.rs:1193`, `host.rs:1206`, `host.rs:1220` | Real desktop refresh and icon removal |
+| DESK-27 | partly | `dispose_closes_every_wallpaper_before_refreshing` | `host.rs:1193` | Explorer repaint after player teardown |
+| DESK-08 | partly | `missing_worker_preserves_layout_for_one_reset_retry` | `host.rs:529`, `host.rs:541` | Live WorkerW recovery and timer timing. The raised-desktop reattachment path still uses the layer adapter's rebuild. |
+| DESK-14 | partly | `only_unlock_with_the_setting_requests_an_immediate_reset` | `host.rs:500`, `host.rs:529` | Real session unlock and reattachment |
+| DESK-15 | partly | `post_unlock_check_distinguishes_exited_from_loading_and_recovered` | `host.rs:516`, `host.rs:621` | Real session timing. The explicit invalid-WorkerW check still needs a validity accessor for the existing layer from `lively-desktop`. A fallible reattachment result from that crate would let core distinguish missing WorkerW from an individual surface attachment failure on the raised desktop. |
+| DESK-19 | proven for concurrent set RPCs | `simultaneous_sets_wait_for_the_first_load_before_replacing_it` | `host.rs:736`, `host.rs:747` | Overlap with tray, CLI, and restore requests is not proven. |
+| DESK-24 | partly | `desktop_picture_uses_the_loaded_players_capture_and_display` | `host.rs:1075`, `shell.rs:106`, `shell.rs:327` | Real `IDesktopWallpaper` setter and desktop image visible after quit |
+| DESK-26 | partly | `accent_recomputes_from_the_primary_loaded_wallpapers_screenshot` | `host.rs:1075`, `shell.rs:320`, `shell.rs:327` | Visible taskbar accent on a supported Windows build |
+| AUD-05 | partly | `duplicate_audio_uses_the_primary_display_before_and_after_volume_changes`, `duplicate_mutes_secondaries_and_restores` | `wallpapers.rs:349`, `wallpapers.rs:105` | Actual player output. External VLC and program wallpapers retain upstream's no-op mute behavior. |
+| INP-03 | partly | `clicks_and_keys_only_reach_wallpapers_from_the_desktop` | `host.rs:471`, `input.rs:63` | Real foreground transitions and hardware clicks and keys |
+| INP-04 | partly | `background_mouse_movement_follows_the_setting` | `host.rs:471`, `input.rs:96` | Real mouse movement with another app focused |
+| INP-10 | partly | `screensaver_registers_mouse_and_keyboard_with_forwarding_off` | `host.rs:445`, `screensaver.rs:375` | Physical input closes the screensaver. The test queried both Win32 registrations and passed a decoded key to the production handler. |
+
+The Rust core retains its player crash recovery. A player that recovers before the one-second unlock check keeps the recovered process. The reset keeps the saved layout and reports an error when WorkerW also fails on the retry. Screensaver raw-input registration is scoped to the active screensaver and released before wallpaper forwarding claims the devices again. Picture API wallpapers use their source image for the accent. The Rust core serializes concurrent set RPCs while other commands and player events can still be dispatched.
+
+Manual verification belongs on a disposable Windows instance with the Rust build. Use two displays and an active UI for tray Close, Pause, Report bug twice, and Exit. For Pause, configure a rule that pauses while an editor is focused, then return the tray policy to automatic while that rule applies. Verify the tray indicator, both player exits, a refreshed desktop, and the disappearing RPC endpoint on Exit. Enable restart after lock, then lock and unlock with a wallpaper active and check for replacement player PIDs. With the setting off, compare a healthy player and one that exits during unlock. To check the WorkerW retry, return a missing-layer error from the first initialization in a debugger during a reset and observe the next attempt approximately 500 ms later. Enable desktop auto wallpaper, apply a distinctive video, quit, and compare the resulting Windows background on its monitor. On a Windows build supported by the taskbar adapter, apply distinguishable colors on primary and secondary displays and check that the taskbar follows changes on the primary. In duplicate mode, use an audio-enabled web wallpaper and verify that the secondary audio stays silent as the global volume changes. Use an input-logging wallpaper to compare clicks and keys on the desktop and in a focused editor, then repeat mouse movement with the always-forward option on and off. Set input forwarding and lock on resume off, start the screensaver, and press a physical key to check that it closes.
+
+Part B was deferred under the brief's time allowance for Part A.
+
+Validation used `CARGO_TARGET_DIR=D:\lively-rs\target-lively-core`. Formatting exited 0. Clippy ended with ``Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.42s``. The default test command passed 98 library tests and three integration tests (`pipes`, `screenshot_timeout`, and `web_runtime`). The fixture build and ignored test command covered six suites, with tests run serially within each binary.
+
+```text
+cargo fmt -p lively-core -- --check
+cargo clippy -p lively-core --all-targets --locked -- -D warnings
+cargo test -p lively-core --locked
+cargo build -p lively-core -p lively-watchdog --bins --examples --locked
+cargo test -p lively-core --locked --test launch --test playback --test screensaver --test windows --test native_fixtures --test close_completion -- --ignored --test-threads=1
+```
+
+Exact test summaries in run order for the library, `close_completion`, `launch`, `native_fixtures`, `playback`, `screensaver`, and `windows`.
+
+```text
+test result: ok. 98 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.84s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.78s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.24s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.82s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.61s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.72s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.30s
+```
+
+The default Rust profile was absent after validation, and no process from the core test target remained.

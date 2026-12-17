@@ -49,3 +49,53 @@ fn invalid_metadata_leaves_no_partial_entry_or_existing_file_change() {
         "keep"
     );
 }
+
+#[test]
+fn bulk_publishes_good_zip_and_cleans_up_after_an_extraction_failure() {
+    use std::io::Write;
+    use std::sync::atomic::AtomicBool;
+
+    let temp = tempfile::tempdir().unwrap();
+    let good = package(temp.path(), "index.html");
+    let corrupt = temp.path().join("corrupt.zip");
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("LivelyInfo.json", stored).unwrap();
+    writer
+        .write_all(br#"{"Title":"Corrupt","FileName":"index.html","Type":1}"#)
+        .unwrap();
+    let payload = b"contents whose checksum will disagree";
+    writer.start_file("index.html", stored).unwrap();
+    writer.write_all(payload).unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    let offset = bytes
+        .windows(payload.len())
+        .position(|w| w == payload)
+        .unwrap();
+    bytes[offset] ^= 1;
+    std::fs::write(&corrupt, bytes).unwrap();
+    assert!(lively_common::archive::is_wallpaper_package(&corrupt).unwrap());
+
+    let library = temp.path().join("library");
+    let imported = lively_ui::imports::bulk(
+        &[corrupt.clone(), good],
+        &library,
+        &paths(temp.path()),
+        "en-US",
+        &AtomicBool::new(false),
+        |_, _, _| {},
+    );
+    assert_eq!(imported.failed.len(), 1);
+    assert_eq!(imported.failed[0].0, corrupt);
+    assert_eq!(imported.entries.len(), 1);
+    let entry = &imported.entries[0];
+    let folder = std::path::Path::new(&entry.id);
+    assert_eq!(folder.parent(), Some(library.join("wallpapers").as_path()));
+    assert_eq!(entry.title, "Imported test");
+    assert!(folder.join("index.html").is_file());
+    assert_eq!(
+        std::fs::read_dir(folder.parent().unwrap()).unwrap().count(),
+        1
+    );
+}

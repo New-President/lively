@@ -81,17 +81,13 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// Show the window, or bring the one that is open to the front.
+    /// Show the diagnostic window if it is not already open.
     pub fn show(&mut self, context: Context) -> anyhow::Result<()> {
-        if let Some((window, thread)) = self.open.as_ref()
-            && !thread.is_finished()
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|(_, thread)| !thread.is_finished())
         {
-            // SAFETY: a handle of this process; a stale one only makes the calls fail.
-            unsafe {
-                let window = HWND(*window as *mut _);
-                let _ = ShowWindow(window, SW_RESTORE);
-                let _ = SetForegroundWindow(window);
-            }
             return Ok(());
         }
         let (ready, created) = mpsc::channel();

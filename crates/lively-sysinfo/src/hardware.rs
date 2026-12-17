@@ -561,3 +561,74 @@ impl NetworkProbe {
         Ok((down, up))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // PARITY: JS-07 (exact key names, order, types and null handling from HardwareUsageEventArgs.cs).
+    fn js07_hardware_usage_json_matches_csharp_event_args() {
+        let expected_keys = [
+            "NameCpu",
+            "NameGpu",
+            "NameNetCard",
+            "CurrentCpu",
+            "CurrentGpu3D",
+            "CurrentRamAvail",
+            "CurrentNetDown",
+            "CurrentNetUp",
+            "TotalRam",
+        ];
+
+        // Default/unset values: nullable strings are explicit null, numerics are 0.
+        let empty = serde_json::to_value(HardwareUsage::default()).unwrap();
+        let obj = empty.as_object().unwrap();
+        let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        assert_eq!(keys, expected_keys);
+        for key in ["NameCpu", "NameGpu", "NameNetCard"] {
+            assert!(obj[key].is_null(), "{key} must serialize as null");
+        }
+        for key in [
+            "CurrentCpu",
+            "CurrentGpu3D",
+            "CurrentRamAvail",
+            "CurrentNetDown",
+            "CurrentNetUp",
+        ] {
+            assert_eq!(obj[key].as_f64(), Some(0.0), "{key}");
+        }
+        assert_eq!(obj["TotalRam"].as_u64(), Some(0));
+
+        // Populated values wrapped in the exact envelope telemetry.rs:105 sends to the web player.
+        let sample = HardwareUsage {
+            name_cpu: Some("Fixture CPU".into()),
+            name_gpu: Some("Fixture GPU".into()),
+            name_net_card: Some("Fixture NIC".into()),
+            current_cpu: 12.5,
+            current_gpu_3d: 34.25,
+            current_ram_avail: 8192.0,
+            current_net_down: 1024.5,
+            current_net_up: 512.75,
+            total_ram: 16384,
+        };
+        let envelope = serde_json::json!({"Type": 10, "Info": sample});
+        let info_str = envelope["Info"].to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&info_str).unwrap();
+        let obj = parsed.as_object().unwrap();
+        assert_eq!(
+            obj.keys().map(String::as_str).collect::<Vec<_>>(),
+            expected_keys
+        );
+        assert_eq!(obj["NameCpu"].as_str(), Some("Fixture CPU"));
+        assert_eq!(obj["NameGpu"].as_str(), Some("Fixture GPU"));
+        assert_eq!(obj["NameNetCard"].as_str(), Some("Fixture NIC"));
+        assert_eq!(obj["CurrentCpu"].as_f64(), Some(12.5));
+        assert_eq!(obj["CurrentGpu3D"].as_f64(), Some(34.25));
+        assert_eq!(obj["CurrentRamAvail"].as_f64(), Some(8192.0));
+        assert_eq!(obj["CurrentNetDown"].as_f64(), Some(1024.5));
+        assert_eq!(obj["CurrentNetUp"].as_f64(), Some(512.75));
+        assert_eq!(obj["TotalRam"].as_u64(), Some(16384));
+        assert!(obj["TotalRam"].is_u64(), "TotalRam must be an integer");
+    }
+}

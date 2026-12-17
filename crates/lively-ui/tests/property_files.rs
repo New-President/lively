@@ -62,9 +62,10 @@ fn open(rig: &Rig, folder: &Path, root: &Path) -> lively_ui::CustomiseViewModel 
     }
 }
 
-fn delete(rig: &Rig) -> Result<lively_ui::CustomiseViewModel, lively_ui::UiError> {
+fn delete(rig: &Rig, file: &str) -> Result<lively_ui::CustomiseViewModel, lively_ui::UiError> {
     match rig.send(Command::DeletePropertyFile {
         name: "image".into(),
+        file: file.into(),
     })? {
         Reply::Customise(vm) => Ok(*vm),
         other => panic!("expected the panel, got {other:?}"),
@@ -109,7 +110,7 @@ fn deleting_the_selected_file_selects_next_then_previous_then_nothing() {
     rig.take_log();
 
     // The middle file: the next one is selected.
-    let vm = delete(&rig).unwrap();
+    let vm = delete(&rig, "b.png").unwrap();
     assert_eq!(selected(&vm).as_deref(), Some("c.png"));
     assert_eq!(vm.folder_items["image"], ["a.png", "c.png"]);
     assert!(!images.join("b.png").exists());
@@ -128,7 +129,7 @@ fn deleting_the_selected_file_selects_next_then_previous_then_nothing() {
     );
 
     // The last file: the previous one is selected.
-    let vm = delete(&rig).unwrap();
+    let vm = delete(&rig, "c.png").unwrap();
     assert_eq!(selected(&vm).as_deref(), Some("a.png"));
     assert_eq!(vm.folder_items["image"], ["a.png"]);
     assert!(!images.join("c.png").exists());
@@ -141,7 +142,7 @@ fn deleting_the_selected_file_selects_next_then_previous_then_nothing() {
     assert!(rig.take_log()[0].contains(r#"images\\a.png"#));
 
     // The only file: nothing is left to select, and no preview of the deleted file stays.
-    let vm = delete(&rig).unwrap();
+    let vm = delete(&rig, "a.png").unwrap();
     assert_eq!(selected(&vm), None);
     assert!(vm.folder_items["image"].is_empty());
     assert!(!images.join("a.png").exists());
@@ -157,6 +158,145 @@ fn deleting_the_selected_file_selects_next_then_previous_then_nothing() {
         "no file is selected, so none is sent"
     );
 
-    // Nothing selected: nothing to delete.
-    assert!(delete(&rig).is_err());
+    // Nothing is left to delete.
+    assert!(delete(&rig, "a.png").is_err());
+}
+
+#[test]
+// PROP-35: a file that is not selected can be deleted from the list too, as upstream's button on
+// every row does. The selection, the stored copy, the preview and the player stay as they were
+// (also when the deleted file has a neighbour that the selected-file rule would pick); a name
+// outside the list is refused and nothing leaves the disk.
+fn deleting_another_file_keeps_the_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = wallpaper(root.path());
+    let images = folder.join("images");
+    image::RgbImage::from_pixel(48, 48, image::Rgb([230, 230, 20]))
+        .save(images.join("d.png"))
+        .unwrap();
+    let rig = Rig::new(|_| {});
+    let vm = open(&rig, &folder, root.path());
+    assert_eq!(
+        vm.folder_items["image"],
+        ["a.png", "b.png", "c.png", "d.png"]
+    );
+    assert_eq!(selected(&vm).as_deref(), Some("b.png"));
+    rig.take_log();
+
+    // The file after the selection: the selected-file rule would move to d.png.
+    let vm = delete(&rig, "c.png").unwrap();
+    assert_eq!(selected(&vm).as_deref(), Some("b.png"));
+    assert_eq!(vm.folder_items["image"], ["a.png", "b.png", "d.png"]);
+    assert!(!images.join("c.png").exists());
+    assert!(images.join("b.png").is_file() && images.join("d.png").is_file());
+    assert_eq!(colour(&vm), Some(1), "the preview still shows b.png");
+    assert_eq!(stored_selection(root.path()), "b.png");
+    assert!(
+        rig.take_log().is_empty(),
+        "the player keeps its file and is not told anything"
+    );
+
+    // The file before it, then the last one.
+    for file in ["a.png", "d.png"] {
+        let vm = delete(&rig, file).unwrap();
+        assert_eq!(selected(&vm).as_deref(), Some("b.png"), "{file}");
+        assert!(!images.join(file).exists());
+        assert_eq!(colour(&vm), Some(1));
+        assert_eq!(stored_selection(root.path()), "b.png");
+        assert!(rig.take_log().is_empty());
+    }
+    assert_eq!(std::fs::read_dir(&images).unwrap().count(), 1);
+
+    // Outside the list: refused, nothing is removed.
+    std::fs::write(folder.join("keep.png"), "x").unwrap();
+    for name in [r"..\keep.png", "../keep.png", "missing.png", ""] {
+        assert!(delete(&rig, name).is_err(), "{name}");
+    }
+    assert!(folder.join("keep.png").is_file() && images.join("b.png").is_file());
+}
+
+#[test]
+// PROP-33, PROP-34: adding files copies them into the control's folder; a name that is taken gets
+// ` (n)` before the extension with the next free number, and nothing is overwritten. One added
+// file becomes the selection, as the panel does after upstream's Add button.
+fn adding_the_same_file_again_numbers_the_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = wallpaper(root.path());
+    let images = folder.join("images");
+    let rig = Rig::new(|_| {});
+    open(&rig, &folder, root.path());
+    let source = root.path().join("picked/a.png");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "picked").unwrap();
+    let add = |sources: &[&Path]| match rig
+        .send(Command::ImportPropertyFiles {
+            name: "image".into(),
+            sources: sources.iter().map(|path| path.to_path_buf()).collect(),
+        })
+        .unwrap()
+    {
+        Reply::Customise(vm) => *vm,
+        other => panic!("expected the panel, got {other:?}"),
+    };
+
+    // a.png is taken, so the first copy is "a (1).png", then "a (2).png", then "a (3).png".
+    for (number, expected) in [(1, "a (1).png"), (2, "a (2).png"), (3, "a (3).png")] {
+        let vm = add(&[&source]);
+        assert_eq!(selected(&vm).as_deref(), Some(expected), "copy {number}");
+        assert_eq!(
+            std::fs::read_to_string(images.join(expected)).unwrap(),
+            "picked"
+        );
+    }
+    // The original a.png was never touched.
+    assert_ne!(std::fs::read(images.join("a.png")).unwrap(), b"picked");
+    assert_eq!(
+        vm_files(&add(&[])),
+        [
+            "a (1).png",
+            "a (2).png",
+            "a (3).png",
+            "a.png",
+            "b.png",
+            "c.png"
+        ]
+    );
+
+    // Two files at once, one of them twice: each gets its own free name.
+    let other = root.path().join("picked/z.png");
+    std::fs::write(&other, "zed").unwrap();
+    let vm = add(&[&other, &other]);
+    assert_eq!(
+        vm_files(&vm),
+        [
+            "a (1).png",
+            "a (2).png",
+            "a (3).png",
+            "a.png",
+            "b.png",
+            "c.png",
+            "z (1).png",
+            "z.png"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(images.join("z (1).png")).unwrap(),
+        "zed"
+    );
+
+    // A file the control's filter does not accept is refused and copies nothing.
+    let text = root.path().join("picked/notes.txt");
+    std::fs::write(&text, "x").unwrap();
+    assert!(
+        rig.send(Command::ImportPropertyFiles {
+            name: "image".into(),
+            sources: vec![text],
+        })
+        .is_err()
+    );
+    assert!(!images.join("notes.txt").exists());
+}
+
+fn vm_files(vm: &lively_ui::CustomiseViewModel) -> Vec<String> {
+    vm.folder_items["image"].clone()
 }

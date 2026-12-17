@@ -287,6 +287,17 @@ pub fn exclusive_screensaver(args: &[String]) -> bool {
 
 /// Apply one command line. Returns whether the core should quit.
 pub fn execute(state: &mut State, args: &[String]) -> anyhow::Result<bool> {
+    execute_with_startup(state, args, |state, enabled| {
+        system::apply_windows_startup(state.run_value(), enabled, &std::env::current_exe()?)?;
+        Ok(())
+    })
+}
+
+fn execute_with_startup(
+    state: &mut State,
+    args: &[String],
+    register_startup: impl FnOnce(&State, bool) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
     // Upstream ignores every command in exclusive screensaver mode.
     if state.exclusive_screensaver {
         return Ok(false);
@@ -325,11 +336,7 @@ pub fn execute(state: &mut State, args: &[String]) -> anyhow::Result<bool> {
             if let Some(startup) = options.startup
                 && !state.private_profile
             {
-                system::apply_windows_startup(
-                    state.run_value(),
-                    startup,
-                    &std::env::current_exe()?,
-                )?;
+                register_startup(state, startup)?;
             }
             if let Some(show) = options.show_icons
                 && !state.private_profile
@@ -500,6 +507,31 @@ fn resolve_screensaver_fade(override_flag: Option<bool>, setting: bool) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_verb_passes_true_and_false_to_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        let args = |enabled: &str| vec!["app".into(), "--startup".into(), enabled.into()];
+        execute_with_startup(&mut state, &args("true"), |_, _| {
+            panic!("a private profile must skip the registration")
+        })
+        .unwrap();
+
+        // Exercise the normal-profile decision with an in-memory registration callback.
+        state.private_profile = false;
+        let mut values = Vec::new();
+        for input in ["true", "false"] {
+            assert!(
+                !execute_with_startup(&mut state, &args(input), |_, enabled| {
+                    values.push(enabled);
+                    Ok(())
+                })
+                .unwrap()
+            );
+        }
+        assert_eq!(values, [true, false]);
+    }
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()

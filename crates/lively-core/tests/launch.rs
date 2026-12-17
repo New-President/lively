@@ -244,3 +244,39 @@ fn ui_window_position_is_remembered() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+fn shutdown_closes_both_players_ui_and_private_rpc_pipe() {
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let ui = Ui::new(&data);
+    let fake = example("fake_media");
+    let mut environment = ui.environment().to_vec();
+    environment.push(("LIVELY_MEDIA_PLAYER", fake.as_path()));
+    let (folder, file) = data.wallpaper("shutdown", VIDEO, "clean.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Shutdown", &environment).await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        core.set(&folder, 1).await.unwrap();
+        core.set(&folder, 2).await.unwrap();
+        core.wait_players(PLAYER, 2)
+            .await
+            .into_iter()
+            .for_each(Pinned::release);
+        core.wait_players(UI, 1)
+            .await
+            .into_iter()
+            .for_each(Pinned::release);
+        core.shut_down().await;
+        let pipe = format!(r"\\.\pipe\LivelyRust.Shutdown.{}", std::process::id());
+        assert!(
+            lively_ipc::connect(&pipe, Duration::from_millis(200))
+                .await
+                .is_err()
+        );
+    });
+}

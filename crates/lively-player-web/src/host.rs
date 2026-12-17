@@ -11,6 +11,51 @@ use windows::{
     Win32::{Foundation::*, System::Com::*, UI::WindowsAndMessaging::*},
     core::{HSTRING, Interface, PCWSTR, w},
 };
+// Debug integration tests observe external window requests without showing those windows.
+#[cfg(debug_assertions)]
+fn trace_external_windows() -> bool {
+    std::env::var_os("LIVELY_WEB_TEST_EXTERNAL_WINDOWS").is_some()
+}
+
+/// Serve a local document at the URL selected by the real player, with no upstream traffic.
+#[cfg(debug_assertions)]
+fn serve_test_document(web: &ICoreWebView2, id: Option<String>, file: &Path) -> Result<()> {
+    let page = std::fs::read(file)?;
+    let mut token = 0;
+    // SAFETY: registration and all request, response, and stream objects stay on the WebView STA.
+    unsafe {
+        let env = web.cast::<ICoreWebView2_2>()?.Environment()?;
+        web.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)?;
+        web.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, e| {
+                if let Some(e) = e {
+                    let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    e.ResourceContext(&mut context)?;
+                    if context != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                        return Ok(());
+                    }
+                    let headers = e.Request()?.Headers()?;
+                    let mut referer = windows::core::PWSTR::null();
+                    if headers.GetHeader(w!("Referer"), &mut referer).is_ok() {
+                        log(&id, format!("Referer: {}", CoTaskMemPWSTR::from(referer)));
+                    }
+                    let data = windows::Win32::UI::Shell::SHCreateMemStream(Some(&page))
+                        .ok_or_else(|| windows::core::Error::from(E_OUTOFMEMORY))?;
+                    e.SetResponse(&env.CreateWebResourceResponse(
+                        &data,
+                        200,
+                        w!("OK"),
+                        w!("Content-Type: text/html; charset=utf-8"),
+                    )?)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
 thread_local! {
     static CONTROLLERS: std::cell::RefCell<HashMap<isize, ICoreWebView2Controller>> = Default::default();
     static MIRRORS: std::cell::RefCell<HashMap<isize, isize>> = Default::default();
@@ -125,7 +170,69 @@ impl Drop for Player {
         }
     }
 }
+
+fn close_on_input_end(
+    players: &mut HashMap<String, Player>,
+    mirrors: &mut HashMap<String, Mirror>,
+) {
+    use std::{
+        collections::hash_map::Entry,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        rc::Rc,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    let mut exits = HashMap::new();
+    // SAFETY: environment event subscriptions, controller closure and the COM message pump
+    // are all on the owning STA. Each callback owns a reference to its Win32 event handle.
+    unsafe {
+        for p in players.values() {
+            let Ok(env) = p
+                .web
+                .cast::<ICoreWebView2_2>()
+                .and_then(|web| web.Environment())
+                .and_then(|env| env.cast::<ICoreWebView2Environment5>())
+            else {
+                continue;
+            };
+            if let Entry::Vacant(entry) = exits.entry(env.as_raw()) {
+                let Ok(event) = CreateEventW(None, true, false, PCWSTR::null()) else {
+                    continue;
+                };
+                let event = Rc::new(OwnedHandle::from_raw_handle(event.0));
+                let signal = event.clone();
+                let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                    SetEvent(HANDLE(signal.as_raw_handle()))
+                }));
+                let mut token = 0;
+                if env.add_BrowserProcessExited(&handler, &mut token).is_ok() {
+                    entry.insert((env, token, event));
+                }
+            }
+        }
+        mirrors.clear();
+        players.clear();
+        let handles: Vec<_> = exits
+            .values()
+            .map(|(_, _, event)| HANDLE(event.as_raw_handle()))
+            .collect();
+        if !handles.is_empty() {
+            // Another process may share a profile. Give private environments time to
+            // release their processes without extending the core's shutdown deadline.
+            let flags = (COWAIT_WAITALL | COWAIT_DISPATCH_WINDOW_MESSAGES).0 as u32;
+            let _ = CoWaitForMultipleHandles(flags, 1_000, &handles);
+        }
+        for (env, token, _) in exits.into_values() {
+            let _ = env.remove_BrowserProcessExited(token);
+        }
+    }
+}
+
 extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_QUERYENDSESSION {
+        // The core closes the player when the Windows session ends.
+        return LRESULT(0);
+    }
     if m == WM_SIZE {
         let controller = CONTROLLERS.with(|map| map.borrow().get(&(h.0 as isize)).cloned());
         let mirror_thumb = MIRRORS.with(|map| map.borrow().get(&(h.0 as isize)).copied());
@@ -447,6 +554,13 @@ impl Player {
                 .cast::<ICoreWebView2Settings3>()?
                 .SetAreBrowserAcceleratorKeysEnabled(debugging)?;
             if debugging {
+                #[cfg(debug_assertions)]
+                if trace_external_windows() {
+                    log(&id, "OpenDevToolsWindow");
+                } else {
+                    self.web.OpenDevToolsWindow()?;
+                }
+                #[cfg(not(debug_assertions))]
                 self.web.OpenDevToolsWindow()?;
             }
             let mut token = 0;
@@ -464,6 +578,8 @@ impl Player {
                 &mut token,
             )?;
             let in_view = self.args.wallpaper_popups_in_view;
+            #[cfg(debug_assertions)]
+            let report = id.clone();
             self.web.add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(move |web, e| {
                     if let Some(e) = e {
@@ -479,8 +595,15 @@ impl Player {
                             }
                         } else if initiated.as_bool()
                             && let Some(link) = browser_link(&uri)
-                            && let Err(err) = lively_common::links::sanitize_url(&link)
-                                .and_then(|url| lively_common::platform::open_browser(&url))
+                            && let Err(err) =
+                                lively_common::links::sanitize_url(&link).and_then(|url| {
+                                    #[cfg(debug_assertions)]
+                                    if trace_external_windows() {
+                                        log(&report, format!("open_browser: {url}"));
+                                        return Ok(());
+                                    }
+                                    lively_common::platform::open_browser(&url)
+                                })
                         {
                             error(&None, err);
                         }
@@ -625,6 +748,10 @@ impl Player {
                     }
                     Target::Shadertoy(target) | Target::Page(target) => target,
                 };
+                #[cfg(debug_assertions)]
+                if let Some(file) = std::env::var_os("LIVELY_WEB_TEST_ONLINE_PAGE") {
+                    serve_test_document(&self.web, id.clone(), Path::new(&file))?;
+                }
                 self.web.Navigate(&wide(&target))?;
             }
             if self.args.show {
@@ -966,7 +1093,10 @@ pub fn run(args: StartArgs) -> Result<()> {
             }
             while let Ok(line) = rx.try_recv() {
                 worked = true;
-                let Some(line) = line else { return Ok(()) };
+                let Some(line) = line else {
+                    close_on_input_end(&mut players, &mut mirrors);
+                    return Ok(());
+                };
                 let line = match line {
                     Ok(l) => l,
                     Err(e) => {

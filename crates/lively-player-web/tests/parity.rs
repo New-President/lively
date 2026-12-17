@@ -35,8 +35,12 @@ impl Drop for Player {
 }
 impl Player {
     fn new() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
-            .arg("--multi")
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+        command.arg("--multi");
+        Self::spawn(tempfile::tempdir().unwrap(), command)
+    }
+    fn spawn(dir: tempfile::TempDir, mut command: Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -55,7 +59,7 @@ impl Player {
             input,
             lines,
             seen: Vec::new(),
-            dir: tempfile::tempdir().unwrap(),
+            dir,
         }
     }
     /// Write a file of a wallpaper; `name` may contain one folder level.
@@ -461,7 +465,7 @@ const livelyAudioListener=a=>{(got.audio??=[]).push([Array.isArray(a),a.length,a
 </script>"#,
     );
     let silent = player.file("plain/index.html", "<!doctype html><p>no callbacks</p>");
-    player.create("a", &page, json!({}));
+    player.create("a", &page, json!({"wallpaper_audio":true}));
     player.create("b", &silent, json!({"wallpaper_pause_event":true}));
     let system = json!({"NameCpu":"c","NameGpu":"g","NameNetCard":"n","CurrentCpu":1.5,
         "CurrentGpu3D":2.5,"CurrentRamAvail":3.5,"CurrentNetDown":4.5,"CurrentNetUp":5.5,
@@ -613,6 +617,104 @@ fn pause_stops_frames_and_media() {
     );
 }
 
+fn offline_online_page(html: &str) -> Player {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("fixture.html");
+    std::fs::write(&fixture, html).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+    command
+        .arg("--multi")
+        .env("LIVELY_WEB_TEST_ONLINE_PAGE", fixture);
+    Player::spawn(dir, command)
+}
+
+const OFFLINE_BROWSER_FLAGS: &str = r#"--proxy-server=http://127.0.0.1:9 --host-resolver-rules="MAP * ~NOTFOUND" --disable-background-networking"#;
+
+/// WEB-17: a YouTube URL pauses the actual media element without the optional media flag.
+#[test]
+fn youtube_url_pauses_and_resumes_media_by_default() {
+    use base64::Engine;
+    let audio = base64::engine::general_purpose::STANDARD.encode(silent_wav());
+    let mut player = offline_online_page(
+        &MOTION.replace("silent.wav", &format!("data:audio/wav;base64,{audio}")),
+    );
+    player.create(
+        "a",
+        Path::new("https://youtu.be/dQw4w9WgXcQ"),
+        json!({"wallpaper_type":"online","wallpaper_pause_event":true,
+            "browser_flags":OFFLINE_BROWSER_FLAGS}),
+    );
+    player.wait_page("a", "!sound.paused&&sound.currentTime>0.3");
+    player.message("a", json!({"Type":7}));
+    assert_eq!(player.state("a")["paused"], true);
+    player.message("a", json!({"Type":8}));
+    player.wait_page("a", "marks.length===2");
+    assert_eq!(player.eval("a", "marks[0][3]"), true);
+    player.wait_page("a", "!sound.paused&&sound.currentTime>marks[0][2]+0.1");
+}
+
+/// WEB-03: the WebView navigates to the shader embed with the requested options.
+#[test]
+fn shadertoy_embed_loads_and_hides_controls() {
+    let mut player = offline_online_page(
+        r#"<!doctype html><div id="shaderInfo">Info</div><div id="playerBar">Controls</div>
+<canvas style="cursor:pointer" ondblclick="window.escaped=true"></canvas>"#,
+    );
+    player.create(
+        "shader",
+        Path::new("https://www.shadertoy.com/view/XsXXDn/?utm_source=share#shader"),
+        json!({"wallpaper_type":"online","browser_flags":OFFLINE_BROWSER_FLAGS}),
+    );
+    assert_eq!(
+        player.eval("shader", "location.href"),
+        "https://www.shadertoy.com/embed/XsXXDn?gui=false&t=10&paused=false&muted=true"
+    );
+    assert_eq!(
+        player.eval(
+            "shader",
+            "[shaderInfo, playerBar].map(e => getComputedStyle(e).display)"
+        ),
+        json!(["none", "none"])
+    );
+    assert_eq!(
+        player.eval(
+            "shader",
+            "getComputedStyle(document.querySelector('canvas')).cursor"
+        ),
+        "auto"
+    );
+    assert_eq!(
+        player.eval(
+            "shader",
+            "document.querySelector('canvas').dispatchEvent(new MouseEvent('dblclick'));!!window.escaped"
+        ),
+        false
+    );
+}
+
+/// WEB-04: the WebView2 request receives the embed URL and fallback Referer.
+#[test]
+fn youtube_embed_navigates_with_fallback_referer() {
+    let mut player = offline_online_page("<!doctype html><p>offline embed fixture</p>");
+    player.create(
+        "video",
+        Path::new("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=4s"),
+        json!({"wallpaper_type":"online","browser_flags":OFFLINE_BROWSER_FLAGS}),
+    );
+    assert_eq!(
+        player.eval("video", "location.href"),
+        concat!(
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "?version=3&rel=0&autoplay=1&loop=1&controls=0&playlist=dQw4w9WgXcQ"
+        )
+    );
+    assert!(
+        player.seen.iter().any(|v| {
+            v["id"] == "video" && v["msg"]["Message"] == "Referer: https://localhost/"
+        })
+    );
+}
+
 /// WEB-16, WEB-18: a pause sent before the page has loaded is applied after it.
 #[test]
 fn pause_before_load_is_not_lost() {
@@ -738,6 +840,58 @@ fn window_is_a_hidden_tool_window_until_placed() {
     }
 }
 
+/// PLAY-13: ask only the owned window about logoff and shutdown, then close through IPC.
+#[test]
+fn web_player_leaves_session_shutdown_to_the_core() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><title>Still running</title>");
+    let hwnd = HWND(player.create("a", &page, json!({"show":false})) as _);
+    for flags in [ENDSESSION_LOGOFF as isize, 0] {
+        let mut answer = usize::MAX;
+        // SAFETY: A scalar query to the player's owned window with writable result storage.
+        // Sending it to one window does not initiate a Windows session change.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_QUERYENDSESSION,
+                WPARAM(0),
+                LPARAM(flags),
+                SMTO_ABORTIFHUNG,
+                5_000,
+                Some(&mut answer),
+            )
+        };
+        assert_ne!(sent.0, 0, "the player did not answer the session query");
+        assert_eq!(answer, 0, "the core must handle session shutdown");
+    }
+    assert_eq!(player.eval("a", "document.title"), "Still running");
+    player.message("a", json!({"Type":5}));
+    player.until(|v| v["id"] == "a" && v["closed"] == true);
+}
+
+/// DISP-05: inspect the player window's DPI context from the test process.
+#[test]
+fn web_player_window_is_per_monitor_dpi_aware() {
+    use windows::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        GetWindowDpiAwarenessContext,
+    };
+
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>wallpaper</p>");
+    let hwnd = HWND(player.create("a", &page, json!({"show":false})) as _);
+    // SAFETY: read-only DPI lookup for an owned, live player window.
+    let per_monitor_v2 = unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetWindowDpiAwarenessContext(hwnd),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    };
+    assert!(per_monitor_v2.as_bool());
+}
+
 /// IPC-06: a failed local navigation must not report a successful load.
 #[test]
 fn missing_local_wallpaper_reports_failed_load() {
@@ -772,6 +926,32 @@ fn volume_mutes_and_browser_ui_is_disabled() {
     assert_eq!(player.state("a")["muted"], true);
     player.message("a", json!({"Type":8}));
     assert_eq!(player.state("a")["muted"], false);
+}
+
+/// WEB-06: the launched WebView2 browser receives the hardware-media-key disable flag.
+#[test]
+fn browser_disables_hardware_media_keys_with_extra_features() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>wallpaper</p>");
+    player.create("a", &page, json!({}));
+    let browser = player
+        .descendants()
+        .into_iter()
+        .find(|(_, line)| line.contains("msedgewebview2.exe") && !line.contains("--type="))
+        .expect("WebView2 browser process");
+    let flags = browser
+        .1
+        .split_whitespace()
+        .find_map(|arg| arg.trim_matches('"').strip_prefix("--disable-features="))
+        .expect("browser's --disable-features");
+    assert!(
+        flags.split(',').any(|f| f == "HardwareMediaKeyHandling"),
+        "{flags}"
+    );
+    assert!(
+        flags.split(',').any(|f| f == "CalculateNativeWinOcclusion"),
+        "{flags}"
+    );
 }
 
 /// WEB-09 and WEB-21: colour scheme and rasterization scale.
@@ -1096,6 +1276,41 @@ fn a_hung_page_does_not_stall_the_host() {
     player.until(|v| v["id"] == "hang" && v["closed"] == true);
 }
 
+/// WEB-24: the rewritten options are accepted by the player executable.
+#[test]
+fn prefixed_command_line_options_reach_the_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join("index.html");
+    std::fs::write(&page, "<!doctype html><p>wallpaper</p>").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+    command
+        .arg("--wallpaper-url")
+        .arg(page)
+        .arg("--wallpaper-user-data")
+        .arg(dir.path().join("profile"))
+        .args([
+            "--wallpaper-geometry",
+            "320x240",
+            "--wallpaper-volume",
+            "0",
+            "--wallpaper-verbose-log",
+            "--wallpaper-audio-id",
+            "test-device",
+        ]);
+    let mut player = Player::spawn(dir, command);
+    assert_eq!(player.until(|v| v["Type"] == 2)["Success"], true);
+    let reload = json!({"Type":4});
+    player.send(reload.clone());
+    assert_eq!(player.until(|v| v["Type"] == 2)["Success"], true);
+    let reload = reload.to_string();
+    assert!(
+        player
+            .seen
+            .iter()
+            .any(|v| v["Type"] == 1 && v["Category"] == 0 && v["Message"] == reload)
+    );
+}
+
 /// WEB-25: without a WebView2 runtime the player exits with upstream's code 2.
 #[test]
 fn missing_runtime_exits_with_code_two() {
@@ -1108,6 +1323,78 @@ fn missing_runtime_exits_with_code_two() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("WebView2 not found"));
+}
+
+/// WEB-11, WEB-12: a numeric port enables the real WebView2 settings and requests DevTools.
+#[test]
+fn numeric_debug_port_enables_browser_ui_and_requests_devtools() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+    command
+        .arg("--multi")
+        .env("LIVELY_WEB_TEST_EXTERNAL_WINDOWS", "1");
+    let mut player = Player::spawn(tempfile::tempdir().unwrap(), command);
+    let page = player.file("index.html", "<!doctype html><p>debug</p>");
+    for (id, port, enabled) in [("invalid", "off", false), ("debug", "9222", true)] {
+        player.create(id, &page, json!({"wallpaper_debug":port,"show":false}));
+        let state = player.state(id);
+        for setting in ["devTools", "contextMenus", "acceleratorKeys"] {
+            assert_eq!(state[setting], enabled, "{id}: {setting}");
+        }
+        assert_eq!(
+            player
+                .seen
+                .iter()
+                .any(|v| v["id"] == id && v["msg"]["Message"] == "OpenDevToolsWindow"),
+            enabled
+        );
+    }
+}
+
+/// WEB-13: a link with WebView2 user activation hands the target to the browser launcher.
+#[test]
+fn only_user_popup_reaches_the_browser_launcher() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+    command
+        .arg("--multi")
+        .env("LIVELY_WEB_TEST_EXTERNAL_WINDOWS", "1");
+    let mut player = Player::spawn(tempfile::tempdir().unwrap(), command);
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><a href="http://127.0.0.1:9/click" target="_blank">Open link</a>"#,
+    );
+    player.create("a", &page, json!({}));
+    assert_eq!(
+        player.eval("a", "window.open('http://127.0.0.1:9/script')===null"),
+        true
+    );
+    let launches_browser = |v: &Value| {
+        v["id"] == "a"
+            && v["msg"]["Message"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("open_browser: "))
+    };
+    assert!(!player.seen.iter().any(launches_browser));
+    player.send(json!({"id":"a","devtools":"Runtime.evaluate","params":{
+        "expression":"document.querySelector('a').click()", "userGesture":true}}));
+    let reply = player.until(|v| v["id"] == "a" && v["msg"]["devtools"] == "Runtime.evaluate");
+    assert!(
+        reply["msg"]["result"].get("exceptionDetails").is_none(),
+        "{reply}"
+    );
+    let request = player
+        .seen
+        .iter()
+        .find(|v| launches_browser(v))
+        .cloned()
+        .unwrap_or_else(|| player.until(launches_browser));
+    assert_eq!(
+        request["msg"]["Message"],
+        "open_browser: http://127.0.0.1:9/click"
+    );
+    assert_eq!(
+        player.eval("a", "document.querySelector('a').textContent"),
+        "Open link"
+    );
 }
 
 /// PLAY-14: a panic reaches the core as an error console message.

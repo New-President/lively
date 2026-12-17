@@ -153,10 +153,7 @@ pub fn start_import(app: &App, ui: &MainWindow, files: Vec<PathBuf>) {
     let culture = state.metadata_culture();
     let data_root = app.data_root.clone();
     let cancel = Arc::new(AtomicBool::new(false));
-    let large = files
-        .iter()
-        .any(|file| std::fs::metadata(file).is_ok_and(|meta| meta.len() > PROGRESS_SIZE));
-    ui.set_import_active(files.len() > 1 || large);
+    ui.set_import_active(files.len() > 1);
     ui.set_import_cancellable(files.len() > 1);
     ui.set_import_fraction(0.);
     ui.set_import_label(Default::default());
@@ -167,6 +164,11 @@ pub fn start_import(app: &App, ui: &MainWindow, files: Vec<PathBuf>) {
         .name("lively-ui-import".into())
         .spawn(move || {
             let window = handle.window.clone();
+            if let [file] = files.as_slice()
+                && std::fs::metadata(file).is_ok_and(|meta| meta.len() > PROGRESS_SIZE)
+            {
+                let _ = window.upgrade_in_event_loop(|ui| ui.set_import_active(true));
+            }
             let paths = match lively_ui::profile_paths(data_root.as_deref()) {
                 Ok(paths) => paths,
                 Err(error) => {
@@ -231,6 +233,9 @@ fn finish_import(app: &App, ui: &MainWindow, result: lively_ui::imports::Importe
             } else {
                 reason.clone()
             };
+            if !ui.get_import_cancellable() {
+                return reason;
+            }
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             format!("{name}: {reason}")
         })
@@ -263,7 +268,7 @@ pub fn finish_before_exit(app: &App) {
 
 /// A file dropped on the window (LIB-15, LIB-16).
 pub fn dropped(app: &App, file: PathBuf) {
-    if file.extension().is_none() {
+    if file.extension().is_none_or(|ext| ext.is_empty()) {
         return;
     }
     app.state().dropped.push(file);

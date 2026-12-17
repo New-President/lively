@@ -126,17 +126,27 @@ pub fn delete(base: &Path, folder: &Path) -> Result<(), UiError> {
         .file_name()
         .ok_or_else(|| UiError("The wallpaper folder has no name".into()))?
         .to_owned();
+    remove_directory(&target, 250)?;
+    let properties = base.join("SaveData/wpdata").join(name);
+    if properties.is_dir()
+        && let Err(error) = remove_directory(&properties, 100)
+    {
+        eprintln!("Could not remove saved wallpaper properties: {}", error.0);
+    }
+    Ok(())
+}
+
+fn remove_directory(path: &Path, retry_delay_ms: u64) -> Result<(), UiError> {
     let mut attempt = 0;
-    while let Err(error) = std::fs::remove_dir_all(&target) {
+    while let Err(error) = std::fs::remove_dir_all(path) {
+        if error.kind() == std::io::ErrorKind::NotFound && !path.exists() {
+            return Ok(());
+        }
         attempt += 1;
         if attempt == 4 {
             return Err(UiError(error.to_string()));
         }
-        std::thread::sleep(std::time::Duration::from_millis(250 * attempt));
-    }
-    let properties = base.join("SaveData/wpdata").join(name);
-    if properties.is_dir() {
-        std::fs::remove_dir_all(properties).map_err(|e| UiError(e.to_string()))?;
+        std::thread::sleep(std::time::Duration::from_millis(retry_delay_ms * attempt));
     }
     Ok(())
 }

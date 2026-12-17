@@ -14,6 +14,9 @@ use tonic::Status;
 use windows::Win32::{
     Foundation::*, System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*,
 };
+const DESKTOP_RESET_TIMER: usize = 0x4452;
+const DESKTOP_UNLOCK_TIMER: usize = 0x4453;
+
 type Reply = tokio::sync::oneshot::Sender<Result<Vec<u8>, Status>>;
 type PendingScreenshots = std::collections::BTreeMap<(String, String), Reply>;
 struct PendingLoad {
@@ -249,13 +252,7 @@ pub fn run() -> anyhow::Result<()> {
                 .parent()
                 .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?,
         )?;
-        if !private_profile
-            && let Err(error) = system::apply_windows_startup(
-                state.run_value(),
-                state.settings.startup,
-                &std::env::current_exe()?,
-            )
-        {
+        if let Err(error) = reapply_startup(&state, system::apply_windows_startup) {
             tracing::warn!(%error, "cannot update the startup registration");
         }
         let mut watchdog = crate::watchdog::Watchdog::new(watchdog_commands);
@@ -272,7 +269,7 @@ pub fn run() -> anyhow::Result<()> {
         state.runner = Some(runner);
         let mut ui_pid = None;
         let window = crate::message_window::MessageWindow::create(!no_desktop)?;
-        let mut playback = crate::playback::Playback::new(window.handle())?;
+        let mut playback = crate::playback::Playback::new(window.handle(), &state.settings)?;
         let mut input = crate::input::Input::new(window.handle());
         playback.rules(&state.rules);
         let displays = if let Some(displays) = virtual_displays {
@@ -294,6 +291,7 @@ pub fn run() -> anyhow::Result<()> {
             layer
                 .borrow_mut()
                 .watch_explorer(window.handle(), WM_APP + 2)?;
+            input.refresh_desktop_windows();
         }
         let layer: Box<dyn lively_desktop::contract::DesktopLayer> =
             if let Some(layer) = real_layer.as_ref() {
@@ -333,6 +331,7 @@ pub fn run() -> anyhow::Result<()> {
             native_sender.clone(),
             private_profile,
         ));
+        state.with_screensaver(|screensaver, state| screensaver.sync(&state.settings))?;
         let mut viewers = crate::viewer::Viewers::new(web_sender.clone(), native_sender.clone());
         let mut preview =
             crate::preview::Preview::new(window.handle(), web_sender.clone(), native_sender);
@@ -363,6 +362,8 @@ pub fn run() -> anyhow::Result<()> {
         }
         let mut subscribers = Vec::new();
         let mut screenshots: PendingScreenshots = std::collections::BTreeMap::new();
+        let mut retry_reset = None;
+        let mut pending_sets = std::collections::VecDeque::new();
         let mut loads: Vec<PendingLoad> = Vec::new();
         let mut closes: Vec<PendingClose> = Vec::new();
         let mut glue = if private_profile {
@@ -416,6 +417,28 @@ pub fn run() -> anyhow::Result<()> {
             wallpapers.take_close_requests();
         }
         while !quit {
+            let saver_input = state
+                .screensaver
+                .as_ref()
+                .is_some_and(crate::screensaver::Screensaver::wants_input);
+            // The process can register each device only once. Drop the previous owner
+            // before the desktop or the screensaver takes over.
+            if !saver_input && let Some(saver) = state.screensaver.as_mut() {
+                saver.release_input();
+            }
+            input.reconcile(
+                &state.settings,
+                !saver_input
+                    && state.settings.input_forward != lively_models::InputForwardMode::off
+                    && state.wallpapers.as_ref().is_some_and(|w| {
+                        w.running
+                            .values()
+                            .any(|r| r.ready && !r.paused && r.window.is_some())
+                    }),
+            )?;
+            if saver_input && let Some(saver) = state.screensaver.as_mut() {
+                saver.register_input()?;
+            }
             // SAFETY: GetMessage blocks without timers; MSG has valid storage on this thread.
             let mut msg = MSG::default();
             // SAFETY: MSG is writable storage and all message operations remain on the owning main thread.
@@ -433,11 +456,21 @@ pub fn run() -> anyhow::Result<()> {
             if code == 0 {
                 break;
             }
-            if msg.message == WM_INPUT
-                && let Some(wallpapers) = state.wallpapers.as_ref()
-                && let Err(error) = input.raw(&msg, &state.settings, wallpapers)
-            {
-                tracing::warn!("input: {error}");
+            if msg.message == WM_INPUT {
+                match crate::input::read_raw(&msg) {
+                    Ok(Some(event)) if saver_input => {
+                        state.with_screensaver(|s, state| s.input_received(state, event))?;
+                    }
+                    Ok(Some(event)) => {
+                        if let Some(wallpapers) = state.wallpapers.as_ref()
+                            && let Err(error) = input.raw(event, &state.settings, wallpapers)
+                        {
+                            tracing::warn!(%error, "input forwarding");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "cannot read raw input"),
+                }
             }
             if msg.message == crate::input::FLUSH
                 && let Some(wallpapers) = state.wallpapers.as_ref()
@@ -451,11 +484,65 @@ pub fn run() -> anyhow::Result<()> {
                 } else {
                     (0, 0)
                 };
-            if msg.message == WM_APP + 2
-                && let Some(layer) = real_layer.as_ref()
-            {
-                let arrangement = state.settings.wallpaper_arrangement;
-                restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement, true))?;
+            let retrying_reset = msg.message == WM_TIMER
+                && msg.hwnd == window.handle()
+                && msg.wParam.0 == DESKTOP_RESET_TIMER
+                && retry_reset.is_some();
+            if let Some(layer) = real_layer.as_ref() {
+                let worker_destroyed = msg.message == WM_APP + 2 && retry_reset.is_none();
+                let unlock_reset = retry_reset.is_none()
+                    && broadcast == WM_WTSSESSION_CHANGE
+                    && restart_after_unlock(detail, &state.settings);
+                let check_exits = msg.message == WM_TIMER
+                    && msg.hwnd == window.handle()
+                    && msg.wParam.0 == DESKTOP_UNLOCK_TIMER;
+                if check_exits {
+                    // SAFETY: stops this message window's one-shot unlock check.
+                    unsafe {
+                        let _ = KillTimer(Some(window.handle()), DESKTOP_UNLOCK_TIMER);
+                    }
+                }
+                let exited_after_unlock = retry_reset.is_none()
+                    && check_exits
+                    && !playback.monitor.state.locked
+                    && state
+                        .wallpapers
+                        .as_ref()
+                        .is_some_and(crate::wallpapers::Wallpapers::has_exited_players);
+                if worker_destroyed && reattach_after_worker_loss(&state.settings, raised_desktop())
+                {
+                    let arrangement = state.settings.wallpaper_arrangement;
+                    restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement, true))?;
+                    input.refresh_desktop_windows();
+                } else if worker_destroyed || retrying_reset || unlock_reset || exited_after_unlock
+                {
+                    if retrying_reset {
+                        // SAFETY: stops this message window's one-shot retry.
+                        unsafe {
+                            let _ = KillTimer(Some(window.handle()), DESKTOP_RESET_TIMER);
+                        }
+                    }
+                    match reset_desktop(&mut state, retry_reset.take(), |displays, settings| {
+                        let mut next = lively_desktop::layer::WinDesktopLayer::initialize(
+                            displays.to_vec(),
+                            settings.is_worker_w_parent,
+                        )?;
+                        next.watch_explorer(window.handle(), WM_APP + 2)?;
+                        *layer.borrow_mut() = next;
+                        Ok(())
+                    }) {
+                        Ok(Some(layout)) => {
+                            // SAFETY: a timer on the live main-thread message window.
+                            let timer = unsafe {
+                                SetTimer(Some(window.handle()), DESKTOP_RESET_TIMER, 500, None)
+                            };
+                            anyhow::ensure!(timer != 0, "could not schedule desktop reset retry");
+                            retry_reset = Some(layout);
+                        }
+                        Ok(None) => input.refresh_desktop_windows(),
+                        Err(error) => tracing::warn!(%error, "desktop reset failed"),
+                    }
+                }
             }
             if taskbar_message != 0
                 && broadcast == taskbar_message
@@ -486,6 +573,7 @@ pub fn run() -> anyhow::Result<()> {
                 )? {
                     notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
                 }
+                input.refresh_desktop_windows();
             }
             if msg.message == WM_TIMER
                 && msg.wParam.0 == crate::playback::TIMER
@@ -517,6 +605,21 @@ pub fn run() -> anyhow::Result<()> {
                 // WTS_SESSION_LOCK
                 if detail == 7 {
                     state.with_screensaver(|s, _| s.session_locked())?;
+                }
+                if real_layer.is_some() {
+                    // SAFETY: these timers target the owning message window and run
+                    // only once after unlocking, unless a later lock cancels the check.
+                    unsafe {
+                        if detail == 7 {
+                            let _ = KillTimer(Some(window.handle()), DESKTOP_UNLOCK_TIMER);
+                        } else if detail == 8 && !restart_after_unlock(detail, &state.settings) {
+                            let timer =
+                                SetTimer(Some(window.handle()), DESKTOP_UNLOCK_TIMER, 1000, None);
+                            if timer == 0 {
+                                tracing::warn!("could not schedule the post-unlock player check");
+                            }
+                        }
+                    }
                 }
                 lively_desktop::session::apply_change(&mut playback.monitor.state, detail);
                 playback.monitor.invalidate();
@@ -598,15 +701,48 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 notify(&mut subscribers, "display.subscribe_display_changed");
             }
+            let manual_pause = state.manual_pause;
             if let Some(glue) = glue.as_mut() {
                 while let Some(event) = glue.next_event() {
+                    let closed = matches!(
+                        event,
+                        lively_shell::ShellEvent::Menu(lively_shell::tray::Action::Close)
+                    );
                     if glue.handle(event, &mut state, &mut quit)? {
                         notify(&mut subscribers, "update.subscribe_update_checked");
                     }
+                    if closed {
+                        if retry_reset.take().is_some() {
+                            // SAFETY: Closing the wallpapers cancels this window's pending reset.
+                            unsafe {
+                                let _ = KillTimer(Some(window.handle()), DESKTOP_RESET_TIMER);
+                            }
+                        }
+                        notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
+                    }
                     playback.monitor.invalidate();
+                    if quit {
+                        break;
+                    }
                 }
             }
-            while let Ok(call) = receiver.try_recv() {
+            if quit {
+                break;
+            }
+            while !quit {
+                let setting_wallpaper = !loads.is_empty() || retry_reset.is_some();
+                let call = if setting_wallpaper {
+                    receiver.try_recv().ok()
+                } else {
+                    pending_sets
+                        .pop_front()
+                        .or_else(|| receiver.try_recv().ok())
+                };
+                let Some(call) = call else { break };
+                if call.method == "desktop.set_wallpaper" && setting_wallpaper {
+                    pending_sets.push_back(call);
+                    continue;
+                }
                 if matches!(
                     call.method,
                     "desktop.create_wallpaper" | "desktop.edit_wallpaper"
@@ -690,7 +826,9 @@ pub fn run() -> anyhow::Result<()> {
                         .and_then(serde_json::Value::as_str)
                 {
                     let success = event.pointer("/msg/Success") == Some(&true.into());
-                    glue.screenshot_reply(name, success);
+                    if let Some(id) = event["id"].as_str() {
+                        glue.screenshot_reply(&state, id, name, success);
+                    }
                 }
                 if call.method == "__player.event"
                     && let Ok(event) = serde_json::from_slice::<serde_json::Value>(&call.payload)
@@ -911,22 +1049,6 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
                 loads = keep;
-                playback.reconcile(
-                    &state.settings,
-                    state
-                        .wallpapers
-                        .as_ref()
-                        .is_some_and(|w| !w.running.is_empty()),
-                    state.manual_pause,
-                )?;
-                input.reconcile(
-                    &state.settings,
-                    state.wallpapers.as_ref().is_some_and(|w| {
-                        w.running
-                            .values()
-                            .any(|r| r.ready && !r.paused && r.window.is_some())
-                    }),
-                )?;
                 if let Some(wallpapers) = state.wallpapers.as_ref() {
                     telemetry.refresh_many(
                         [wallpapers, preview.players()]
@@ -937,7 +1059,18 @@ pub fn run() -> anyhow::Result<()> {
                 if let Some(glue) = glue.as_mut() {
                     if call.method == "__player.event" {
                         match &response {
-                            Ok(value) if value == &[1] => glue.request_accent(&state),
+                            Ok(value) if value == &[1] => {
+                                if let Some(id) = player_event.as_ref().and_then(|event| {
+                                    (event
+                                        .pointer("/msg/Type")
+                                        .and_then(serde_json::Value::as_i64)
+                                        == Some(2))
+                                    .then(|| event["id"].as_str())
+                                    .flatten()
+                                }) {
+                                    glue.wallpaper_loaded(&state, id);
+                                }
+                            }
                             Err(error) => glue.wallpaper_error(&state, &error.to_string()),
                             _ => {}
                         }
@@ -1016,6 +1149,19 @@ pub fn run() -> anyhow::Result<()> {
                     let _ = call.reply.send(response);
                 }
             }
+            playback.reconcile(
+                state
+                    .wallpapers
+                    .as_ref()
+                    .is_some_and(|w| !w.running.is_empty()),
+                state.manual_pause,
+            )?;
+            if state.manual_pause != manual_pause
+                && let Some(wallpapers) = state.wallpapers.as_mut()
+                && !wallpapers.running.is_empty()
+            {
+                playback.tick(&state.settings, wallpapers)?;
+            }
             subscribers.retain(|(_, s)| !s.is_closed());
             preview.tick(&mut state);
             viewers.tick();
@@ -1030,25 +1176,34 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(glue) = glue.as_mut() {
                 glue.sync(&mut state)?;
             }
-            if let Some(screensaver) = state.screensaver.as_mut() {
-                screensaver.sync(&state.settings)?;
-                if screensaver.take_stopped() && state.exclusive_screensaver {
-                    quit = true;
-                }
+            if let Some(screensaver) = state.screensaver.as_mut()
+                && screensaver.take_stopped()
+                && state.exclusive_screensaver
+            {
+                quit = true;
             }
         }
+        let mut desktop_result = Ok(());
         if let Some(wallpapers) = state.wallpapers.as_mut() {
-            wallpapers.close_all()?;
+            desktop_result = wallpapers.dispose(|| {
+                if let Some(layer) = real_layer.as_ref() {
+                    layer.borrow().refresh_desktop()?;
+                }
+                Ok(())
+            });
             telemetry.refresh_many(
                 [&*wallpapers, preview.players()]
                     .into_iter()
                     .chain(viewers.players()),
             );
         }
+        if let Some(glue) = glue.as_ref() {
+            glue.shutdown();
+        }
         // The players' channels close with their last sender.
         state.screensaver = None;
         state.wallpapers = None;
-        Ok(())
+        desktop_result
     })();
     if let Err(error) = &result {
         tracing::error!(%error, "core failed");
@@ -1100,6 +1255,20 @@ fn initialize_desktop_layer<T, E>(
         .transpose()
 }
 
+fn reapply_startup(
+    state: &State,
+    register: impl FnOnce(&str, bool, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if !state.private_profile {
+        register(
+            state.run_value(),
+            state.settings.startup,
+            &std::env::current_exe()?,
+        )?;
+    }
+    Ok(())
+}
+
 fn handle_explorer_actions(
     state: &mut State,
     actions: Vec<lively_desktop::layer::ExplorerAction>,
@@ -1136,6 +1305,52 @@ fn handle_explorer_actions(
         tracing::warn!(%error, "cannot save the layout after Explorer restarted");
     }
     Ok(unstable)
+}
+
+fn restart_after_unlock(reason: usize, settings: &lively_models::SettingsModel) -> bool {
+    reason == 8 && settings.is_restart_after_lockscreen
+}
+
+fn raised_desktop() -> bool {
+    lively_common::platform::desktop::progman().is_ok_and(|progman| {
+        lively_common::platform::extended_style(progman) & WS_EX_NOREDIRECTIONBITMAP.0 as isize != 0
+    })
+}
+
+fn reattach_after_worker_loss(settings: &lively_models::SettingsModel, raised: bool) -> bool {
+    raised && !settings.is_worker_w_parent
+}
+
+/// Close the current layout, rebuild WorkerW and restore it. A missing layer on the
+/// first attempt leaves the layout intact for the main thread's one-shot retry.
+fn reset_desktop(
+    state: &mut State,
+    retry: Option<Vec<lively_models::WallpaperLayoutModel>>,
+    rebuild: impl FnOnce(
+        &[lively_models::DisplayMonitor],
+        &lively_models::SettingsModel,
+    ) -> Result<(), lively_desktop::contract::LayerError>,
+) -> anyhow::Result<Option<Vec<lively_models::WallpaperLayoutModel>>> {
+    use lively_desktop::contract::LayerError;
+    let Some(wallpapers) = state.wallpapers.as_mut() else {
+        return Ok(None);
+    };
+    let first_attempt = retry.is_none();
+    let layout = if let Some(layout) = retry {
+        layout
+    } else {
+        let layout = wallpapers.layouts();
+        wallpapers.close_all()?;
+        layout
+    };
+    match rebuild(&wallpapers.displays, &state.settings) {
+        Err(LayerError::NoDesktopLayer) if first_attempt => return Ok(Some(layout)),
+        result => result?,
+    }
+    for error in wallpapers.restore(&layout, &state.paths, &state.settings, state.no_desktop) {
+        tracing::warn!(%error, "restore after desktop reset failed");
+    }
+    Ok(None)
 }
 
 fn restart_lost(
@@ -1444,6 +1659,9 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                     .set_culture(state.settings.language.as_deref().unwrap_or_default())
                     .map_err(internal)?;
             }
+            if let Some(screensaver) = state.screensaver.as_mut() {
+                screensaver.sync(&state.settings).map_err(internal)?;
+            }
             if state.settings.audio_volume_global != old.audio_volume_global
                 && let Some(wallpapers) = state.wallpapers.as_mut()
             {
@@ -1537,8 +1755,28 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
         "desktop.subscribe_wallpaper_changed"
         | "desktop.subscribe_wallpaper_error"
         | "desktop.subscribe_update_wallpaper"
-        | "display.subscribe_display_changed"
-        | "update.subscribe_update_checked" => Ok(vec![]),
+        | "display.subscribe_display_changed" => Ok(vec![]),
+        method if method.starts_with("update.") => handle_update(
+            state,
+            call,
+            &lively_common::network::HttpDownloadService::default(),
+            install_update,
+        ),
+        _ => Err(Status::unimplemented(format!(
+            "{} is not connected yet",
+            call.method
+        ))),
+    }
+}
+
+fn handle_update(
+    state: &mut State,
+    call: &Call,
+    transport: &impl crate::updater::Transport,
+    schedule_install: impl FnOnce(&State),
+) -> Result<Vec<u8>, Status> {
+    match call.method {
+        "update.subscribe_update_checked" => Ok(vec![]),
         "update.get_update_status" => {
             let candidate = state.updater.candidate.as_ref();
             Ok(lively_ipc::update::UpdateResponse {
@@ -1560,10 +1798,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
         "update.check_update" => {
             state
                 .updater
-                .check(
-                    &lively_common::network::HttpDownloadService::default(),
-                    &lively_models::default_app_version(),
-                )
+                .check(transport, &lively_models::default_app_version())
                 .map_err(internal)?;
             Ok(vec![])
         }
@@ -1571,10 +1806,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
             let request: lively_ipc::update::GetLatestReleaseRequest = decode(&call.payload)?;
             let candidate = state
                 .updater
-                .latest(
-                    &lively_common::network::HttpDownloadService::default(),
-                    update_channel(request.channel)?,
-                )
+                .latest(transport, update_channel(request.channel)?)
                 .map_err(|e| Status::failed_precondition(e.to_string()))?;
             Ok(lively_ipc::update::GetLatestReleaseResponse {
                 version: candidate.release.tag_name,
@@ -1593,7 +1825,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 .prepare_channel_switch(
                     channel,
                     lively_shell::native::system::packaged(),
-                    &lively_common::network::HttpDownloadService::default(),
+                    transport,
                 )
                 .map_err(|e| Status::failed_precondition(e.to_string()))?
             else {
@@ -1606,13 +1838,13 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 return Err(internal(e));
             }
             state.updater = other;
-            install_update(state);
+            schedule_install(state);
             Ok(vec![])
         }
         "update.start_update" => {
             // Nothing happens unless a newer version was found.
             if state.updater.candidate.is_some() {
-                install_update(state);
+                schedule_install(state);
             }
             Ok(vec![])
         }
@@ -1773,6 +2005,294 @@ fn upstream_running() -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_reapplies_startup_to_a_private_registry_key() {
+        use std::path::Path;
+        use windows::{Win32::System::Registry::*, core::PCWSTR};
+
+        struct TestKey(Vec<u16>);
+        impl Drop for TestKey {
+            fn drop(&mut self) {
+                // SAFETY: deletes only the test's randomly named key.
+                unsafe {
+                    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(self.0.as_ptr()));
+                }
+            }
+        }
+
+        let random =
+            std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), std::process::id());
+        let path = format!(r"Software\LivelyRsCoreTest-{random:016x}");
+        let test_key = TestKey(path.encode_utf16().chain([0]).collect());
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        reapply_startup(&state, |_, _, _| {
+            panic!("private launches skip registration")
+        })
+        .unwrap();
+        let mut key = system::RunKey::at(&path);
+        let mut register = |name: &str, enabled, exe: &Path| {
+            startup::register_startup(&mut key, name, enabled, exe)
+        };
+        let name: Vec<u16> = state.run_value().encode_utf16().chain([0]).collect();
+        let read = || {
+            let mut buffer = [0u16; 512];
+            let mut bytes = size_of_val(&buffer) as u32;
+            // SAFETY: both terminated names and a buffer of `bytes` bytes are alive here.
+            let result = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(test_key.0.as_ptr()),
+                    PCWSTR(name.as_ptr()),
+                    RRF_RT_REG_SZ,
+                    None,
+                    Some(buffer.as_mut_ptr().cast()),
+                    Some(&mut bytes),
+                )
+            };
+            result
+                .ok()
+                .map(|_| String::from_utf16_lossy(&buffer[..bytes as usize / 2 - 1]))
+        };
+        state.private_profile = false;
+        state.settings.startup = true;
+        reapply_startup(&state, &mut register).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        assert_eq!(read().unwrap(), format!("\"{}\"", executable.display()));
+        state.settings.startup = false;
+        reapply_startup(&state, &mut register).unwrap();
+        assert_eq!(
+            read().unwrap_err().code(),
+            ERROR_FILE_NOT_FOUND.to_hresult()
+        );
+    }
+
+    #[test]
+    fn update_rpc_routes_stable_and_beta_with_a_fake_feed() {
+        use crate::updater::{Repositories, Transport};
+        use lively_common::network::Release;
+        use lively_ipc::update::{
+            GetLatestReleaseRequest, GetLatestReleaseResponse, SwitchReleaseChannelRequest,
+            UpdateResponse,
+        };
+        use std::{cell::RefCell, path::Path};
+
+        #[derive(Default)]
+        struct Feed(RefCell<Vec<String>>);
+        impl Transport for Feed {
+            fn releases(&self, repository: &str) -> anyhow::Result<Vec<Release>> {
+                self.0.borrow_mut().push(repository.into());
+                let beta = repository.ends_with("/beta");
+                Ok(vec![serde_json::from_value(serde_json::json!({
+                    "tag_name": if beta { "v9.1.0" } else { "v9.0.0" },
+                    "prerelease": beta,
+                    "assets": [{
+                        "name": "lively_setup_x64_full.exe",
+                        "browser_download_url": format!("https://example.invalid/{repository}.exe"),
+                        "digest": format!("sha256:{}", "ab".repeat(32)),
+                    }]
+                }))?])
+            }
+
+            fn download(&self, _: &str, _: &Path) -> anyhow::Result<()> {
+                panic!("the RPC must schedule the installer without doing the download inline")
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.updater = crate::updater::Updater::new(Repositories {
+            stable: Some("fixture/stable".into()),
+            beta: Some("fixture/beta".into()),
+        });
+        let feed = Feed::default();
+        let mut installs = Vec::new();
+        let mut rpc = |method, payload| {
+            let (reply, _) = tokio::sync::oneshot::channel();
+            let call = Call {
+                method,
+                payload,
+                reply,
+                events: None,
+            };
+            handle_update(&mut state, &call, &feed, |state| {
+                installs.push(
+                    state
+                        .updater
+                        .candidate
+                        .as_ref()
+                        .unwrap()
+                        .release
+                        .tag_name
+                        .clone(),
+                );
+            })
+            .unwrap()
+        };
+        assert!(rpc("update.subscribe_update_checked", vec![]).is_empty());
+        rpc("update.start_update", vec![]);
+        rpc("update.check_update", vec![]);
+        let status =
+            UpdateResponse::decode(rpc("update.get_update_status", vec![]).as_slice()).unwrap();
+        assert_eq!(status.status, 1);
+        assert_eq!(status.version, "v9.0.0");
+        assert_eq!(status.file_name, "lively_setup_x64_full.exe");
+        for (channel, tag) in [(0, "v9.0.0"), (1, "v9.1.0")] {
+            let bytes = rpc(
+                "update.get_latest_release",
+                GetLatestReleaseRequest { channel }.encode_to_vec(),
+            );
+            assert_eq!(
+                GetLatestReleaseResponse::decode(bytes.as_slice())
+                    .unwrap()
+                    .version,
+                tag
+            );
+        }
+        rpc("update.start_update", vec![]);
+        for channel in [0, 1, 1] {
+            rpc(
+                "update.switch_release_channel",
+                SwitchReleaseChannelRequest { channel }.encode_to_vec(),
+            );
+        }
+        assert_eq!(installs, ["v9.0.0", "v9.1.0"]);
+        assert_eq!(
+            *feed.0.borrow(),
+            [
+                "fixture/stable",
+                "fixture/stable",
+                "fixture/beta",
+                "fixture/beta"
+            ]
+        );
+        let settings: lively_models::SettingsModel =
+            lively_common::JsonStorage::load(&state.paths.user_settings_path).unwrap();
+        assert!(settings.is_beta_opt_in);
+    }
+
+    #[test]
+    fn settings_rpc_applies_language_and_idle_timer_before_replying() {
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let window = crate::message_window::MessageWindow::create(false).unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        let (web, _) = tokio::sync::mpsc::unbounded_channel();
+        let (native, _) = tokio::sync::mpsc::unbounded_channel();
+        state.screensaver = Some(crate::screensaver::Screensaver::new(
+            window.handle(),
+            web,
+            native,
+            true,
+        ));
+        state.resources.set_culture("en-US").unwrap();
+        state.settings.language = Some("en-US".into());
+
+        let mut apply = |minutes, language: &str| {
+            let mut wire = settings_to_wire(&state.settings);
+            wire.screensaver_idle_wait = idle_to_wire(minutes);
+            wire.language = language.into();
+            let (reply, _) = tokio::sync::oneshot::channel();
+            let call = Call {
+                method: "settings.set_settings",
+                payload: wire.encode_to_vec(),
+                reply,
+                events: None,
+            };
+            handle(&mut state, &call, &mut false).unwrap();
+            state.resources.get("TextExit").to_owned()
+        };
+        let idle_tick = || {
+            std::thread::sleep(Duration::from_millis(250));
+            let mut msg = MSG::default();
+            // SAFETY: reads this test window's queue into the local message.
+            (unsafe {
+                PeekMessageW(
+                    &mut msg,
+                    Some(window.handle()),
+                    WM_TIMER,
+                    WM_TIMER,
+                    PM_REMOVE,
+                )
+            })
+            .as_bool()
+                && msg.wParam.0 == crate::screensaver::IDLE_TIMER
+        };
+        assert_eq!(apply(5, "fr-FR"), "Quitter");
+        assert!(idle_tick(), "setting an idle delay must start the timer");
+        assert_eq!(apply(0, "en-US"), "Exit");
+        assert!(!idle_tick(), "disabling the idle delay must stop the timer");
+    }
+    #[test]
+    fn only_unlock_with_the_setting_requests_an_immediate_reset() {
+        for enabled in [false, true] {
+            let settings = lively_models::SettingsModel {
+                is_restart_after_lockscreen: enabled,
+                ..Default::default()
+            };
+            assert_eq!(restart_after_unlock(8, &settings), enabled);
+            assert!(!restart_after_unlock(7, &settings));
+            assert!(!restart_after_unlock(4, &settings));
+        }
+    }
+
+    #[test]
+    fn missing_worker_preserves_layout_for_one_reset_retry() {
+        use lively_desktop::contract::LayerError;
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &serde_json::json!({"Type":1, "FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let display = lively_models::DisplayMonitor {
+            device_id: Some("virtual-1".into()),
+            is_primary: true,
+            index: 1,
+            bounds: lively_models::Rectangle::new(0, 0, 320, 240),
+            ..Default::default()
+        };
+        let mut wallpapers = crate::wallpapers::Wallpapers::new(
+            vec![display],
+            Box::new(crate::wallpapers::WindowLayer),
+            sender,
+        );
+        wallpapers
+            .set(
+                &state.paths,
+                &state.settings,
+                root.path(),
+                "virtual-1",
+                true,
+            )
+            .unwrap();
+        assert!(commands.try_recv().unwrap().get("create").is_some());
+        state.wallpapers = Some(wallpapers);
+        let mut attempts = 0;
+        let mut missing = |_: &[lively_models::DisplayMonitor],
+                           _: &lively_models::SettingsModel| {
+            attempts += 1;
+            Err(LayerError::NoDesktopLayer)
+        };
+        let retry = reset_desktop(&mut state, None, &mut missing).unwrap();
+        assert_eq!(retry.as_ref().unwrap().len(), 1);
+        assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 5);
+        assert!(commands.try_recv().is_err());
+        assert!(
+            reset_desktop(&mut state, retry, |_, _| Ok(()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(commands.try_recv().unwrap().get("create").is_some());
+        let again = reset_desktop(&mut state, None, &mut missing).unwrap();
+        assert!(reset_desktop(&mut state, again, &mut missing).is_err());
+        assert_eq!(attempts, 3);
+    }
+
     #[test]
     // RPC-07, RPC-10: field numbering bridge and preservation of fields absent from RPC.
     fn settings_mapping_preserves_unknown_and_idle_minutes() {
@@ -1821,6 +2341,30 @@ mod tests {
         assert_eq!(
             initialize_desktop_layer(false, false, || Ok::<_, ()>(7)),
             Ok(Some(7))
+        );
+    }
+
+    #[test]
+    fn raised_desktop_parenting_controls_worker_recovery() {
+        use lively_desktop::layer::select_layer;
+        let mut settings = lively_models::SettingsModel::default();
+        assert!(!settings.is_worker_w_parent);
+        assert!(reattach_after_worker_loss(&settings, true));
+        assert!(!reattach_after_worker_loss(&settings, false));
+        assert_eq!(
+            select_layer(1, 2, 3, true, settings.is_worker_w_parent)
+                .unwrap()
+                .parent,
+            1
+        );
+
+        settings.is_worker_w_parent = true;
+        assert!(!reattach_after_worker_loss(&settings, true));
+        assert_eq!(
+            select_layer(1, 2, 3, true, settings.is_worker_w_parent)
+                .unwrap()
+                .parent,
+            2
         );
     }
 

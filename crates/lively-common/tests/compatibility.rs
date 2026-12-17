@@ -726,7 +726,14 @@ fn unpackaged_paths_keep_their_spelling() {
     let file = tmp.path().join("fixture");
     fs::write(&file, b"fixture").unwrap();
     assert_eq!(system::validate_and_resolve_path(&file).unwrap(), file);
-    assert!(system::validate_and_resolve_path(&tmp.path().join("absent")).is_err());
+    let subdir = tmp.path().join("folder");
+    fs::create_dir(&subdir).unwrap();
+    assert_eq!(system::validate_and_resolve_path(&subdir).unwrap(), subdir);
+    let err = system::validate_and_resolve_path(&tmp.path().join("absent")).unwrap_err();
+    assert!(
+        matches!(err, lively_common::Error::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound),
+        "expected NotFound error, got {err:?}"
+    );
 }
 // PARITY: PAUSE-17 PAUSE-21.
 #[test]
@@ -1324,5 +1331,990 @@ fn prop16_button_caption_is_replaced_only_when_not_blank() {
     assert_eq!(localize(json!("Starten")), (json!("Starten"), json!("neu")));
     for blank in [json!(""), json!("  "), Value::Null] {
         assert_eq!(localize(blank), (json!("Run"), json!("neu")));
+    }
+}
+// PARITY: APPR-01 APPR-03 (AppRules.json load/save contract for pause, ignore, kill, BOM, null and unknown fields).
+#[test]
+fn app_rules_json_round_trips_pause_ignore_kill_and_unknown_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("AppRules.json");
+    let raw = br#"[
+  {
+    "AppName": "GameClient",
+    "Rule": 0,
+    "FutureNote": "keep"
+  },
+  {
+    "AppName": "CodeEditor",
+    "Rule": 1
+  },
+  {
+    "AppName": "LegacyTool",
+    "Rule": 2,
+    "ExtraFlag": null
+  },
+  {
+    "AppName": null,
+    "Rule": 1
+  }
+]"#;
+    let mut with_bom = vec![0xef, 0xbb, 0xbf];
+    with_bom.extend_from_slice(raw);
+    fs::write(&input, &with_bom).unwrap();
+
+    let expected: Value = serde_json::from_slice(raw).unwrap();
+    let rules: Vec<ApplicationRulesModel> = JsonStorage::load(&input).unwrap();
+    assert_eq!(rules.len(), 4);
+    assert_eq!(rules[0].app_name.as_deref(), Some("GameClient"));
+    assert_eq!(rules[0].rule, AppRules::pause);
+    assert_eq!(rules[0].rule.0, 0);
+    assert_eq!(rules[1].app_name.as_deref(), Some("CodeEditor"));
+    assert_eq!(rules[1].rule, AppRules::ignore);
+    assert_eq!(rules[1].rule.0, 1);
+    assert_eq!(rules[2].app_name.as_deref(), Some("LegacyTool"));
+    assert_eq!(rules[2].rule, AppRules::kill);
+    assert_eq!(rules[2].rule.0, 2);
+    assert_eq!(rules[3].app_name, None);
+    assert_eq!(rules[3].rule, AppRules::ignore);
+
+    let saved = tmp.path().join("AppRules-saved.json");
+    JsonStorage::store(&saved, &rules).unwrap();
+    let actual: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(actual, expected);
+}
+// PARITY: FIRST-22 (JsonStorage writes indented JSON with null fields included and rejects literal null).
+#[test]
+fn json_storage_writes_indented_json_with_nulls_and_round_trips_upstream_fixtures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = include_bytes!("../../lively-models/tests/fixtures/settings.json");
+    let input = tmp.path().join("Settings.json");
+    let mut with_bom = vec![0xef, 0xbb, 0xbf];
+    with_bom.extend_from_slice(raw);
+    fs::write(&input, &with_bom).unwrap();
+
+    let expected: Value = serde_json::from_slice(raw).unwrap();
+    let settings: SettingsModel = JsonStorage::load(&input).unwrap();
+    let output = tmp.path().join("Settings-saved.json");
+    JsonStorage::store(&output, &settings).unwrap();
+    let text = fs::read_to_string(&output).unwrap();
+    assert!(text.contains("\n  \"AppVersion\": \"2.2.1.0\""), "{text}");
+    assert!(text.contains("\n  \"IgnoreUpdateTag\": null,"), "{text}");
+    assert!(
+        text.contains("\n  \"SelectedAudioOutputDisplay\": null,"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  \"ApplicationThemeBackgroundPath\": null,"),
+        "{text}"
+    );
+    let actual: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, expected);
+
+    let null_file = tmp.path().join("null.json");
+    fs::write(&null_file, b"null").unwrap();
+    assert!(JsonStorage::load::<SettingsModel>(&null_file).is_err());
+}
+// PARITY: FIRST-25 (WallpaperLayout.json written by upstream loads and saves unchanged).
+#[test]
+fn wallpaper_layout_json_round_trips_upstream_file_with_bom_nulls_and_extra_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = br#"[
+  {
+    "LivelyScreen": {
+      "Bounds": "0, 0, 1920, 1080",
+      "DeviceId": "\\\\?\\DISPLAY#FIXTURE#1",
+      "DeviceName": "\\\\.\\DISPLAY1",
+      "DisplayName": "Primary Monitor",
+      "HMonitor": {
+        "value": 65537
+      },
+      "Index": 1,
+      "IsPrimary": true,
+      "WorkingArea": "0, 0, 1920, 1040",
+      "isStale": false,
+      "FutureMonitorField": "keep-monitor"
+    },
+    "LivelyInfoPath": "C:\\Fixture\\Library\\wallpapers\\waves",
+    "FutureLayoutField": 42
+  },
+  {
+    "LivelyScreen": null,
+    "LivelyInfoPath": null,
+    "ExtraNull": null
+  }
+]"#;
+    let input = tmp.path().join("WallpaperLayout.json");
+    let mut with_bom = vec![0xef, 0xbb, 0xbf];
+    with_bom.extend_from_slice(raw);
+    fs::write(&input, &with_bom).unwrap();
+
+    let expected: Value = serde_json::from_slice(raw).unwrap();
+    let layouts: Vec<WallpaperLayoutModel> = JsonStorage::load(&input).unwrap();
+    assert_eq!(layouts.len(), 2);
+    let screen = layouts[0].display.as_ref().unwrap();
+    assert_eq!(screen.device_id.as_deref(), Some(r"\\?\DISPLAY#FIXTURE#1"));
+    assert_eq!(screen.bounds, Rectangle::new(0, 0, 1920, 1080));
+    assert_eq!(screen.h_monitor.value, 65537);
+    assert!(screen.is_primary);
+    assert_eq!(
+        layouts[0].lively_info_path.as_deref(),
+        Some(r"C:\Fixture\Library\wallpapers\waves")
+    );
+    assert!(layouts[1].display.is_none());
+    assert!(layouts[1].lively_info_path.is_none());
+
+    let saved = tmp.path().join("WallpaperLayout-saved.json");
+    JsonStorage::store(&saved, &layouts).unwrap();
+    let actual: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(actual, expected);
+}
+// PARITY: FIRST-26 (LivelyInfo.json relative, absolute and URL items load unchanged and keep unknown fields when edited).
+#[test]
+fn lively_info_json_round_trips_relative_absolute_and_url_with_bom_and_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = CommonPaths::new(tmp.path().join("app"), tmp.path().join("temp"));
+    let factory = factories::WallpaperLibraryFactory { paths };
+    let external = tmp.path().join("external");
+    fs::create_dir(&external).unwrap();
+    let ext_file = external.join("scene.html");
+    fs::write(&ext_file, "<!doctype html>").unwrap();
+    let sample_url = concat!("https", "://fixture.invalid/shader");
+
+    let cases: [(&str, Value, bool); 3] = [
+        (
+            "relative",
+            serde_json::from_slice(include_bytes!(
+                "../../lively-models/tests/fixtures/info.json"
+            ))
+            .unwrap(),
+            false,
+        ),
+        (
+            "absolute",
+            json!({
+                "AppVersion": "2.2.1.0",
+                "Title": "External Scene",
+                "Thumbnail": "thumb.jpg",
+                "Preview": null,
+                "Desc": null,
+                "Author": "Fixture",
+                "License": null,
+                "Contact": null,
+                "Type": 1,
+                "FileName": ext_file.to_string_lossy(),
+                "Arguments": "--pause-event true",
+                "IsAbsolutePath": true,
+                "Id": null,
+                "Tags": null,
+                "Version": 0,
+                "UnknownExternal": {"nested": [1, 2]}
+            }),
+            true,
+        ),
+        (
+            "url",
+            json!({
+                "AppVersion": "2.2.1.0",
+                "Title": "Shader",
+                "Thumbnail": null,
+                "Preview": null,
+                "Desc": "Online",
+                "Author": null,
+                "License": null,
+                "Contact": null,
+                "Type": 3,
+                "FileName": sample_url,
+                "Arguments": null,
+                "IsAbsolutePath": false,
+                "Id": "sub-1",
+                "Tags": ["web"],
+                "Version": 2,
+                "FutureUrlFlag": true
+            }),
+            false,
+        ),
+    ];
+
+    for (name, mut expected, is_abs) in cases {
+        let folder = tmp.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        let bytes = serde_json::to_vec_pretty(&expected).unwrap();
+        let mut with_bom = vec![0xef, 0xbb, 0xbf];
+        with_bom.extend_from_slice(&bytes);
+        fs::write(folder.join("LivelyInfo.json"), &with_bom).unwrap();
+
+        let mut info = factory.get_metadata(&folder).unwrap();
+        assert_eq!(info.is_absolute_path, is_abs, "{name}");
+        let model = factory.create_from_directory(&folder).unwrap();
+        if is_abs {
+            assert_eq!(
+                model.file_path.as_deref(),
+                Some(ext_file.to_string_lossy().as_ref())
+            );
+        } else if name == "relative" {
+            assert_eq!(
+                model.file_path.as_deref(),
+                folder.join("index.html").to_str()
+            );
+        } else {
+            assert_eq!(model.file_path.as_deref(), Some(sample_url));
+        }
+
+        // Unedited round-trip matches upstream JSON value.
+        let untouched = tmp.path().join(format!("{name}-untouched.json"));
+        JsonStorage::store(&untouched, &info).unwrap();
+        let actual: Value = serde_json::from_slice(&fs::read(&untouched).unwrap()).unwrap();
+        assert_eq!(actual, expected, "{name} untouched");
+
+        // Editing metadata preserves unknown fields and null fields.
+        info.title = Some(format!("{name} edited"));
+        expected["Title"] = json!(format!("{name} edited"));
+        let edited = tmp.path().join(format!("{name}-edited.json"));
+        JsonStorage::store(&edited, &info).unwrap();
+        let actual_edited: Value = serde_json::from_slice(&fs::read(&edited).unwrap()).unwrap();
+        assert_eq!(actual_edited, expected, "{name} edited");
+    }
+}
+// PARITY: SCR-30 (ScreenSaverLayout.json list of per/span/duplicate arrangements loads and saves unchanged).
+#[test]
+fn screensaver_layout_json_round_trips_all_arrangements_with_bom_nulls_and_extra() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = br#"[
+  {
+    "Layout": 0,
+    "Wallpapers": [
+      {
+        "LivelyScreen": {
+          "Bounds": "0, 0, 1920, 1080",
+          "DeviceId": "DISP-A",
+          "DeviceName": "\\\\.\\DISPLAY1",
+          "DisplayName": "Main",
+          "HMonitor": { "value": 65537 },
+          "Index": 1,
+          "IsPrimary": true,
+          "WorkingArea": "0, 0, 1920, 1040",
+          "isStale": false
+        },
+        "LivelyInfoPath": "C:\\Fixture\\wallpapers\\a",
+        "ExtraEntry": "keep"
+      }
+    ],
+    "ExtraLayout": 1
+  },
+  {
+    "Layout": 1,
+    "Wallpapers": [
+      {
+        "LivelyScreen": {
+          "Bounds": "0, 0, 1920, 1080",
+          "DeviceId": "DISP-A",
+          "DeviceName": "\\\\.\\DISPLAY1",
+          "DisplayName": "Main",
+          "HMonitor": { "value": 65537 },
+          "Index": 1,
+          "IsPrimary": true,
+          "WorkingArea": "0, 0, 1920, 1040",
+          "isStale": false
+        },
+        "LivelyInfoPath": "C:\\Fixture\\wallpapers\\span"
+      }
+    ]
+  },
+  {
+    "Layout": 2,
+    "Wallpapers": null,
+    "ExtraNull": null
+  }
+]"#;
+    let input = tmp.path().join("ScreenSaverLayout.json");
+    let mut with_bom = vec![0xef, 0xbb, 0xbf];
+    with_bom.extend_from_slice(raw);
+    fs::write(&input, &with_bom).unwrap();
+
+    let expected: Value = serde_json::from_slice(raw).unwrap();
+    let layouts: Vec<ScreenSaverLayoutModel> = JsonStorage::load(&input).unwrap();
+    assert_eq!(layouts.len(), 3);
+    assert_eq!(layouts[0].layout, WallpaperArrangement::per);
+    assert_eq!(layouts[1].layout, WallpaperArrangement::span);
+    assert_eq!(layouts[2].layout, WallpaperArrangement::duplicate);
+    assert!(layouts[2].wallpapers.is_none());
+
+    let saved = tmp.path().join("ScreenSaverLayout-saved.json");
+    JsonStorage::store(&saved, &layouts).unwrap();
+    let actual: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(actual, expected);
+}
+// PARITY: THEME-07 (theme.json picture and shader entries load and save unchanged with BOM, nulls and extra fields).
+#[test]
+fn theme_json_round_trips_picture_and_shader_with_bom_nulls_and_extra() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, raw, expected_type) in [
+        (
+            "picture",
+            br##"{
+  "AppVersion": "2.2.1.0",
+  "Name": "Ocean",
+  "Description": "Blue backdrop",
+  "Contact": null,
+  "License": "CC0",
+  "File": "background.jpg",
+  "Preview": "preview.jpg",
+  "AccentColor": "#336699",
+  "Type": 0,
+  "Tags": ["blue", "calm"],
+  "FutureTheme": "kept"
+}"##
+            .as_slice(),
+            ThemeType::picture,
+        ),
+        (
+            "shader",
+            br##"{
+  "AppVersion": "2.2.1.0",
+  "Name": "Wave Shader",
+  "Description": null,
+  "Contact": "fixture-contact",
+  "License": null,
+  "File": "wave.hlsl",
+  "Preview": "wave.png",
+  "AccentColor": null,
+  "Type": 1,
+  "Tags": null,
+  "ExtraNull": null
+}"##
+            .as_slice(),
+            ThemeType::shader,
+        ),
+    ] {
+        let input = tmp.path().join(format!("{name}-theme.json"));
+        let mut with_bom = vec![0xef, 0xbb, 0xbf];
+        with_bom.extend_from_slice(raw);
+        fs::write(&input, &with_bom).unwrap();
+
+        let expected: Value = serde_json::from_slice(raw).unwrap();
+        let theme: ThemeModel = JsonStorage::load(&input).unwrap();
+        assert_eq!(theme.kind, expected_type, "{name}");
+
+        let saved = tmp.path().join(format!("{name}-saved.json"));
+        JsonStorage::store(&saved, &theme).unwrap();
+        let text = fs::read_to_string(&saved).unwrap();
+        assert!(!text.contains("IsEditable"), "{text}");
+        let actual: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(actual, expected, "{name}");
+    }
+}
+// PARITY: WEB-03 WEB-04 LIB-31 (form-by-form table matching LinkUtil.cs and WebContentUtil.cs).
+#[test]
+fn link_parsers_match_upstream_forms_including_legacy_and_repeated_queries() {
+    let yt_host = ["youtube", "com"].join(".");
+    let www_yt = ["www", "youtube", "com"].join(".");
+    let m_yt = ["m", "youtube", "com"].join(".");
+    let music_yt = ["music", "youtube", "com"].join(".");
+    let yb_host = ["youtu", "be"].join(".");
+    let www_yb = ["www", "youtu", "be"].join(".");
+    let st_host = ["shadertoy", "com"].join(".");
+    let www_st = ["www", "shadertoy", "com"].join(".");
+    let bi_host = ["bilibili", "com"].join(".");
+    let www_bi = ["www", "bilibili", "com"].join(".");
+    let https = |host: &str, path: &str| format!("https://{host}{path}");
+    let http = |host: &str, path: &str| format!("http://{host}{path}");
+    let id = "dQw4w9WgXcQ";
+
+    // WEB-04: YouTube URL forms (WebContentUtil.TryParseYouTubeVideoIdFromUrl).
+    let youtube_table: &[(String, Option<&str>)] = &[
+        // Standard watch query, all four hosts, extra params, fragments, uppercase host.
+        (https(&www_yt, "/watch?v=dQw4w9WgXcQ"), Some(id)),
+        (https(&yt_host, "/watch?v=dQw4w9WgXcQ&t=4s"), Some(id)),
+        (
+            https(&www_yt, "/watch?list=PL123&v=dQw4w9WgXcQ#t=10"),
+            Some(id),
+        ),
+        (http(&www_yt, "/watch?v=dQw4w9WgXcQ"), Some(id)),
+        (
+            https(&www_yt.to_ascii_uppercase(), "/watch?v=dQw4w9WgXcQ"),
+            Some(id),
+        ),
+        (format!("{yt_host}/watch?v=dQw4w9WgXcQ"), Some(id)),
+        (format!("  {yt_host}/watch?v=dQw4w9WgXcQ  "), Some(id)),
+        (
+            https(&www_yt, "/watch?v=dQw4w9WgX%2DQ"),
+            Some("dQw4w9WgX-Q"),
+        ),
+        // Repeated v query parameter merges with comma in HttpUtility.ParseQueryString -> rejected.
+        (https(&www_yt, "/watch?v=dQw4w9WgXcQ&v=other123456"), None),
+        (https(&www_yt, "/watch?v=dQw4w9WgXcQ&v=dQw4w9WgXcQ"), None),
+        (https(&www_yt, "/watch?v=dQw4w9WgXcQ&V=other123456"), None),
+        (https(&www_yt, "/watch?V=dQw4w9WgXcQ"), None),
+        (
+            https(&www_yt, "/watch?v=short&u=%2Fwatch%3Fv%3DdQw4w9WgXcQ"),
+            None,
+        ),
+        // Valueless ?v has null key in HttpUtility.ParseQueryString -> falls through to path.
+        (https(&yb_host, "/dQw4w9WgXcQ?v"), Some(id)),
+        (https(&yb_host, "/dQw4w9WgXcQ?v="), None),
+        // Attribution / u= parameter forms (Regex: /watch\?v=([a-zA-Z0-9_-]{11})).
+        (
+            https(
+                &www_yt,
+                "/attribution_link?a=abc&u=%2Fwatch%3Fv%3DdQw4w9WgXcQ%26feature%3Dshare",
+            ),
+            Some(id),
+        ),
+        (https(&yt_host, "/a?u=/watch?v=dQw4w9WgXcQ"), Some(id)),
+        (
+            format!(
+                "https://{www_yt}/attribution_link?u=https%3A%2F%2F{www_yt}%2Fwatch%3Fv%3DdQw4w9WgXcQ"
+            ),
+            Some(id),
+        ),
+        (
+            https(
+                &www_yt,
+                "/attribution_link?u=foo&u=%2Fwatch%3Fv%3DdQw4w9WgXcQ",
+            ),
+            Some(id),
+        ),
+        (
+            https(&www_yt, "/attribution_link?u=%2Fother%3Fv%3DdQw4w9WgXcQ"),
+            None,
+        ),
+        (
+            https(
+                &www_yt,
+                "/attribution_link?u=%2Fwatch%3Ffeature%3Dshare%26v%3DdQw4w9WgXcQ",
+            ),
+            None,
+        ),
+        // Short & path forms: youtu.be, /v/<id>, /watch/<id>, trailing slash, legacy deeper paths & v= paths.
+        (https(&yb_host, "/dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yb, "/dQw4w9WgXcQ/"), Some(id)),
+        (format!("{yb_host}/dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yt, "/v/dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yt, "/v/dQw4w9WgXcQ/"), Some(id)),
+        (https(&www_yt, "/v/dQw4w9WgXcQ?version=3"), Some(id)),
+        (https(&www_yt, "/watch/dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yt, "/watch/dQw4w9WgXcQ/"), Some(id)),
+        (https(&www_yt, "/v=dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yt, "/watch/v=dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yt, "/user/channel/v=dQw4w9WgXcQ/"), Some(id)),
+        (https(&www_yt, "/user/someone/v/dQw4w9WgXcQ"), Some(id)),
+        (https(&www_yt, "/a/b/watch/dQw4w9WgXcQ/"), Some(id)),
+        // Rejected hosts, unsupported paths, and double slashes.
+        (https(&m_yt, "/watch?v=dQw4w9WgXcQ"), None),
+        (https(&music_yt, "/watch?v=dQw4w9WgXcQ"), None),
+        (https(&www_yt, "/embed/dQw4w9WgXcQ"), None),
+        (https(&www_yt, "/shorts/dQw4w9WgXcQ"), None),
+        (https(&www_yt, "/live/dQw4w9WgXcQ"), None),
+        (https(&yb_host, "//dQw4w9WgXcQ"), None),
+        (https(&www_yt, "/v//dQw4w9WgXcQ"), None),
+        (https(&yb_host, "/dQw4w9WgXcQ//"), None),
+        (https(&www_yt, "/watch?v=abc+defghij"), None),
+    ];
+    for (url, expected) in youtube_table {
+        assert_eq!(
+            links::youtube_id(url).as_deref(),
+            *expected,
+            "youtube_id({url})"
+        );
+    }
+
+    // WEB-03: Shadertoy URL forms (WebContentUtil.TryParseShadertoyIdFromUrl).
+    let shadertoy_table: &[(String, Option<&str>)] = &[
+        (https(&www_st, "/view/XsXXDn"), Some("XsXXDn")),
+        (https(&st_host, "/view/XsXXDn"), Some("XsXXDn")),
+        (format!("{st_host}/view/XsXXDn"), Some("XsXXDn")),
+        (format!("{st_host}/view/XsXXDn/"), Some("XsXXDn")),
+        (https(&www_st, "/view/XsXXDn/"), Some("XsXXDn")),
+        (
+            https(&www_st, "/view/XsXXDn?utm_source=share#shader"),
+            Some("XsXXDn"),
+        ),
+        (
+            https(&www_st, "/view/XsXXDn/?utm_source=share#shader"),
+            Some("XsXXDn"),
+        ),
+        (https(&www_st, "/view/"), None),
+        (https(&www_st, "/embed/XsXXDn"), None),
+        (https(&www_st, "/VIEW/XsXXDn"), None),
+        (format!("https://evil.invalid/{st_host}/view/XsXXDn"), None),
+    ];
+    for (url, expected) in shadertoy_table {
+        assert_eq!(
+            links::shadertoy_id(url).as_deref(),
+            *expected,
+            "shadertoy_id({url})"
+        );
+        let (kind, got_id) = links::content_type(url);
+        if expected.is_some() {
+            assert_eq!(kind, WebContentType::shadertoy, "content_type({url})");
+            assert_eq!(got_id.as_deref(), *expected, "content_type id({url})");
+        } else {
+            assert_ne!(kind, WebContentType::shadertoy, "content_type({url})");
+        }
+    }
+
+    // LIB-31: Video stream detection (WebContentUtil.IsSupportedVideoStream).
+    let stream_table: &[(String, bool)] = &[
+        (https(&www_yt, "/watch?v=dQw4w9WgXcQ"), true),
+        (http(&yb_host, "/dQw4w9WgXcQ"), true),
+        (https(&www_yt, "/user/someone/v/dQw4w9WgXcQ"), true),
+        (https(&www_yt, "/watch/v=dQw4w9WgXcQ"), true),
+        (
+            https(&www_yt, "/attribution_link?u=%2Fwatch%3Fv%3DdQw4w9WgXcQ"),
+            true,
+        ),
+        (https(&www_yt, "/watch?v=dQw4w9WgXcQ&v=other123456"), false),
+        (format!("{yb_host}/dQw4w9WgXcQ"), false),
+        (https(&www_bi, "/video/BV1GJ411x7h7"), true),
+        (http(&www_bi, "/video/BV1GJ411x7h7?p=2"), true),
+        (https(&www_bi, "/video/"), true),
+        (https(&www_bi, "/video"), false),
+        (https(&www_bi, "/VIDEO/BV1GJ411x7h7"), false),
+        (https(&bi_host, "/video/BV1GJ411x7h7"), false),
+        (format!("{www_bi}/video/BV1GJ411x7h7"), false),
+        (
+            format!("https://{www_bi}/anime?ref={bi_host}/video/"),
+            false,
+        ),
+        (https(&m_yt, "/watch?v=dQw4w9WgXcQ"), false),
+    ];
+    for (url, expected) in stream_table {
+        assert_eq!(
+            links::is_supported_video_stream(url),
+            *expected,
+            "is_supported_video_stream({url})"
+        );
+    }
+}
+#[cfg(windows)]
+// PARITY: INP-06 (keyboard_lparam bit layout and PostMessageW delivery matching InputUtil.cs:57-71).
+#[test]
+fn keyboard_lparam_bits_and_forward_keyboard_match_upstream() {
+    use windows::{
+        Win32::{Foundation::*, UI::WindowsAndMessaging::*},
+        core::{PCWSTR, w},
+    };
+
+    // Verify every individual lParam bit field from InputUtil.cs:62-70 across scan codes.
+    for scan_code in [0x00u8, 0x01, 0x1e, 0x39, 0x53, 0xff] {
+        for pressed in [true, false] {
+            let raw = keyboard_lparam(scan_code, pressed);
+            let bits = raw as u64;
+            assert_eq!(
+                bits >> 32,
+                0,
+                "upper 32 bits must be zero (unsigned UIntPtr)"
+            );
+            let low = bits as u32;
+            // bits 0..=15: repeat count = 1
+            assert_eq!(low & 0xffff, 1, "repeat count for scan={scan_code:#x}");
+            // bits 16..=23: OEM scan code
+            assert_eq!((low >> 16) & 0xff, u32::from(scan_code));
+            // bit 24: extended key = 1
+            assert_eq!((low >> 24) & 1, 1);
+            // bits 25..=28: reserved = 0
+            assert_eq!((low >> 25) & 0xf, 0);
+            // bit 29: context code = 0
+            assert_eq!((low >> 29) & 1, 0);
+            // bit 30: previous key state (0 down, 1 up)
+            assert_eq!((low >> 30) & 1, u32::from(!pressed));
+            // bit 31: transition state (0 down, 1 up)
+            assert_eq!((low >> 31) & 1, u32::from(!pressed));
+        }
+    }
+
+    // Verify forward_keyboard posts WM_KEYDOWN and WM_KEYUP with those exact wParam/lParam values.
+    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: default handler for this test's hidden window.
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    let class = w!("LivelyCommon.Test.KeyTarget");
+    // SAFETY: creates a hidden test window owned by this thread, posts two keyboard messages,
+    // reads them from this thread's queue, and destroys the window.
+    unsafe {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: HINSTANCE::default(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            Some(HINSTANCE::default()),
+            None,
+        )
+        .unwrap();
+        lively_common::platform::forward_keyboard(hwnd, WM_KEYDOWN, 0x41, 0x1e, true).unwrap();
+        lively_common::platform::forward_keyboard(hwnd, WM_KEYUP, 0x41, 0x1e, false).unwrap();
+
+        let mut down = MSG::default();
+        assert!(PeekMessageW(&mut down, Some(hwnd), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE).as_bool());
+        assert_eq!(down.wParam.0, 0x41);
+        assert_eq!(down.lParam.0 as u64, 0x011e_0001);
+
+        let mut up = MSG::default();
+        assert!(PeekMessageW(&mut up, Some(hwnd), WM_KEYUP, WM_KEYUP, PM_REMOVE).as_bool());
+        assert_eq!(up.wParam.0, 0x41);
+        assert_eq!(up.lParam.0 as u64, 0xc11e_0001);
+
+        let _ = DestroyWindow(hwnd);
+    }
+}
+// PARITY: LIB-18 (import good zip, truncated zip, mid-extract corrupt zip, and zip-slip entries).
+#[test]
+fn lib18_import_good_truncated_corrupt_and_zip_slip_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let info_json = br#"{"Title":"Pack","Type":1,"FileName":"index.html","IsAbsolutePath":false}"#;
+
+    // 1. Good package with root LivelyInfo.json and nested assets.
+    let good_bytes = zip_bytes(&[
+        ("LivelyInfo.json", info_json),
+        ("index.html", b"<!doctype html>"),
+        ("assets/app.js", b"console.log(1);"),
+    ]);
+    let good_zip = tmp.path().join("good.zip");
+    fs::write(&good_zip, &good_bytes).unwrap();
+    assert!(archive::is_wallpaper_package(&good_zip).unwrap());
+    let good_dest = tmp.path().join("wallpapers/good");
+    archive::extract(&good_zip, &good_dest, true).unwrap();
+    assert_eq!(
+        fs::read(good_dest.join("assets/app.js")).unwrap(),
+        b"console.log(1);"
+    );
+
+    // 2. Truncated zip: fails and creates no destination folder.
+    let truncated_zip = tmp.path().join("truncated.zip");
+    fs::write(&truncated_zip, &good_bytes[..good_bytes.len() / 2]).unwrap();
+    let truncated_dest = tmp.path().join("wallpapers/truncated");
+    assert!(archive::extract(&truncated_zip, &truncated_dest, true).is_err());
+    assert!(!truncated_dest.exists());
+
+    // 3. Valid central directory + LivelyInfo.json, but corrupt payload on the second entry:
+    //    preflight succeeds, entry 0 extracts, entry 1 fails -> new destination folder must be gone.
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("LivelyInfo.json", stored).unwrap();
+    writer.write_all(info_json).unwrap();
+    let payload = b"corruptible-payload-bytes-for-crc-check";
+    writer.start_file("index.html", stored).unwrap();
+    writer.write_all(payload).unwrap();
+    let mut corrupt_bytes = writer.finish().unwrap().into_inner();
+    let pos = corrupt_bytes
+        .windows(payload.len())
+        .position(|w| w == payload)
+        .unwrap();
+    corrupt_bytes[pos] ^= 0xff;
+    let corrupt_zip = tmp.path().join("corrupt.zip");
+    fs::write(&corrupt_zip, &corrupt_bytes).unwrap();
+    assert!(archive::is_wallpaper_package(&corrupt_zip).unwrap());
+    let corrupt_dest = tmp.path().join("wallpapers/corrupt");
+    assert!(archive::extract(&corrupt_zip, &corrupt_dest, true).is_err());
+    assert!(
+        !corrupt_dest.exists(),
+        "failed mid-extraction left partial folder behind"
+    );
+
+    // 4. Zip-slip (..\ and absolute entry names) alongside valid LivelyInfo.json:
+    //    must fail and write nothing inside or outside the target folder.
+    let jail = tmp.path().join("jail");
+    fs::create_dir(&jail).unwrap();
+    for (idx, evil_name) in [
+        r"..\escape.txt",
+        r"sub\..\..\escape.txt",
+        "../escape.txt",
+        "/escape.txt",
+        r"C:\escape.txt",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let evil_bytes = zip_bytes(&[("LivelyInfo.json", info_json), (evil_name, b"pwned")]);
+        let evil_zip = tmp.path().join(format!("evil-{idx}.zip"));
+        fs::write(&evil_zip, &evil_bytes).unwrap();
+        let target = jail.join(format!("item-{idx}"));
+        assert!(
+            archive::extract(&evil_zip, &target, true).is_err(),
+            "{evil_name} was accepted"
+        );
+        assert!(!target.exists(), "target created for {evil_name}");
+        assert!(
+            !jail.join("escape.txt").exists() && !tmp.path().join("escape.txt").exists(),
+            "file escaped for {evil_name}"
+        );
+    }
+    assert_eq!(fs::read_dir(&jail).unwrap().count(), 0);
+}
+// PARITY: LIB-50 LIB-51 LIB-52 (export installed, URL/stream, external media and external project, then re-import and compare metadata).
+#[test]
+fn lib50_lib51_lib52_export_and_reimport_preserves_entries_and_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let factory = library(tmp.path());
+    let mk = |rel: &str| {
+        let p = tmp.path().join(rel);
+        fs::create_dir_all(&p).unwrap();
+        p
+    };
+    let make_info = |kind, title: &str, file: &str, abs: bool, preview: Option<&str>| {
+        let mut info = LivelyInfoModel {
+            app_version: Some("2.2.1.0".into()),
+            title: Some(title.into()),
+            desc: Some("Fixture desc".into()),
+            author: Some("Fixture author".into()),
+            license: Some("MIT".into()),
+            contact: Some("fixture-contact".into()),
+            kind,
+            file_name: Some(file.into()),
+            is_absolute_path: abs,
+            thumbnail: Some("thumb.jpg".into()),
+            preview: preview.map(str::to_owned),
+            tags: Some(vec!["tag1".into()]),
+            version: 2,
+            ..Default::default()
+        };
+        info.extra.insert("FutureExport".into(), json!("kept"));
+        info
+    };
+    let seed_item = |rel: &str, info: LivelyInfoModel, has_preview: bool| {
+        let dir = mk(rel);
+        JsonStorage::store(dir.join("LivelyInfo.json"), &info).unwrap();
+        fs::write(dir.join("thumb.jpg"), b"thumb-bytes").unwrap();
+        if has_preview {
+            fs::write(dir.join("preview.gif"), b"preview-bytes").unwrap();
+        }
+        factory.create_from_directory(&dir).unwrap()
+    };
+    let reimport = |zip: &Path, name: &str| {
+        let dest = tmp.path().join("reimport").join(name);
+        archive::extract(zip, &dest, true).unwrap();
+        factory.create_from_directory(&dest).unwrap()
+    };
+
+    // 1. LIB-50: Installed item zipped as its whole folder with `.zip` added and Deflated compression.
+    let inst_dir = mk("src-installed");
+    fs::create_dir_all(inst_dir.join("js")).unwrap();
+    fs::write(inst_dir.join("index.html"), b"<html>installed</html>").unwrap();
+    fs::write(inst_dir.join("js/main.js"), b"var x = 1;").unwrap();
+    let inst_info = make_info(
+        WallpaperType::web,
+        "Parallax.js",
+        "index.html",
+        false,
+        Some("preview.gif"),
+    );
+    let inst_model = seed_item("src-installed", inst_info.clone(), true);
+    let inst_zip = factory
+        .export(&inst_model, &tmp.path().join("out/Parallax.js"))
+        .unwrap();
+    assert_eq!(inst_zip, tmp.path().join("out/Parallax.js.zip"));
+    assert_eq!(
+        zip_names(&inst_zip),
+        [
+            "LivelyInfo.json",
+            "index.html",
+            "js/main.js",
+            "preview.gif",
+            "thumb.jpg"
+        ]
+    );
+    {
+        let mut archive = zip::ZipArchive::new(fs::File::open(&inst_zip).unwrap()).unwrap();
+        for i in 0..archive.len() {
+            assert_eq!(
+                archive.by_index(i).unwrap().compression(),
+                zip::CompressionMethod::Deflated
+            );
+        }
+    }
+    let inst_back = reimport(&inst_zip, "installed");
+    assert_eq!(inst_back.lively_info.as_ref().unwrap(), &inst_info);
+    assert_eq!(
+        fs::read(
+            Path::new(inst_back.lively_info_folder_path.as_deref().unwrap()).join("js/main.js")
+        )
+        .unwrap(),
+        b"var x = 1;"
+    );
+
+    // 2. LIB-51: URL and videostream items package only metadata, thumbnail, and preview.
+    let sample_url = concat!("https", "://fixture.invalid/page");
+    let sample_stream = concat!("https", "://fixture.invalid/watch?v=dQw4w9WgXcQ");
+    for (tag, kind, addr) in [
+        ("url", WallpaperType::url, sample_url),
+        ("stream", WallpaperType::videostream, sample_stream),
+    ] {
+        let info = make_info(kind, tag, addr, true, Some("preview.gif"));
+        let model = seed_item(&format!("src-{tag}"), info.clone(), true);
+        fs::write(tmp.path().join(format!("src-{tag}/stray.bin")), b"ignore").unwrap();
+        let zip = factory
+            .export(&model, &tmp.path().join(format!("out/{tag}.zip")))
+            .unwrap();
+        assert_eq!(
+            zip_names(&zip),
+            ["LivelyInfo.json", "preview.gif", "thumb.jpg"],
+            "{tag}"
+        );
+        let back = reimport(&zip, tag);
+        let back_info = back.lively_info.unwrap();
+        let mut expected = info;
+        expected.is_absolute_path = false;
+        assert_eq!(back_info, expected, "{tag}");
+        assert_eq!(back.file_path.as_deref(), Some(addr), "{tag}");
+        assert!(back.thumbnail_path.is_some() && back.preview_clip_path.is_some());
+    }
+
+    // 3. LIB-52: External media file packages only that media file + metadata/pictures with relative metadata.
+    let ext_media_dir = mk("ext-media");
+    let movie_path = ext_media_dir.join("clip.mp4");
+    fs::write(&movie_path, b"video-data").unwrap();
+    fs::write(ext_media_dir.join("sibling-secret.txt"), b"must-not-pack").unwrap();
+    let media_info = make_info(
+        WallpaperType::video,
+        "Clip",
+        &movie_path.to_string_lossy(),
+        true,
+        Some("preview.gif"),
+    );
+    let media_model = seed_item("item-media", media_info.clone(), true);
+    let media_zip = factory
+        .export(&media_model, &tmp.path().join("out/clip.zip"))
+        .unwrap();
+    assert_eq!(
+        zip_names(&media_zip),
+        ["LivelyInfo.json", "clip.mp4", "preview.gif", "thumb.jpg"]
+    );
+    let media_back = reimport(&media_zip, "media");
+    let mut expected_media = media_info;
+    expected_media.is_absolute_path = false;
+    expected_media.file_name = Some("clip.mp4".into());
+    assert_eq!(media_back.lively_info.as_ref().unwrap(), &expected_media);
+    assert_eq!(
+        fs::read(media_back.file_path.as_deref().unwrap()).unwrap(),
+        b"video-data"
+    );
+
+    // 4. LIB-52: External project folder packages the whole project directory + relative metadata.
+    let ext_proj_dir = mk("ext-project");
+    fs::create_dir_all(ext_proj_dir.join("shaders")).unwrap();
+    let entry_path = ext_proj_dir.join("index.html");
+    fs::write(&entry_path, b"<html>external</html>").unwrap();
+    fs::write(ext_proj_dir.join("shaders/wave.glsl"), b"void main(){}").unwrap();
+    let proj_info = make_info(
+        WallpaperType::web,
+        "Wave",
+        &entry_path.to_string_lossy(),
+        true,
+        Some("preview.gif"),
+    );
+    let proj_model = seed_item("item-project", proj_info.clone(), true);
+    let proj_zip = factory
+        .export(&proj_model, &tmp.path().join("out/wave.zip"))
+        .unwrap();
+    assert_eq!(
+        zip_names(&proj_zip),
+        [
+            "LivelyInfo.json",
+            "index.html",
+            "preview.gif",
+            "shaders/wave.glsl",
+            "thumb.jpg"
+        ]
+    );
+    let proj_back = reimport(&proj_zip, "project");
+    let mut expected_proj = proj_info;
+    expected_proj.is_absolute_path = false;
+    expected_proj.file_name = Some("index.html".into());
+    assert_eq!(proj_back.lively_info.as_ref().unwrap(), &expected_proj);
+    assert_eq!(
+        fs::read(
+            Path::new(proj_back.lively_info_folder_path.as_deref().unwrap())
+                .join("shaders/wave.glsl")
+        )
+        .unwrap(),
+        b"void main(){}"
+    );
+}
+// PARITY: PLAY-11 (picture, video and gif without their own properties use Mpv\LivelyProperties.json).
+#[test]
+fn play11_media_wallpapers_use_default_mpv_properties_when_own_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = CommonPaths::new(tmp.path().join("app"), tmp.path().join("temp"));
+    let default_props = paths.temp_video_dir.join("LivelyProperties.json");
+    let default_loc = paths.temp_video_dir.join("LivelyProperties.loc.json");
+    assert!(default_props.ends_with(Path::new("Mpv").join("LivelyProperties.json")));
+    let factory = factories::WallpaperLibraryFactory { paths };
+
+    for (name, kind, file) in [
+        ("pic", WallpaperType::picture, "photo.png"),
+        ("vid", WallpaperType::video, "clip.mp4"),
+        ("gif", WallpaperType::gif, "anim.gif"),
+    ] {
+        let folder = tmp.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(file), b"media").unwrap();
+        let info = LivelyInfoModel {
+            kind,
+            file_name: Some(file.into()),
+            ..Default::default()
+        };
+        JsonStorage::store(folder.join("LivelyInfo.json"), &info).unwrap();
+
+        // Without own properties: falls back to Mpv app-data folder.
+        let model = factory.create_from_directory(&folder).unwrap();
+        assert_eq!(
+            model.lively_property_path.as_deref(),
+            default_props.to_str(),
+            "{name} default props"
+        );
+        assert_eq!(
+            model.lively_property_localization_path.as_deref(),
+            default_loc.to_str(),
+            "{name} default loc"
+        );
+
+        // With own properties and localization: item's own files take precedence.
+        let own_props = folder.join("LivelyProperties.json");
+        let own_loc = folder.join("LivelyProperties.loc.json");
+        fs::write(&own_props, b"{}").unwrap();
+        fs::write(&own_loc, b"{}").unwrap();
+        let model = factory.create_from_directory(&folder).unwrap();
+        assert_eq!(
+            model.lively_property_path.as_deref(),
+            own_props.to_str(),
+            "{name} own props"
+        );
+        assert_eq!(
+            model.lively_property_localization_path.as_deref(),
+            own_loc.to_str(),
+            "{name} own loc"
+        );
+    }
+
+    // Non-media wallpapers without properties must NOT get the default media properties.
+    for (name, kind, file) in [
+        ("web", WallpaperType::web, "index.html"),
+        ("app", WallpaperType::app, "demo.exe"),
+        ("url", WallpaperType::url, "fixture-url"),
+    ] {
+        let folder = tmp.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        let info = LivelyInfoModel {
+            kind,
+            file_name: Some(file.into()),
+            ..Default::default()
+        };
+        JsonStorage::store(folder.join("LivelyInfo.json"), &info).unwrap();
+        let model = factory.create_from_directory(&folder).unwrap();
+        assert_eq!(model.lively_property_path, None, "{name}");
     }
 }

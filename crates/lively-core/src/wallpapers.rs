@@ -21,6 +21,7 @@ pub struct Running {
     pub display: DisplayMonitor,
     pub property: String,
     pub ready: bool,
+    pub(crate) exited: bool,
     pub paused: bool,
     pub hardware: bool,
     pub audio: bool,
@@ -414,6 +415,7 @@ impl Wallpapers {
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                     ready: backend == Backend::PictureApi,
+                    exited: false,
                     paused: false,
                     hardware: backend == Backend::Web && options.wallpaper_system_information,
                     audio: backend == Backend::Web
@@ -459,6 +461,15 @@ impl Wallpapers {
         }
         Ok(())
     }
+    /// Shut down this engine without changing the saved layout.
+    pub(crate) fn dispose(
+        &mut self,
+        refresh: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let closed = self.close_all();
+        closed.and(refresh())
+    }
+
     /// Close what matches on behalf of a caller that waits for it, including closes that are
     /// still unconfirmed. [`Self::take_close_requests`] lists what to wait for.
     pub fn request_close(&mut self, matches: impl Fn(&Subject<'_>) -> bool) -> anyhow::Result<()> {
@@ -675,6 +686,7 @@ impl Wallpapers {
             {
                 running.pid = None;
                 running.ready = false;
+                running.exited = true;
                 running.window = None;
             }
             return Ok(true);
@@ -712,6 +724,7 @@ impl Wallpapers {
         };
         if event["instance_exit"].as_bool() == Some(true) {
             running.ready = false;
+            running.exited = true;
             running.window = None;
             running.input.set(InputTarget::default());
             running.pid = None;
@@ -758,6 +771,7 @@ impl Wallpapers {
                     "PlayerLoadFailed: native player could not load wallpaper"
                 );
                 running.ready = true;
+                running.exited = false;
                 // A restarted player starts from its launch options; bring it up to date.
                 dispatch(
                     &sender,
@@ -806,6 +820,10 @@ impl Wallpapers {
             _ => Ok(false),
         }
     }
+    pub(crate) fn has_exited_players(&self) -> bool {
+        self.running.values().any(|running| running.exited)
+    }
+
     pub fn layouts(&self) -> Vec<WallpaperLayoutModel> {
         self.running
             .values()
@@ -902,8 +920,12 @@ impl Wallpapers {
         if self.displays == next {
             return vec![];
         }
-        self.displays = next;
         let mut errors = Vec::new();
+        // The core handles the display change on its message loop without a playback tick.
+        if let Err(error) = self.message("", "", json!({"Type":8})) {
+            errors.push(error.to_string());
+        }
+        self.displays = next;
         let arrangement = settings.wallpaper_arrangement;
         let primary = self
             .displays
@@ -1402,7 +1424,18 @@ mod tests {
                 wallpapers
                     .event(json!({"id":id,"msg":{"Type":0,"Hwnd":100}}), arrangement)
                     .unwrap();
+                wallpapers
+                    .event(json!({"id":id,"msg":{"Type":2}}), arrangement)
+                    .unwrap();
             }
+            wallpapers.message("", "", json!({"Type":7})).unwrap();
+            assert!(
+                wallpapers
+                    .running
+                    .values()
+                    .all(|wallpaper| wallpaper.paused)
+            );
+            while receiver.try_recv().is_ok() {}
             placed.borrow_mut().clear();
             // The second display is replaced by a wider one at another place.
             let errors = wallpapers.update_displays(
@@ -1412,6 +1445,17 @@ mod tests {
                 &settings,
             );
             assert!(errors.is_empty(), "{errors:?}");
+            assert!(
+                wallpapers
+                    .running
+                    .values()
+                    .all(|wallpaper| !wallpaper.paused)
+            );
+            for id in &ids {
+                let command = receiver.try_recv().unwrap();
+                assert_eq!(command["id"], *id);
+                assert_eq!(command["msg"]["Type"], 8);
+            }
             let last = |id: &str| {
                 placed
                     .borrow()
@@ -1463,6 +1507,136 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn duplicate_audio_uses_the_primary_display_before_and_after_volume_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &json!({"Type":1, "FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let settings = SettingsModel {
+            wallpaper_arrangement: WallpaperArrangement::duplicate,
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            audio_volume_global: 73,
+            ..Default::default()
+        };
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(
+            vec![display(2), display(1)],
+            Box::<Layer>::default(),
+            sender,
+        );
+        wallpapers
+            .set(&paths, &settings, root.path(), "test-2", true)
+            .unwrap();
+        for (id, monitor, volume) in [("1", "test-2", 0), ("2", "test-1", 73)] {
+            let create = commands.try_recv().unwrap();
+            assert_eq!(create["id"], id);
+            assert_eq!(create["create"]["wallpaper_display"], monitor);
+            assert_eq!(create["create"]["wallpaper_volume"], volume);
+        }
+        for (id, volume) in [("1", 0), ("2", 73)] {
+            wallpapers
+                .event(
+                    json!({"id":id,"msg":{"Type":2}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+            assert_eq!(
+                commands.try_recv().unwrap(),
+                json!({"id":id,"msg":{"Type":9,"Volume":volume}})
+            );
+        }
+        // Drain the duplicate position sync before changing volume.
+        while commands.try_recv().is_ok() {}
+        wallpapers
+            .message("", "", json!({"Type":9,"Volume":41}))
+            .unwrap();
+        for (id, volume) in [("1", 0), ("2", 41)] {
+            assert_eq!(
+                commands.try_recv().unwrap(),
+                json!({"id":id,"msg":{"Type":9,"Volume":volume}})
+            );
+        }
+    }
+
+    #[test]
+    fn post_unlock_check_distinguishes_exited_from_loading_and_recovered() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &json!({"Type":1, "FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(vec![display(1)], Box::<Layer>::default(), sender);
+        wallpapers
+            .set(&paths, &settings, root.path(), "test-1", true)
+            .unwrap();
+        assert!(!wallpapers.has_exited_players());
+        let arrangement = settings.wallpaper_arrangement;
+        wallpapers
+            .event(json!({"host_exit":true}), arrangement)
+            .unwrap();
+        assert!(wallpapers.has_exited_players());
+        wallpapers
+            .event(json!({"id":"1","msg":{"Type":2}}), arrangement)
+            .unwrap();
+        assert!(!wallpapers.has_exited_players());
+    }
+
+    #[test]
+    fn dispose_closes_every_wallpaper_before_refreshing() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &json!({"Type":1, "FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let settings = SettingsModel {
+            wallpaper_arrangement: WallpaperArrangement::duplicate,
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(
+            vec![display(1), display(2)],
+            Box::<Layer>::default(),
+            sender,
+        );
+        wallpapers
+            .set(&paths, &settings, root.path(), "test-1", true)
+            .unwrap();
+        for _ in 0..2 {
+            assert!(commands.try_recv().unwrap().get("create").is_some());
+        }
+        let mut refreshed = false;
+        wallpapers
+            .dispose(|| {
+                for id in ["1", "2"] {
+                    let command = commands.try_recv().unwrap();
+                    assert_eq!(command["id"], id);
+                    assert_eq!(command["msg"]["Type"], 5);
+                }
+                refreshed = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(refreshed);
+        assert!(wallpapers.running.is_empty());
+    }
+
     #[test]
     // WEB-20: the kept profile is per display, `Span` or `Duplicate`, only with the disk
     // cache on; otherwise the temporary one.

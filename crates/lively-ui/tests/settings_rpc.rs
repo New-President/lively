@@ -371,7 +371,7 @@ fn invalid_saved_language_does_not_fail_metadata_texts() {
     }
 }
 
-// SET-21, SET-43: the address is remembered and typed by the upstream rule.
+// SET-21, SET-43, LIB-31: the address is remembered and typed by the upstream rule.
 #[test]
 fn added_address_is_saved_and_typed() {
     let rig = Rig::new(|_| {});
@@ -391,10 +391,22 @@ fn added_address_is_saved_and_typed() {
     let saved = rig.stored().saved_url.unwrap();
     assert_eq!(saved, "https://example.com/page");
     assert_eq!(log, ["set_settings".into(), format!("create 3 {saved}")]);
-    let video = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
-    assert_eq!(create(video)[1], format!("create 10 {video}"));
-    rig.core().settings.auto_detect_online_streams = false;
-    assert_eq!(create(video)[1], format!("create 3 {video}"));
+    assert!(rig.stored().auto_detect_online_streams);
+    for detect in [true, false] {
+        rig.core().settings.auto_detect_online_streams = detect;
+        for (address, stream) in [
+            ("https://www.youtube.com/watch?v=aqz-KE-bpKQ", true),
+            ("https://youtu.be/aqz-KE-bpKQ", true),
+            ("https://www.youtube.com/watch?v=short", false),
+            ("https://www.youtube.com/@channel", false),
+            ("https://www.bilibili.com/video/BV1234567890", true),
+            ("https://www.bilibili.com/anime", false),
+            ("https://example.test/video/BV1234567890", false),
+        ] {
+            let category = if detect && stream { 10 } else { 3 };
+            assert_eq!(create(address)[1], format!("create {category} {address}"));
+        }
+    }
 }
 
 // Dependency on the core: creating wallpapers may be unimplemented.

@@ -7,7 +7,10 @@
 //! In a private profile the windows are not topmost, the cursor stays where it is, user input
 //! does not end the screensaver and the workstation is never locked.
 use crate::{state::State, wallpapers::Wallpapers};
-use lively_desktop::contract::*;
+use lively_desktop::{
+    contract::*,
+    input::{RawEvent, RawInputRegistration},
+};
 use lively_models::*;
 use std::{
     path::Path,
@@ -310,11 +313,9 @@ enum Phase {
     Idle,
     Fading {
         since: Instant,
-        input: u32,
     },
     Running {
         since: Instant,
-        input: u32,
         /// When the black layer began to lift.
         reveal: Option<Instant>,
     },
@@ -322,6 +323,13 @@ enum Phase {
     Locking {
         until: Instant,
     },
+}
+
+impl Phase {
+    fn locking(settings: &SettingsModel, now: Instant) -> Self {
+        let wait = Duration::from_secs(settings.screensaver_lock_wait_timeout.max(0) as u64);
+        Self::Locking { until: now + wait }
+    }
 }
 
 pub struct Screensaver {
@@ -335,6 +343,7 @@ pub struct Screensaver {
     checking: Option<mpsc::Receiver<Activity>>,
     private: bool,
     stopped: bool,
+    raw_input: Option<RawInputRegistration>,
 }
 
 impl Screensaver {
@@ -358,11 +367,39 @@ impl Screensaver {
             checking: None,
             private,
             stopped: false,
+            raw_input: None,
         }
     }
 
     pub fn active(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
+    }
+
+    pub(crate) fn wants_input(&self) -> bool {
+        !self.private && matches!(self.phase, Phase::Fading { .. } | Phase::Running { .. })
+    }
+
+    pub(crate) fn register_input(&mut self) -> anyhow::Result<()> {
+        if self.raw_input.is_none() {
+            self.raw_input =
+                RawInputRegistration::register(self.owner, InputForwardMode::mousekeyboard)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_input(&mut self) {
+        self.raw_input = None;
+    }
+
+    pub(crate) fn input_received(&mut self, state: &State, event: RawEvent) -> anyhow::Result<()> {
+        let stop = match event {
+            RawEvent::Keyboard { .. } => true,
+            RawEvent::Mouse { buttons, .. } => buttons == 0 || buttons & 0x0155 != 0,
+        };
+        if stop {
+            self.stop(state)?;
+        }
+        Ok(())
     }
 
     /// Whether the screensaver ended since the last call.
@@ -427,7 +464,6 @@ impl Screensaver {
             self.fade = Some(cover);
             self.phase = Phase::Fading {
                 since: Instant::now(),
-                input: last_input(),
             };
         } else {
             self.show(state)?;
@@ -469,7 +505,6 @@ impl Screensaver {
         }
         self.phase = Phase::Running {
             since: Instant::now(),
-            input: last_input(),
             reveal: None,
         };
         let (layout, arrangement) = saved_layout(state);
@@ -516,10 +551,7 @@ impl Screensaver {
                     state.settings.screensaver_grace_period,
                 ) && self.lock()
                 {
-                    let wait = state.settings.screensaver_lock_wait_timeout.max(0) as u64;
-                    self.phase = Phase::Locking {
-                        until: Instant::now() + Duration::from_secs(wait),
-                    };
+                    self.phase = Phase::locking(&state.settings, Instant::now());
                     return Ok(());
                 }
                 self.close()
@@ -551,6 +583,7 @@ impl Screensaver {
     }
 
     fn close(&mut self) -> anyhow::Result<()> {
+        self.release_input();
         self.players.close_all()?;
         self.covers.clear();
         self.fade = None;
@@ -560,13 +593,9 @@ impl Screensaver {
     }
 
     pub fn tick(&mut self, state: &State) -> anyhow::Result<()> {
-        let input_since = |input| !self.private && last_input() != input;
         match self.phase {
             Phase::Idle => self.timer(TICK_TIMER, None),
-            Phase::Fading { since, input } => {
-                if input_since(input) {
-                    return self.close();
-                }
+            Phase::Fading { since } => {
                 let elapsed = since.elapsed();
                 if elapsed >= FADE_IN {
                     return self.show(state);
@@ -578,16 +607,7 @@ impl Screensaver {
                 }
                 Ok(())
             }
-            Phase::Running {
-                since,
-                input,
-                reveal,
-            } => {
-                if input_since(input) {
-                    return self.stop(state);
-                }
-                self.reveal(since, input, reveal)
-            }
+            Phase::Running { since, reveal } => self.reveal(since, reveal),
             Phase::Locking { until } => {
                 if Instant::now() >= until {
                     return self.close();
@@ -598,12 +618,7 @@ impl Screensaver {
     }
 
     /// The fade-in layer stays over the loading players, then fades away.
-    fn reveal(
-        &mut self,
-        since: Instant,
-        input: u32,
-        reveal: Option<Instant>,
-    ) -> anyhow::Result<()> {
+    fn reveal(&mut self, since: Instant, reveal: Option<Instant>) -> anyhow::Result<()> {
         let Some(cover) = self.fade.as_ref() else {
             return Ok(());
         };
@@ -627,7 +642,6 @@ impl Screensaver {
                 if loaded || since.elapsed() >= REVEAL_LIMIT {
                     self.phase = Phase::Running {
                         since,
-                        input,
                         reveal: Some(Instant::now()),
                     };
                 }
@@ -689,9 +703,10 @@ impl Screensaver {
             .flat_map(|wallpapers| wallpapers.running.values())
             .filter_map(|running| running.pid)
             .collect();
-        // The user may have come back while the check ran.
-        if may_start(&activity, &pids)
-            && idle_time() >= Duration::from_secs(self.idle_minutes.max(0) as u64 * 60)
+        // Input, fullscreen state, or the configured delay may have changed during the check.
+        if !self.active()
+            && idle_due(idle_time(), self.idle_minutes, exclusive_fullscreen())
+            && may_start(&activity, &pids)
         {
             self.start(state, state.settings.screensaver_fade_in)?;
         }
@@ -887,6 +902,59 @@ mod tests {
     }
 
     #[test]
+    fn screensaver_registers_mouse_and_keyboard_with_forwarding_off() {
+        use windows::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.settings.input_forward = InputForwardMode::off;
+        let owner = crate::message_window::MessageWindow::create(false).unwrap();
+        let (web, _web_commands) = tokio::sync::mpsc::unbounded_channel();
+        let (native, _native_commands) = tokio::sync::mpsc::unbounded_channel();
+        state.wallpapers = Some(Wallpapers::new(
+            vec![],
+            Box::new(crate::wallpapers::WindowLayer),
+            web.clone(),
+        ));
+        let mut saver = Screensaver::new(owner.handle(), web, native, true);
+        saver.start(&state, false).unwrap();
+        saver.register_input().unwrap();
+        let mut devices = [RAWINPUTDEVICE::default(); 2];
+        let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+        let mut count = devices.len() as u32;
+        // SAFETY: the array is writable and count is its capacity. These are this
+        // test process's registrations.
+        let read =
+            unsafe { GetRegisteredRawInputDevices(Some(devices.as_mut_ptr()), &mut count, size) };
+        assert_eq!(read, 2);
+        assert!(
+            devices
+                .iter()
+                .all(|device| device.hwndTarget == owner.handle() && device.usUsagePage == 1)
+        );
+        let mut usages = devices.map(|device| device.usUsage);
+        usages.sort_unstable();
+        assert_eq!(usages, [2, 6]);
+        saver
+            .input_received(
+                &state,
+                RawEvent::Keyboard {
+                    message: WM_KEYDOWN,
+                    key: 65,
+                    scan_code: 30,
+                    flags: 0,
+                },
+            )
+            .unwrap();
+        assert!(!saver.active());
+        // SAFETY: null device array only queries the number of registrations.
+        unsafe {
+            GetRegisteredRawInputDevices(None, &mut count, size);
+        }
+        assert_eq!(count, 0);
+    }
+
+    #[test]
     // SCR: the primary display alone is audible; missing displays are skipped.
     fn screensaver_plan_follows_the_arrangement() {
         let displays = [display(1), display(2)];
@@ -920,7 +988,7 @@ mod tests {
     // SCR-02, SCR-04: idle start by a fake idle time; never over exclusive fullscreen.
     fn idle_start_waits_for_the_delay() {
         let minutes = |m: u64| Duration::from_secs(m * 60);
-        assert!(!idle_due(minutes(4), 5, false));
+        assert!(!idle_due(minutes(5) - Duration::from_millis(1), 5, false));
         assert!(idle_due(minutes(5), 5, false));
         assert!(!idle_due(minutes(50), 0, false));
         assert!(!idle_due(minutes(50), 5, true));
@@ -1012,6 +1080,24 @@ mod tests {
         assert!(!should_lock(false, Duration::from_secs(60), 5));
         assert!(!should_lock(true, Duration::from_secs(5), 5));
         assert!(should_lock(true, Duration::from_millis(5001), 5));
+        assert!(!should_lock(true, Duration::from_secs(8), 9));
+        assert!(should_lock(true, Duration::from_secs(8), 7));
+    }
+
+    #[test]
+    fn lock_wait_deadline_follows_saved_timeout() {
+        let now = Instant::now();
+        assert_eq!(SettingsModel::default().screensaver_lock_wait_timeout, 5);
+        for (seconds, expected_wait) in [(5, 5), (12, 12), (0, 0), (-3, 0)] {
+            let settings = SettingsModel {
+                screensaver_lock_wait_timeout: seconds,
+                ..Default::default()
+            };
+            let Phase::Locking { until } = Phase::locking(&settings, now) else {
+                panic!("the screensaver should wait for the lock");
+            };
+            assert_eq!(until - now, Duration::from_secs(expected_wait));
+        }
     }
 
     #[test]

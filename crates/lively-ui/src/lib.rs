@@ -165,6 +165,16 @@ impl<C: CoreConnection> SettingsViewModel<C> {
         Ok(())
     }
 }
+/// The selection that follows deleting a file of a folder control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileDeletion {
+    /// Another file was deleted; the selection stays.
+    Keep,
+    /// The selected file was deleted; this one takes its place.
+    Select(String),
+    /// The selected file was the only one; nothing is selected.
+    Clear,
+}
 /// Ordered property controls, with independent per-display state.
 #[derive(Debug, Clone)]
 pub struct CustomiseViewModel {
@@ -225,23 +235,49 @@ impl CustomiseViewModel {
         let Some(ControlModel::FolderDropdownModel(folder)) = self.controls.get(name) else {
             return Err(UiError("Not a folder control".into()));
         };
-        let files = self.folder_items.get(name).map_or(&[][..], Vec::as_slice);
-        let index = folder
+        let selected = folder
             .value
-            .as_ref()
-            .and_then(|selected| files.iter().position(|file| file == selected))
+            .clone()
             .ok_or_else(|| UiError("No file is selected".into()))?;
-        let next = files
-            .get(index + 1)
-            .or_else(|| index.checked_sub(1).and_then(|i| files.get(i)))
-            .cloned();
+        match self.deletion(name, &selected)? {
+            (path, FileDeletion::Select(file)) => Ok((path, Some(file))),
+            (path, _) => Ok((path, None)),
+        }
+    }
+    /// What deleting `file` of a folder control does (PROP-35). Any file in the
+    /// list can go, as upstream's button on each row. Deleting the selected file
+    /// selects the next one, else the previous one, else none; deleting another
+    /// file leaves the selection alone. A name that is not in the list is refused.
+    pub fn deletion(
+        &self,
+        name: &str,
+        file: &str,
+    ) -> Result<(std::path::PathBuf, FileDeletion), UiError> {
+        let Some(ControlModel::FolderDropdownModel(folder)) = self.controls.get(name) else {
+            return Err(UiError("Not a folder control".into()));
+        };
+        let files = self.folder_items.get(name).map_or(&[][..], Vec::as_slice);
+        let index = files
+            .iter()
+            .position(|listed| listed == file)
+            .ok_or_else(|| UiError(format!("{file} is not in the folder list")))?;
+        let after = if folder.value.as_deref() != Some(file) {
+            FileDeletion::Keep
+        } else {
+            files
+                .get(index + 1)
+                .or_else(|| index.checked_sub(1).and_then(|i| files.get(i)))
+                .map_or(FileDeletion::Clear, |next| {
+                    FileDeletion::Select(next.clone())
+                })
+        };
         let path = property_asset_directory(
             Path::new(&self.wallpaper),
             folder.folder.as_deref().unwrap_or_default(),
         )?
         .join(&files[index]);
         lively_common::file_util::reject_link(&path).map_err(|e| UiError(e.to_string()))?;
-        Ok((path, next))
+        Ok((path, after))
     }
     /// Forget a folder control's selection and store the copy.
     pub fn clear_selection(&mut self, name: &str) -> Result<(), UiError> {
@@ -291,14 +327,15 @@ impl CustomiseViewModel {
                 .map_err(|e| UiError(e.to_string()))?;
             defaults.clone()
         };
-        if defaults
+        // One unknown type fails the whole file, with the converter's message
+        // (LivelyControlModelConverter.cs:34).
+        if let Some(ControlModel::Unknown(control)) = defaults
             .values()
             .chain(controls.values())
-            .any(|control| matches!(control, ControlModel::Unknown(_)))
+            .find(|control| matches!(control, ControlModel::Unknown(_)))
         {
-            return Err(UiError(
-                "Unsupported control type in LivelyProperties.json".into(),
-            ));
+            let kind = control.get("type").and_then(Value::as_str).unwrap_or("");
+            return Err(UiError(format!("Control type '{kind}' is not supported.")));
         }
         Ok(Self {
             wallpaper,
@@ -588,6 +625,17 @@ pub struct StartArgs {
     pub app_update: bool,
 }
 impl StartArgs {
+    /// The page the window opens on (App.xaml.cs:88-119): the tray widget's flag wins over
+    /// the update flag, and neither leaves the library.
+    pub fn start_page(&self) -> Option<&'static str> {
+        if self.tray_widget {
+            Some("Control panel")
+        } else if self.app_update {
+            Some("Updates")
+        } else {
+            None
+        }
+    }
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, UiError> {
         let mut result = Self::default();
         let mut args = args.into_iter().peekable();

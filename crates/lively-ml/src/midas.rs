@@ -133,23 +133,35 @@ fn output_size(shape: &[i64]) -> Result<(u32, u32), MlError> {
     .ok_or_else(|| MlError::Model(format!("output shape {shape:?} is not one depth map")))
 }
 
+fn estimate_with(
+    image: &RgbImage,
+    model_size: (u32, u32),
+    run: impl FnOnce([usize; 4], Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), MlError>,
+) -> Result<DepthMap, MlError> {
+    let (width, height) = model_size;
+    let data = preprocess(image, width, height);
+    let shape = [1usize, 3, height as usize, width as usize];
+    let (out_shape, values) = run(shape, data)?;
+    let (out_width, out_height) = output_size(&out_shape)?;
+    DepthMap::from_raw(values, out_width, out_height, image.dimensions())
+}
+
 impl DepthEstimator for MiDaS {
     fn estimate(&mut self, image: &RgbImage) -> Result<DepthMap, MlError> {
-        let data = preprocess(image, self.width, self.height);
-        let shape = [1usize, 3, self.height as usize, self.width as usize];
-        let tensor = Tensor::from_array((shape, data)).map_err(runtime_error)?;
-        let outputs = self
-            .session
-            .run(ort::inputs![self.input_name.as_str() => tensor])
-            .map_err(runtime_error)?;
-        if outputs.len() == 0 {
-            return Err(MlError::Model("it has no output".into()));
-        }
-        let (shape, values) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(runtime_error)?;
-        let (width, height) = output_size(shape)?;
-        DepthMap::from_raw(values.to_vec(), width, height, image.dimensions())
+        estimate_with(image, (self.width, self.height), |shape, data| {
+            let tensor = Tensor::from_array((shape, data)).map_err(runtime_error)?;
+            let outputs = self
+                .session
+                .run(ort::inputs![self.input_name.as_str() => tensor])
+                .map_err(runtime_error)?;
+            if outputs.len() == 0 {
+                return Err(MlError::Model("it has no output".into()));
+            }
+            let (out_shape, values) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(runtime_error)?;
+            Ok((out_shape.iter().copied().collect(), values.to_vec()))
+        })
     }
 }
 
@@ -182,6 +194,87 @@ mod tests {
                 load_runtime(Path::new(path)),
                 Err(MlError::RuntimeNotFound(_))
             ));
+        }
+    }
+
+    #[test]
+    // PARITY: ML-04 (resize ignoring aspect, RGB/255 NCHW tensor, min-max normalisation and greyscale conversion).
+    fn inference_pipeline_matches_hand_calculated_upstream_values() {
+        // 3x2 non-square image so width (3) != height (2) and every channel differs per pixel.
+        // Pixels row by row:
+        //   (0,0)=[0, 51, 255],   (1,0)=[51, 102, 153], (2,0)=[102, 255, 0],
+        //   (0,1)=[255, 0, 153],  (1,1)=[204, 153, 51], (2,1)=[153, 204, 102]
+        let small = RgbImage::from_raw(
+            3,
+            2,
+            vec![
+                0, 51, 255, 51, 102, 153, 102, 255, 0, // row 0
+                255, 0, 153, 204, 153, 51, 153, 204, 102, // row 1
+            ],
+        )
+        .unwrap();
+        let model_size = input_size(&[1, 3, 2, 3]).unwrap();
+        assert_eq!(model_size, (3, 2));
+
+        // Hand-calculated NCHW [1, 3, 2, 3] planes from MiDaS.cs:48-59 (channel / 255f):
+        let expected_nchw: [f32; 18] = [
+            0.0, 0.2, 0.4, 1.0, 0.8, 0.6, // R plane
+            0.2, 0.4, 1.0, 0.0, 0.6, 0.8, // G plane
+            1.0, 0.6, 0.0, 0.6, 0.2, 0.4, // B plane
+        ];
+
+        let map = estimate_with(&small, model_size, |shape, data| {
+            assert_eq!(shape, [1, 3, 2, 3]);
+            assert_eq!(data.len(), 18);
+            for (i, (&actual, &expected)) in data.iter().zip(&expected_nchw).enumerate() {
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "tensor[{i}]: {actual} != {expected}"
+                );
+            }
+            // Linear channel combination: 5*R - 10*G + 5*B -> [3, 0, -8, 8, -1, -3].
+            // min = -8, max = 8, range = 16.
+            let plane = 6;
+            let raw: Vec<f32> = (0..plane)
+                .map(|i| 5.0 * data[i] - 10.0 * data[plane + i] + 5.0 * data[2 * plane + i])
+                .collect();
+            Ok((vec![1, 2, 3], raw))
+        })
+        .unwrap();
+
+        assert_eq!((map.width, map.height), (3, 2));
+        assert_eq!((map.original_width, map.original_height), (3, 2));
+        // Hand-calculated (d - (-8)) / 16 from MiDaS.cs:73-82:
+        let expected_norm = [11.0 / 16.0, 8.0 / 16.0, 0.0, 1.0, 7.0 / 16.0, 5.0 / 16.0];
+        for (i, (&actual, &expected)) in map.depth.iter().zip(&expected_norm).enumerate() {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "depth[{i}]: {actual} != {expected}"
+            );
+        }
+        // Hand-calculated (byte)(n * 255) from ImageUtil.cs:20:
+        assert_eq!(map.to_image().into_raw(), [175, 127, 0, 255, 111, 79]);
+
+        // Aspect-ratio-ignoring resize: 12x3 (4:1) stretched to 2x4 (1:2) preserves uniform RGB.
+        let wide = RgbImage::from_pixel(12, 3, image::Rgb([51, 153, 255]));
+        let resized_map = estimate_with(&wide, (2, 4), |shape, data| {
+            assert_eq!(shape, [1, 3, 4, 2]);
+            assert_eq!(data.len(), 24);
+            assert!(data[..8].iter().all(|&v| (v - 0.2).abs() < 1e-6));
+            assert!(data[8..16].iter().all(|&v| (v - 0.6).abs() < 1e-6));
+            assert!(data[16..24].iter().all(|&v| (v - 1.0).abs() < 1e-6));
+            let raw: Vec<f32> = (0..8).map(|i| i as f32 * 2.0 - 4.0).collect();
+            Ok((vec![1, 4, 2], raw))
+        })
+        .unwrap();
+        assert_eq!((resized_map.width, resized_map.height), (2, 4));
+        assert_eq!(
+            (resized_map.original_width, resized_map.original_height),
+            (12, 3)
+        );
+        for (i, &actual) in resized_map.depth.iter().enumerate() {
+            let expected = i as f32 / 7.0;
+            assert!((actual - expected).abs() < 1e-6, "resized[{i}]: {actual}");
         }
     }
 }
