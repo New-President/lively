@@ -213,7 +213,8 @@ impl Viewers {
             self.web.clone(),
         );
         players.native_sender = Some(self.native.clone());
-        players.start_ids_at(FIRST_ID + self.opened * IDS_PER_WINDOW);
+        let first = FIRST_ID + self.opened * IDS_PER_WINDOW;
+        players.start_ids_at(first..first + IDS_PER_WINDOW);
         self.opened += 1;
         let mut window = Window { handle, players };
         let mut area = RECT::default();

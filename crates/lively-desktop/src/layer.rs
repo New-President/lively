@@ -56,6 +56,49 @@ pub fn placement(
         Ok(current.bounds)
     }
 }
+/// The message that makes Progman create a WorkerW behind the icons.
+const SPAWN_WORKER: u32 = 0x052c;
+
+/// Sends `0x052C` (wParam `0xD`, lParam `1`) to Progman with a one second
+/// timeout (`SetupDesktopLayer`). A Progman that does not answer is an error.
+pub(crate) fn request_worker(progman: HWND) -> Result<(), LayerError> {
+    // SAFETY: Only Explorer's scalar WorkerW creation message, with a bounded timeout.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            progman,
+            SPAWN_WORKER,
+            WPARAM(0xd),
+            LPARAM(1),
+            SMTO_NORMAL,
+            1000,
+            None,
+        )
+    };
+    if sent.0 == 0 {
+        return Err(LayerError::NoDesktopLayer);
+    }
+    Ok(())
+}
+
+/// The raised desktop (Windows 11 24H2) has no GDI content for Progman.
+pub(crate) fn is_raised(progman: HWND) -> bool {
+    lively_common::platform::extended_style(progman) & WS_EX_NOREDIRECTIONBITMAP.0 as isize != 0
+}
+
+/// Raised: the WorkerW child of Progman. Classic: the WorkerW that follows the
+/// window containing the shell view (`host`).
+pub(crate) fn find_worker(progman: HWND, host: HWND, raised: bool) -> Result<HWND, LayerError> {
+    // SAFETY: Read-only discovery of Explorer-owned sibling/child windows.
+    unsafe {
+        if raised {
+            FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null())
+        } else {
+            FindWindowExW(None, Some(host), w!("WorkerW"), PCWSTR::null())
+        }
+    }
+    .map_err(|_| LayerError::NoDesktopLayer)
+}
+
 fn error(call: &'static str, e: windows::core::Error) -> LayerError {
     LayerError::Win32 {
         call,
@@ -120,9 +163,13 @@ impl WinDesktopLayer {
         Ok(())
     }
     /// Invoke on the core thread after a WorkerW-destruction notification.
-    /// Only reports LayerReset after every surviving surface has been attempted.
-    pub fn rebuild(&mut self, arrangement: WallpaperArrangement) -> DesktopEvent {
-        let surfaces = self.surfaces.clone();
+    /// Only reports LayerReset after every surface selected for reattachment has been attempted.
+    pub fn rebuild(&mut self, arrangement: WallpaperArrangement, reattach: bool) -> DesktopEvent {
+        let surfaces = if reattach {
+            self.surfaces.clone()
+        } else {
+            Vec::new()
+        };
         let Ok(mut next) = Self::initialize(self.displays.clone(), self.worker_parent) else {
             return DesktopEvent::LayerReset {
                 lost: surfaces.iter().map(|s| s.id).collect(),
@@ -152,35 +199,11 @@ impl WinDesktopLayer {
     ) -> Result<Self, LayerError> {
         let progman =
             lively_common::platform::desktop::progman().map_err(|_| LayerError::NoDesktopLayer)?;
-        // SAFETY: Explicit initialization sends only Explorer's scalar WorkerW creation message, with a bounded timeout.
-        let sent = unsafe {
-            SendMessageTimeoutW(
-                progman,
-                0x052c,
-                WPARAM(0xd),
-                LPARAM(1),
-                SMTO_NORMAL,
-                1000,
-                None,
-            )
-        };
-        if sent.0 == 0 {
-            return Err(LayerError::NoDesktopLayer);
-        }
+        request_worker(progman)?;
         let (host, view) = lively_common::platform::desktop::desktop_shell_view()
             .map_err(|_| LayerError::NoDesktopLayer)?;
-        let raised = lively_common::platform::extended_style(progman)
-            & WS_EX_NOREDIRECTIONBITMAP.0 as isize
-            != 0;
-        // SAFETY: Read-only discovery of Explorer-owned sibling/child windows.
-        let worker = unsafe {
-            if raised {
-                FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null())
-            } else {
-                FindWindowExW(None, Some(host), w!("WorkerW"), PCWSTR::null())
-            }
-        }
-        .map_err(|_| LayerError::NoDesktopLayer)?;
+        let raised = is_raised(progman);
+        let worker = find_worker(progman, host, raised)?;
         Ok(Self {
             progman,
             worker,

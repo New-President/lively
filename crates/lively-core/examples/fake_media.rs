@@ -81,6 +81,18 @@ fn main() -> anyhow::Result<()> {
         if mode == "exit-at-once" {
             std::process::exit(4);
         }
+        if mode == "panic" {
+            std::panic::set_hook(Box::new(|info| {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({"Type":1,"Category":1,"Message":format!("Unhandled error: {info}")})
+                );
+                let _ = out.flush();
+            }));
+            panic!("forced media player panic");
+        }
         say(json!({"Type":0,"Hwnd":handle}));
         if mode == "chatty" {
             say(json!({"Type":1,"Category":0,"Message":"chatty says hello"}));

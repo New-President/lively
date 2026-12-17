@@ -18,8 +18,54 @@ pub fn decode_file_selection(buffer: &[u16]) -> Vec<PathBuf> {
     }
 }
 
+pub const PICTURE_FILTER: (&str, &str) = (
+    "Pictures",
+    "*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.webp;*.jfif",
+);
+pub const WALLPAPER_FILTERS: &[(&str, &str)] = &[
+    ("All files", "*.*"),
+    (
+        "Video",
+        "*.wmv;*.avi;*.flv;*.m4v;*.mkv;*.mov;*.mp4;*.mp4v;*.mpeg4;*.mpg;*.webm;*.ogm;*.ogv;*.ogx",
+    ),
+    PICTURE_FILTER,
+    ("GIF", "*.gif"),
+    ("HTML", "*.html"),
+    ("Applications", "*.exe"),
+    ("Lively Wallpaper", "*.zip"),
+];
+
+pub fn file_filter_buffer(filters: &[(&str, &str)]) -> Vec<u16> {
+    let mut buffer = Vec::new();
+    for (label, pattern) in filters {
+        buffer.extend(label.encode_utf16().chain(Some(0)));
+        buffer.extend(pattern.encode_utf16().chain(Some(0)));
+    }
+    buffer.push(0);
+    buffer
+}
+
+#[cfg(not(windows))]
+pub fn files_with_filters(_: isize, _: bool, _: &[(&str, &str)]) -> Result<Vec<PathBuf>, UiError> {
+    Err(UiError("Native file dialogs require Windows".into()))
+}
+
 #[cfg(windows)]
 pub fn files(owner: isize, multiple: bool, filter: &str) -> Result<Vec<PathBuf>, UiError> {
+    let pattern = filter.replace('|', ";");
+    files_with_filters(
+        owner,
+        multiple,
+        &[("Supported files", &pattern), ("All files", "*.*")],
+    )
+}
+
+#[cfg(windows)]
+pub fn files_with_filters(
+    owner: isize,
+    multiple: bool,
+    filters: &[(&str, &str)],
+) -> Result<Vec<PathBuf>, UiError> {
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
@@ -42,12 +88,7 @@ pub fn files(owner: isize, multiple: bool, filter: &str) -> Result<Vec<PathBuf>,
         }
     }
     let _apartment = Apartment;
-    let filter: Vec<u16> = format!(
-        "Supported files\0{}\0All files\0*.*\0\0",
-        filter.replace('|', ";")
-    )
-    .encode_utf16()
-    .collect();
+    let filter = file_filter_buffer(filters);
     let mut buffer = vec![0u16; 65536];
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,

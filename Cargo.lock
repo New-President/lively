@@ -2976,17 +2976,23 @@ dependencies = [
  "async-stream",
  "image",
  "lively-common",
+ "lively-gallery",
  "lively-ipc",
+ "lively-ml",
  "lively-models",
  "png",
+ "reqwest",
  "serde_json",
  "slint",
  "slint-build",
  "tempfile",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tonic",
+ "tracing",
  "windows",
+ "zip",
 ]
 
 [[package]]

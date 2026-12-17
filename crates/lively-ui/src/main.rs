@@ -3,9 +3,12 @@ slint::include_modules!();
 #[allow(dead_code)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod depth_download;
 #[path = "ui_model.rs"]
 mod ui_model;
+mod window_depth;
 mod window_events;
+mod window_gallery;
 mod window_library;
 mod window_screensaver;
 
@@ -23,6 +26,8 @@ const ARRANGEMENT_PER_SCREEN: i32 = 0;
 
 #[derive(Default)]
 struct State {
+    gallery: window_gallery::GalleryState,
+    depth: window_depth::DepthState,
     settings: lively_models::SettingsModel,
     resources: Option<lively_ui::Resources>,
     context: lively_ui::settings_controls::Context,
@@ -297,13 +302,14 @@ fn connect(window: &MainWindow, app: &App) {
         if let Some(ui) = handle.window.upgrade() {
             stop_animation(&handle, &ui);
             let state = handle.state();
-            if page == "Add wallpaper" && ui.get_url_text().is_empty() {
+            if page == "Add wallpaper" {
                 ui.set_url_text(state.settings.saved_url.clone().unwrap_or_default().into());
             }
             refresh_control_panel(&ui, &state);
             refresh_settings(&ui, &state, page.as_str());
             drop(state);
             window_screensaver::navigated(&handle, &ui, page.as_str());
+            window_gallery::navigated(&handle, &ui, page.as_str());
         }
     });
     let handle = app.clone();
@@ -331,7 +337,11 @@ fn connect(window: &MainWindow, app: &App) {
             &handle,
             PickerRequest::Property {
                 name: name.into(),
-                color: kind == "color",
+                kind: match kind.as_str() {
+                    "color" => PropertyPick::Color,
+                    "eyedropper" => PropertyPick::EyeDropper,
+                    _ => PropertyPick::Folder,
+                },
             },
         );
     });
@@ -397,10 +407,11 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             let mut state = app.state();
             state.library.entries = entries;
             refresh_library(ui, &state);
+            window_gallery::library_changed(ui, &state);
             drop(state);
             ui.invoke_thumbnail_range(0, 18);
-            if !warnings.is_empty() {
-                ui.set_notification(warnings.join("\n").into());
+            for warning in warnings {
+                eprintln!("Library scan: {warning}");
             }
         }
         Reply::Displays(reply) => {
@@ -434,6 +445,14 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         }
         Reply::Deleted(id) => {
             let mut state = app.state();
+            let gallery_id = state
+                .library
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.gallery_id.clone())
+                .unwrap_or_default();
+            window_gallery::deleted(&mut state, &id, &gallery_id);
             state.library.entries.retain(|entry| entry.id != id);
             refresh_library(ui, &state);
             ui.set_page("Library".into());
@@ -560,6 +579,17 @@ fn show_saved(app: &App, ui: &MainWindow, entry: lively_ui::LibraryEntry) {
 /// Show the settings, texts and background the worker just read.
 fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
     let mut state = app.state();
+    let previous_url = state.settings.saved_url.as_deref().unwrap_or_default();
+    if ui.get_page() == "Add wallpaper" && ui.get_url_text() == previous_url {
+        ui.set_url_text(
+            bundle
+                .settings
+                .saved_url
+                .as_deref()
+                .unwrap_or_default()
+                .into(),
+        );
+    }
     state.settings = *bundle.settings;
     state.context = bundle.context;
     state.ready = true;
@@ -609,6 +639,7 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
     window_events::show_running(ui, &state);
     drop(state);
     window_screensaver::refresh(app);
+    window_gallery::start(app);
     if let (true, Some(root)) = (rescan, root) {
         app.send(Command::Library { root });
     }
@@ -817,6 +848,9 @@ fn remove_music_rule(app: &App, index: i32) {
 
 /// The buttons of the settings cards and the link rows.
 fn activate(app: &App, key: &str) {
+    if window_gallery::activate(app, key) {
+        return;
+    }
     let Some(ui) = app.window.upgrade() else {
         return;
     };
@@ -825,6 +859,12 @@ fn activate(app: &App, key: &str) {
             ui.set_page("App rules".into());
             ui.set_settings(ModelRc::default());
             request_rules(app, Command::Rules, false);
+            Ok(())
+        }
+        // SCR-33: the button of the screensaver tab.
+        "screensaver:settings" => {
+            ui.set_page("Screensaver".into());
+            ui.invoke_navigate("Screensaver".into());
             Ok(())
         }
         "rules:back" => {
@@ -970,7 +1010,10 @@ fn perform(app: &App, action: &str, id: &str) {
     let Some(ui) = app.window.upgrade() else {
         return;
     };
-    if window_screensaver::action(app, &ui, action, id) {
+    if window_depth::action(app, &ui, action) || window_depth::modal(&ui) {
+        return;
+    }
+    if window_screensaver::action(app, &ui, action, id) || window_gallery::action(app, action, id) {
         return;
     }
     if window_library::item_action(app, &ui, action, id) {
@@ -1023,9 +1066,21 @@ fn perform(app: &App, action: &str, id: &str) {
                 perform(app, "import", text);
                 return;
             }
-            Some(Command::AddUrl {
-                address: text.into(),
-            })
+            drop(state);
+            app.send_then(
+                Command::AddUrl {
+                    address: text.into(),
+                },
+                |app, _, _| {
+                    app.send(Command::SettingsUi);
+                },
+            );
+            return;
+        }
+        "create-wallpaper" => {
+            drop(state);
+            window_depth::choose(app, &ui, None);
+            return;
         }
         "import" => {
             drop(state);
@@ -1263,10 +1318,23 @@ fn tile_hover(app: &App, ui: &MainWindow, id: &str, hovered: bool) {
         }
         return;
     }
-    if state.settings.ui_mode.0 != UI_MODE_NORMAL {
-        return;
+    if let Some(path) = hover_clip(&state, id) {
+        state.hover = Some(id.into());
+        drop(state);
+        app.send(Command::Animation {
+            id: id.into(),
+            path,
+        });
     }
-    let preview = state
+}
+
+/// The animated preview a hovered card plays. Reduced motion (`UIMode` lite)
+/// keeps the still thumbnail, as upstream does for `ImagePath`.
+fn hover_clip(state: &State, id: &str) -> Option<String> {
+    if state.settings.ui_mode.0 != UI_MODE_NORMAL {
+        return None;
+    }
+    state
         .library
         .entries
         .iter()
@@ -1276,15 +1344,7 @@ fn tile_hover(app: &App, ui: &MainWindow, id: &str, hovered: bool) {
             Path::new(path)
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-        });
-    if let Some(path) = preview {
-        state.hover = Some(id.into());
-        drop(state);
-        app.send(Command::Animation {
-            id: id.into(),
-            path,
-        });
-    }
+        })
 }
 
 fn animate(app: App) {
@@ -1382,6 +1442,10 @@ fn escape(app: &App) {
     let Some(ui) = app.window.upgrade() else {
         return;
     };
+    if window_depth::modal(&ui) {
+        window_depth::cancel(app, &ui);
+        return;
+    }
     if !ui.get_preview_session().is_empty() {
         preview_decision(app, false);
     } else if ui.get_page() == "Choose application" {
@@ -1436,6 +1500,11 @@ fn preview_decision(app: &App, accept: bool) {
 }
 
 fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
+    if window_depth::modal(ui)
+        && matches!(command, CoreCommand::ControlPanel | CoreCommand::Updates)
+    {
+        return;
+    }
     match command {
         CoreCommand::LibraryPreview(preview) => {
             if !ui.get_preview_session().is_empty() && ui.get_preview_session() != preview.session {
@@ -1520,16 +1589,25 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
 enum PickerRequest {
     Application,
     Wallpapers,
-    Property { name: String, color: bool },
+    DepthPicture,
+    Property { name: String, kind: PropertyPick },
     Theme,
     WallpaperDir,
     Logs,
     Export { wallpaper: String, title: String },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropertyPick {
+    Color,
+    EyeDropper,
+    Folder,
+}
+
 enum Picked {
     Application(PathBuf),
     Wallpapers(Vec<PathBuf>),
+    DepthPicture(PathBuf),
     Color(String, String),
     Folder(String, Vec<PathBuf>),
     Command(Command),
@@ -1566,11 +1644,6 @@ fn launch_picker(app: &App, request: PickerRequest) {
             return;
         }
         let (initial, filter, identity) = match &request {
-            PickerRequest::Wallpapers => (
-                String::new(),
-                "*.zip|*.mp4|*.webm|*.mkv|*.gif|*.png|*.jpg|*.jpeg|*.html|*.exe".into(),
-                None,
-            ),
             PickerRequest::Property { name, .. } => {
                 let Some(vm) = &state.customise else {
                     return;
@@ -1590,6 +1663,7 @@ fn launch_picker(app: &App, request: PickerRequest) {
         (initial, filter, identity)
     };
     let owner = native_owner(&ui);
+    let dark = ui.get_theme() == 2;
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("lively-ui-picker".into())
@@ -1612,15 +1686,35 @@ fn launch_picker(app: &App, request: PickerRequest) {
                     })
                 }
                 PickerRequest::Wallpapers => {
-                    pickers::files(owner, true, &filter).map(Picked::Wallpapers)
+                    pickers::files_with_filters(owner, true, pickers::WALLPAPER_FILTERS)
+                        .map(Picked::Wallpapers)
                 }
-                PickerRequest::Property { name, color: true } => pickers::color(owner, &initial)
-                    .map(|value| {
-                        value.map_or(Picked::Cancelled, |value| Picked::Color(name, value))
-                    }),
-                PickerRequest::Property { name, color: false } => {
-                    pickers::files(owner, true, &filter).map(|paths| Picked::Folder(name, paths))
+                PickerRequest::DepthPicture => {
+                    pickers::files_with_filters(owner, false, &[pickers::PICTURE_FILTER]).map(
+                        |files| {
+                            files
+                                .into_iter()
+                                .next()
+                                .map_or(Picked::Cancelled, Picked::DepthPicture)
+                        },
+                    )
                 }
+                PickerRequest::Property {
+                    name,
+                    kind: PropertyPick::Color,
+                } => pickers::color(owner, &initial).map(|value| {
+                    value.map_or(Picked::Cancelled, |value| Picked::Color(name, value))
+                }),
+                PickerRequest::Property {
+                    name,
+                    kind: PropertyPick::EyeDropper,
+                } => lively_ui::eyedropper::pick(dark).map(|color| {
+                    color.map_or(Picked::Cancelled, |color| Picked::Color(name, color.hex()))
+                }),
+                PickerRequest::Property {
+                    name,
+                    kind: PropertyPick::Folder,
+                } => pickers::files(owner, true, &filter).map(|paths| Picked::Folder(name, paths)),
                 PickerRequest::Theme => pickers::files(owner, false, &filter).map(|paths| {
                     paths
                         .into_iter()
@@ -1672,6 +1766,9 @@ fn launch_picker(app: &App, request: PickerRequest) {
                     Ok(Picked::Wallpapers(paths)) => {
                         window_library::import_files(&handle, &ui, paths);
                     }
+                    Ok(Picked::DepthPicture(path)) if ui.get_page() == "Create wallpaper" => {
+                        window_depth::open(&handle, &ui, path);
+                    }
                     Ok(Picked::Color(name, value)) => {
                         ui.invoke_property_change(name.into(), value.into());
                     }
@@ -1706,7 +1803,9 @@ fn native_owner(ui: &MainWindow) -> isize {
 }
 
 fn refresh_library(ui: &MainWindow, state: &State) {
-    let entries = state.library.filtered();
+    let placeholders = window_gallery::placeholders(state);
+    let mut entries: Vec<&lively_ui::LibraryEntry> = placeholders.iter().collect();
+    entries.extend(state.library.filtered());
     ui.set_tiles(ModelRc::new(VecModel::from(
         entries
             .chunks(state.columns.max(1))
@@ -1715,11 +1814,15 @@ fn refresh_library(ui: &MainWindow, state: &State) {
                     entries
                         .iter()
                         .map(|entry| {
-                            state
-                                .thumbnails
-                                .get(&entry.id)
+                            window_gallery::tile_image(state, &entry.id)
                                 .map_or_else(slint::Image::default, ui_model::image)
                         })
+                        .collect::<Vec<_>>(),
+                )),
+                progress: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|e| window_gallery::progress(state, &e.id).into())
                         .collect::<Vec<_>>(),
                 )),
                 customisable: ModelRc::new(VecModel::from(
@@ -2060,9 +2163,807 @@ mod command_integration {
         false
     }
 
+    #[path = "../../tests/mock_gallery/mod.rs"]
+    mod mock_gallery;
+
+    // SET-39: reduced motion keeps cards still; normal mode plays the preview.
+    #[test]
+    fn reduced_motion_keeps_library_cards_still() {
+        let mut state = State::default();
+        state.library.entries = vec![
+            lively_ui::LibraryEntry {
+                id: "a".into(),
+                preview: Some("a.GIF".into()),
+                ..Default::default()
+            },
+            lively_ui::LibraryEntry {
+                id: "b".into(),
+                preview: Some("b.webp".into()),
+                ..Default::default()
+            },
+            lively_ui::LibraryEntry {
+                id: "c".into(),
+                ..Default::default()
+            },
+        ];
+        for (mode, clip) in [(0, Some("a.GIF")), (1, None), (2, None)] {
+            state.settings.ui_mode = lively_models::LivelyGUIState(mode);
+            assert_eq!(hover_clip(&state, "a").as_deref(), clip, "mode {mode}");
+        }
+        state.settings.ui_mode = lively_models::LivelyGUIState(0);
+        assert_eq!(hover_clip(&state, "b"), None, "only GIF clips animate");
+        assert_eq!(hover_clip(&state, "c"), None, "no clip");
+        assert_eq!(hover_clip(&state, "gone"), None, "unknown card");
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    /// GAL-01 and GAL-06 in the window: a release configuration shows "Coming soon" and offers
+    /// no sign-in, yet a stored session is restored at start.
+    #[cfg(windows)]
+    #[test]
+    fn gallery_page_without_login_says_coming_soon() {
+        if !in_own_process("gallery_page_without_login_says_coming_soon") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(mock_gallery::MockServer::start(
+            mock_gallery::gallery_server(|r| mock_gallery::search_page(&r.target)),
+        ));
+        let harness = Harness::new(|_| {});
+        let Harness {
+            rig, window, app, ..
+        } = &harness;
+        let opened = Arc::new(Mutex::new(0usize));
+        {
+            let counter = opened.clone();
+            let mut state = app.state();
+            state.gallery.config = Some(lively_gallery::GalleryConfig {
+                base_url: server.url.clone(),
+                callback_port: free_port(),
+                login_enabled: false,
+                ..lively_gallery::GalleryConfig::upstream()
+            });
+            state.gallery.open_browser = Some(Arc::new(move |_| *counter.lock().unwrap() += 1));
+        }
+        window.set_page("Gallery".into());
+        window.invoke_navigate("Gallery".into());
+        app.send(Command::SettingsUi);
+        harness.until("settings", || app.state().ready);
+        assert!(!window.get_gallery_login_enabled());
+        assert!(!window.get_gallery_signed_in());
+        // Pressing the (hidden) sign-in key changes nothing and opens no browser.
+        window.invoke_activate("gallery:sign-in:google".into());
+        harness.until("refused", || !window.get_gallery_error().is_empty());
+        assert!(!window.get_gallery_busy());
+        assert_eq!(*opened.lock().unwrap(), 0);
+        assert!(server.requests().is_empty());
+        let _ = rig;
+    }
+
+    // GAL-06 (the stored session at start), GAL-14 (the placeholder tile) and GAL-15.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_gallery_download_holds_a_tile_until_it_is_cancelled() {
+        use lively_gallery::TokenStore;
+        if !in_own_process("a_running_gallery_download_holds_a_tile_until_it_is_cancelled") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let archive = mock_gallery::zip_of(&[("LivelyInfo.json", mock_gallery::INFO)]);
+        let server = runtime.block_on(mock_gallery::MockServer::start(
+            mock_gallery::gallery_server(move |r| {
+                r.target
+                    .ends_with("/download")
+                    .then(|| mock_gallery::Response::ok(archive.clone()).stall_after(20))
+            }),
+        ));
+        let harness = Harness::new(|_| {});
+        let Harness {
+            rig, window, app, ..
+        } = &harness;
+        let paths = lively_ui::profile_paths(Some(rig.data.path())).unwrap();
+        lively_gallery::FileTokenStore::new(&paths.tokens_path)
+            .set(lively_gallery::TokensModel {
+                access_token: Some("good".into()),
+                refresh_token: Some("refresh".into()),
+                provider: Some("GITHUB".into()),
+                expiration: "2999-01-01T00:00:00Z".into(),
+            })
+            .unwrap();
+        app.state().gallery.config = Some(lively_gallery::GalleryConfig {
+            base_url: server.url.clone(),
+            login_enabled: false,
+            ..lively_gallery::GalleryConfig::upstream()
+        });
+        window.set_page("Gallery".into());
+        app.send(Command::SettingsUi);
+        harness.until("session restored at start", || {
+            window.get_gallery_signed_in()
+        });
+        assert_eq!(
+            server.log().first().map(String::as_str),
+            Some("GET /api/users/@me")
+        );
+        assert!(
+            !window.get_share_upload_enabled(),
+            "release build: signed in, no upload"
+        );
+        window.set_page("Library".into());
+        window.invoke_activate("gallery:download:w1".into());
+        let placeholder = || {
+            window.get_tiles().iter().find_map(|row| {
+                row.ids
+                    .iter()
+                    .position(|id| id == "gallery:w1")
+                    .map(|index| row.progress.row_data(index).unwrap().to_string())
+            })
+        };
+        harness.until("placeholder", || placeholder().is_some());
+        assert!(
+            placeholder().unwrap().ends_with(" MB"),
+            "{:?}",
+            placeholder()
+        );
+        window.invoke_action("gallery-cancel".into(), "gallery:w1".into());
+        harness.until("placeholder removed", || placeholder().is_none());
+        let wallpapers = rig.data.path().join("Library").join("wallpapers");
+        assert_eq!(std::fs::read_dir(&wallpapers).map_or(0, Iterator::count), 0);
+        assert!(
+            !window
+                .get_tiles()
+                .iter()
+                .any(|row| row.ids.iter().any(|id| id.starts_with("gallery:")))
+        );
+    }
+
+    // GAL-06, GAL-09, GAL-10, GAL-11, GAL-12, GAL-14, GAL-17, GAL-18, GAL-19
+    #[cfg(windows)]
+    #[test]
+    fn gallery_page_follows_the_gallery() {
+        use lively_gallery::TokenStore;
+        if !in_own_process("gallery_page_follows_the_gallery") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(mock_gallery::MockServer::start(
+            mock_gallery::gallery_server(|r| mock_gallery::search_page(&r.target)),
+        ));
+        let harness = Harness::new(|_| {});
+        let Harness {
+            rig, window, app, ..
+        } = &harness;
+        let port = free_port();
+        {
+            let mut state = app.state();
+            state.gallery.config = Some(lively_gallery::GalleryConfig {
+                base_url: server.url.clone(),
+                callback_port: port,
+                login_enabled: true,
+                ..lively_gallery::GalleryConfig::upstream()
+            });
+            state.gallery.restore_delay = Some(std::time::Duration::from_millis(50));
+            state.gallery.open_browser = Some(Arc::new(move |_| {
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    write!(
+                        stream,
+                        "GET /signin-oidc?code=abc HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    let _ = stream.read_to_string(&mut String::new());
+                });
+            }));
+        }
+        let library = rig.data.path().join("Library").join("wallpapers");
+        std::fs::create_dir_all(&library).unwrap();
+        window.set_page("Gallery".into());
+        window.invoke_navigate("Gallery".into());
+        app.send(Command::SettingsUi);
+        harness.until("settings", || app.state().ready);
+
+        // Sign-in is offered; the user signs in, is greeted by name, and the
+        // missing subscriptions are offered, all selected (GAL-09, GAL-11).
+        assert!(window.get_gallery_login_enabled() && !window.get_gallery_signed_in());
+        window.invoke_activate("gallery:sign-in:google".into());
+        assert!(window.get_gallery_busy());
+        harness.until("greeting", || window.get_gallery_message().ends_with("Ann"));
+        assert!(!window.get_gallery_signed_in(), "the greeting shows first");
+        harness.until("collection", || window.get_gallery_signed_in());
+        harness.until("restore offer", || window.get_gallery_restore_open());
+        let restore = window.get_gallery_restore();
+        assert_eq!(restore.row_count(), 3);
+        assert!(restore.iter().all(|row| row.selected));
+        window.invoke_activate("gallery:restore-none".into());
+        assert!(window.get_gallery_restore().iter().all(|row| !row.selected));
+        window.invoke_activate("gallery:restore-toggle:1".into());
+        let selected: Vec<_> = window
+            .get_gallery_restore()
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.id.to_string())
+            .collect();
+        assert_eq!(selected, ["w2"]);
+
+        // The collection: ten per page, more on request, an end note at the end (GAL-12).
+        harness.until("first page", || window.get_gallery_rows().row_count() == 10);
+        harness.until("pictures", || {
+            window
+                .get_gallery_rows()
+                .iter()
+                .all(|row| row.image.size().width > 0)
+        });
+        window.invoke_activate("gallery:more".into());
+        harness.until("second page", || {
+            window.get_gallery_rows().row_count() == 13
+        });
+        assert_eq!(window.get_gallery_count_text(), "13");
+        window.invoke_activate("gallery:more".into());
+        harness.until("end", || window.get_gallery_end());
+        assert_eq!(window.get_gallery_rows().row_count(), 13);
+
+        // Restore downloads the chosen one into the library (GAL-14).
+        window.invoke_activate("gallery:restore-confirm".into());
+        assert!(!window.get_gallery_restore_open());
+        harness.until("installed", || {
+            app.state()
+                .library
+                .entries
+                .iter()
+                .any(|entry| entry.gallery_id == "w2")
+        });
+        let folder = app
+            .state()
+            .library
+            .entries
+            .iter()
+            .find(|entry| entry.gallery_id == "w2")
+            .unwrap()
+            .id
+            .clone();
+        assert!(std::path::Path::new(&folder).starts_with(&library));
+        // The subscriptions page lists it as installed, the others first (GAL-17).
+        window.invoke_activate("gallery:view:manage".into());
+        harness.until("subscriptions", || {
+            let rows: Vec<_> = window
+                .get_gallery_subscriptions()
+                .iter()
+                .map(|row| (row.id.to_string(), row.installed))
+                .collect();
+            rows == [
+                ("w1".into(), false),
+                ("w3".into(), false),
+                ("w2".into(), true),
+            ]
+        });
+        let deletes = || {
+            server
+                .log()
+                .iter()
+                .filter(|l| l.starts_with("DELETE"))
+                .count()
+        };
+        // Deleting from the subscriptions page keeps the subscription (GAL-18).
+        window.invoke_activate("gallery:delete:w2".into());
+        harness.until("deleted", || {
+            !app.state()
+                .library
+                .entries
+                .iter()
+                .any(|entry| entry.gallery_id == "w2")
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(deletes(), 0);
+        // Deleting from the library unsubscribes.
+        window.invoke_activate("gallery:download:w2".into());
+        harness.until("installed again", || {
+            app.state()
+                .library
+                .entries
+                .iter()
+                .any(|entry| entry.gallery_id == "w2")
+        });
+        let folder = app
+            .state()
+            .library
+            .entries
+            .iter()
+            .find(|entry| entry.gallery_id == "w2")
+            .unwrap()
+            .id
+            .clone();
+        // The share page uploads while signed in with login enabled (GAL-20).
+        assert!(window.get_share_upload_enabled());
+        window.invoke_action("upload".into(), folder.clone().into());
+        harness.until("uploaded", || {
+            server.log().iter().any(|l| l == "POST /api/gallery")
+        });
+        harness.until("export removed", || {
+            lively_ui::profile_paths(Some(rig.data.path()))
+                .map(|paths| {
+                    !paths
+                        .temp_dir
+                        .join(format!("upload-{}.zip", std::process::id()))
+                        .exists()
+                })
+                .unwrap()
+        });
+        window.invoke_action("confirm-delete".into(), folder.into());
+        harness.until("unsubscribed", || deletes() == 1);
+        assert!(
+            server
+                .log()
+                .contains(&"DELETE /api/users/@me/wallpapers/w2".to_owned())
+        );
+
+        // The account: confirmation first, then sign-out (GAL-19).
+        // The delete went back to the library; the user returns to the gallery.
+        window.set_page("Gallery".into());
+        window.invoke_navigate("Gallery".into());
+        window.invoke_activate("gallery:view:profile".into());
+        window.invoke_activate("gallery:delete-account".into());
+        assert!(window.get_gallery_confirm_delete());
+        window.invoke_activate("gallery:delete-account-cancelled".into());
+        assert!(!window.get_gallery_confirm_delete());
+        window.invoke_activate("gallery:sign-out".into());
+        harness.until("signed out", || !window.get_gallery_signed_in());
+        assert!(server.log().contains(&"GET /api/auth/logout".to_owned()));
+        assert!(
+            lively_gallery::FileTokenStore::new(
+                &lively_ui::profile_paths(Some(rig.data.path()))
+                    .unwrap()
+                    .tokens_path
+            )
+            .get()
+            .is_none_or(|tokens| tokens.access_token.is_none()),
+            "the tokens are forgotten"
+        );
+    }
+
+    #[cfg(windows)]
+    fn depth_harness() -> Harness {
+        let h = Harness::new(|settings| {
+            settings.app_version = Some("9.8.7.6".into());
+            settings.control_panel_opened = true;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h
+    }
+
+    #[cfg(windows)]
+    fn open_depth(h: &Harness) -> PathBuf {
+        let path = h.rig.data.path().join("Landscape.png");
+        image::RgbImage::from_pixel(40, 20, image::Rgb([230, 40, 10]))
+            .save(&path)
+            .unwrap();
+        window_depth::open(&h.app, &h.window, path.clone());
+        h.until("input preview", || !h.window.get_depth_busy());
+        assert_eq!(h.window.get_page(), "Depth wallpaper");
+        assert_eq!(h.window.get_depth_picture().size().width, 40);
+        path
+    }
+
+    #[cfg(windows)]
+    fn model_package() -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, body) in [
+            ("model.onnx", "fixture marker, not ONNX"),
+            ("Templates/0/index.html", "<p>Depth</p>"),
+            (
+                "Templates/0/LivelyInfo.json",
+                r#"{"Type":1,"FileName":"index.html","Thumbnail":"thumbnail.jpg"}"#,
+            ),
+        ] {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(body.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[cfg(windows)]
+    fn model_server(
+        h: &Harness,
+        stall: bool,
+    ) -> (tokio::runtime::Runtime, mock_gallery::MockServer) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let package = model_package();
+        let server = runtime.block_on(mock_gallery::MockServer::start(move |request| {
+            use mock_gallery::Response;
+            match request.target.as_str() {
+                "/api/releases" => Response::ok(serde_json::json!([{"assets":[
+                    {"name":"midas_small.zip","browser_download_url":format!("http://{}/model",request.host)}
+                ]}]).to_string()),
+                "/model" if stall => Response::ok(package.clone()).stall_after(32),
+                "/model" => Response::ok(package.clone()),
+                _ => Response::new(503, "Unavailable"),
+            }
+        }));
+        h.app.state().depth.releases = Some(format!("{}releases", server.url));
+        (runtime, server)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn depth_download_installs_loopback_asset_and_reports_progress() {
+        if !in_own_process("depth_download_installs_loopback_asset_and_reports_progress") {
+            return;
+        }
+        let h = depth_harness();
+        let (_runtime, server) = model_server(&h, false);
+        open_depth(&h);
+        assert!(!h.window.get_depth_installed());
+        assert!(server.log().is_empty());
+        h.window.invoke_action("depth-download".into(), "".into());
+        h.until("installed", || h.window.get_depth_installed());
+        assert_eq!(server.log(), ["GET /api/releases", "GET /model"]);
+        assert_eq!(h.window.get_depth_progress(), 1.);
+        let paths = lively_ui::profile_paths(Some(h.rig.data.path())).unwrap();
+        assert!(paths.midas_dir.join("Templates/0/index.html").is_file());
+        assert!(paths.midas_dir.join("model.onnx").is_file());
+        assert_eq!(std::fs::read_dir(paths.temp_dir).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn depth_download_cancels_stalled_body_and_shows_http_error_with_wiki() {
+        if !in_own_process("depth_download_cancels_stalled_body_and_shows_http_error_with_wiki") {
+            return;
+        }
+        let h = depth_harness();
+        let (_runtime, server) = model_server(&h, true);
+        open_depth(&h);
+        h.window.invoke_action("depth-download".into(), "".into());
+        h.until("partial progress", || h.window.get_depth_progress() > 0.);
+        h.window.invoke_action("depth-cancel".into(), "".into());
+        let start = std::time::Instant::now();
+        h.until("cancelled transfer", || !h.window.get_depth_busy());
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!h.window.get_depth_installed());
+        assert!(h.window.get_depth_error().is_empty());
+        let paths = lively_ui::profile_paths(Some(h.rig.data.path())).unwrap();
+        assert!(!paths.midas_dir.join("model.onnx").exists());
+        assert_eq!(std::fs::read_dir(paths.temp_dir).unwrap().count(), 0);
+
+        h.app.state().depth.releases = Some(format!("{}error", server.url));
+        h.window.invoke_action("depth-download".into(), "".into());
+        h.until("request error", || !h.window.get_depth_error().is_empty());
+        assert!(h.window.get_depth_error().contains("503"));
+        assert_eq!(
+            h.window.get_depth_wiki(),
+            "https://github.com/rocksdanister/lively/wiki/machine-learning"
+        );
+    }
+
+    #[cfg(windows)]
+    fn fake_depth(_: &Path) -> Result<Box<dyn lively_ml::DepthEstimator>, lively_ml::MlError> {
+        struct Fake;
+        impl lively_ml::DepthEstimator for Fake {
+            fn estimate(
+                &mut self,
+                source: &image::RgbImage,
+            ) -> Result<lively_ml::DepthMap, lively_ml::MlError> {
+                assert_eq!(source.dimensions(), (40, 20));
+                lively_ml::DepthMap::from_raw(vec![0., 1.], 2, 1, source.dimensions())
+            }
+        }
+        Ok(Box::new(Fake))
+    }
+
+    #[cfg(windows)]
+    fn install_depth_fixture(h: &Harness) {
+        let paths = lively_ui::profile_paths(Some(h.rig.data.path())).unwrap();
+        let package = h.rig.data.path().join("fake-model.zip");
+        std::fs::write(&package, model_package()).unwrap();
+        lively_ml::ModelStore::new(paths.midas_dir)
+            .install(&package)
+            .unwrap();
+        h.app.state().depth.estimator = Some(fake_depth);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn depth_wallpaper_receives_localized_description_and_core_version() {
+        if !in_own_process("depth_wallpaper_receives_localized_description_and_core_version") {
+            return;
+        }
+        let h = depth_harness();
+        install_depth_fixture(&h);
+        open_depth(&h);
+        h.window.invoke_action("depth-run".into(), "".into());
+        h.until("added", || {
+            h.app
+                .state()
+                .library
+                .entries
+                .iter()
+                .any(|item| item.title == "Landscape")
+        });
+        let folder = h.app.state().library.entries[0].id.clone();
+        let path = Path::new(&folder);
+        let metadata: Value =
+            serde_json::from_slice(&std::fs::read(path.join("LivelyInfo.json")).unwrap()).unwrap();
+        assert_eq!(metadata["Title"], "Landscape");
+        assert_eq!(metadata["Desc"], "AI generated depth wallpaper");
+        assert_eq!(metadata["AppVersion"], "9.8.7.6");
+        assert_eq!(
+            image::image_dimensions(path.join("thumbnail.jpg")).unwrap(),
+            (480, 270)
+        );
+        assert!(path.join("index.html").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn depth_dialog_previews_before_adding_and_applying() {
+        if !in_own_process("depth_dialog_previews_before_adding_and_applying") {
+            return;
+        }
+        let h = depth_harness();
+        install_depth_fixture(&h);
+        open_depth(&h);
+        let input = h.window.get_depth_picture().to_rgba8().unwrap();
+        assert_eq!(input.as_slice()[0].r, 230);
+        assert_eq!(input.as_slice()[0].g, 40);
+        h.window.invoke_action("depth-run".into(), "".into());
+        assert!(h.window.get_depth_busy());
+        h.window.invoke_escape();
+        assert_eq!(h.window.get_page(), "Depth wallpaper");
+        h.until("depth preview", || {
+            h.window.get_depth_status() == "Completed!"
+        });
+        let depth = h.window.get_depth_picture().to_rgba8().unwrap();
+        assert_ne!(depth.as_slice(), input.as_slice());
+        assert_eq!(depth.as_slice()[0].r, depth.as_slice()[0].g);
+        assert!(h.window.get_depth_busy());
+        assert!(h.app.state().library.entries.is_empty());
+        assert_eq!(
+            std::fs::read_dir(h.rig.data.path().join("Library/wallpapers"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(!h.rig.core().log.iter().any(|line| line.starts_with("set ")));
+        h.until("applied", || {
+            h.rig.core().log.iter().any(|line| line.starts_with("set "))
+        });
+        let item = h.app.state().library.entries[0].id.clone();
+        assert!(
+            h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.starts_with(&format!("set {item} on ")))
+        );
+        assert_eq!(h.window.get_page(), "Library");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn depth_dialog_reports_a_missing_runtime_without_publishing() {
+        if !in_own_process("depth_dialog_reports_a_missing_runtime_without_publishing") {
+            return;
+        }
+        let h = depth_harness();
+        install_depth_fixture(&h);
+        h.app.state().depth.estimator = Some(|model| {
+            window_depth::load_estimator_from(
+                model,
+                &model.with_file_name("absent-onnxruntime.dll"),
+            )
+        });
+        open_depth(&h);
+        assert!(h.window.get_depth_error().is_empty());
+        h.window.invoke_action("depth-run".into(), "".into());
+        h.until("runtime error", || {
+            h.window
+                .get_depth_error()
+                .contains("ONNX Runtime not found")
+        });
+        assert!(!h.window.get_depth_busy());
+        assert_eq!(h.window.get_page(), "Depth wallpaper");
+        assert!(h.app.state().library.entries.is_empty());
+        assert!(!h.rig.data.path().join("Library/wallpapers").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn single_picture_offers_depth_or_normal_import() {
+        if !in_own_process("single_picture_offers_depth_or_normal_import") {
+            return;
+        }
+        let h = depth_harness();
+        h.window.set_page("Add wallpaper".into());
+        h.window.invoke_action("create-wallpaper".into(), "".into());
+        assert_eq!(h.window.get_page(), "Create wallpaper");
+        assert!(!h.window.get_picture_selected());
+        h.window.invoke_escape();
+        let picture = h.rig.data.path().join("Picture.png");
+        crate::common::picture(&picture);
+        window_library::dropped(&h.app, picture.clone());
+        h.until("picture drop dispatched", || {
+            h.window.get_page() == "Create wallpaper"
+                || h.rig
+                    .core()
+                    .log
+                    .iter()
+                    .any(|line| line.starts_with("create "))
+        });
+        assert_eq!(h.window.get_page(), "Create wallpaper");
+        h.window.invoke_action("picture-depth".into(), "".into());
+        h.until("input preview", || !h.window.get_depth_busy());
+        assert_eq!(h.window.get_page(), "Depth wallpaper");
+        h.window.invoke_escape();
+        window_library::import_files(&h.app, &h.window, vec![picture.clone()]);
+        assert_eq!(h.window.get_page(), "Create wallpaper");
+        assert!(h.window.get_picture_selected());
+        assert!(
+            !h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.starts_with("create "))
+        );
+        h.window.invoke_action("picture-open".into(), "".into());
+        h.until("ordinary import", || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.ends_with(picture.to_str().unwrap()))
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gallery_id_marks_only_the_subscribed_tile() {
+        if !in_own_process("gallery_id_marks_only_the_subscribed_tile") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        let library = h.rig.data.path().join("Library/wallpapers");
+        crate::common::wallpaper(&library.join("first"), "Local");
+        let cloud = library.join("second");
+        crate::common::wallpaper(&cloud, "Subscription");
+        std::fs::write(
+            cloud.join("LivelyInfo.json"),
+            r#"{"Title":"Subscription","Type":1,"FileName":"index.html","Id":"cloud-14"}"#,
+        )
+        .unwrap();
+        h.app.send(Command::SettingsUi);
+        h.until("tiles", || {
+            h.window
+                .get_tiles()
+                .row_data(0)
+                .is_some_and(|row| row.titles.row_count() == 2)
+        });
+        let row = h.window.get_tiles().row_data(0).unwrap();
+        assert_eq!(row.titles.row_data(0).unwrap(), "Local");
+        assert!(!row.subscribed.row_data(0).unwrap());
+        assert_eq!(row.titles.row_data(1).unwrap(), "Subscription");
+        assert!(row.subscribed.row_data(1).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn add_url_prefills_saved_address_on_each_open() {
+        if !in_own_process("add_url_prefills_saved_address_on_each_open") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.saved_url = Some("https://example.test/saved".into());
+            settings.control_panel_opened = true;
+        });
+        h.window.set_page("Add wallpaper".into());
+        h.window.invoke_navigate("Add wallpaper".into());
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        assert_eq!(h.window.get_url_text(), "https://example.test/saved");
+        h.window.set_url_text("example.test/new".into());
+        h.window
+            .invoke_action("url".into(), h.window.get_url_text());
+        h.until("saved address read back", || {
+            h.app.state().settings.saved_url.as_deref() == Some("https://example.test/new")
+        });
+        h.window.set_url_text("unsaved draft".into());
+        h.window.set_page("Add wallpaper".into());
+        h.window.invoke_navigate("Add wallpaper".into());
+        assert_eq!(h.window.get_url_text(), "https://example.test/new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gallery_window_creates_cache_under_its_profile_identity() {
+        if !in_own_process("gallery_window_creates_cache_under_its_profile_identity") {
+            return;
+        }
+        let harness = Harness::new(|_| {});
+        let profile = lively_common::Profile::resolve(Some(harness.rig.data.path())).unwrap();
+        let cache = harness
+            .rig
+            .data
+            .path()
+            .join("temp")
+            .join(profile.identity.application_name())
+            .join("gallery");
+        harness.app.state().gallery.config = Some(lively_gallery::GalleryConfig {
+            base_url: "http://127.0.0.1:1/".into(),
+            login_enabled: false,
+            ..lively_gallery::GalleryConfig::upstream()
+        });
+        window_gallery::navigated(&harness.app, &harness.window, "Gallery");
+        assert!(cache.is_dir());
+        assert!(!profile.paths().temp_dir.join("gallery").exists());
+    }
+
+    // PROP-35: the Delete button of a folder control removes the selected file, and the panel
+    // shows the next file, then the previous one, then none.
+    #[cfg(windows)]
+    #[test]
+    fn deleting_a_folder_file_from_the_panel_moves_the_selection() {
+        if !in_own_process("deleting_a_folder_file_from_the_panel_moves_the_selection") {
+            return;
+        }
+        let h = depth_harness();
+        let folder = h.rig.data.path().join("Library/wallpapers/project");
+        let images = folder.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(
+            folder.join("LivelyInfo.json"),
+            json!({"Title": "Project", "Type": 1, "FileName": "index.html"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<p>x</p>").unwrap();
+        std::fs::write(
+            folder.join("LivelyProperties.json"),
+            json!({"image": {"type": "folderDropdown", "text": "Picture", "help": "",
+                "folder": "images", "filter": "*.png", "value": "b.png"}})
+            .to_string(),
+        )
+        .unwrap();
+        for name in ["a", "b", "c"] {
+            image::RgbImage::from_pixel(48, 48, image::Rgb([20, 200, 20]))
+                .save(images.join(format!("{name}.png")))
+                .unwrap();
+        }
+        h.window
+            .invoke_action("Customise".into(), folder.to_string_lossy().as_ref().into());
+        h.until("panel", || {
+            h.window.get_page() == "Customise" && h.window.get_controls().row_count() == 1
+        });
+        let row = || h.window.get_controls().row_data(0).unwrap();
+        assert_eq!(row().value, "b.png");
+        assert_eq!(row().index, 1);
+        assert!(
+            row().preview.size().width > 0,
+            "the selected file has a preview"
+        );
+        for (expected, remaining, index) in [("c.png", 2, 1), ("a.png", 1, 0), ("", 0, -1)] {
+            h.window.invoke_property_delete("image".into());
+            h.until("selection moved", || row().value == expected);
+            assert_eq!(std::fs::read_dir(&images).unwrap().count(), remaining);
+            assert_eq!(row().items.row_count(), remaining);
+            assert_eq!(row().index, index);
+        }
+        // Nothing is left, so no preview of a deleted file stays.
+        assert_eq!(row().preview.size().width, 0);
+    }
+
     // UI-05, UI-09, UI-11, UI-12, UI-13, UI-18, THEME-19, LIB-15, LIB-16,
     // LIB-18, LIB-19, LIB-23, LIB-30, LIB-32, LIB-43, LIB-47, LIB-48
-    #[cfg(windows)]
     #[test]
     fn library_menu_events_and_drops() {
         if !in_own_process("library_menu_events_and_drops") {
@@ -2233,6 +3134,10 @@ mod command_integration {
         let tile = |index: usize| window.get_screensaver_tiles().row_data(index).unwrap();
         let shown = || window.get_screensaver_tiles().row_count();
 
+        // SCR-33: the tab's settings button opens the Screensaver settings page.
+        window.set_page("Control panel".into());
+        window.invoke_activate("screensaver:settings".into());
+        assert_eq!(window.get_page(), "Screensaver");
         window.set_page("Control panel".into());
         window.invoke_navigate("Control panel".into());
         harness.until("two displays", || shown() == 2);

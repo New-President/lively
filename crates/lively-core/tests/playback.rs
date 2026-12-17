@@ -225,3 +225,123 @@ fn native_screenshot_timeout() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// PLAY-14: unhandled panics from both media and shared web players reach the core log before exit.
+fn player_panics_reach_the_core_log() {
+    let media_data = Data::new(1, media);
+    let media_folder = video(&media_data, "panic");
+    let fake_media = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &media_data,
+            "PanicMedia",
+            &[("LIVELY_MEDIA_PLAYER", &fake_media)],
+        )
+        .await;
+        let _ = core.set(&media_folder, 1).await;
+        until("media player panic is in the core log", || {
+            logs(&media_data).contains("forced media player panic")
+        })
+        .await;
+        core.shut_down().await;
+    });
+
+    let web_data = Data::new(1, |_| {});
+    let (web_folder, index) = web_data.wallpaper("panic-web", 1, "index.html");
+    std::fs::write(index, "<html></html>").unwrap();
+    let fake_web = example("fake_web");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start_configured(&web_data, "PanicWeb", &[], |command| {
+            command
+                .env("LIVELY_WEB_PLAYER", &fake_web)
+                .env("LIVELY_FAKE_WEB_PANIC", "1");
+        })
+        .await;
+        let _ = core.set(&web_folder, 1).await;
+        until("shared web host panic is in the core log", || {
+            logs(&web_data).contains("forced shared web host panic")
+        })
+        .await;
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// IPC-04, IPC-06, AUD-01: fake player msg_hwnd is attached to the display bounds, msg_wploaded
+// gates readiness (Success: true vs false), and the default AudioVolumeGlobal (75) is sent.
+fn ipc_handshake_attaches_hwnd_honors_wploaded_and_applies_default_volume() {
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible},
+    };
+
+    assert_eq!(
+        lively_models::SettingsModel::default().audio_volume_global,
+        75
+    );
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let good = video(&data, "clean");
+    let bad = video(&data, "load-fail");
+    let fake = example("fake_media");
+    let log_path = Path::new(&good).join("clean.mp4.log");
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "IpcHandshake", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+
+        // IPC-06 failure path: msg_wploaded Success=false reports failure and leaves nothing running.
+        let err = core.set(&bad, 1).await.unwrap_err();
+        assert!(err.contains("PlayerLoadFailed"), "{err}");
+        core.wait_running(0).await;
+
+        // IPC-04 + IPC-06 + AUD-01: msg_hwnd attaches/places the player's window, msg_wploaded
+        // marks it ready, and default volume 75 reaches the player.
+        core.set(&good, 1).await.unwrap();
+        core.wait_running(1).await;
+        let players = core.wait_players(PLAYER, 1).await;
+        let pid = players[0].pid();
+        for player in players {
+            player.release();
+        }
+        until("default global volume 75 reaches the player", || {
+            std::fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .lines()
+                .any(|line| {
+                    line.split_once(' ').is_some_and(|(_, json)| {
+                        serde_json::from_str::<serde_json::Value>(json)
+                            .is_ok_and(|v| v["Type"] == 9 && v["Volume"] == 75)
+                    })
+                })
+        })
+        .await;
+
+        // fake_media starts as a hidden 64x64 window; core attaches it to virtual-1 (0,0,320,240).
+        let hwnd = lively_common::platform::process_window(pid)
+            .unwrap()
+            .expect("attached player window missing");
+        let mut rect = RECT::default();
+        // SAFETY: `hwnd` belongs to our test child process; both calls are read-only window queries.
+        let visible = unsafe {
+            GetWindowRect(HWND(hwnd.0), &mut rect).unwrap();
+            IsWindowVisible(HWND(hwnd.0)).as_bool()
+        };
+        assert!(visible, "attached player window was not shown");
+        assert_eq!(
+            (
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top
+            ),
+            (0, 0, 320, 240),
+            "player window was not attached to display bounds"
+        );
+
+        core.shut_down().await;
+    });
+}

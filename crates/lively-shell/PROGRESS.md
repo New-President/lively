@@ -194,3 +194,67 @@ checked on a real taskbar**. All manual checks need Windows 10.
 
 - `lively_common::logging::rolling_dispatch` rotates daily with a different name
   and does not match START-08; this crate does not use it.
+
+## Row audit, 2026-12-17 (rows still `todo` in PARITY.md)
+
+Status words: **proven** = the whole row's stated check passes; **partly** = the
+code is proven by the test named, the row also lists a manual step that was not
+done (it is written out); **core** = the missing piece is in `lively-core`.
+"Broken" = the code was changed on purpose, the test failed, the code was
+restored. Build: `CARGO_TARGET_DIR=D:\lively-rs\target-lively-shell`, 76 passed,
+1 ignored (real tray icon, not run). This computer runs build 28020, where
+taskbar theming is off by design: no TASK row was checked on a real taskbar.
+
+| Row | Status | Test | Broken | Remaining step |
+|---|---|---|---|---|
+| TASK-01 | proven | `taskbar::tests::version_gate_is_at_22621_1343`, `native::system::tests::the_windows_version_includes_the_update_revision` (new: compares `windows_version()` with what `cmd /c ver` prints) | yes, both | none. See "Version gate" below |
+| TASK-02, 03 | lively-ui | | | see "Version gate" |
+| TASK-04, 05, 06 | partly | `clear_is_fully_transparent`, `blur_uses_blur_behind`, `fluent_is_acrylic` | yes | Windows 10: set the theme, the taskbar becomes transparent, blurred, acrylic |
+| TASK-07 | proven | `color_keeps_the_previous_accent` | yes | none (saving the setting is lively-ui) |
+| TASK-08, 09 | partly | `wallpaper_themes_tint_with_the_screenshot_colour` (AABBGGRR, alpha 200 and 125) | yes | Windows 10: apply a red wallpaper, the taskbar tints red |
+| TASK-10 | proven | `average_colour_is_the_mean_of_the_image`. ImageMagick's rounding of its 16-bit scale is not reproduced bit for bit (at most 1 off) | yes | none; `lively-core/src/shell.rs:273` calls `average_image` |
+| TASK-11 | partly | `native::taskbar::tests::primary_and_every_secondary_taskbar_are_addressed` (stand-in windows, real calls), `native::shell::tests::the_taskbar_timer_runs_only_while_a_theme_is_active` (real window timer, 500 ms interval asserted in `taskbar::tests::timer_runs_only_while_a_theme_is_active`) | yes | Windows 10 with two monitors: open Start, the theme returns within 0.5 s |
+| TASK-12, 13 | partly | `timer_runs_only_while_a_theme_is_active`, `unlock_and_drop_reset_the_taskbar`, `native::shell::tests::end_session_cleans_up_before_the_core_quits` | yes | Windows 10: choose None, quit, lock and unlock |
+| TASK-14 | proven | `another_taskbar_tool_disables_the_service` (probe order and failure), `native::taskbar::tests::other_tools_are_detected_by_mutex_and_process` (real mutex and process) | yes | none |
+| TASK-15 | proven | `a_failed_apply_stops_the_service` (log entry and stopped timer) | yes | none |
+| TRAY-01 | partly | `native::icon::tests::tooltip_and_long_texts_are_terminated` (the text in `NOTIFYICONDATA`) | yes | hover the icon |
+| TRAY-02 | partly | `native::shell::tests::double_click_opens_and_other_ids_are_ignored` | no | double-click the icon |
+| TRAY-03 | partly | `a_hidden_icon_is_not_shown`, `tray::tests::visibility_follows_the_setting_and_drop_removes_the_icon` | no | toggle the setting in the UI |
+| TRAY-04 | partly | `tray::tests::menu_order_matches_upstream`, `native::menu::tests::popup_mirrors_the_model` | yes | right-click the icon |
+| TRAY-05, 13, 17 | partly | `ids_round_trip_and_ui_requests_match_the_runner` | no | click with the UI closed and open |
+| TRAY-06 | core | the menu event is `Menu(Close)`; closing is `lively-core` | | click with wallpapers on two displays |
+| TRAY-07 | partly | `pause_state_checks_the_item_and_greys_the_icon` (check mark and grey icon); the flip of the policy is `lively-core` | | click the item twice |
+| TRAY-08 | partly | same test | | run `Livelycu app --play false` and look at the tray |
+| TRAY-20, 21 | core | the shell only reports `Menu(ReportBug)` and `Menu(Exit)` | | click twice / exit with the UI open |
+| TRAY-22 | partly | `native::menu::tests::menu_theme_loads_on_current_windows` | no | open the menu in both Windows themes and look |
+| TRAY-23 | partly | `tray::tests::menu_opens_away_from_the_nearest_corner`. Fixed: the middle was compared with `width / 2` rounded down, upstream's `x < width * 0.5` puts the middle pixel of an odd-sized monitor in the left half | yes | taskbar on each edge, two monitors |
+| TRAY-24 | partly | `texts_follow_the_resolver_at_each_build` | no | change the language, reopen the menu |
+| TRAY-25 | partly | `creation_shows_the_icon_and_drop_removes_it` | no | exit, look at the notification area |
+| START-04 | core | `error_boxes_carry_the_error`; `lively-core/src/host.rs:228` now calls `forwarding_error` | | hold the single-instance pipe with no server, start the core |
+| START-10 | proven in the shell | `logging::tests::a_panic_on_another_thread_is_logged`; `host.rs:1070` installs the hook | yes | none |
+| START-11 | partly | `error_boxes_carry_the_error`; wired at `host.rs:1056` and `runner.rs:156` | no | unwritable data directory, start |
+| START-13, 14 | partly | `restart_manager_query_releases_and_answers_yes`, `logoff_is_allowed_and_quits_at_end_session` | no | install an update over a running core / log off with wallpapers |
+| START-15 | partly | `wallpaper_errors_show_only_while_the_ui_is_hidden`, `tray::tests::wallpaper_errors_show_only_while_the_ui_is_hidden` | yes | delete a wallpaper file, set it with the UI closed, then open |
+| START-19 | proven | `timer_runs_only_while_a_theme_is_active` (no timer, no taskbar call for `none`) | yes | none; core passes the theme at start |
+| START-20, 21 | partly | `native::system::tests::run_value_is_written_and_removed_in_a_private_key`, `startup::tests::run_value_is_named_lively_and_quoted`. The app's default Run value is `LivelyRust` (identity); `Lively` is used with the upstream identity | no | sign in again with startup on |
+| START-22 | partly | `windows_theme_changes_are_followed_while_auto` | no | switch the Windows app theme, open the menu |
+| START-24 | proven | `tray::tests::update_balloon_shows_once_per_run`, `update_seen_in_the_ui_uses_up_the_balloon` | yes | none |
+| START-25 | core | icon and taskbar are the shell's (`end_session_...`); wallpapers, desktop and RPC are core's | | quit with wallpapers running |
+
+Version gate. Upstream compares `Environment.OSVersion.Version`, which .NET fills
+with revision 0, both in the core service (`TranslucentTBService.cs:293`) and in
+the settings page (`SettingsSystemViewModel.cs:52`). Effectively upstream treats
+every build up to and including 22621 as supported, whatever the update
+revision. `taskbar::supported` follows the documented gate instead (below
+22621.1343, the revision read from `UBR`), so 22621.1343 and later do nothing.
+That is the row's text and the evident intent; it differs from upstream only on
+22621.1343 and later 22H2 updates. To follow upstream's effective behaviour
+change one line: `(version.0, version.1, version.2) <= (10, 0, 22621)`.
+`lively-ui` must use the same predicate as the core service, or the page shows a
+section that does nothing. `lively-ui/src/settings_environment.rs:70`
+(`taskbar_supported`) hides the section on the whole 22621 build and so hides it
+on 22621.0 to 22621.1342 where theming works. It should call
+`lively_shell::taskbar::supported(lively_shell::native::system::windows_version())`
+(needs a `lively-shell` dependency in `lively-ui`, or the answer over RPC), or
+use the same test with `UBR` read from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`:
+`(major, minor, build, ubr) < (10, 0, 22621, 1343)`.

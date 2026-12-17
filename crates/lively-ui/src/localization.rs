@@ -2,6 +2,13 @@
 use crate::{Resources, UiError};
 use lively_common::localization::LANGUAGES;
 
+pub fn is_valid_culture_tag(language: &str) -> bool {
+    !language.is_empty()
+        && language
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 pub fn resolve_culture(language: &str, preferred: &[String]) -> String {
     let candidate = if language.is_empty() {
         preferred.first().map_or("en-US", String::as_str)
@@ -13,6 +20,41 @@ pub fn resolve_culture(language: &str, preferred: &[String]) -> String {
         .find(|(_, code)| code.eq_ignore_ascii_case(candidate))
         .map_or("en-US", |(_, code)| *code)
         .into()
+}
+
+/// Update `resources` for `language`, resolving empty strings from `preferred`.
+/// Invalid culture tags such as `"not a culture"` are ignored (`L10N-06`).
+pub fn set_culture_with_preferred(
+    resources: &mut Resources,
+    directory: &std::path::Path,
+    language: &str,
+    preferred: &[String],
+) -> Result<bool, UiError> {
+    if !language.is_empty() && !is_valid_culture_tag(language) {
+        return Ok(false);
+    }
+    let culture = resolve_culture(language, preferred);
+    *resources = Resources::load(directory, &culture)?;
+    Ok(true)
+}
+
+/// Upstream's `WallpaperType` names; product names stay untranslated (`L10N-07`).
+pub fn wallpaper_type_label(kind: i32, resources: &Resources) -> String {
+    use lively_models::WallpaperType as Type;
+    let key = match Type(kind) {
+        Type::unity | Type::unityaudio => return "Unity".into(),
+        Type::godot => return "Godot".into(),
+        Type::bizhawk => return "Bizhawk".into(),
+        Type::gif => return "Gif".into(),
+        Type::app => "Application.Text",
+        Type::web | Type::url => "Website.Header",
+        Type::webaudio => "AudioGroup.Text",
+        Type::video => "TextVideo",
+        Type::videostream => "TextWebStream",
+        Type::picture => "TextPicture",
+        _ => "TextError",
+    };
+    resources.get(key).into()
 }
 
 /// The culture of wallpaper texts. Unlike the window's texts they may exist in
@@ -132,6 +174,23 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("open", "TextOpen.Content"),
     ("browse", "TextBrowse"),
     ("add", "TextAdd"),
+    ("create_wallpaper", "TitleCreateWallpaper.Content"),
+    ("picture_open", "TextOpen.Content"),
+    (
+        "picture_open_description",
+        "TitleCreateWallpaperOpenItem.Description",
+    ),
+    ("picture_depth", "TitleDepthWallpaperItem.Content"),
+    (
+        "picture_depth_description",
+        "DescriptionDepthWallpaperItem.Content",
+    ),
+    ("depth_title", "TitleDepthWallpaper.Content"),
+    ("depth_continue", "TextContinue.Content"),
+    (
+        "depth_download_required",
+        "DescriptionDownloadRequired.Text",
+    ),
     ("browse_title", "AddWallpaperFileBrowse.Header"),
     ("browse_description", "AddWallpaperFileBrowse.Description"),
     ("url_title", "EnterUrl.Header"),
@@ -181,6 +240,23 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("copy_link", "ExportWallpaperLink.Text"),
     ("sign_in", "GalleryAccountLogin.Content"),
     ("coming_soon", "ComingSoon.Text"),
+    ("unsubscribe", "=Unsubscribe"),
+    ("gallery_collection", "GalleryPageCollection.Content"),
+    ("gallery_manage", "GalleryPageManage.Content"),
+    ("gallery_profile", "GalleryPageProfile.Content"),
+    ("please_login", "GalleryPleaseLogin.Text"),
+    ("welcome", "GalleryWelcomeMessage.Text"),
+    ("welcome_back", "TitleWelcomeback.Text"),
+    ("restore_wallpapers", "RestoreWallpaper.Text"),
+    ("download_now", "TextDownloadNow.Content"),
+    ("maybe_later", "TextMaybeLater.Content"),
+    ("select_all", "TextSelectAll.Content"),
+    ("select_none", "TextSelectNone.Content"),
+    ("end_of_items", "TextEndOfItems.Text"),
+    ("log_out", "GalleryAccountLogout.Content"),
+    ("delete_account", "GalleryAccountDelete.Content"),
+    ("delete_account_confirm", "GalleryAccountDeleteConfirm.Text"),
+    ("delete_account_failed", "GalleryAccountDeleteFail.Text"),
     ("update_completed", "UpdateCompleted.Text"),
     ("whats_new", "UpdateWhatsNew.Text"),
 ];

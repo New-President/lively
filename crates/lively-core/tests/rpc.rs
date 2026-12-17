@@ -175,6 +175,8 @@ fn services_over_the_pipe() {
             ..Default::default()
         });
         wanted.application_theme = wanted.application_theme % 2 + 1;
+        let taskbar_color = lively_models::TaskbarTheme::color.0;
+        wanted.system_taskbar_theme = taskbar_color;
         commands.show_ui(()).await.unwrap();
         let before = starts(&record).len();
         settings.set_settings(wanted).await.unwrap();
@@ -183,6 +185,8 @@ fn services_over_the_pipe() {
         assert_eq!(after.selected_display.unwrap().device_id, primary.device_id);
         let saved: serde_json::Value =
             lively_common::JsonStorage::load(data.temp.path().join("Settings.json")).unwrap();
+        assert_eq!(after.system_taskbar_theme, taskbar_color);
+        assert_eq!(saved["SystemTaskbarTheme"], taskbar_color);
         assert_eq!(
             saved["SelectedDisplay"]["DeviceId"],
             serde_json::json!(primary.device_id)

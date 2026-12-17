@@ -252,6 +252,69 @@ pub fn checksum_sha256(path: &Path) -> Result<String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Single non-blocking poll for a process-owned program or game window (`ProcessExtensions.cs`).
+/// Godot lookup matches class `"Engine"` owned by `pid` (fixing upstream's global search).
+/// Legacy Unity configuration dialogs containing a `"Play!"` button are clicked once (posted, so a
+/// hung dialog cannot block the caller) and skipped so the subsequent game window is returned.
+pub fn probe_process_or_game_window(
+    pid: u32,
+    kind: lively_models::WallpaperType,
+    dismissed_dialog: &mut Option<HWND>,
+) -> Result<Option<HWND>> {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::*,
+        core::{BOOL, w},
+    };
+
+    unsafe extern "system" fn collect_for_pid(hwnd: HWND, param: LPARAM) -> BOOL {
+        // SAFETY: `EnumWindows` is synchronous and `param` points to our local `(u32, Vec<HWND>)`.
+        let context = unsafe { &mut *(param.0 as *mut (u32, Vec<HWND>)) };
+        if super::native_window::window_pid(hwnd) == context.0 {
+            context.1.push(hwnd);
+        }
+        BOOL(1)
+    }
+
+    let mut context = (pid, Vec::<HWND>::new());
+    // SAFETY: `context` stays alive for the synchronous `EnumWindows` call.
+    unsafe {
+        EnumWindows(
+            Some(collect_for_pid),
+            LPARAM(&mut context as *mut _ as isize),
+        )?;
+    }
+
+    for hwnd in context.1 {
+        if Some(hwnd) == *dismissed_dialog {
+            continue;
+        }
+        if kind == lively_models::WallpaperType::godot {
+            if super::native_window::has_class(hwnd, "Engine") {
+                return Ok(Some(hwnd));
+            }
+            continue;
+        }
+        // SAFETY: read-only visibility query on a borrowed HWND.
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+            continue;
+        }
+        // SAFETY: constant class/title strings and borrowed HWND.
+        let play = unsafe { FindWindowExW(Some(hwnd), None, w!("Button"), w!("Play!")) }.ok();
+        if let Some(button) = play {
+            // The click is posted, never sent: the caller polls on a single-threaded runtime and a
+            // game that hangs in its click handler must not block it. The dialog is remembered so
+            // it is neither clicked again nor returned as the game window while it closes.
+            // SAFETY: BM_CLICK carries no pointers; it targets only the process-owned dialog.
+            if unsafe { PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)) }.is_ok() {
+                *dismissed_dialog = Some(hwnd);
+            }
+            return Ok(None);
+        }
+        return Ok(Some(hwnd));
+    }
+    Ok(None)
+}
+
 /// Wait for a process-owned game window, handling Godot and legacy Unity's Play dialog.
 /// Godot lookup verifies the PID, fixing upstream's global Engine-class search.
 pub fn wait_for_process_or_game_window(
@@ -260,34 +323,13 @@ pub fn wait_for_process_or_game_window(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Option<HWND>> {
-    use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
     let deadline = Instant::now() + timeout;
-    let mut handles = Vec::new();
-    let mut configuration = None;
+    let mut dismissed_dialog = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        super::native_window::visible_top_level_windows(&mut handles)?;
-        for &hwnd in &handles {
-            if Some(hwnd) == configuration || super::native_window::window_pid(hwnd) != pid {
-                continue;
-            }
-            if kind == lively_models::WallpaperType::godot
-                && !super::native_window::has_class(hwnd, "Engine")
-            {
-                continue;
-            }
-            // SAFETY: The search uses constant class/title strings and borrowed HWNDs.
-            let play = unsafe { FindWindowExW(Some(hwnd), None, w!("Button"), w!("Play!")) }.ok();
-            if let Some(button) = play {
-                // SAFETY: BM_CLICK carries no pointers; it targets only the identified process-owned dialog.
-                unsafe {
-                    let _ = SendMessageW(button, BM_CLICK, Some(WPARAM(0)), Some(LPARAM(0)));
-                }
-                configuration = Some(hwnd);
-                continue;
-            }
+        if let Some(hwnd) = probe_process_or_game_window(pid, kind, &mut dismissed_dialog)? {
             return Ok(Some(hwnd));
         }
         if Instant::now() >= deadline {

@@ -219,6 +219,26 @@ impl Updater {
             }
         }
     }
+    /// Prepare a channel switch (`UPD-08`): refuse packaged builds, ignore a switch to the
+    /// active channel (`Ok(None)`), or resolve the other channel's latest release without
+    /// mutating `self` until the caller commits.
+    pub fn prepare_channel_switch(
+        &self,
+        target: Channel,
+        packaged: bool,
+        transport: &impl Transport,
+    ) -> anyhow::Result<Option<Updater>> {
+        anyhow::ensure!(!packaged, "msix not supported.");
+        if target == self.channel {
+            return Ok(None);
+        }
+        let mut other = self.clone();
+        other.switch(target);
+        let candidate = other.latest(transport, target)?;
+        other.candidate = Some(candidate);
+        Ok(Some(other))
+    }
+
     pub fn install(
         &self,
         transport: &impl Transport,
@@ -547,6 +567,142 @@ mod tests {
                 "{:?}",
                 shown.0
             );
+        }
+    }
+
+    #[test]
+    // UPD-08: the functions the app runs for a channel switch (`prepare_channel_switch`, then
+    // `run_installer` -> `install`) refuse a packaged build before any network call, ignore the
+    // active channel, ask the other channel's repository, verify the download and launch the
+    // installer with upstream's silent arguments (AppUpdateServer.cs SwitchReleaseChannel).
+    fn channel_switch_decision_and_download() {
+        use std::cell::RefCell;
+
+        // A script stands in for the installer so its arguments can be read back.
+        const SCRIPT: &[u8] = b"@echo %*> \"%~dp0args.txt\"\r\n";
+        struct ChannelTransport {
+            repos: RefCell<Vec<String>>,
+        }
+        impl Transport for ChannelTransport {
+            fn releases(&self, repository: &str) -> anyhow::Result<Vec<Release>> {
+                self.repos.borrow_mut().push(repository.to_owned());
+                Ok(vec![serde_json::from_value(serde_json::json!({
+                    "tag_name": "v3.1.0-beta.1",
+                    "prerelease": true,
+                    "assets": [{
+                        "name": "lively_setup_x64_full.cmd",
+                        "browser_download_url": "https://example.invalid/beta.cmd",
+                        "digest": format!("sha256:{:x}", Sha256::digest(SCRIPT)),
+                    }]
+                }))?])
+            }
+            fn download(&self, _: &str, path: &Path) -> anyhow::Result<()> {
+                std::fs::write(path, SCRIPT)?;
+                Ok(())
+            }
+        }
+        /// The installer the app uses, recording what it was asked to launch.
+        struct Spy(RefCell<Vec<PathBuf>>);
+        impl Installer for Spy {
+            fn launch(&self, path: &Path) -> anyhow::Result<()> {
+                self.0.borrow_mut().push(path.to_path_buf());
+                SystemInstaller.launch(path)
+            }
+        }
+        // The app's switch: decide, then run the installer of the other channel.
+        let switch = |updater: &mut Updater,
+                      target: Channel,
+                      packaged: bool,
+                      transport: &ChannelTransport,
+                      installer: &Spy,
+                      directory: &Path,
+                      shown: &mut Shown|
+         -> anyhow::Result<bool> {
+            let Some(other) = updater.prepare_channel_switch(target, packaged, transport)? else {
+                return Ok(false);
+            };
+            anyhow::ensure!(
+                run_installer(&other, transport, installer, directory, "Failed", shown),
+                "{:?}",
+                shown.0
+            );
+            *updater = other;
+            Ok(true)
+        };
+
+        let folder = tempfile::tempdir().unwrap();
+        let record = folder.path().join("args.txt");
+        let transport = ChannelTransport {
+            repos: RefCell::new(Vec::new()),
+        };
+        let installer = Spy(RefCell::new(Vec::new()));
+        let mut shown = Shown(Vec::new());
+        let mut updater = Updater::new(Repositories {
+            stable: Some("fork/lively".into()),
+            beta: Some("fork/lively-beta".into()),
+        });
+
+        // Packaged builds reject channel switching before any network call.
+        let err = switch(
+            &mut updater,
+            Channel::Beta,
+            true,
+            &transport,
+            &installer,
+            folder.path(),
+            &mut shown,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "msix not supported.");
+        assert!(transport.repos.borrow().is_empty());
+        assert!(installer.0.borrow().is_empty());
+
+        // Switching to the already-active channel is ignored without network or launch.
+        assert!(
+            !switch(
+                &mut updater,
+                Channel::Stable,
+                false,
+                &transport,
+                &installer,
+                folder.path(),
+                &mut shown
+            )
+            .unwrap()
+        );
+        assert!(transport.repos.borrow().is_empty());
+        assert!(installer.0.borrow().is_empty());
+        assert!(!record.exists());
+
+        // Switching to the other channel fetches its repo, downloads, verifies and launches.
+        assert!(
+            switch(
+                &mut updater,
+                Channel::Beta,
+                false,
+                &transport,
+                &installer,
+                folder.path(),
+                &mut shown
+            )
+            .unwrap()
+        );
+        assert_eq!(updater.channel, Channel::Beta);
+        assert_eq!(*transport.repos.borrow(), ["fork/lively-beta"]);
+        let launched = installer.0.borrow();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(std::fs::read(&launched[0]).unwrap(), SCRIPT);
+        assert!(shown.0.is_empty(), "{:?}", shown.0);
+        // The installer is started silently and restarts the app, as upstream's
+        // `Process.Start(filePath, "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS")`.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let args = std::fs::read_to_string(&record).unwrap_or_default();
+            if args.trim_end() == "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{args:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }

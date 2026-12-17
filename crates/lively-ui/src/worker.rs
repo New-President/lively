@@ -607,6 +607,8 @@ struct Session {
     host: Option<HostFacts>,
     customisation: Option<crate::CustomiseViewModel>,
     music_restart_needed: bool,
+    /// The texts in use. A language the setter ignores leaves them as they are (`L10N-06`).
+    resources: Option<crate::Resources>,
 }
 
 impl Session {
@@ -617,7 +619,31 @@ impl Session {
             previous: Default::default(),
             customisation: None,
             music_restart_needed: false,
+            resources: None,
         }
+    }
+
+    /// Apply the saved language like upstream's `ResourceService.SetCulture`: a malformed code
+    /// keeps the texts in use (the system's language before any was set), an unsupported one
+    /// falls back to English.
+    fn localize(&mut self, language: &str) -> Result<crate::Resources, UiError> {
+        let preferred = crate::localization::preferred_ui_languages()?;
+        let directory = crate::resource_directory()?;
+        let mut resources = match &self.resources {
+            Some(resources) => resources.clone(),
+            None => crate::Resources::load(
+                &directory,
+                &crate::localization::resolve_culture("", &preferred),
+            )?,
+        };
+        crate::localization::set_culture_with_preferred(
+            &mut resources,
+            &directory,
+            language,
+            &preferred,
+        )?;
+        self.resources = Some(resources.clone());
+        Ok(resources)
     }
 
     fn paths(&self) -> Result<lively_common::CommonPaths, tonic::Status> {
@@ -760,8 +786,9 @@ impl Session {
         mut warnings: Vec<String>,
     ) -> Result<Reply, tonic::Status> {
         let value = settings_wire::from_wire(&self.previous);
-        let resources =
-            crate::localization::load(value.language.as_deref().unwrap_or_default()).map_err(ui)?;
+        let resources = self
+            .localize(value.language.as_deref().unwrap_or_default())
+            .map_err(ui)?;
         let background = match self.background(clients, &value, &context).await {
             Ok(background) => background,
             Err(status) => {
@@ -788,7 +815,8 @@ impl Session {
     ) -> Result<Reply, tonic::Status> {
         let before = self.read_settings(clients).await?;
         let mut context = self.context(clients).await?;
-        let resources = crate::localization::load(before.language.as_deref().unwrap_or_default())
+        let resources = self
+            .localize(before.language.as_deref().unwrap_or_default())
             .map_err(ui)?;
         let candidate = settings_controls::edit(&before, key, input, &resources, &context)
             .map_err(|e| invalid(e.0))?;

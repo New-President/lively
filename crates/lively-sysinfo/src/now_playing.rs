@@ -45,6 +45,21 @@ fn update(last: &mut Option<NowPlaying>, track: NowPlaying) -> Option<NowPlaying
     })
 }
 
+fn apply_session_state(
+    last: &mut Option<NowPlaying>,
+    session_reading: Option<Result<Option<NowPlaying>, String>>,
+) -> Option<Result<Option<NowPlaying>, String>> {
+    match session_reading {
+        Some(Ok(Some(track))) => update(last, track).map(|track| Ok(Some(track))),
+        Some(Ok(None)) => None,
+        Some(Err(err)) => Some(Err(err)),
+        None => {
+            *last = None;
+            Some(Ok(None))
+        }
+    }
+}
+
 /// Windows 10 gives some players' artwork transparent borders: when the corner
 /// pixel is transparent, upstream crops to the 233x233 picture at (34, 1).
 fn crop_artwork(bytes: Vec<u8>, windows_11: bool) -> Vec<u8> {
@@ -127,7 +142,7 @@ pub fn source() -> EventSource<Result<Option<NowPlaying>, String>> {
                     let _ = s.RemoveMediaPropertiesChanged(a);
                     let _ = s.RemovePlaybackInfoChanged(b);
                 }
-                match manager.GetCurrentSession() {
+                let reading = match manager.GetCurrentSession() {
                     Ok(s) => {
                         let a_tx = tx.clone();
                         let a =
@@ -140,21 +155,14 @@ pub fn source() -> EventSource<Result<Option<NowPlaying>, String>> {
                             let _ = b_tx.send(());
                             Ok(())
                         }))?;
-                        match read(&s) {
-                            Ok(Some(track)) => {
-                                if let Some(track) = update(&mut last, track) {
-                                    emit(Ok(Some(track)));
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => emit(Err(e.to_string())),
-                        }
+                        let result = read(&s).map_err(|e| e.to_string());
                         binding = Some((s, a, b));
+                        Some(result)
                     }
-                    Err(_) => {
-                        last = None;
-                        emit(Ok(None));
-                    }
+                    Err(_) => None,
+                };
+                if let Some(event) = apply_session_state(&mut last, reading) {
+                    emit(event);
                 }
                 if rx.recv().is_err() {
                     break;
@@ -320,5 +328,62 @@ mod tests {
             .into_rgba8();
         assert_eq!(small.dimensions(), (233, 233));
         assert_eq!(small.get_pixel(232, 232)[3], 0);
+    }
+
+    #[test]
+    // NP-01, NP-03: reports track changes (title, artist, artwork), ignores stopped/closed
+    // states, and reports a null track when the last session ends so a later session re-emits.
+    fn session_lifecycle_reports_updates_and_null_when_last_session_ends() {
+        let mut last = None;
+        let first = track("Song A", "Artist 1", None);
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(first.clone())))),
+            Some(Ok(Some(first.clone())))
+        );
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(first.clone())))),
+            None
+        );
+
+        let art_added = track("Song A", "Artist 1", Some("thumb-v1"));
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(art_added.clone())))),
+            Some(Ok(Some(art_added.clone())))
+        );
+        let art_changed = track("Song A", "Artist 1", Some("thumb-v2"));
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(art_changed.clone())))),
+            Some(Ok(Some(art_changed)))
+        );
+        let artist_changed = track("Song A", "Artist 2", Some("thumb-v2"));
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(artist_changed.clone())))),
+            Some(Ok(Some(artist_changed)))
+        );
+        let title_changed = track("Song B", "Artist 2", Some("thumb-v2"));
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(title_changed.clone())))),
+            Some(Ok(Some(title_changed.clone())))
+        );
+
+        // Stopped/closed playback reports nothing and keeps `last`.
+        assert_eq!(apply_session_state(&mut last, Some(Ok(None))), None);
+        assert_eq!(last, Some(title_changed.clone()));
+
+        // Last session ending reports null and clears `last`.
+        assert_eq!(apply_session_state(&mut last, None), Some(Ok(None)));
+        assert_eq!(last, None);
+
+        // A new session with the same track is reported again after `last` cleared.
+        assert_eq!(
+            apply_session_state(&mut last, Some(Ok(Some(title_changed.clone())))),
+            Some(Ok(Some(title_changed)))
+        );
+
+        // Read errors surface to subscribers without losing state.
+        assert_eq!(
+            apply_session_state(&mut last, Some(Err("session closed".into()))),
+            Some(Err("session closed".into()))
+        );
     }
 }

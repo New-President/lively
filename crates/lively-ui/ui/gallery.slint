@@ -1,0 +1,214 @@
+// The gallery page: sign-in, the collection, the subscriptions, the account and the
+// restore offer (GAL-01, 09..12, 14..19). The window sends everything through
+// `activate` as "gallery:<action>" with the wallpaper id or row index.
+import { VerticalBox, HorizontalBox, Button, ListView, CheckBox, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Card } from "settings.slint";
+import { UiText } from "text.slint";
+
+export struct GalleryRow {
+    id: string,
+    title: string,
+    description: string,
+    image: image,
+    installed: bool,
+    downloading: bool,
+    progress-text: string,
+    progress: float,
+    selected: bool,
+}
+
+component Picture inherits Rectangle {
+    in property <image> source;
+    in property <length> side: 64px;
+    width: self.side;
+    height: self.side;
+    border-radius: self.side / 2;
+    background: Palette.alternate-background;
+    clip: true;
+    Image { source: root.source; width: 100%; height: 100%; image-fit: cover; }
+}
+
+component RowView inherits Card {
+    in property <GalleryRow> item;
+    in property <UiText> text;
+    // What the buttons offer; the collection and the subscriptions differ.
+    in property <bool> manage;
+    callback act(string);
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        Rectangle {
+            width: 128px;
+            height: 72px;
+            border-radius: 4px;
+            background: Palette.alternate-background;
+            clip: true;
+            Image { source: root.item.image; width: 100%; height: 100%; image-fit: cover; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.item.title; overflow: elide; font-weight: 600; }
+            Text { text: root.item.description; overflow: elide; font-size: 12px; opacity: 0.75; }
+            if root.item.downloading: HorizontalLayout {
+                spacing: 8px;
+                ProgressIndicator { progress: root.item.progress; horizontal-stretch: 1; }
+                Text { text: root.item.progress-text; font-size: 12px; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            if root.item.downloading: Button { text: root.text.cancel; accessible-label: root.text.cancel + " " + root.item.title; clicked => { root.act("cancel"); } }
+            if !root.item.downloading && !root.item.installed: Button { text: root.text.download; accessible-label: root.text.download + " " + root.item.title; clicked => { root.act("download"); } }
+            if !root.item.downloading && root.item.installed && !root.manage: Text { text: "✓"; accessible-label: root.item.title; horizontal-alignment: center; }
+            if !root.item.downloading && root.item.installed && root.manage: Button { text: root.text.delete; accessible-label: root.text.delete + " " + root.item.title; clicked => { root.act("delete"); } }
+            if root.manage: Button { text: root.text.unsubscribe; accessible-label: root.text.unsubscribe + " " + root.item.title; clicked => { root.act("unsubscribe"); } }
+        }
+    }
+}
+
+export component GalleryPage inherits VerticalLayout {
+    in property <UiText> text;
+    // "login", "collection", "manage" or "profile".
+    in property <string> view: "login";
+    in property <bool> signed-in;
+    in property <bool> login-enabled;
+    in property <bool> busy;
+    in property <string> message;
+    in property <string> user-name;
+    in property <image> avatar;
+    in property <[GalleryRow]> rows;
+    in property <[GalleryRow]> subscriptions;
+    in property <string> count-text;
+    in property <bool> end-reached;
+    in property <string> error;
+    in property <[GalleryRow]> restore;
+    in property <bool> restore-open;
+    in property <bool> confirm-delete-open;
+    callback activate(string);
+    spacing: 8px;
+
+    if root.signed-in: HorizontalLayout {
+        spacing: 8px;
+        Button { text: root.text.gallery-collection; primary: root.view == "collection"; clicked => { root.activate("gallery:view:collection"); } }
+        Button { text: root.text.gallery-manage; primary: root.view == "manage"; clicked => { root.activate("gallery:view:manage"); } }
+        Button { text: root.text.gallery-profile; primary: root.view == "profile"; clicked => { root.activate("gallery:view:profile"); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.error != "": Text { text: root.error; wrap: word-wrap; color: #c42b1c; }
+
+    if !root.signed-in: VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        padding: 40px;
+        Picture { source: root.avatar; side: 96px; }
+        if !root.login-enabled: Text { text: root.text.coming-soon; font-size: 24px; font-weight: 600; horizontal-alignment: center; }
+        if root.login-enabled: Text { text: root.message; font-size: 24px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
+        if root.login-enabled: HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Button { text: "Google"; enabled: !root.busy; clicked => { root.activate("gallery:sign-in:google"); } }
+            Button { text: "GitHub"; enabled: !root.busy; clicked => { root.activate("gallery:sign-in:github"); } }
+            if root.busy: Button { text: root.text.cancel; clicked => { root.activate("gallery:cancel-sign-in"); } }
+        }
+    }
+
+    if root.signed-in && root.view == "collection": VerticalLayout {
+        spacing: 6px;
+        list := ListView {
+            vertical-stretch: 1;
+            for row[index] in root.rows: RowView {
+                item: row;
+                text: root.text;
+                act(what) => { root.activate("gallery:" + what + ":" + row.id); }
+            }
+            changed content-y => {
+                if !root.end-reached && -self.content-y + self.visible-height > self.content-height - 240px {
+                    root.activate("gallery:more");
+                }
+            }
+            changed content-height => {
+                if !root.end-reached && self.content-height <= self.visible-height {
+                    root.activate("gallery:more");
+                }
+            }
+        }
+        if root.end-reached: Text { text: root.text.end-of-items; horizontal-alignment: center; font-size: 12px; opacity: 0.75; }
+        Text { text: root.count-text; horizontal-alignment: end; font-size: 12px; opacity: 0.75; }
+    }
+
+    if root.signed-in && root.view == "manage": ListView {
+        vertical-stretch: 1;
+        for row[index] in root.subscriptions: RowView {
+            item: row;
+            text: root.text;
+            manage: true;
+            act(what) => { root.activate("gallery:" + what + ":" + row.id); }
+        }
+    }
+
+    if root.signed-in && root.view == "profile": VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        padding: 40px;
+        Picture { source: root.avatar; side: 96px; }
+        Text { text: root.user-name; font-size: 24px; font-weight: 600; horizontal-alignment: center; }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Button { text: root.text.log-out; clicked => { root.activate("gallery:sign-out"); } }
+            Button { text: root.text.delete-account; clicked => { root.activate("gallery:delete-account"); } }
+        }
+        if root.confirm-delete-open: Card {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: root.text.delete-account-confirm; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: root.text.delete-account; primary: true; clicked => { root.activate("gallery:delete-account-confirmed"); } }
+                    Button { text: root.text.cancel; clicked => { root.activate("gallery:delete-account-cancelled"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+
+    if root.restore-open: Card {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text { text: root.text.welcome-back; font-size: 18px; font-weight: 600; }
+            Text { text: root.text.restore-wallpapers; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: root.text.select-all; clicked => { root.activate("gallery:restore-all"); } }
+                Button { text: root.text.select-none; clicked => { root.activate("gallery:restore-none"); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            ListView {
+                max-height: 220px;
+                for row[index] in root.restore: HorizontalLayout {
+                    spacing: 8px;
+                    padding: 4px;
+                    CheckBox { checked: row.selected; accessible-label: row.title; toggled => { root.activate("gallery:restore-toggle:" + index); } }
+                    Rectangle { width: 64px; height: 36px; border-radius: 3px; background: Palette.alternate-background; clip: true; Image { source: row.image; width: 100%; height: 100%; image-fit: cover; } }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: row.title; overflow: elide; }
+                        Text { text: row.description; overflow: elide; font-size: 12px; opacity: 0.75; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: root.text.download-now; primary: true; clicked => { root.activate("gallery:restore-confirm"); } }
+                Button { text: root.text.maybe-later; clicked => { root.activate("gallery:restore-later"); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}

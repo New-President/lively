@@ -388,3 +388,60 @@ fn audio_output_display_has_its_own_wire_field() {
         wire.selected_audio_output_display
     );
 }
+
+// LIB-08
+#[cfg(windows)]
+#[test]
+fn library_orders_display_titles_using_linguistic_comparison() {
+    let vm = lively_ui::LibraryViewModel {
+        entries: ["Piano", "Pêche", "Apple"]
+            .into_iter()
+            .map(|title| lively_ui::LibraryEntry {
+                title: title.into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let titles: Vec<_> = vm
+        .filtered()
+        .into_iter()
+        .map(|entry| entry.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Apple", "Pêche", "Piano"]);
+}
+
+// LIB-09
+#[test]
+fn library_search_matches_fields_and_ignores_blank_queries() {
+    let mut vm = lively_ui::LibraryViewModel {
+        entries: vec![
+            lively_ui::LibraryEntry {
+                title: "Sea".into(),
+                description: "WAVES".into(),
+                tags: vec!["CoAsT".into()],
+                ..Default::default()
+            },
+            lively_ui::LibraryEntry {
+                title: "Sky".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    for query in ["eA", "wAV", "cOa"] {
+        vm.query = query.into();
+        assert_eq!(
+            vm.filtered()
+                .iter()
+                .map(|entry| entry.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Sea"],
+            "{query}"
+        );
+    }
+    vm.query = "SeaWaves".into();
+    assert!(vm.filtered().is_empty());
+    vm.query = "  ".into();
+    assert_eq!(vm.filtered().len(), 2);
+}

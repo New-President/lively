@@ -369,9 +369,10 @@ impl desktop::desktop_service_server::DesktopService for Fake {
     }
     async fn send_message_wallpaper(
         &self,
-        _: Request<desktop::WallpaperMessageRequest>,
+        request: Request<desktop::WallpaperMessageRequest>,
     ) -> Result<Response<()>, Status> {
-        unused()
+        self.record(format!("message {}", request.into_inner().msg));
+        ok(())
     }
     async fn get_core_stats(
         &self,

@@ -1,6 +1,8 @@
 //! Control types, ranges, dependencies and texts of the settings pages.
-use lively_models::{SettingsModel, ThemeModel};
-use lively_ui::localization::{NAV, TEXTS, resolve_culture, text};
+use lively_models::{SettingsModel, ThemeModel, WallpaperType};
+use lively_ui::localization::{
+    NAV, TEXTS, resolve_culture, set_culture_with_preferred, text, wallpaper_type_label,
+};
 use lively_ui::settings_controls::{Context, Control, Kind, PAGES, controls, edit, missing_plugin};
 use lively_ui::{Resources, themes, thumbnails};
 
@@ -280,4 +282,53 @@ fn preview_clip_frames_are_small_and_timed() {
     assert_eq!(frames[0].delay.as_millis(), 200);
     // A missing delay is not a busy loop.
     assert_eq!(frames[1].delay.as_millis(), 100);
+}
+
+// L10N-06: an invalid culture code is ignored by the culture setter.
+#[test]
+fn invalid_culture_code_is_ignored_by_setter() {
+    let dir = lively_ui::resource_directory().unwrap();
+    let preferred = vec!["fr-FR".to_owned()];
+    let mut current = Resources::load(&dir, "ja-JP").unwrap();
+    let japanese_library = current.get("TitleLibrary").to_owned();
+    assert!(!set_culture_with_preferred(&mut current, &dir, "not a culture", &preferred).unwrap());
+    assert_eq!(current.get("TitleLibrary"), japanese_library);
+    assert!(set_culture_with_preferred(&mut current, &dir, "", &preferred).unwrap());
+    let french = Resources::load(&dir, "fr-FR").unwrap();
+    assert_eq!(current.get("TitleLibrary"), french.get("TitleLibrary"));
+}
+
+// L10N-07: Unity, Godot, Bizhawk and Gif are never translated; all other types use translated names.
+#[test]
+fn wallpaper_type_labels_keep_product_names_untranslated() {
+    let english = resources("en-US");
+    let japanese = resources("ja-JP");
+    for (kind, fixed) in [
+        (WallpaperType::unity, "Unity"),
+        (WallpaperType::unityaudio, "Unity"),
+        (WallpaperType::godot, "Godot"),
+        (WallpaperType::bizhawk, "Bizhawk"),
+        (WallpaperType::gif, "Gif"),
+    ] {
+        assert_eq!(wallpaper_type_label(kind.0, &english), fixed);
+        assert_eq!(wallpaper_type_label(kind.0, &japanese), fixed);
+    }
+    for (kind, key) in [
+        (WallpaperType::app, "Application.Text"),
+        (WallpaperType::web, "Website.Header"),
+        (WallpaperType::url, "Website.Header"),
+        (WallpaperType::webaudio, "AudioGroup.Text"),
+        (WallpaperType::video, "TextVideo"),
+        (WallpaperType::videostream, "TextWebStream"),
+        (WallpaperType::picture, "TextPicture"),
+        (WallpaperType(999), "TextError"),
+    ] {
+        assert_eq!(wallpaper_type_label(kind.0, &english), english.get(key));
+        assert_eq!(wallpaper_type_label(kind.0, &japanese), japanese.get(key));
+        assert_ne!(
+            wallpaper_type_label(kind.0, &japanese),
+            english.get(key),
+            "expected Japanese translation for {key}"
+        );
+    }
 }

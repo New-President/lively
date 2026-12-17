@@ -661,6 +661,53 @@ fn explorer_event_order() {
     ));
 }
 #[test]
+// DESK-13: a restart within `TaskbarCrashTimeOutDelay` of the previous one is
+// unstable, at exactly the delay too (upstream tests `> delay` for the calm
+// case); only a restart that changes the Explorer pid counts as a crash.
+fn explorer_crash_window_boundaries() {
+    use layer::ExplorerAction::{Rebuild, Unstable};
+    use std::time::Duration as D;
+    let delay = D::from_secs(30);
+    let mut events = layer::ExplorerEvents::default();
+    assert!(events.taskbar_created(1, D::ZERO, delay).is_empty());
+    assert_eq!(
+        events.taskbar_created(2, D::from_secs(100), delay),
+        [Rebuild]
+    );
+    // Exactly 30 s later is still "multiple times in the last 30 s".
+    assert_eq!(
+        events.taskbar_created(3, D::from_secs(130), delay),
+        [Unstable, Rebuild]
+    );
+    // One millisecond over is calm again, and the window restarts from there.
+    assert_eq!(
+        events.taskbar_created(4, D::from_secs(160) + D::from_millis(1), delay),
+        [Rebuild]
+    );
+    // A DPI change repeats the broadcast with the same pid and moves nothing,
+    // including the time of the last crash.
+    assert!(
+        events
+            .taskbar_created(4, D::from_secs(170), delay)
+            .is_empty()
+    );
+    assert_eq!(
+        events.taskbar_created(5, D::from_secs(190), delay),
+        [Unstable, Rebuild]
+    );
+    // A delay of zero never reports a second crash as unstable.
+    let mut events = layer::ExplorerEvents::default();
+    events.taskbar_created(1, D::ZERO, D::ZERO);
+    assert_eq!(
+        events.taskbar_created(2, D::from_secs(1), D::ZERO),
+        [Rebuild]
+    );
+    assert_eq!(
+        events.taskbar_created(3, D::from_secs(2), D::ZERO),
+        [Rebuild]
+    );
+}
+#[test]
 // DESK-01: integration only; this does not provide rollback of Explorer state.
 #[ignore = "SUPERVISED ONLY: sends Progman 0x052c; conflicts with installed Lively"]
 fn supervised_create_real_workerw() {
@@ -814,4 +861,331 @@ fn gamemode_dispatch() {
         playback::evaluate(&settings, &state),
         vec![PlaybackCommand::Pause(Target::All)]
     );
+}
+
+#[test]
+// AUD-02, AUD-03, AUD-04 (and docs/PARITY.md upstream bug fix): per-display audio selection
+// works in foreground, gamemode, all, and grid algorithms, falling back to primary when missing.
+fn audio_selection_applies_in_every_algorithm() {
+    for algorithm in [
+        ProcessMonitorAlgorithm::foreground,
+        ProcessMonitorAlgorithm::all,
+        ProcessMonitorAlgorithm::grid,
+        ProcessMonitorAlgorithm::gamemode,
+    ] {
+        // Explicit secondary display selected.
+        let mut state = snapshot();
+        state.displays[0].display.is_primary = true;
+        state.displays[0].has_windows = false;
+        state.displays[1].has_windows = false;
+        state.foreground_desktop = true;
+        let settings = SettingsModel {
+            process_monitor_algorithm: algorithm,
+            display_audio_output: DisplayAudioMode::selection,
+            selected_audio_output_display: Some(state.displays[1].display.clone()),
+            audio_only_on_desktop: true,
+            audio_volume_global: 62,
+            ..Default::default()
+        };
+        let volumes: Vec<_> = playback::evaluate(&settings, &state)
+            .into_iter()
+            .filter_map(|c| match c {
+                PlaybackCommand::Volume(Target::Display(d), v) => Some((d.device_id, v)),
+                PlaybackCommand::Volume(Target::All, v) => Some((None, v)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            volumes,
+            vec![(Some("a".into()), 0), (Some("b".into()), 62)],
+            "selected secondary failed for {algorithm:?}"
+        );
+
+        // Missing selected display falls back to primary.
+        let fallback_settings = SettingsModel {
+            selected_audio_output_display: Some(display("missing", 0, 0, 1, 1)),
+            ..settings.clone()
+        };
+        let fallback_volumes: Vec<_> = playback::evaluate(&fallback_settings, &state)
+            .into_iter()
+            .filter_map(|c| match c {
+                PlaybackCommand::Volume(Target::Display(d), v) => Some((d.device_id, v)),
+                PlaybackCommand::Volume(Target::All, v) => Some((None, v)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fallback_volumes,
+            vec![(Some("a".into()), 62), (Some("b".into()), 0)],
+            "primary fallback failed for {algorithm:?}"
+        );
+
+        // DisplayAudioOutput::all restores volume across all displays.
+        let all_settings = SettingsModel {
+            display_audio_output: DisplayAudioMode::all,
+            ..settings.clone()
+        };
+        let all_volumes: Vec<_> = playback::evaluate(&all_settings, &state)
+            .into_iter()
+            .filter_map(|c| match c {
+                PlaybackCommand::Volume(_, v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !all_volumes.is_empty() && all_volumes.iter().all(|&v| v == 62),
+            "DisplayAudioOutput::all failed for {algorithm:?}: {all_volumes:?}"
+        );
+    }
+
+    // AUD-02 in foreground: app in front mutes when AudioOnlyOnDesktop is true, stays audible on
+    // the selected display when false.
+    let mut state = snapshot();
+    state.displays[0].display.is_primary = true;
+    state.foreground_desktop = false;
+    state.foreground_valid = true;
+    state.foreground_covered = false;
+    let muted_settings = SettingsModel {
+        process_monitor_algorithm: ProcessMonitorAlgorithm::foreground,
+        display_audio_output: DisplayAudioMode::selection,
+        selected_audio_output_display: Some(state.displays[1].display.clone()),
+        audio_only_on_desktop: true,
+        audio_volume_global: 62,
+        ..Default::default()
+    };
+    assert!(
+        playback::evaluate(&muted_settings, &state)
+            .contains(&PlaybackCommand::Volume(Target::All, 0))
+    );
+    let audible_settings = SettingsModel {
+        audio_only_on_desktop: false,
+        ..muted_settings
+    };
+    let volumes: Vec<_> = playback::evaluate(&audible_settings, &state)
+        .into_iter()
+        .filter_map(|c| match c {
+            PlaybackCommand::Volume(Target::Display(d), v) => Some((d.device_id, v)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(volumes, vec![(Some("a".into()), 0), (Some("b".into()), 62)]);
+}
+
+/// DESK-01 to DESK-04: the calls that find Explorer's layer, on stand-in windows
+/// of this test (never Progman itself, so Explorer is not asked for anything).
+mod discovery {
+    use super::fake_desktop::Window;
+    use super::{LayerError, layer};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::{PCWSTR, w};
+
+    static MESSAGE: AtomicUsize = AtomicUsize::new(0);
+    static WPARAM_SEEN: AtomicUsize = AtomicUsize::new(0);
+    static LPARAM_SEEN: AtomicUsize = AtomicUsize::new(0);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn recorder(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == 0x052c {
+            MESSAGE.store(message as usize, SeqCst);
+            WPARAM_SEEN.store(wparam.0, SeqCst);
+            LPARAM_SEEN.store(lparam.0 as usize, SeqCst);
+            CALLS.fetch_add(1, SeqCst);
+            return LRESULT(0);
+        }
+        // SAFETY: forwards the unchanged parameters.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    unsafe extern "system" fn plain(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: forwards the unchanged parameters.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    fn register(name: &str, procedure: WNDPROC) -> Vec<u16> {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let descriptor = WNDCLASSW {
+            lpfnWndProc: procedure,
+            lpszClassName: PCWSTR(name.as_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: the name outlives the call; registering twice fails harmlessly.
+        unsafe { RegisterClassW(&descriptor) };
+        name
+    }
+
+    fn make(
+        class: &[u16],
+        style: WINDOW_STYLE,
+        extended: WINDOW_EX_STYLE,
+        parent: Option<HWND>,
+    ) -> Window {
+        // SAFETY: a hidden window of a class of this process, owned by this thread.
+        Window(
+            unsafe {
+                CreateWindowExW(
+                    extended,
+                    PCWSTR(class.as_ptr()),
+                    w!(""),
+                    style,
+                    0,
+                    0,
+                    100,
+                    100,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    // DESK-01: message 0x052C, wParam 0xD, lParam 1.
+    fn the_worker_request_is_the_progman_message_with_its_parameters() {
+        let class = register(
+            &format!("LivelyRsTest.Progman{}", std::process::id()),
+            Some(recorder),
+        );
+        let progman = make(&class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+        layer::request_worker(progman.0).unwrap();
+        assert_eq!(CALLS.load(SeqCst), 1);
+        assert_eq!(MESSAGE.load(SeqCst), 0x052c);
+        assert_eq!(WPARAM_SEEN.load(SeqCst), 0xd);
+        assert_eq!(LPARAM_SEEN.load(SeqCst), 1);
+    }
+
+    #[test]
+    // DESK-01: a Progman that does not answer holds the call up for one second.
+    fn an_unresponsive_progman_is_an_error_after_one_second() {
+        unsafe extern "system" fn slow(
+            window: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            match message {
+                0x052c => {
+                    std::thread::sleep(Duration::from_millis(2500));
+                    LRESULT(0)
+                }
+                WM_DESTROY => {
+                    // SAFETY: ends this thread's message loop.
+                    unsafe { PostQuitMessage(0) };
+                    LRESULT(0)
+                }
+                // SAFETY: forwards the unchanged parameters.
+                _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+            }
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let class = register(
+                &format!("LivelyRsTest.Hung{}", std::process::id()),
+                Some(slow),
+            );
+            let window = make(&class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+            sender.send(window.0.0 as isize).unwrap();
+            let mut message = MSG::default();
+            // SAFETY: the loop of the thread that owns the window.
+            unsafe {
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            std::mem::forget(window);
+        });
+        let progman = HWND(receiver.recv().unwrap() as *mut _);
+        let started = Instant::now();
+        assert_eq!(
+            layer::request_worker(progman),
+            Err(LayerError::NoDesktopLayer)
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(900) && waited < Duration::from_millis(2300),
+            "{waited:?}"
+        );
+        // SAFETY: asks the window of the other thread to close.
+        unsafe { PostMessageW(Some(progman), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    // DESK-03: the raised desktop is the one whose Progman has no redirection bitmap.
+    fn the_raised_desktop_is_detected_by_the_no_redirection_style() {
+        let class = register(
+            &format!("LivelyRsTest.Plain{}", std::process::id()),
+            Some(plain),
+        );
+        let classic = make(&class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+        let layered = make(&class, WS_POPUP, WS_EX_LAYERED, None);
+        let raised = make(&class, WS_POPUP, WS_EX_NOREDIRECTIONBITMAP, None);
+        assert!(!layer::is_raised(classic.0));
+        assert!(!layer::is_raised(layered.0));
+        assert!(layer::is_raised(raised.0));
+    }
+
+    #[test]
+    // DESK-02, DESK-04: the classic WorkerW follows the shell view's window; the
+    // raised one is a child of Progman.
+    fn the_worker_is_found_after_the_host_or_among_the_children_of_progman() {
+        let plain_class = register(
+            &format!("LivelyRsTest.Host{}", std::process::id()),
+            Some(plain),
+        );
+        let worker_class = register("WorkerW", Some(plain));
+        let progman = make(&plain_class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+        let child = make(&plain_class, WS_CHILD, WINDOW_EX_STYLE(0), Some(progman.0));
+        let host = make(&plain_class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+        // Raised: no WorkerW child yet, so there is nothing to find.
+        assert_eq!(
+            layer::find_worker(progman.0, host.0, true),
+            Err(LayerError::NoDesktopLayer)
+        );
+        let child_worker = make(&worker_class, WS_CHILD, WINDOW_EX_STYLE(0), Some(progman.0));
+        assert_eq!(
+            layer::find_worker(progman.0, host.0, true),
+            Ok(child_worker.0)
+        );
+        // Classic: a WorkerW above the host is not "the one that follows it".
+        let above = make(&worker_class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+        let after = make(&worker_class, WS_POPUP, WINDOW_EX_STYLE(0), None);
+        // SAFETY: z-order of hidden windows of this test.
+        unsafe {
+            for (window, behind) in [
+                (above.0, None),
+                (host.0, Some(above.0)),
+                (after.0, Some(host.0)),
+            ] {
+                SetWindowPos(
+                    window,
+                    behind,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(layer::find_worker(progman.0, host.0, false), Ok(after.0));
+        drop(child);
+    }
 }

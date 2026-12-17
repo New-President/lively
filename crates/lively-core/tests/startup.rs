@@ -12,21 +12,67 @@ fn paths(root: &Path) -> lively_common::CommonPaths {
         .paths()
 }
 
+async fn wait_for_launch(media: &Path) {
+    let args = media.with_extension("mp4.args");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !args.is_file() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the player did not open {}", media.display()));
+}
+
+#[test]
+#[ignore = "starts the core; build the examples and lively-watchdog first"]
+fn restores_a_full_upstream_layout_by_device_interface_id() {
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+        settings.wallpaper_arrangement = lively_models::WallpaperArrangement::per;
+    });
+    let (folder, media) = data.wallpaper("upstream", 7, "upstream.mp4");
+    std::fs::write(&media, "stand-in").unwrap();
+    let device_id = r"\\?\DISPLAY#TEST0001#5&abc&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    let layout = serde_json::json!([{
+        "LivelyScreen": {
+            "DeviceId": device_id, "DeviceName": r"\\.\DISPLAY1", "DisplayName": "Test Monitor",
+            "HMonitor": {"value": 131227}, "Index": 1, "IsPrimary": true,
+            "Bounds": "-1920, 0, 1920, 1080", "WorkingArea": "-1920, 0, 1920, 1040"
+        },
+        "LivelyInfoPath": folder
+    }]);
+    lively_common::JsonStorage::store(&paths(data.temp.path()).wallpaper_layout_path, &layout)
+        .unwrap();
+    // The first live display matches the old position, name, handle and index.
+    // Only the second live display has the saved monitor's interface id.
+    let displays = serde_json::json!([
+        {
+            "DeviceId": "decoy", "DeviceName": r"\\.\DISPLAY1", "DisplayName": "Test Monitor",
+            "HMonitor": {"value": 131227}, "Index": 1, "IsPrimary": true,
+            "Bounds": "-1920, 0, 1920, 1080", "WorkingArea": "-1920, 0, 1920, 1040"
+        },
+        {
+            "DeviceId": device_id, "DeviceName": r"\\.\DISPLAY2", "DisplayName": "Test Monitor",
+            "HMonitor": {"value": 131228}, "Index": 2, "IsPrimary": false,
+            "Bounds": "0, 0, 320, 240", "WorkingArea": "0, 0, 320, 224"
+        }
+    ]);
+    lively_common::JsonStorage::store(data.temp.path().join("displays.json"), &displays).unwrap();
+    let fake = support::harness::example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core =
+            Core::start(&data, "UpstreamLayout", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.wait_running(1).await;
+        assert_eq!(core.running().await, [device_id]);
+        wait_for_launch(&media).await;
+        core.shut_down().await;
+    });
+}
+
 #[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
 // DISP-17: a broken entry does not stop startup and a disconnected display can return.
 fn restores_readable_layout_entries_and_waits_for_missing_display() {
-    async fn wait_for_launch(media: &Path) {
-        let args = media.with_extension("mp4.args");
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while !args.is_file() {
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("the player did not open {}", media.display()));
-    }
-
     let data = Data::new(2, |settings| {
         settings.video_player = lively_models::LivelyMediaPlayer::wmf;
         settings.wallpaper_arrangement = lively_models::WallpaperArrangement::per;

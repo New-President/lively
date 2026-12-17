@@ -91,3 +91,19 @@ cargo clippy -p lively-watchdog --all-targets -- -D warnings
 ```
 
 Updated watchdog total: 9 passed (2 unit, 7 integration); combined utility total is 24. Rebuilt `target-lively-cli/debug/lively-watchdog.exe` for isolated core use. Three existing unused-workspace-dependency manifest warnings remain; no code warnings.
+
+## Row audit, 2026-12-17
+
+`CARGO_TARGET_DIR=D:\lively-rs\target-lively-desktop`; 2 unit, 2 binary and 9 lifecycle tests pass.
+
+| Row | Status | Test | Broken | Remaining step |
+|---|---|---|---|---|
+| WDOG-01 | core | the watchdog side (started with a parent id, ends at once for an unusable parent): `tests/binary.rs::an_unusable_parent_ends_the_watchdog_at_once`. Starting it on the first wallpaper is `lively-core` | | none in this crate |
+| WDOG-02 | partly | `tests/binary.rs::added_processes_end_with_the_parent_and_removed_ones_survive` runs the real `lively-watchdog.exe` with a fake parent: ADD (also lower case) is acknowledged, an added process ends with the parent, a removed one survives, the watchdog ends | yes (RMV made a no-op: failed) | the core writes ADD on start and RMV on close: `lively-core` |
+| WDOG-06 | partly | `lifecycle::the_desktop_refresh_runs_after_every_tracked_process_has_ended` (the refresh callback runs last, once, with every tracked process already gone); `parent_exit_kills_only_retained_children_and_refreshes_once` | yes (refresh moved first: failed) | `refresh_desktop` itself and `main.rs` passing it are not run by any test, because it reloads the user's wallpaper. Manual: end the core in Task Manager with a video wallpaper running; the desktop picture returns and no last frame stays |
+
+Every run of the binary test passes `--no-desktop`.
+
+## Refresh waits for ended processes, 2026-12-17
+
+`TerminateProcess` is asynchronous, so the refresh could run while a player was still alive (the lifecycle refresh test failed once with `[(true, false)]`). Cleanup now terminates every tracked and UI process first, then waits on their retained SYNCHRONIZE handles with one shared 2 second deadline (processes that could not be terminated are not waited for), and refreshes in every case. Unit test `waiting_for_processes_that_stay_alive_shares_one_deadline` checks the wait is bounded. fmt, clippy `-D warnings`, 3 unit + 2 binary + 9 lifecycle tests pass; the lifecycle binary passed 30 of 30 consecutive runs.

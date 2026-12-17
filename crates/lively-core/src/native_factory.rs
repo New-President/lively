@@ -43,6 +43,8 @@ pub fn launch(
                 info.arguments.as_deref().unwrap_or_default(),
             )?,
             protocol: false,
+            mixer_volume: true,
+            window_kind: info.kind,
             timeout,
             screenshot: Screenshot::Unsupported,
         },
@@ -75,6 +77,8 @@ pub fn launch(
             )?,
             args: lively_player_media::launch::wmf_player_args(file, 0, settings.wallpaper_scaling),
             protocol: true,
+            mixer_volume: false,
+            window_kind: info.kind,
             timeout,
             screenshot: Screenshot::Window {
                 full_content: info.kind != WallpaperType::picture,
@@ -99,6 +103,8 @@ pub fn launch(
                     },
                 ),
                 protocol: true,
+                mixer_volume: false,
+                window_kind: info.kind,
                 timeout,
                 screenshot: Screenshot::Player,
             }
@@ -113,6 +119,8 @@ pub fn launch(
                 settings.video_player_hw_accel,
             ),
             protocol: false,
+            mixer_volume: false,
+            window_kind: info.kind,
             timeout,
             screenshot: Screenshot::Unsupported,
         },
@@ -157,6 +165,44 @@ pub fn set_picture(
     Ok(())
 }
 #[cfg(test)]
+pub(crate) struct TestEnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+#[cfg(test)]
+impl TestEnvGuard {
+    pub(crate) fn set(vars: &[(&'static str, &Path)]) -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = Vec::with_capacity(vars.len());
+        for &(key, value) in vars {
+            saved.push((key, std::env::var_os(key)));
+            // SAFETY: serialized by `LOCK` across all unit tests that set player env vars.
+            unsafe {
+                std::env::set_var(key, value);
+            }
+        }
+        Self { _lock: lock, saved }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestEnvGuard {
+    fn drop(&mut self) {
+        for (key, previous) in self.saved.drain(..).rev() {
+            // SAFETY: still holding `_lock`; restores previous environment state.
+            unsafe {
+                match previous {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -186,12 +232,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("program.exe");
         std::fs::write(&program, "x").unwrap();
-        // SAFETY: the only test that sets these; they name stand-in files for the lookups.
-        unsafe {
-            std::env::set_var("LIVELY_MEDIA_PLAYER", &program);
-            std::env::set_var("LIVELY_VLC", &program);
-            std::env::set_var("LIVELY_MPV", &program);
-        }
+        let _env = TestEnvGuard::set(&[
+            ("LIVELY_MEDIA_PLAYER", &program),
+            ("LIVELY_VLC", &program),
+            ("LIVELY_MPV", &program),
+        ]);
         let with = |change: &dyn Fn(&mut SettingsModel)| {
             let mut settings = SettingsModel::default();
             change(&mut settings);
@@ -235,6 +280,14 @@ mod tests {
         .unwrap() else {
             panic!("mpv is not a process launch");
         };
+        let vlc = process(Backend::Vlc, &settings, "a.mp4");
+        assert!(!vlc.protocol);
+        assert!(!vlc.mixer_volume);
+        assert_eq!(vlc.screenshot, Screenshot::Unsupported);
+        let app = process(Backend::Application, &settings, &program.to_string_lossy());
+        assert!(!app.protocol);
+        assert!(app.mixer_volume);
+        assert_eq!(app.screenshot, Screenshot::Unsupported);
         assert!(!options.hardware_decoding);
         assert_eq!(scaler, WallpaperScaler::uniform);
     }

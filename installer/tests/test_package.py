@@ -180,6 +180,19 @@ class Installer(unittest.TestCase):
    self.assertTrue(found(prefix+'*:'+str(session)))
    self.assertFalse(found(prefix+'*:'+str(session+1)))
   finally:k.CloseHandle(pipe)
+ def test_screensaver_stub_looks_for_the_key_setup_writes(self):
+  """SCR2-07, INST-04: Inno names the uninstall key after the AppId, unescaping only the opening brace pair."""
+  src=(ROOT/'crates/lively-screensaver/src/lib.rs').read_text(encoding='utf-8')
+  stub=(ROOT/'src/Lively/Lively.Utility.Screensaver/Program.cs').read_text(encoding='utf-8-sig')
+  for lines,const in [(self.release,'APP_ID'),(self.side,'RUST_APP_ID')]:
+   app_id=self.setting(lines,'AppId')[0]
+   self.assertTrue(app_id.startswith('{{') and app_id.endswith('}}'),app_id)
+   guid='{'+app_id[2:-2]+'}'
+   self.assertRegex(src,const+r': &str = "'+re.escape(guid)+'"')
+   if const=='APP_ID':self.assertIn('var installerGuid = "'+guid+'";',stub)
+  self.assertIn('Uninstall\\{id}{suffix}_is1',src)
+  self.assertIn('(RUST_APP_ID, "}"),',src);self.assertIn('(APP_ID, "}"),',src)
+  self.assertIn('Uninstall\\{appId}}}_is1',stub)
  def test_third_party_lists_every_locked_crate(self):
   lock=tomllib.loads((ROOT/'Cargo.lock').read_text(encoding='utf-8'))
   locked={f"{p['name']} {p['version']}" for p in lock['package'] if p.get('source')}

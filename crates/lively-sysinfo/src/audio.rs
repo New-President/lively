@@ -160,26 +160,185 @@ fn render_device(
     unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }
 }
 
+fn device_id_string(device: &IMMDevice) -> windows::core::Result<String> {
+    // SAFETY: GetId allocates with the COM task allocator; freed immediately after copying.
+    unsafe {
+        let id = device.GetId()?;
+        let text = id.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(id.0.cast()));
+        Ok(text)
+    }
+}
+
+type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// WASAPI loopback, shared mode. Captures only while subscribed and unpaused.
 /// Explicit device IDs remain selected across default-device notifications.
 pub fn source(device_id: Option<String>) -> EventSource<Result<[f64; 128], String>> {
+    source_with_hooks(device_id, None, None)
+}
+
+fn step<T>(name: &str, result: windows::core::Result<T>) -> Result<T, String> {
+    result.map_err(|e| format!("{name}: {e}"))
+}
+
+struct OwnedWaveFormat(*mut WAVEFORMATEX);
+impl Drop for OwnedWaveFormat {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: pointer was allocated by COM (`GetMixFormat`/`IsFormatSupported`).
+            unsafe {
+                CoTaskMemFree(Some(self.0.cast()));
+            }
+        }
+    }
+}
+
+/// Inspects a valid `WAVEFORMATEX` returned by WASAPI.
+///
+/// # Safety
+/// `format` must be non-null and point to a complete `WAVEFORMATEX` (and `WAVEFORMATEXTENSIBLE`
+/// when `wFormatTag == 65534` and `cbSize >= 22`).
+unsafe fn wave_format_info(format: *const WAVEFORMATEX) -> (u16, u32, u16, bool) {
+    // SAFETY: caller guarantees `format` points to a complete WASAPI `WAVEFORMATEX`.
+    let (channels, rate, bits, tag, cb_size) = unsafe {
+        (
+            (*format).nChannels,
+            (*format).nSamplesPerSec,
+            (*format).wBitsPerSample,
+            (*format).wFormatTag,
+            (*format).cbSize,
+        )
+    };
+    // SAFETY: `cb_size >= 22` guarantees the `WAVEFORMATEXTENSIBLE` tail is present.
+    let ieee_float = unsafe {
+        if tag == 3 {
+            true
+        } else if tag == 65534 && cb_size >= 22 {
+            let sub = (*format.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat;
+            sub == windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+        } else {
+            false
+        }
+    };
+    (channels, rate, bits, ieee_float)
+}
+
+fn initialize_loopback(device: &IMMDevice) -> Result<(IAudioClient, u16, u32), String> {
+    // SAFETY: device activation returns a COM-owned interface.
+    let client: IAudioClient = step("Activate(IAudioClient)", unsafe {
+        device.Activate(CLSCTX_ALL, None)
+    })?;
+    // SAFETY: mix format allocated by COM; freed by `OwnedWaveFormat::drop`.
+    let format = OwnedWaveFormat(step("GetMixFormat", unsafe { client.GetMixFormat() })?);
+    // SAFETY: `format.0` is a complete `WAVEFORMATEX` from `GetMixFormat`.
+    let (channels, rate, bits, ieee_float) = unsafe { wave_format_info(format.0) };
+    // SAFETY: valid mix format, shared loopback mode, event-driven capture.
+    let initialized = unsafe {
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            1_000_000,
+            0,
+            format.0,
+            None,
+        )
+    };
+    let (client, channels, rate, bits, ieee_float) = match initialized {
+        Ok(()) => (client, channels, rate, bits, ieee_float),
+        Err(err) if err.code() == AUDCLNT_E_UNSUPPORTED_FORMAT => {
+            // Virtual-surround APOs (such as Nahimic) can hook GetMixFormat to report 7.1 while
+            // shared loopback only accepts the endpoint's real mix format. Ask WASAPI for the
+            // closest shared format first; if the APO also reports S_OK with no closest format,
+            // fall back to stereo IEEE float at the same sample rate.
+            let mut closest: *mut WAVEFORMATEX = std::ptr::null_mut();
+            // SAFETY: `format.0` is valid; any returned `closest` is owned by `OwnedWaveFormat`.
+            let _ = unsafe {
+                client.IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, format.0, Some(&mut closest))
+            };
+            let closest = OwnedWaveFormat(closest);
+            // SAFETY: device activation returns a fresh COM-owned `IAudioClient`.
+            let retry_client: IAudioClient = step("Activate(IAudioClient retry)", unsafe {
+                device.Activate(CLSCTX_ALL, None)
+            })?;
+            let result = if !closest.0.is_null() {
+                // SAFETY: `closest.0` is a complete `WAVEFORMATEX` from `IsFormatSupported`.
+                let info = unsafe { wave_format_info(closest.0) };
+                // SAFETY: `closest.0` remains alive for the duration of `Initialize`.
+                unsafe {
+                    retry_client.Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        1_000_000,
+                        0,
+                        closest.0,
+                        None,
+                    )
+                }
+                .map(|()| info)
+            } else {
+                let stereo = WAVEFORMATEX {
+                    wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+                    nChannels: 2,
+                    nSamplesPerSec: rate,
+                    nAvgBytesPerSec: rate.saturating_mul(8),
+                    nBlockAlign: 8,
+                    wBitsPerSample: 32,
+                    cbSize: 0,
+                };
+                // SAFETY: `stereo` is a valid stack `WAVEFORMATEX` for `Initialize`.
+                unsafe {
+                    retry_client.Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        1_000_000,
+                        0,
+                        &stereo,
+                        None,
+                    )
+                }
+                .map(|()| (2u16, rate, 32u16, true))
+            };
+            let (ch, rt, bt, flt) = step("Initialize(fallback)", result)?;
+            (retry_client, ch, rt, bt, flt)
+        }
+        Err(err) => return Err(format!("Initialize: {err}")),
+    };
+    if bits != 32 || !ieee_float || channels == 0 || rate < 10240 {
+        return Err(format!(
+            "unsupported mix format: bits={bits} ieee_float={ieee_float} channels={channels} rate={rate}"
+        ));
+    }
+    Ok((client, channels, rate))
+}
+
+fn source_with_hooks(
+    device_id: Option<String>,
+    restart_event: Option<Arc<OwnedEvent>>,
+    on_open: Option<OpenHook>,
+) -> EventSource<Result<[f64; 128], String>> {
     EventSource::new(move |stop, emit| {
-        let result = (|| -> windows::core::Result<()> {
-            let _apartment = ComApartment::new()?;
-            let done = event()?;
-            let changed = event()?;
-            let ready = event()?;
+        let result = (|| -> Result<(), String> {
+            let _apartment = step("CoInitializeEx", ComApartment::new())?;
+            let done = step("CreateEvent(done)", event())?;
+            let changed = match restart_event.as_ref() {
+                Some(existing) => existing.clone(),
+                None => step("CreateEvent(changed)", event())?,
+            };
+            let ready = step("CreateEvent(ready)", event())?;
             // SAFETY: COM apartment is initialized, MMDeviceEnumerator is an in-process COM class.
             let enumerator: IMMDeviceEnumerator =
-                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+                step("CoCreateInstance(MMDeviceEnumerator)", unsafe {
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                })?;
             let notification: IMMNotificationClient = Notification {
                 changed: changed.clone(),
             }
             .into();
             // SAFETY: callback interface remains alive until unregistered below.
-            unsafe {
-                enumerator.RegisterEndpointNotificationCallback(&notification)?;
-            }
+            step("RegisterEndpointNotificationCallback", unsafe {
+                enumerator.RegisterEndpointNotificationCallback(&notification)
+            })?;
             let done_thread = done.clone();
             let _stopper = crate::source::StopBridge::new(stop, move || {
                 // SAFETY: Arc owns the event until this call completes.
@@ -188,68 +347,32 @@ pub fn source(device_id: Option<String>) -> EventSource<Result<[f64; 128], Strin
                 }
             });
             let mut dsp = Spectrum::default();
-            let capture = (|| -> windows::core::Result<()> {
+            let capture = (|| -> Result<(), String> {
                 loop {
-                    let device = render_device(&enumerator, device_id.as_deref())?;
-                    // SAFETY: device activation returns a COM-owned interface.
-                    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
-                    // SAFETY: mix format allocated by COM; freed after Initialize below.
-                    let format = unsafe { client.GetMixFormat()? };
-                    // SAFETY: format points to a complete WAVEFORMATEX from GetMixFormat.
-                    let (channels, rate, bits, tag) = unsafe {
-                        (
-                            (*format).nChannels,
-                            (*format).nSamplesPerSec,
-                            (*format).wBitsPerSample,
-                            (*format).wFormatTag,
-                        )
-                    };
-                    // SAFETY: cbSize guarantees the extension is present before casting.
-                    let ieee_float = unsafe {
-                        if tag == 3 {
-                            true
-                        } else if tag == 65534 && (*format).cbSize >= 22 {
-                            let sub = (*format.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat;
-                            sub==windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
-                        } else {
-                            false
-                        }
-                    };
-                    // SAFETY: valid mix format, shared loopback mode, event-driven capture.
-                    let initialized = unsafe {
-                        client.Initialize(
-                            AUDCLNT_SHAREMODE_SHARED,
-                            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                            1_000_000,
-                            0,
-                            format,
-                            None,
-                        )
-                    };
-                    // SAFETY: GetMixFormat uses COM task allocator, initialization no longer borrows it.
-                    unsafe {
-                        CoTaskMemFree(Some(format.cast()));
-                    }
-                    initialized?;
-                    if bits != 32 || !ieee_float || channels == 0 || rate < 10240 {
-                        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
-                            0x80070032u32 as i32,
-                        )));
-                    }
+                    let device = step(
+                        "render_device",
+                        render_device(&enumerator, device_id.as_deref()),
+                    )?;
+                    let opened_id = on_open
+                        .as_ref()
+                        .map(|_| step("GetId", device_id_string(&device)))
+                        .transpose()?;
+                    let (client, channels, rate) = initialize_loopback(&device)?;
                     // SAFETY: initialized client accepts owned event; capture service lives until client stop.
                     let capture: IAudioCaptureClient = unsafe {
-                        client.SetEventHandle(ready.0)?;
-                        client.GetService()?
+                        step("SetEventHandle", client.SetEventHandle(ready.0))?;
+                        step("GetService(IAudioCaptureClient)", client.GetService())?
                     };
                     // SAFETY: client has been initialized and event configured.
-                    unsafe {
-                        client.Start()?;
+                    step("Start", unsafe { client.Start() })?;
+                    if let (Some(hook), Some(id)) = (on_open.as_ref(), opened_id.as_deref()) {
+                        hook(id);
                     }
                     let frames = (rate as usize / 10) * channels as usize;
                     let mut buffer = vec![0f32; frames];
                     let mut offset = 0;
                     let mut quit = false;
-                    let running = (|| -> windows::core::Result<()> {
+                    let running = (|| -> Result<(), String> {
                         loop {
                             // A timeout emits one silence frame if the endpoint stops producing packets.
                             // SAFETY: all three event handles stay alive during the wait.
@@ -265,25 +388,28 @@ pub fn source(device_id: Option<String>) -> EventSource<Result<[f64; 128], Strin
                                 break;
                             }
                             if wait == 258 {
-                                if let Some(z) = dsp.process(&vec![0.; frames]).map_err(|_| {
-                                    windows::core::Error::from_hresult(windows::core::HRESULT(
-                                        0x80070057u32 as i32,
-                                    ))
-                                })? {
+                                if let Some(z) = dsp.process(&vec![0.; frames])? {
                                     emit(Ok(z));
                                 }
                                 continue;
                             }
                             if wait != 2 {
-                                return Err(windows::core::Error::from_thread());
+                                return Err(format!(
+                                    "WaitForMultipleObjects: {}",
+                                    windows::core::Error::from_thread()
+                                ));
                             }
                             // SAFETY: capture interface valid; each successful buffer acquisition is released below.
                             unsafe {
-                                while capture.GetNextPacketSize()? > 0 {
+                                while step("GetNextPacketSize", capture.GetNextPacketSize())? > 0 {
                                     let (mut data, mut count, mut flags) =
                                         (std::ptr::null_mut(), 0, 0);
-                                    capture
-                                        .GetBuffer(&mut data, &mut count, &mut flags, None, None)?;
+                                    step(
+                                        "GetBuffer",
+                                        capture.GetBuffer(
+                                            &mut data, &mut count, &mut flags, None, None,
+                                        ),
+                                    )?;
                                     for i in 0..count as usize * channels as usize {
                                         buffer[offset] =
                                             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
@@ -301,7 +427,7 @@ pub fn source(device_id: Option<String>) -> EventSource<Result<[f64; 128], Strin
                                             offset = 0;
                                         }
                                     }
-                                    capture.ReleaseBuffer(count)?;
+                                    step("ReleaseBuffer", capture.ReleaseBuffer(count))?;
                                 }
                             }
                         }
@@ -326,7 +452,7 @@ pub fn source(device_id: Option<String>) -> EventSource<Result<[f64; 128], Strin
             capture
         })();
         if let Err(e) = result {
-            emit(Err(e.to_string()));
+            emit(Err(e));
         }
     })
 }
@@ -462,5 +588,80 @@ mod tests {
                 .iter()
                 .all(|x| *x == 0.)
         );
+    }
+
+    #[test]
+    // AV-03: default-device notifications signal a capture restart for render devices only.
+    fn default_device_notification_signals_render_changes_only() {
+        let changed = event().unwrap();
+        let notification: IMMNotificationClient = Notification {
+            changed: changed.clone(),
+        }
+        .into();
+        // SAFETY: calls the local COM implementation and polls our owned event handle.
+        unsafe {
+            notification
+                .OnDefaultDeviceChanged(eCapture, eMultimedia, PCWSTR::null())
+                .unwrap();
+            assert_eq!(WaitForSingleObject(changed.0, 0).0, 258);
+            notification
+                .OnDefaultDeviceChanged(eRender, eMultimedia, PCWSTR::null())
+                .unwrap();
+            assert_eq!(WaitForSingleObject(changed.0, 0).0, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "opens a loopback capture on the real default audio output device (plays and changes nothing)"]
+    // AV-03: the notification restarts the live loopback capture on the default render device.
+    fn default_device_change_restarts_capture() {
+        let changed = event().unwrap();
+        let notification: IMMNotificationClient = Notification {
+            changed: changed.clone(),
+        }
+        .into();
+
+        let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+        let source = source_with_hooks(
+            None,
+            Some(changed),
+            Some(Arc::new(move |id| {
+                let _ = opened_tx.send(id.to_owned());
+            })),
+        );
+        let sub = source.subscribe();
+        let first_id = opened_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("initial loopback capture did not open");
+        assert!(!first_id.is_empty());
+
+        // Trigger the exact notification callback wired to the live loopback worker.
+        // SAFETY: invokes the local IMMNotificationClient implementation with a null device id.
+        unsafe {
+            notification
+                .OnDefaultDeviceChanged(eRender, eMultimedia, PCWSTR::null())
+                .unwrap();
+        }
+        let second_id = opened_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|err| {
+                let mut seen = Vec::new();
+                while let Ok(item) = sub.receiver.try_recv() {
+                    seen.push(item.map(|_| "frame"));
+                }
+                panic!(
+                    "default-device notification did not restart loopback capture: {err}; received={seen:?}"
+                );
+            });
+        assert_eq!(second_id, first_id);
+
+        // Capture stays healthy after restart.
+        let frame = sub
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("no audio frame received")
+            .expect("loopback capture failed");
+        assert_eq!(frame.len(), 128);
+        drop(sub);
     }
 }

@@ -3,6 +3,8 @@ pub mod app_rules;
 pub mod apps;
 pub mod core_commands;
 pub mod events;
+pub mod eyedropper;
+pub mod gallery;
 pub mod imports;
 pub mod library;
 pub mod live_preview;
@@ -92,24 +94,55 @@ impl LibraryViewModel {
             .entries
             .iter()
             .filter(|e| {
-                e.title.to_lowercase().contains(&query)
+                query.trim().is_empty()
+                    || e.title.to_lowercase().contains(&query)
                     || e.description.to_lowercase().contains(&query)
                     || e.tags.iter().any(|tag| tag.to_lowercase().contains(&query))
             })
             .collect();
-        entries.sort_by_cached_key(|e| {
-            (
-                match self.sort {
-                    SortOrder::Title => &e.title,
-                    SortOrder::Author => &e.author,
-                }
-                .to_lowercase(),
-                e.id.clone(),
-            )
-        });
+        match self.sort {
+            SortOrder::Title => {
+                entries.sort_by(|left, right| compare_library_text(&left.title, &right.title));
+            }
+            SortOrder::Author => {
+                entries.sort_by_cached_key(|entry| (entry.author.to_lowercase(), entry.id.clone()));
+            }
+        }
         entries
     }
 }
+/// The upstream collection compares strings in the current culture.
+#[cfg(windows)]
+fn compare_library_text(left: &str, right: &str) -> std::cmp::Ordering {
+    use windows::Win32::Globalization::{
+        COMPARE_STRING_FLAGS, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx,
+    };
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    // SAFETY: the strings outlive the call, null locale selects the user's default,
+    // and no optional version, reserved pointer or handle is used.
+    match unsafe {
+        CompareStringEx(
+            windows::core::PCWSTR::null(),
+            COMPARE_STRING_FLAGS(0),
+            &wide(left),
+            &wide(right),
+            None,
+            None,
+            None,
+        )
+    } {
+        CSTR_LESS_THAN => std::cmp::Ordering::Less,
+        CSTR_EQUAL => std::cmp::Ordering::Equal,
+        CSTR_GREATER_THAN => std::cmp::Ordering::Greater,
+        _ => left.cmp(right),
+    }
+}
+
+#[cfg(not(windows))]
+fn compare_library_text(left: &str, right: &str) -> std::cmp::Ordering {
+    left.to_lowercase().cmp(&right.to_lowercase())
+}
+
 pub struct SettingsViewModel<C> {
     pub core: C,
     pub settings: SettingsModel,
@@ -509,7 +542,7 @@ fn validate_index(value: i32, items: Option<&[String]>) -> Result<(), UiError> {
     Ok(())
 }
 /// Loads English plus one culture. No other language dictionaries are retained.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Resources {
     english: BTreeMap<String, String>,
     active: BTreeMap<String, String>,

@@ -136,6 +136,7 @@ pub fn run() -> anyhow::Result<()> {
     };
     let (sender, receiver) = mpsc::channel();
     let initial_args = args.clone();
+    let exclusive = crate::commandline::exclusive_screensaver(&initial_args);
     let ui_pipe = pipe.clone();
     let (ready, election) = mpsc::sync_channel(1);
     let (shutdown, stopped) = tokio::sync::oneshot::channel();
@@ -172,7 +173,7 @@ pub fn run() -> anyhow::Result<()> {
                         let bridge = Bridge { sender, thread };
                         let watchdog_events = bridge.clone();
                         let watchdog_worker = crate::watchdog::Worker::new(
-                            no_desktop,
+                            no_desktop || exclusive,
                             watchdog_receiver,
                             move |event| watchdog_events.player_event(event),
                         )?;
@@ -282,16 +283,13 @@ pub fn run() -> anyhow::Result<()> {
                 .map(|d| d.monitor)
                 .collect::<Vec<_>>()
         };
-        let real_layer = if no_desktop {
-            None
-        } else {
-            Some(std::rc::Rc::new(std::cell::RefCell::new(
-                lively_desktop::layer::WinDesktopLayer::initialize(
-                    displays.clone(),
-                    state.settings.is_worker_w_parent,
-                )?,
-            )))
-        };
+        let real_layer = initialize_desktop_layer(no_desktop, exclusive, || {
+            lively_desktop::layer::WinDesktopLayer::initialize(
+                displays.clone(),
+                state.settings.is_worker_w_parent,
+            )
+            .map(|layer| std::rc::Rc::new(std::cell::RefCell::new(layer)))
+        })?;
         if let Some(layer) = real_layer.as_ref() {
             layer
                 .borrow_mut()
@@ -308,7 +306,7 @@ pub fn run() -> anyhow::Result<()> {
         // SAFETY: registers a pointer-free broadcast name with static terminated storage.
         let taskbar_message =
             unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) };
-        if !no_desktop {
+        if real_layer.is_some() {
             let pid =
                 lively_common::platform::window_pid(lively_common::platform::desktop::progman()?);
             let _ = explorer.taskbar_created(
@@ -356,7 +354,6 @@ pub fn run() -> anyhow::Result<()> {
             );
         }
         let mut telemetry = crate::telemetry::Telemetry::new(&state.settings, web_sender);
-        let exclusive = crate::commandline::exclusive_screensaver(&initial_args);
         if !exclusive && let Some(wallpapers) = state.wallpapers.as_mut() {
             for error in
                 wallpapers.restore(&state.layouts, &state.paths, &state.settings, no_desktop)
@@ -458,41 +455,36 @@ pub fn run() -> anyhow::Result<()> {
                 && let Some(layer) = real_layer.as_ref()
             {
                 let arrangement = state.settings.wallpaper_arrangement;
-                restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement))?;
+                restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement, true))?;
             }
-            if !no_desktop && taskbar_message != 0 && broadcast == taskbar_message {
+            if taskbar_message != 0
+                && broadcast == taskbar_message
+                && let Some(layer) = real_layer.as_ref()
+            {
                 let pid = lively_common::platform::window_pid(
                     lively_common::platform::desktop::progman()?,
                 );
-                for action in explorer.taskbar_created(
+                let actions = explorer.taskbar_created(
                     pid,
                     began.elapsed(),
                     std::time::Duration::from_secs(
                         state.settings.taskbar_crash_time_out_delay.max(0) as u64,
                     ),
-                ) {
-                    match action {
-                        lively_desktop::layer::ExplorerAction::Rebuild => {
-                            if let Some(layer) = real_layer.as_ref() {
-                                let arrangement = state.settings.wallpaper_arrangement;
-                                restart_lost(&mut state, layer.borrow_mut().rebuild(arrangement))?;
-                            }
+                );
+                let show_error = !state.private_profile;
+                if handle_explorer_actions(
+                    &mut state,
+                    actions,
+                    |title, message| {
+                        if show_error {
+                            std::thread::spawn(move || {
+                                startup::MessageBox::error(&mut system::ErrorBox, &title, &message);
+                            });
                         }
-                        lively_desktop::layer::ExplorerAction::Unstable => {
-                            notify_bytes(
-                                &mut subscribers,
-                                "desktop.subscribe_wallpaper_error",
-                                desktop::WallpaperErrorResponse {
-                                    error: 0,
-                                    error_msg:
-                                        "Explorer is repeatedly restarting; wallpapers are stopping"
-                                            .into(),
-                                }
-                                .encode_to_vec(),
-                            );
-                            quit = true;
-                        }
-                    }
+                    },
+                    |arrangement, reattach| layer.borrow_mut().rebuild(arrangement, reattach),
+                )? {
+                    notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
                 }
             }
             if msg.message == WM_TIMER
@@ -1098,6 +1090,54 @@ fn prepare_directories(state: &mut State, root: &std::path::Path) -> anyhow::Res
     Ok(())
 }
 
+fn initialize_desktop_layer<T, E>(
+    no_desktop: bool,
+    exclusive_screensaver: bool,
+    initialize: impl FnOnce() -> Result<T, E>,
+) -> Result<Option<T>, E> {
+    (!no_desktop && !exclusive_screensaver)
+        .then(initialize)
+        .transpose()
+}
+
+fn handle_explorer_actions(
+    state: &mut State,
+    actions: Vec<lively_desktop::layer::ExplorerAction>,
+    mut show_error: impl FnMut(String, String),
+    mut rebuild: impl FnMut(
+        lively_models::WallpaperArrangement,
+        bool,
+    ) -> lively_desktop::contract::DesktopEvent,
+) -> anyhow::Result<bool> {
+    use lively_desktop::layer::ExplorerAction;
+
+    let mut unstable = false;
+    for action in actions {
+        match action {
+            ExplorerAction::Unstable => {
+                unstable = true;
+                tracing::warn!("Explorer is repeatedly restarting; wallpapers are stopping");
+                let text = |key| state.resources.get(key);
+                show_error(
+                    format!("{} - {}", text("TitleAppName"), text("TextError")),
+                    text("DescExplorerCrash").to_owned(),
+                );
+                if let Some(wallpapers) = state.wallpapers.as_mut() {
+                    wallpapers.close_all()?;
+                }
+            }
+            ExplorerAction::Rebuild => {
+                let event = rebuild(state.settings.wallpaper_arrangement, !unstable);
+                restart_lost(state, event)?;
+            }
+        }
+    }
+    if unstable && let Err(error) = state.sync_layouts() {
+        tracing::warn!(%error, "cannot save the layout after Explorer restarted");
+    }
+    Ok(unstable)
+}
+
 fn restart_lost(
     state: &mut State,
     event: lively_desktop::contract::DesktopEvent,
@@ -1399,10 +1439,10 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 return Err(internal(e));
             }
             if state.settings.language != old.language {
-                state.resources = crate::resources::Resources::active(
-                    state.settings.language.as_deref().unwrap_or_default(),
-                )
-                .map_err(internal)?;
+                state
+                    .resources
+                    .set_culture(state.settings.language.as_deref().unwrap_or_default())
+                    .map_err(internal)?;
             }
             if state.settings.audio_volume_global != old.audio_volume_global
                 && let Some(wallpapers) = state.wallpapers.as_mut()
@@ -1548,21 +1588,17 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
         "update.switch_release_channel" => {
             let request: lively_ipc::update::SwitchReleaseChannelRequest = decode(&call.payload)?;
             let channel = update_channel(request.channel)?;
-            if lively_shell::native::system::packaged() {
-                return Err(Status::failed_precondition("msix not supported."));
-            }
-            if channel == state.updater.channel {
-                return Ok(vec![]);
-            }
-            let mut other = state.updater.clone();
-            other.switch(channel);
-            let candidate = other
-                .latest(
-                    &lively_common::network::HttpDownloadService::default(),
+            let Some(other) = state
+                .updater
+                .prepare_channel_switch(
                     channel,
+                    lively_shell::native::system::packaged(),
+                    &lively_common::network::HttpDownloadService::default(),
                 )
-                .map_err(|e| Status::failed_precondition(e.to_string()))?;
-            other.candidate = Some(candidate);
+                .map_err(|e| Status::failed_precondition(e.to_string()))?
+            else {
+                return Ok(vec![]);
+            };
             let old = state.settings.is_beta_opt_in;
             state.settings.is_beta_opt_in = channel == crate::updater::Channel::Beta;
             if let Err(e) = state.save_settings() {
@@ -1770,5 +1806,105 @@ mod tests {
         assert_eq!(id(Some(&connected[0])).as_deref(), Some("a"));
         assert_eq!(id(Some(&display("gone", false))).as_deref(), Some("b"));
         assert_eq!(id(None).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn exclusive_screensaver_skips_desktop_initialization() {
+        for (no_desktop, exclusive) in [(true, false), (true, true), (false, true)] {
+            assert_eq!(
+                initialize_desktop_layer(no_desktop, exclusive, || -> Result<(), ()> {
+                    panic!("desktop initialization must be skipped")
+                }),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            initialize_desktop_layer(false, false, || Ok::<_, ()>(7)),
+            Ok(Some(7))
+        );
+    }
+
+    #[test]
+    fn second_explorer_crash_warns_closes_every_wallpaper_and_resets() {
+        use lively_desktop::{contract::DesktopEvent, layer::ExplorerEvents};
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("LivelyInfo.json"),
+            r#"{"Type":1,"FileName":"index.html"}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.settings.wallpaper_arrangement = lively_models::WallpaperArrangement::per;
+        state.resources = crate::resources::Resources::active("en-US").unwrap();
+        let displays = ["left", "right"].into_iter().enumerate().map(|(i, id)| {
+            lively_models::DisplayMonitor {
+                device_id: Some(id.into()),
+                index: i as i32 + 1,
+                is_primary: i == 0,
+                bounds: lively_models::Rectangle::new(i as i32 * 320, 0, 320, 240),
+                ..Default::default()
+            }
+        });
+        let (web, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = crate::wallpapers::Wallpapers::new(
+            displays.collect(),
+            Box::new(crate::wallpapers::WindowLayer),
+            web,
+        );
+        for id in ["left", "right"] {
+            wallpapers
+                .set(&state.paths, &state.settings, &folder, id, true)
+                .unwrap();
+        }
+        let running: Vec<_> = wallpapers.running.keys().cloned().collect();
+        assert_eq!(running.len(), 2);
+        state.wallpapers = Some(wallpapers);
+        state.sync_layouts().unwrap();
+        while messages.try_recv().is_ok() {}
+
+        let mut explorer = ExplorerEvents::default();
+        let mut boxes = Vec::new();
+        let mut resets = Vec::new();
+        let mut closes = Vec::new();
+        let mut event = |state: &mut State, pid, seconds| {
+            let actions = explorer.taskbar_created(
+                pid,
+                Duration::from_secs(seconds),
+                Duration::from_secs(state.settings.taskbar_crash_time_out_delay as u64),
+            );
+            handle_explorer_actions(
+                state,
+                actions,
+                |title, message| boxes.push((title, message)),
+                |_, reattach| {
+                    resets.push(reattach);
+                    while let Ok(message) = messages.try_recv() {
+                        assert_eq!(message["msg"]["Type"], 5);
+                        closes.push(message["id"].as_str().unwrap().to_owned());
+                    }
+                    DesktopEvent::LayerReset { lost: vec![] }
+                },
+            )
+            .unwrap()
+        };
+        assert!(!event(&mut state, 100, 0));
+        assert!(!event(&mut state, 101, 1));
+        assert!(!event(&mut state, 101, 2));
+        assert_eq!(state.wallpapers.as_ref().unwrap().running.len(), 2);
+        assert!(event(&mut state, 102, 30));
+        assert_eq!(resets, [true, false]);
+        assert_eq!(closes, running);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].0, "Lively Wallpaper - Error");
+        assert!(boxes[0].1.contains("Windows Explorer restarted twice"));
+        assert!(state.wallpapers.as_ref().unwrap().running.is_empty());
+        let saved: Vec<lively_models::WallpaperLayoutModel> =
+            lively_common::JsonStorage::load(&state.paths.wallpaper_layout_path).unwrap();
+        assert!(saved.is_empty());
     }
 }

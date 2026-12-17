@@ -467,9 +467,10 @@ pub fn execute(state: &mut State, args: &[String]) -> anyhow::Result<bool> {
             if let Some(show) = options.show_request() {
                 state.with_screensaver(|screensaver, state| {
                     if show {
-                        let fade = options
-                            .fade_in
-                            .unwrap_or(state.settings.screensaver_fade_in);
+                        let fade = resolve_screensaver_fade(
+                            options.fade_in,
+                            state.settings.screensaver_fade_in,
+                        );
                         screensaver.start(state, fade)
                     } else {
                         screensaver.request_stop(state)
@@ -490,6 +491,10 @@ pub fn execute(state: &mut State, args: &[String]) -> anyhow::Result<bool> {
             Ok(false)
         }
     }
+}
+
+fn resolve_screensaver_fade(override_flag: Option<bool>, setting: bool) -> bool {
+    override_flag.unwrap_or(setting)
 }
 
 #[cfg(test)]
@@ -951,5 +956,28 @@ mod tests {
             assert!(errors.is_empty(), "{errors:?}");
             assert_eq!(core.running(), expected, "{arrangement:?}");
         }
+    }
+
+    #[test]
+    // CLI-39: `screensaver --fadeIn` overrides `ScreensaverFadeIn` for that start (both true and false).
+    fn screensaver_fade_flag_overrides_setting() {
+        assert!(!resolve_screensaver_fade(None, false));
+        assert!(resolve_screensaver_fade(None, true));
+        assert!(resolve_screensaver_fade(Some(true), false));
+        assert!(!resolve_screensaver_fade(Some(false), true));
+
+        let parse = |args: &[&str]| match lively_cli::parse(args).unwrap() {
+            lively_cli::Command::ScreenSaver(opts) => opts.fade_in,
+            other => panic!("unexpected command: {other:?}"),
+        };
+        assert_eq!(parse(&["screensaver", "--show", "true"]), None);
+        assert_eq!(
+            parse(&["screensaver", "--show", "true", "--fadeIn", "true"]),
+            Some(true)
+        );
+        assert_eq!(
+            parse(&["screensaver", "--show", "true", "--fadeIn", "false"]),
+            Some(false)
+        );
     }
 }

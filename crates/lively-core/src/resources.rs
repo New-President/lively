@@ -1,23 +1,75 @@
-//! Loads exactly one active-language table. Missing keys remain visible as keys.
+//! Loads the active-language table with English fallback. Missing keys remain visible as keys.
 use std::{collections::BTreeMap, path::Path};
+
 pub struct Resources {
+    english: BTreeMap<String, String>,
     strings: BTreeMap<String, String>,
 }
+
 include!("resources_generated.rs");
+
+pub fn is_valid_culture_tag(language: &str) -> bool {
+    !language.is_empty()
+        && language
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+pub fn resolve_language<'a>(language: &'a str, preferred: &'a [String]) -> &'a str {
+    if language.is_empty() {
+        preferred.first().map_or("en-US", String::as_str)
+    } else {
+        language
+    }
+}
+
 impl Resources {
     pub fn active(language: &str) -> anyhow::Result<Self> {
-        #[cfg(windows)]
-        let system_language = if language.is_empty() {
-            Some(system_language()?)
+        let preferred = if language.is_empty() {
+            preferred_ui_languages()?
         } else {
-            None
+            Vec::new()
         };
-        #[cfg(windows)]
-        let language = system_language.as_deref().unwrap_or(language);
-        Ok(Self {
-            strings: serde_json::from_slice(embedded(language))?,
-        })
+        Self::active_with_preferred(language, &preferred)
     }
+
+    pub fn active_with_preferred(language: &str, preferred: &[String]) -> anyhow::Result<Self> {
+        let resolved = resolve_language(language, preferred);
+        let english: BTreeMap<String, String> = serde_json::from_slice(embedded("en-US"))?;
+        let data = embedded(resolved);
+        let strings = if std::ptr::eq(data, embedded("en-US")) {
+            BTreeMap::new()
+        } else {
+            serde_json::from_slice(data)?
+        };
+        Ok(Self { english, strings })
+    }
+
+    /// Update the active culture (`ResourceService.SetCulture`). Invalid culture tags such as
+    /// `"not a culture"` are ignored and return `Ok(false)`.
+    pub fn set_culture(&mut self, language: &str) -> anyhow::Result<bool> {
+        // Only an empty language asks Windows for its preferred languages.
+        let preferred = if language.is_empty() {
+            preferred_ui_languages()?
+        } else {
+            Vec::new()
+        };
+        self.set_culture_with_preferred(language, &preferred)
+    }
+
+    /// `set_culture` with the preferred UI languages supplied, for an empty `language`.
+    pub fn set_culture_with_preferred(
+        &mut self,
+        language: &str,
+        preferred: &[String],
+    ) -> anyhow::Result<bool> {
+        if !language.is_empty() && !is_valid_culture_tag(language) {
+            return Ok(false);
+        }
+        *self = Self::active_with_preferred(language, preferred)?;
+        Ok(true)
+    }
+
     pub fn load(directory: &Path, language: &str) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !language.contains(['/', '\\', ':']) && language != "..",
@@ -30,41 +82,81 @@ impl Resources {
             directory.join("en-US.json")
         };
         Ok(Self {
+            english: BTreeMap::new(),
             strings: serde_json::from_slice(&std::fs::read(file)?)?,
         })
     }
+
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
-        self.strings.get(key).map(String::as_str).unwrap_or(key)
+        self.strings
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .or_else(|| self.english.get(key))
+            .map(String::as_str)
+            .unwrap_or(key)
     }
 }
 
 #[cfg(windows)]
-fn system_language() -> anyhow::Result<String> {
+pub fn preferred_ui_languages() -> anyhow::Result<Vec<String>> {
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-        fn LCIDToLocaleName(locale: u32, name: *mut u16, count: i32, flags: u32) -> i32;
+        fn GetUserPreferredUILanguages(
+            flags: u32,
+            num_languages: *mut u32,
+            languages_buffer: *mut u16,
+            buffer_size: *mut u32,
+        ) -> i32;
     }
-    let mut buffer = [0u16; 85];
-    // SAFETY: the buffer has LOCALE_NAME_MAX_LENGTH UTF-16 elements; the function writes at most count.
-    let length = unsafe {
-        LCIDToLocaleName(
-            u32::from(GetUserDefaultUILanguage()),
-            buffer.as_mut_ptr(),
-            buffer.len() as i32,
-            0,
+    let (mut count, mut size) = (0u32, 0u32);
+    // SAFETY: first call queries the required UTF-16 MULTI_SZ buffer size.
+    if unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            std::ptr::null_mut(),
+            &mut size,
         )
-    };
-    anyhow::ensure!(
-        length > 0,
-        "failed to resolve system UI locale: {}",
-        std::io::Error::last_os_error()
-    );
-    Ok(String::from_utf16(&buffer[..length as usize - 1])?)
+    } == 0
+    {
+        anyhow::bail!(
+            "failed to query preferred UI languages: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let mut buffer = vec![0u16; size as usize];
+    // SAFETY: `buffer` has `size` UTF-16 elements as requested by Windows.
+    if unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    } == 0
+    {
+        anyhow::bail!(
+            "failed to read preferred UI languages: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(buffer
+        .split(|&unit| unit == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect())
 }
+
+#[cfg(not(windows))]
+pub fn preferred_ui_languages() -> anyhow::Result<Vec<String>> {
+    Ok(vec!["en-US".into()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn only_active_table_is_loaded() {
         let root = tempfile::tempdir().unwrap();
@@ -75,5 +167,55 @@ mod tests {
         assert_eq!(table.get("Exit"), "Quitter");
         assert_eq!(table.get("Missing"), "Missing");
         assert!(Resources::load(root.path(), "../escape").is_err());
+    }
+
+    #[test]
+    // L10N-01, L10N-03, L10N-05, L10N-06: all 47 cultures embed cleanly, empty language uses
+    // the injected preferred UI language list, unsupported/missing entries fall back to English,
+    // and invalid culture strings are ignored by the culture setter.
+    fn preferred_languages_fallbacks_and_invalid_culture_setter() {
+        assert_eq!(lively_common::localization::LANGUAGES.len(), 47);
+        let english = Resources::active("en-US").unwrap();
+        for (_, code) in lively_common::localization::LANGUAGES {
+            let loaded = Resources::active(code).unwrap();
+            assert!(!loaded.get("TextExit").is_empty(), "{code}");
+        }
+
+        // L10N-05: empty Language resolves from the injected preferred UI language list.
+        let preferred = vec!["fr-FR".to_owned(), "de-DE".to_owned()];
+        let from_preferred = Resources::active_with_preferred("", &preferred).unwrap();
+        let french = Resources::active("fr-FR").unwrap();
+        assert_eq!(from_preferred.get("TextExit"), french.get("TextExit"));
+        assert_ne!(from_preferred.get("TextExit"), english.get("TextExit"));
+
+        // L10N-03: unsupported language falls back to English; empty/missing keys fall back to English.
+        let unsupported = Resources::active_with_preferred("xx-XX", &preferred).unwrap();
+        assert_eq!(unsupported.get("TextExit"), english.get("TextExit"));
+        let portuguese = Resources::active("pt-PT").unwrap();
+        assert_eq!(portuguese.get("NoSuchKey"), "NoSuchKey");
+        // Empty entry in pt-PT falls back to English rather than returning "".
+        for (key, en_val) in &english.english {
+            if !en_val.is_empty() {
+                assert!(!portuguese.get(key).is_empty(), "empty fallback for {key}");
+            }
+        }
+
+        // L10N-06: invalid culture code is ignored and leaves the active language intact.
+        let mut current = Resources::active("ja-JP").unwrap();
+        let before = current.get("TextExit").to_owned();
+        assert!(
+            !current
+                .set_culture_with_preferred("not a culture", &preferred)
+                .unwrap()
+        );
+        assert_eq!(current.get("TextExit"), before);
+        assert!(current.set_culture_with_preferred("", &preferred).unwrap());
+        assert_eq!(current.get("TextExit"), french.get("TextExit"));
+        // The setter the core calls (it reads Windows' languages only for an empty code).
+        let mut current = Resources::active("ja-JP").unwrap();
+        assert!(!current.set_culture("not a culture").unwrap());
+        assert_eq!(current.get("TextExit"), before);
+        assert!(current.set_culture("fr-FR").unwrap());
+        assert_eq!(current.get("TextExit"), french.get("TextExit"));
     }
 }

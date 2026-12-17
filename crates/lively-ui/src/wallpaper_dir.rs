@@ -160,3 +160,36 @@ pub fn remove_old(current: &Path) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // LIB-55: picking a folder sitting beside `wallpapers` and `SaveData` uses the parent;
+    // picking the current folder itself returns None (just rescan).
+    fn destination_resolves_parent_and_current_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let current = root.path().join("Current");
+        std::fs::create_dir_all(current.join("wallpapers")).unwrap();
+        std::fs::create_dir_all(current.join("SaveData/wpdata")).unwrap();
+
+        assert_eq!(destination(&current, &current).unwrap(), None);
+        assert_eq!(
+            destination(&current, &current.join("wallpapers")).unwrap(),
+            None
+        );
+
+        let existing_lib = root.path().join("OtherLibrary");
+        std::fs::create_dir_all(existing_lib.join("wallpapers")).unwrap();
+        std::fs::create_dir_all(existing_lib.join("SaveData/wpdata")).unwrap();
+        let sibling = existing_lib.join("wallpapers");
+        assert_eq!(
+            destination(&current, &sibling).unwrap(),
+            Some(existing_lib.clone())
+        );
+
+        let brand_new = root.path().join("BrandNew");
+        assert_eq!(destination(&current, &brand_new).unwrap(), Some(brand_new));
+    }
+}

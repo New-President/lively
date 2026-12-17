@@ -444,6 +444,34 @@ mod tests {
         key.set_run_value("Lively", None).unwrap();
     }
 
+    /// TASK-01 depends on the update revision, which no manifest can hide: compare
+    /// with what the Windows command interpreter prints for the same machine.
+    #[test]
+    fn the_windows_version_includes_the_update_revision() {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "ver"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let version = text
+            .split("Version ")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_else(|| panic!("no version in {text:?}"));
+        let numbers: Vec<u32> = version
+            .split('.')
+            .map(|n| n.trim().parse().unwrap())
+            .collect();
+        assert_eq!(
+            [numbers[0], numbers[1], numbers[2], numbers[3]],
+            {
+                let (major, minor, build, revision) = windows_version();
+                [major, minor, build, revision]
+            },
+            "{text:?}"
+        );
+    }
+
     #[test]
     fn the_startup_task_needs_a_package() {
         assert!(!packaged());

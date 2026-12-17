@@ -13,6 +13,19 @@ fn main() -> anyhow::Result<()> {
     {
         std::process::exit(code);
     }
+    // PLAY-14: shared web host panic envelope (no wallpaper id), matching lively-player-web.
+    if std::env::var_os("LIVELY_FAKE_WEB_PANIC").is_some() {
+        std::panic::set_hook(Box::new(|info| {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(
+                out,
+                "{}",
+                json!({"msg":{"Type":1,"Category":1,"Message":format!("Unhandled error: {info}")}})
+            );
+            let _ = out.flush();
+        }));
+        panic!("forced shared web host panic");
+    }
     let mut modes = BTreeMap::<String, String>::new();
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {

@@ -351,7 +351,14 @@ mod tests {
         };
         let mut taskbar = Taskbar::new(fake.clone(), WINDOWS_10, None);
         taskbar.start(TaskbarTheme::clear).unwrap();
-        assert!(taskbar.tick().is_err());
+        let root = tempfile::tempdir().unwrap();
+        let log = crate::logging::RunLog::open(root.path(), "20000101_000000").unwrap();
+        tracing::dispatcher::with_default(&log.dispatch(), || {
+            assert!(taskbar.tick().is_err());
+        });
+        let entry = std::fs::read_to_string(log.path()).unwrap();
+        assert!(entry.contains("|ERROR|"));
+        assert!(entry.contains("failed to apply the taskbar accent, stopping error=injected"));
         assert_eq!(taskbar.interval(), None);
         assert_eq!(fake.calls.borrow().last(), Some(&None));
         taskbar.tick().unwrap();

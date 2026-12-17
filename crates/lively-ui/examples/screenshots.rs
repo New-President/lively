@@ -62,6 +62,7 @@ fn tiles() -> ModelRc<TileRow> {
                         .collect(),
                 ),
                 ids: model(vec!["test".into(); 3]),
+                progress: model(vec![slint::SharedString::default(); 3]),
                 customisable: model(vec![true, false, true]),
                 subscribed: model(vec![false, row == 0, false]),
                 active: model(vec![row == 0, false, false]),

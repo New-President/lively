@@ -1,3 +1,4 @@
+import { ProgressIndicator } from "std-widgets.slint";
 import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, CheckBox, ComboBox, Slider, TextEdit, Palette } from "std-widgets.slint";
 import { SettingRow, SettingList, Card } from "settings.slint";
 import { UiText } from "text.slint";
@@ -5,12 +6,39 @@ import { LibraryPreviewPage } from "preview.slint";
 import { TileRow, LibraryPage, DetailsPage, ImportBar } from "library.slint";
 import { AppRow, AppRulesPage, MusicExclusionPage, AppPickerPage } from "apps.slint";
 import { DisplayTile, DisplaySelector } from "screensaver.slint";
-export { SettingRow, UiText, AppRow, TileRow, DisplayTile }
+import { GalleryRow, GalleryPage } from "gallery.slint";
+export { SettingRow, UiText, AppRow, TileRow, DisplayTile, GalleryRow }
 
 export struct PropertyRow { name: string, label: string, kind: string, value: string, checked: bool, number: float, minimum: float, maximum: float, step: float, items: [string], index: int, swatch: color, help: string, preview: image }
 
 component Heading inherits Text { font-weight: 600; wrap: word-wrap; }
 component Note inherits Text { wrap: word-wrap; font-size: 12px; opacity: 0.75; }
+
+// A property's name; its `help` shows as a tooltip while the pointer rests on it (PROP-02).
+component HelpLabel inherits Rectangle {
+    in property <string> text;
+    in property <string> help;
+    height: label.preferred-height;
+    label := Text { text: root.text; wrap: word-wrap; width: 100%; accessible-description: root.help; }
+    TouchArea {
+        changed has-hover => {
+            if self.has-hover && root.help != "" { tip.show(); } else { tip.close(); }
+        }
+    }
+    tip := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px;
+        y: root.height + 2px;
+        width: min(max(root.width, 240px), 420px);
+        Rectangle {
+            background: Palette.alternate-background;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: 4px;
+            Text { x: 8px; y: 6px; width: parent.width - 16px; text: root.help; wrap: word-wrap; font-size: 12px; }
+        }
+    }
+}
 
 component LinkRow inherits Card {
     in property <string> title;
@@ -89,7 +117,33 @@ export component MainWindow inherits Window {
     in-out property <string> selected-wallpaper;
     in-out property <string> selected-title;
     in-out property <string> url-text;
+    in property <bool> picture-selected;
+    in property <bool> depth-installed;
+    in property <bool> depth-busy;
+    in property <bool> depth-downloading;
+    in property <image> depth-picture;
+    in property <string> depth-status;
+    in property <string> depth-error;
+    in property <string> depth-wiki;
+    in property <float> depth-progress;
+    in property <string> depth-download-text;
     in property <bool> gallery-login-enabled: false;
+    in property <bool> gallery-signed-in: false;
+    // The share page may upload: debug builds, signed in (GAL-20).
+    in property <bool> share-upload-enabled: false;
+    in property <bool> gallery-busy: false;
+    in property <string> gallery-message;
+    in property <string> gallery-name;
+    in property <image> gallery-avatar;
+    in property <string> gallery-view: "collection";
+    in property <[GalleryRow]> gallery-rows;
+    in property <[GalleryRow]> gallery-subscriptions;
+    in property <string> gallery-count-text;
+    in property <bool> gallery-end: false;
+    in property <string> gallery-error;
+    in property <bool> gallery-confirm-delete: false;
+    in property <bool> gallery-restore-open: false;
+    in property <[GalleryRow]> gallery-restore;
     in property <[SettingRow]> settings;
     in property <bool> settings-busy: false;
 
@@ -115,7 +169,7 @@ export component MainWindow inherits Window {
     // Escape leaves a dialog page; a preview is cancelled.
     callback escape();
     public function dialog-open() -> bool {
-        return root.page == "Library preview" || root.page == "Choose display" || root.page == "Confirm delete" || root.page == "Choose application" || root.page == "Details" || root.page == "Launch options" || root.page == "Share";
+        return root.picture-dialog() || root.page == "Library preview" || root.page == "Choose display" || root.page == "Confirm delete" || root.page == "Choose application" || root.page == "Details" || root.page == "Launch options" || root.page == "Share";
     }
     callback preview-viewport(length, length, length, length);
     callback preview-decision(bool);
@@ -143,13 +197,17 @@ export component MainWindow inherits Window {
     changed columns => { root.resize-columns(root.columns); }
     changed page => { if root.dialog-open() { keys.focus(); } }
 
+    function picture-dialog() -> bool {
+        return root.page == "Create wallpaper" || root.page == "Depth wallpaper";
+    }
+
     function go(page: string) {
-        if root.preview-session != "" { return; }
+        if root.preview-session != "" || root.picture-dialog() { return; }
         root.page = page;
         root.navigate(page);
     }
     function title-of(page: string) -> string {
-        return page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? root.text.customise-title : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
+        return page == "Create wallpaper" ? root.text.create-wallpaper : page == "Depth wallpaper" ? root.text.depth-title : page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? root.text.customise-title : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
     }
 
     if root.has-background: Image {
@@ -181,7 +239,7 @@ export component MainWindow inherits Window {
                 for item[i] in ["Library", "Gallery", "General", "Performance", "Wallpaper", "Screensaver", "System", "Updates", "About", "Help"]: Button {
                     text: item == "Updates" && root.update-available ? root.nav-labels[i] + " •" : root.nav-labels[i];
                     checked: root.page == item;
-                    enabled: root.preview-session == "";
+                    enabled: root.preview-session == "" && !root.picture-dialog();
                     clicked => { root.go(item); }
                 }
                 Rectangle { vertical-stretch: 1; }
@@ -285,6 +343,62 @@ export component MainWindow inherits Window {
                         Button { text: root.text.cancel; clicked => { root.go("Library"); } }
                     }
                 }
+                if root.page == "Create wallpaper": VerticalBox {
+                    padding: 0;
+                    alignment: start;
+                    if root.picture-selected: LinkRow {
+                        title: root.text.picture-open;
+                        description: root.text.picture-open-description;
+                        button: root.text.picture-open;
+                        clicked => { root.action("picture-open", ""); }
+                    }
+                    LinkRow {
+                        title: root.text.picture-depth;
+                        description: root.text.picture-depth-description;
+                        button: root.text.depth-continue;
+                        clicked => { root.action("picture-depth", ""); }
+                    }
+                    Button { text: root.text.cancel; clicked => { root.action("depth-cancel", ""); } }
+                }
+                if root.page == "Depth wallpaper": VerticalBox {
+                    padding: 0;
+                    Image {
+                        source: root.depth-picture;
+                        image-fit: contain;
+                        min-height: 80px;
+                        vertical-stretch: 1;
+                    }
+                    if root.depth-status != "": Text { text: root.depth-status; horizontal-alignment: center; wrap: word-wrap; }
+                    if !root.depth-installed: Text { text: root.text.depth-download-required; wrap: word-wrap; }
+                    if !root.depth-installed && root.depth-busy: Text { text: root.depth-download-text; }
+                    if !root.depth-installed && root.depth-busy: ProgressIndicator { progress: root.depth-progress; }
+                    if root.depth-installed && root.depth-busy && root.depth-status != "": ProgressIndicator { indeterminate: true; }
+                    if root.depth-error != "": Text { text: root.depth-error; wrap: word-wrap; }
+                    if root.depth-error != "": Button {
+                        text: root.depth-wiki;
+                        clicked => { root.activate("link:" + root.depth-wiki); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        if !root.depth-installed: Button {
+                            text: root.text.download;
+                            enabled: !root.depth-busy;
+                            clicked => { root.action("depth-download", ""); }
+                        }
+                        Button {
+                            text: root.text.depth-continue;
+                            primary: true;
+                            enabled: root.depth-installed && !root.depth-busy && root.depth-picture.width > 0;
+                            clicked => { root.action("depth-run", ""); }
+                        }
+                        Button {
+                            text: root.text.cancel;
+                            enabled: !root.depth-busy || root.depth-downloading;
+                            clicked => { root.action("depth-cancel", ""); }
+                        }
+                    }
+                }
                 if root.page == "Add wallpaper": VerticalBox {
                     padding: 0;
                     alignment: start;
@@ -293,6 +407,10 @@ export component MainWindow inherits Window {
                         description: root.text.browse-description;
                         button: root.text.browse;
                         clicked => { root.pick-wallpaper(); }
+                    }
+                    Button {
+                        text: root.text.create-wallpaper;
+                        clicked => { root.action("create-wallpaper", ""); }
                     }
                     Card {
                         VerticalLayout {
@@ -339,14 +457,33 @@ export component MainWindow inherits Window {
                         Text { text: root.text.screensaver-type; wrap: word-wrap; }
                         Note { text: root.text.screensaver-type-description; }
                         ComboBox { model: [root.text.screensaver-same, root.text.screensaver-custom]; current-index: root.screensaver-type; enabled: !root.settings-busy; accessible-label: root.text.screensaver-type; selected => { root.edit("ScreensaverType", "" + self.current-index); } }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            for item[i] in [root.text.per-screen, root.text.span, root.text.duplicate]: Button {
-                                text: item;
-                                // "Mirror wallpaper" shows the wallpaper layout, read only.
-                                checked: (root.screensaver-type == 0 ? root.arrangement-index : root.screensaver-arrangement) == i;
+                        // The arrangement is chosen in a flyout (`ScreensaverLayoutView`);
+                        // "Mirror wallpaper" shows the wallpaper layout, read only.
+                        arrangement-row := HorizontalLayout {
+                            property <int> shown: root.screensaver-type == 0 ? root.arrangement-index : root.screensaver-arrangement;
+                            arrangement-button := Button {
+                                text: [root.text.per-screen, root.text.span, root.text.duplicate][arrangement-row.shown] + " ▾";
                                 enabled: root.screensaver-type == 1 && !root.settings-busy;
-                                clicked => { root.edit("ScreensaverArragement", "" + i); }
+                                clicked => { arrangement-flyout.show(); }
+                            }
+                            arrangement-flyout := PopupWindow {
+                                x: arrangement-button.x;
+                                y: arrangement-button.y + arrangement-button.height + 2px;
+                                Rectangle {
+                                    background: Palette.background;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    border-radius: 5px;
+                                    HorizontalLayout {
+                                        padding: 5px;
+                                        spacing: 4px;
+                                        for item[i] in [root.text.per-screen, root.text.span, root.text.duplicate]: Button {
+                                            text: item;
+                                            checked: arrangement-row.shown == i;
+                                            clicked => { root.edit("ScreensaverArragement", "" + i); arrangement-flyout.close(); }
+                                        }
+                                    }
+                                }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -365,7 +502,7 @@ export component MainWindow inherits Window {
                         LinkRow {
                             title: root.text.screensaver-settings;
                             button: root.text.open;
-                            clicked => { root.go("Screensaver"); }
+                            clicked => { root.activate("screensaver:settings"); }
                         }
                     }
                 }
@@ -398,7 +535,7 @@ export component MainWindow inherits Window {
                                 padding-top: 4px;
                                 padding-bottom: 4px;
                                 if control.kind == "label": Heading { text: control.value; }
-                                if control.kind != "checkbox" && control.kind != "label": Text { text: control.label; wrap: word-wrap; }
+                                if control.kind != "checkbox" && control.kind != "label": HelpLabel { text: control.label; help: control.help; }
                                 if control.kind == "slider": HorizontalLayout {
                                     spacing: 8px;
                                     slider := Slider { minimum: control.minimum; maximum: control.maximum; step: control.step; value: control.number; accessible-label: control.label; changed(value) => { root.property-live(control.name, "" + value); } released(value) => { root.property-change(control.name, "" + value); } }
@@ -413,6 +550,7 @@ export component MainWindow inherits Window {
                                     Rectangle { width: 32px; border-width: 1px; border-color: Palette.border; border-radius: 4px; background: control.swatch; }
                                     LineEdit { text: control.value; accessible-label: control.label; accepted(text) => { root.property-change(control.name, text); } }
                                     Button { text: root.text.color + "…"; clicked => { root.pick-property(control.name, "color"); } }
+                                    Button { icon: @image-url("eyedropper.svg"); colorize-icon: true; accessible-label: "rgb(r, g, b)"; clicked => { root.pick-property(control.name, "eyedropper"); } }
                                 }
                                 if control.kind == "folderDropdown": HorizontalLayout {
                                     spacing: 8px;
@@ -422,7 +560,8 @@ export component MainWindow inherits Window {
                                     Button { text: root.text.delete; accessible-label: root.text.delete + " " + control.label; enabled: control.index >= 0; clicked => { root.property-delete(control.name); } }
                                 }
                                 // Upstream shows this as a tooltip.
-                                if control.help != "": Note { text: control.help; }
+                                // Kinds without a name line of their own keep the help visible.
+                                if control.help != "" && (control.kind == "checkbox" || control.kind == "label"): Note { text: control.help; }
                             }
                         }
                     }
@@ -511,7 +650,7 @@ export component MainWindow inherits Window {
                     alignment: start;
                     Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
                     Button { text: root.text.export; clicked => { root.action("export", root.selected-wallpaper); } }
-                    Button { text: root.text.upload; enabled: false; }
+                    Button { text: root.text.upload; enabled: root.share-upload-enabled; clicked => { root.action("upload", root.selected-wallpaper); } }
                     Button { text: root.text.copy-link; enabled: false; }
                 }
                 if root.page == "Help": ScrollView {
@@ -526,12 +665,24 @@ export component MainWindow inherits Window {
                         LinkRow { title: root.text.report-bug; description: root.text.report-bug-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
                     }
                 }
-                if root.page == "Gallery": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; enabled: false; }
-                    if root.gallery-login-enabled: Button { text: root.text.sign-in; clicked => { root.action("gallery-login", ""); } }
-                    if !root.gallery-login-enabled: Text { text: root.text.coming-soon; font-size: 24px; }
+                if root.page == "Gallery": GalleryPage {
+                    text: root.text;
+                    view: root.gallery-view;
+                    signed-in: root.gallery-signed-in;
+                    login-enabled: root.gallery-login-enabled;
+                    busy: root.gallery-busy;
+                    message: root.gallery-message;
+                    user-name: root.gallery-name;
+                    avatar: root.gallery-avatar;
+                    rows: root.gallery-rows;
+                    subscriptions: root.gallery-subscriptions;
+                    count-text: root.gallery-count-text;
+                    end-reached: root.gallery-end;
+                    error: root.gallery-error;
+                    confirm-delete-open: root.gallery-confirm-delete;
+                    restore-open: root.gallery-restore-open;
+                    restore: root.gallery-restore;
+                    activate(key) => { root.activate(key); }
                 }
                 Text { text: root.notification; wrap: word-wrap; font-size: 12px; min-height: 20px; }
             }

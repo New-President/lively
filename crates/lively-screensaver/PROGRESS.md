@@ -47,3 +47,16 @@ cargo build -p lively-cli -p lively-watchdog -p lively-screensaver --bins
 ```
 
 Four pure tests passed; zero failures/ignored tests. Four existing workspace manifest warnings concern unused workspace dependencies; no Rust/clippy code warnings. Debug binary exists at `target-lively-cli/debug/lively-screensaver.exe`; release size/runtime import checks remain open.
+
+## Row audit, 2026-12-17
+
+`CARGO_TARGET_DIR=D:\lively-rs\target-lively-desktop`; 7 unit tests and 2 integration tests pass.
+
+| Row | Status | Test | Broken | Remaining step |
+|---|---|---|---|---|
+| SCR2-07 | proven | `registry_lookup_is_read_only_and_preserves_precedence` (call order, both AppId spellings, upstream-only identity), `real_registry_reader_separates_the_two_views` (new: the real `RegGetValueW` reader on a private key under `HKCU\Software\Classes\CLSID`, 64-bit and 32-bit views, deleted afterwards), `installer/tests`: `test_screensaver_stub_looks_for_the_key_setup_writes` (the GUIDs and the `}}_is1` spelling Inno writes) | yes: a swapped lookup order and swapped view flags fail the Rust tests, a one-brace spelling fails the Python test | none. HKLM is only read; it cannot be written without elevation, so HKLM views are covered by the same code path, not by a value |
+| SCR2-08 | partly | `commands_match_upstream_and_use_existing_cli_grammar` (activation only when a core runs and no install is found; nothing when not running) | no | MSIX install: start the core, run the stub with `/s`; the stub activates the package. Not possible on this computer |
+| SCR2-09 | partly | `standalone::needs_no_redistributable_and_ignores_unknown_arguments` (new: reads the PE import table; every import is an api-set or a file of System32, none of vcruntime, msvcp, msvcr, concrt, vcomp) and `runs_alone_with_only_the_system_folder_on_the_path` (new: the copied file alone, empty folder, only System32 on the path, exit code 0). Broken: removing the static runtime link made the import test fail; the run-alone test cannot fail here because this computer has the redistributable in System32 | yes | **Size differs**: the release file is 1,204,224 bytes, upstream's is a few kilobytes (the CLI client and gRPC stack are linked in). Manual: copy the file alone to System32 of a clean Windows 10 1903 machine and select it as the screensaver |
+
+Reader change: the registry closure of `installed_executable` became the function
+`read_registry_path`, which the app calls; the test calls the same function.

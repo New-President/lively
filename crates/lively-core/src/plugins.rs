@@ -64,7 +64,7 @@ pub fn select(
         | WallpaperType::godot => {
             anyhow::ensure!(
                 !packaged,
-                "MsixNotAllowed: application wallpapers are unavailable in packaged builds"
+                "MsixNotAllowed: Program wallpaper on MSIX package not allowed."
             );
             Backend::Application
         }
@@ -215,7 +215,10 @@ mod tests {
                 select(kind, &settings, false, true).unwrap(),
                 Backend::Application
             );
-            assert!(select(kind, &settings, true, true).is_err());
+            assert_eq!(
+                select(kind, &settings, true, true).unwrap_err().to_string(),
+                "MsixNotAllowed: Program wallpaper on MSIX package not allowed."
+            );
         }
         settings.video_player = LivelyMediaPlayer::libmpv;
         assert!(select(WallpaperType::video, &settings, false, true).is_err());

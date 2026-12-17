@@ -408,8 +408,9 @@ pub fn popup_alignment(
         return (true, true);
     }
     (
-        cursor.0 - bounds.0 >= bounds.2 / 2,
-        cursor.1 - bounds.1 >= bounds.3 / 2,
+        // Upstream: left when `x < width * 0.5`, so odd sizes round up, not down.
+        (cursor.0 - bounds.0) * 2 >= bounds.2,
+        (cursor.1 - bounds.1) * 2 >= bounds.3,
     )
 }
 
@@ -736,6 +737,24 @@ mod tests {
         );
         assert_eq!(
             popup_alignment((5, 5), (0, 0, 100, 100), false),
+            (true, true)
+        );
+        // The middle itself counts as the right and bottom half; on an odd size
+        // the middle is between two pixels (`x < 960.5` is left).
+        assert_eq!(
+            popup_alignment((-960, 540), left_monitor, true),
+            (true, true)
+        );
+        assert_eq!(
+            popup_alignment((-961, 539), left_monitor, true),
+            (false, false)
+        );
+        assert_eq!(
+            popup_alignment((960, 540), (0, 0, 1921, 1081), true),
+            (false, false)
+        );
+        assert_eq!(
+            popup_alignment((961, 541), (0, 0, 1921, 1081), true),
             (true, true)
         );
     }

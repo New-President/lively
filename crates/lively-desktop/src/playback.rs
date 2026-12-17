@@ -55,6 +55,51 @@ fn playback(paused: bool, target: Target) -> PlaybackCommand {
         PlaybackCommand::Play(target)
     }
 }
+fn selected_audio_display(settings: &SettingsModel, displays: &[DisplayState]) -> Option<usize> {
+    settings
+        .selected_audio_output_display
+        .as_ref()
+        .and_then(|s| {
+            displays.iter().position(|d| {
+                crate::display::same_display(s, &d.display, DisplayIdentificationMode::deviceId)
+            })
+        })
+        .or_else(|| displays.iter().position(|d| d.display.is_primary))
+}
+
+fn push_global_or_selected_volume(
+    commands: &mut Vec<PlaybackCommand>,
+    settings: &SettingsModel,
+    displays: &[DisplayState],
+    muted_all: bool,
+) {
+    if muted_all {
+        commands.push(PlaybackCommand::Volume(Target::All, 0));
+        return;
+    }
+    if settings.wallpaper_arrangement == WallpaperArrangement::per
+        && settings.display_audio_output == DisplayAudioMode::selection
+        && displays.len() > 1
+    {
+        let selected = selected_audio_display(settings, displays);
+        for (i, display) in displays.iter().enumerate() {
+            commands.push(PlaybackCommand::Volume(
+                Target::Display(display.display.clone()),
+                if Some(i) == selected {
+                    settings.audio_volume_global
+                } else {
+                    0
+                },
+            ));
+        }
+    } else {
+        commands.push(PlaybackCommand::Volume(
+            Target::All,
+            settings.audio_volume_global,
+        ));
+    }
+}
+
 /// No Win32 calls, process lookup, timers or retained state.
 pub fn evaluate(settings: &SettingsModel, state: &Snapshot) -> Vec<PlaybackCommand> {
     if state.deferrals != 0 {
@@ -74,10 +119,7 @@ pub fn evaluate(settings: &SettingsModel, state: &Snapshot) -> Vec<PlaybackComma
     if algorithm == ProcessMonitorAlgorithm::gamemode {
         let mut commands = vec![playback(state.game_fullscreen, Target::All)];
         if !state.game_fullscreen {
-            commands.push(PlaybackCommand::Volume(
-                Target::All,
-                settings.audio_volume_global,
-            ));
+            push_global_or_selected_volume(&mut commands, settings, &state.displays, false);
         }
         return commands;
     }
@@ -100,14 +142,12 @@ pub fn evaluate(settings: &SettingsModel, state: &Snapshot) -> Vec<PlaybackComma
                 ));
             }
         }
-        commands.push(PlaybackCommand::Volume(
-            Target::All,
-            if !desktop && settings.audio_only_on_desktop {
-                0
-            } else {
-                settings.audio_volume_global
-            },
-        ));
+        push_global_or_selected_volume(
+            &mut commands,
+            settings,
+            &state.displays,
+            !desktop && settings.audio_only_on_desktop,
+        );
         return commands;
     }
     if algorithm != ProcessMonitorAlgorithm::all && algorithm != ProcessMonitorAlgorithm::grid {
@@ -130,15 +170,7 @@ pub fn evaluate(settings: &SettingsModel, state: &Snapshot) -> Vec<PlaybackComma
             commands.push(playback(pause, Target::Display(display.display.clone())));
         }
     }
-    let selected = settings
-        .selected_audio_output_display
-        .as_ref()
-        .and_then(|s| {
-            state.displays.iter().position(|d| {
-                crate::display::same_display(s, &d.display, DisplayIdentificationMode::deviceId)
-            })
-        })
-        .or_else(|| state.displays.iter().position(|d| d.display.is_primary));
+    let selected = selected_audio_display(settings, &state.displays);
     for (i, display) in state.displays.iter().enumerate() {
         let muted = (settings.audio_only_on_desktop && display.has_windows)
             || (settings.wallpaper_arrangement == WallpaperArrangement::per

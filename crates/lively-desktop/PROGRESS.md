@@ -178,3 +178,42 @@ PROVISIONAL (busy machine): own CPU time 0.000000s across 5.028s wall time; no p
 
 The zero CPU-time delta is below GetProcessTimes accounting granularity for this
 short run; it does not establish zero CPU usage or the requested CPU budget.
+
+## AUD-02/03/04 per-display audio selection fix, 2026-12-17
+
+- Fixed upstream bug noted in `docs/PARITY.md:1151`: `playback::evaluate` in `src/playback.rs` previously ignored `DisplayAudioOutput::selection` in the `foreground` and `gamemode` pause algorithms. Extracted `selected_audio_display()` and `push_global_or_selected_volume()` so selected-display routing (with fallback to primary when disconnected) applies uniformly across `foreground`, `gamemode`, `all`, and `grid`.
+- Added `tests::audio_selection_applies_in_every_algorithm` in `src/tests.rs` covering selected secondary display, missing-display primary fallback, `DisplayAudioOutput::all`, and `AudioOnlyOnDesktop` in `foreground`.
+- Validation (`CARGO_TARGET_DIR=D:\lively-rs\target-lively-desktop`, `bench/QUIET` absent): `cargo fmt -p lively-desktop`, `cargo clippy -p lively-desktop -j 2 --all-targets -- -D warnings` (0 warnings), `cargo test -p lively-desktop -j 2` (`35 passed; 0 failed; 1 ignored`).
+
+## Row audit, 2026-12-17 (rows still `todo` in PARITY.md)
+
+`CARGO_TARGET_DIR=D:\lively-rs\target-lively-desktop`; 41 passed, 1 ignored (the supervised WorkerW test, not run).
+No test sends a message to the real Progman or changes the real desktop.
+
+New in `layer.rs`: `request_worker`, `is_raised` and `find_worker` are the
+functions `initialize` calls (they were inline); the tests call the same ones.
+
+| Row | Status | Test | Broken | Remaining step |
+|---|---|---|---|---|
+| DESK-01 | partly | `tests::discovery::the_worker_request_is_the_progman_message_with_its_parameters` (message `0x052C`, wParam `0xD`, lParam `1`, on a stand-in window), `an_unresponsive_progman_is_an_error_after_one_second` (1 s timeout, then an error) | yes (wParam, timeout) | Windows 10 and 11: set a wallpaper, it shows behind the icons |
+| DESK-02 | partly | `discovery::the_worker_is_found_after_the_host_or_among_the_children_of_progman` (the WorkerW after the host, not one above it, not a child of Progman). Finding the host window and the shell view is `lively_common::platform::desktop::desktop_shell_view`, not tested here | yes | Windows 10 |
+| DESK-03 | proven | `discovery::the_raised_desktop_is_detected_by_the_no_redirection_style` | yes | none |
+| DESK-04 | partly | same test as DESK-02 (WorkerW taken from Progman's children) | yes | Windows 11 24H2 |
+| DESK-05 | partly | `raised_desktop_attach_layers_orders_and_places_the_window` (real calls on stand-ins: `WS_CHILD`, layered alpha 255, parent Progman, below the view, WorkerW last) | not repeated | on 24H2 icons stay clickable, the wallpaper shows under them |
+| DESK-10 | partly | `replacement_worker_is_rehooked`; classic desktop re-attaches instead of restarting the players (see above) | no | change the Windows wallpaper while a wallpaper runs |
+| DESK-12 | partly | `explorer_event_order`, `explorer_crash_window_boundaries` (same pid changes nothing, not even the time of the last crash) | yes | change display scaling |
+| DESK-13 | partly | `explorer_crash_window_boundaries` (exactly the delay is still unstable, 1 ms more is calm, a zero delay never) | yes (`<=` to `<`) | the error box and closing the wallpapers are `lively-core` (`host.rs:1118`) |
+| DESK-21, 22 | partly | `raised_desktop_attach_layers_orders_and_places_the_window` (negative origin, span) | not repeated | secondary monitor left of the primary; two monitors in span |
+| DESK-23 | open | the classic `detach` calls `refresh_desktop`; no test, because it reloads the user's wallpaper | | close a wallpaper on the classic desktop, no frame remains |
+| DESK-08, 14, 15, 18, 19, 20, 24, 26, 27 | core | policy lives in `lively-core` | | |
+| DISP-01 | partly | `display::device_tests::a_display_change_message_refreshes_the_list` (real enumeration) | yes | plug and unplug a monitor |
+| DISP-11, DISP-16 | partly | `screensaver_and_deferral`, `raised_desktop_attach_...` | no | change resolution and swap monitor order |
+| APPR-01, 02, 03 | partly | `app_rule_last_match`, `app_rule_lookup_is_cached`, `system_rules_table` | no | the model round trip and `ignore`/`kill` are `lively-models`; live pause with a real application |
+| AUD-01 to 04 | partly | `audio_display_table`, `foreground_desktop_volume`, `audio_selection_applies_in_every_algorithm` | no | AUD-05 is core, AUD-06 sysinfo |
+| INP-03 | partly | `input_modes` (gating by mode and `desktop`); the caller supplies `desktop`, the foreground-window test (`GetForegroundWindow` is the original WorkerW or Progman) is in `lively-core` | | type in an editor, nothing reaches the wallpaper |
+| INP-04, 06, 09 | partly | `input_modes`, `only_the_primary_button_is_forwarded`, `input::tests::movement_routes_to_eligible_surfaces_and_wheel_queues_nothing`; lParam bits of `forward_keyboard` are `lively-common` | no | a page that shows keys; scroll over a scrollable page |
+| INP-02, 10 | core | registration needs a window of the core; `RawInputRegistration::register(.., off)` returns nothing, so the screensaver must ask for a registration itself | | with forwarding off a key still ends the screensaver |
+
+Differences that stay: `ExplorerEvents` must be seeded with the first Explorer pid
+(`lively-core/src/host.rs:304` does); classic WorkerW destruction reattaches
+(upstream restarts the players, row DESK-10).

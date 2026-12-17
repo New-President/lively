@@ -151,6 +151,30 @@ fn parent_exit_kills_only_retained_children_and_refreshes_once() {
     assert_eq!(refreshes.load(Ordering::Relaxed), 1);
 }
 
+/// WDOG-06: the refresh is the last step. When it runs, every tracked process
+/// is already gone, so the repaint cannot show a last frame of a wallpaper that
+/// is still alive.
+#[test]
+fn the_desktop_refresh_runs_after_every_tracked_process_has_ended() {
+    let mut parent = sleeper();
+    let mut first = sleeper();
+    let mut second = sleeper();
+    let watchdog = Watchdog::new(parent.0.id()).unwrap();
+    watchdog.apply(Command::Add(first.0.id()));
+    watchdog.apply(Command::Add(second.0.id()));
+    parent.0.kill().unwrap();
+    let mut states = Vec::new();
+    watchdog
+        .wait_and_cleanup(|| {
+            states.push((
+                first.0.try_wait().unwrap().is_some(),
+                second.0.try_wait().unwrap().is_some(),
+            ));
+        })
+        .unwrap();
+    assert_eq!(states, [(true, true)]);
+}
+
 #[test]
 fn remove_and_clear_release_processes_without_killing_them() {
     for clear in [false, true] {

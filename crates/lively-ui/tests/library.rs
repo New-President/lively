@@ -40,8 +40,9 @@ fn both_library_folders_are_read_and_bad_items_are_skipped() {
         .collect();
     found.sort_unstable();
     assert_eq!(found, [("Installed", ""), ("Temporary", "gallery-7")]);
-    assert_eq!(skipped.len(), 1);
-    assert!(skipped[0].contains("broken"));
+    assert_eq!(skipped.len(), 2);
+    assert!(skipped.iter().any(|reason| reason.contains("broken")));
+    assert!(skipped.iter().any(|reason| reason.contains("unrelated")));
 }
 
 // LIB-07
@@ -57,7 +58,7 @@ fn metadata_translations_follow_the_culture_without_changing_the_file() {
         folder.join("LivelyInfo.loc.json"),
         serde_json::json!({ "Languages": {
             "de": { "Title": "Meer", "Desc": "Wellen" },
-            "de-CH": { "Title": "Meer (CH)" },
+            "de-CH": { "Title": "Meer (CH)", "Desc": "" },
         }})
         .to_string(),
     )
@@ -73,7 +74,7 @@ fn metadata_translations_follow_the_culture_without_changing_the_file() {
     assert_eq!(title("de-DE"), german);
     assert_eq!(
         title("de-CH"),
-        ("Meer (CH)".into(), "Waves".into(), "Ann".into())
+        ("Meer (CH)".into(), "".into(), "Ann".into())
     );
     assert_eq!(title("fr-FR"), ("Sea".into(), "Waves".into(), "Ann".into()));
     assert!(

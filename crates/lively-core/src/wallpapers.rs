@@ -137,6 +137,13 @@ pub struct Wallpapers {
     no_desktop: bool,
     /// The fresh browser profile of this engine, made when a web wallpaper first needs one.
     temp_profile: Option<PathBuf>,
+    /// True for the primary wallpaper engine; secondary engines (screensaver/preview/viewers)
+    /// skip logging host-wide console messages that have no wallpaper id to avoid duplicates.
+    primary: bool,
+    /// The ids this engine hands out. Every engine sees the same player events, so a console
+    /// message from a wallpaper this engine does not run is logged only by the engine whose
+    /// range holds its id.
+    ids: std::ops::Range<u64>,
 }
 impl Wallpapers {
     pub fn new(
@@ -158,11 +165,23 @@ impl Wallpapers {
             next: 0,
             no_desktop: true,
             temp_profile: None,
+            primary: true,
+            ids: 0..crate::screensaver::FIRST_ID,
         }
     }
-    /// A second engine sharing the players needs ids of its own.
-    pub fn start_ids_at(&mut self, first: u64) {
-        self.next = first;
+    /// A second engine sharing the players needs ids of its own: `ids.start` upwards, below
+    /// `ids.end` where the next engine's ids begin.
+    pub fn start_ids_at(&mut self, ids: std::ops::Range<u64>) {
+        self.next = ids.start;
+        self.ids = ids;
+        self.primary = false;
+    }
+    /// Whether an id that is not running was handed out by this engine, so that its late
+    /// console messages are logged here and nowhere else. An id that is not a number belongs to
+    /// the primary engine, which also logs the messages that have no id.
+    fn owns(&self, id: &str) -> bool {
+        id.parse::<u64>()
+            .map_or(self.primary, |id| self.ids.contains(&id))
     }
     fn send(&self, value: Value) -> anyhow::Result<()> {
         self.sender
@@ -264,16 +283,20 @@ impl Wallpapers {
             }
             self.next += 1;
             let id = self.next.to_string();
-            let property = property_copy(
-                settings
-                    .wallpaper_dir
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("library path missing"))?,
-                folder,
-                display.index,
-                settings.wallpaper_arrangement,
-                model.lively_property_path.as_deref(),
-            )?;
+            let property = if backend == Backend::Vlc {
+                None
+            } else {
+                property_copy(
+                    settings
+                        .wallpaper_dir
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("library path missing"))?,
+                    folder,
+                    display.index,
+                    settings.wallpaper_arrangement,
+                    model.lively_property_path.as_deref(),
+                )?
+            };
             let bounds = if settings.wallpaper_arrangement == WallpaperArrangement::span {
                 lively_desktop::display::virtual_bounds(&self.displays)
                     .ok_or_else(|| anyhow::anyhow!("no displays"))?
@@ -674,10 +697,17 @@ impl Wallpapers {
         }
         let sender = self.sender.clone();
         let native = self.native_sender.clone();
-        let Some(id) = event["id"].as_str() else {
+        let Some(id) = event["id"].as_str().filter(|id| !id.is_empty()) else {
+            if self.primary && event.pointer("/msg/Type").and_then(Value::as_i64) == Some(1) {
+                log_console_message("host", &event);
+            }
             return Ok(false);
         };
+        let owned = self.owns(id);
         let Some(running) = self.running.get_mut(id) else {
+            if owned && event.pointer("/msg/Type").and_then(Value::as_i64) == Some(1) {
+                log_console_message(id, &event);
+            }
             return Ok(false);
         };
         if event["instance_exit"].as_bool() == Some(true) {
@@ -759,6 +789,7 @@ impl Wallpapers {
                 if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1)
                     && (running.backend != Backend::Web || event["failed"] == true) =>
             {
+                log_console_message(id, &event);
                 anyhow::bail!(
                     "{}",
                     event
@@ -769,13 +800,7 @@ impl Wallpapers {
             }
             // What a player prints, and the errors it does not die of.
             Some(1) => {
-                if let Some(message) = event.pointer("/msg/Message").and_then(Value::as_str) {
-                    if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1) {
-                        tracing::error!(wallpaper = id, "player: {message}");
-                    } else {
-                        tracing::info!(wallpaper = id, "player: {message}");
-                    }
-                }
+                log_console_message(id, &event);
                 Ok(false)
             }
             _ => Ok(false),
@@ -1023,6 +1048,16 @@ fn property_copy(
         std::fs::copy(source, &copy)?;
     }
     Ok(Some(copy))
+}
+
+fn log_console_message(id: &str, event: &Value) {
+    if let Some(message) = event.pointer("/msg/Message").and_then(Value::as_str) {
+        if event.pointer("/msg/Category").and_then(Value::as_i64) == Some(1) {
+            tracing::error!(wallpaper = id, "player: {message}");
+        } else {
+            tracing::info!(wallpaper = id, "player: {message}");
+        }
+    }
 }
 
 fn dispatch(
@@ -1666,5 +1701,365 @@ mod tests {
             )
             .unwrap();
         assert!(attached.borrow().is_empty());
+    }
+
+    #[test]
+    // MPV-21: mpv wallpapers expose no input handle and receive no forwarded mouse or keyboard input.
+    fn mpv_wallpapers_receive_no_forwarded_input() {
+        use lively_desktop::input::{InputContext, InputForwarder, RawEvent};
+        use lively_models::InputForwardMode;
+
+        for kind in [
+            WallpaperType::video,
+            WallpaperType::gif,
+            WallpaperType::picture,
+            WallpaperType::videostream,
+        ] {
+            assert!(
+                !lively_common::factories::is_device_input_allowed(kind),
+                "category {} should not allow device input",
+                kind.0
+            );
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mpv = root.path().join("mpv.exe");
+        std::fs::write(&mpv, "stand-in").unwrap();
+        let _env = crate::native_factory::TestEnvGuard::set(&[("LIVELY_MPV", &mpv)]);
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            video_player: LivelyMediaPlayer::mpv,
+            gif_player: LivelyGifPlayer::mpv,
+            picture_player: LivelyPicturePlayer::mpv,
+            is_video_player_for_streams: true,
+            ..Default::default()
+        };
+
+        let cases = [
+            ("video", WallpaperType::video, "clip.mp4", false),
+            ("gif", WallpaperType::gif, "anim.gif", false),
+            ("picture", WallpaperType::picture, "still.png", false),
+            (
+                "stream",
+                WallpaperType::videostream,
+                "https://example.com/stream",
+                true,
+            ),
+        ];
+        for (name, kind, file_name, online) in cases {
+            let folder = root.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            lively_common::JsonStorage::store(
+                folder.join("LivelyInfo.json"),
+                &json!({"Type": kind.0, "FileName": file_name}),
+            )
+            .unwrap();
+            if !online {
+                std::fs::write(folder.join(file_name), "stand-in").unwrap();
+            }
+            #[derive(Default)]
+            struct AttachedSurfaces(Rc<RefCell<Vec<WallpaperSurface>>>);
+            impl DesktopLayer for AttachedSurfaces {
+                fn attach(
+                    &mut self,
+                    surface: WallpaperSurface,
+                    _: WallpaperArrangement,
+                ) -> Result<(), LayerError> {
+                    self.0.borrow_mut().push(surface);
+                    Ok(())
+                }
+                fn detach(&mut self, _: WallpaperId) {}
+                fn relayout(&mut self, _: WallpaperArrangement) -> Result<(), LayerError> {
+                    Ok(())
+                }
+            }
+            let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (native_tx, _native_rx) = tokio::sync::mpsc::unbounded_channel();
+            let layer = AttachedSurfaces::default();
+            let attached = layer.0.clone();
+            let mut wallpapers = Wallpapers::new(vec![display(1)], Box::new(layer), web_tx);
+            wallpapers.native_sender = Some(native_tx);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            assert_eq!(wallpapers.running["1"].backend, Backend::Mpv);
+            wallpapers
+                .event(
+                    json!({"id":"1","msg":{"Type":0,"Hwnd":200}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+            wallpapers
+                .event(
+                    json!({"id":"1","msg":{"Type":2}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+            assert_eq!(attached.borrow().len(), 1);
+            assert!(attached.borrow()[0].input.is_none(), "{name}");
+            let surfaces = wallpapers.surfaces();
+            assert_eq!(surfaces.len(), 1);
+            assert!(surfaces[0].input.is_none(), "{name}");
+            assert_eq!(surfaces[0].category, kind);
+
+            let mut forwarder = InputForwarder::default();
+            let source_display = display(1);
+            let context = InputContext {
+                mode: InputForwardMode::mousekeyboard,
+                desktop: true,
+                movement_always: true,
+                arrangement: WallpaperArrangement::per,
+                source_display: &source_display,
+                virtual_bounds: source_display.bounds,
+                surfaces: &surfaces,
+            };
+            forwarder
+                .event(
+                    RawEvent::Mouse {
+                        x: 20,
+                        y: 20,
+                        buttons: 0,
+                    },
+                    &context,
+                )
+                .unwrap();
+            forwarder
+                .event(
+                    RawEvent::Mouse {
+                        x: 20,
+                        y: 20,
+                        buttons: 1,
+                    },
+                    &context,
+                )
+                .unwrap();
+            forwarder
+                .event(
+                    RawEvent::Keyboard {
+                        message: 0x0100,
+                        key: 0x41,
+                        scan_code: 0x1e,
+                        flags: 0,
+                    },
+                    &context,
+                )
+                .unwrap();
+            forwarder.frame(&surfaces).unwrap();
+        }
+    }
+
+    #[test]
+    // VLC-03: external VLC has no property copy, ignores seek, and accepts control/screenshot
+    // calls without raising a user-facing error.
+    fn external_vlc_controls_succeed_or_report_unsupported_without_error() {
+        let root = tempfile::tempdir().unwrap();
+        let vlc = root.path().join("vlc.exe");
+        std::fs::write(&vlc, "stand-in").unwrap();
+        let _env = crate::native_factory::TestEnvGuard::set(&[("LIVELY_VLC", &vlc)]);
+        let folder = root.path().join("clip");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type": WallpaperType::video.0, "FileName": "clip.mp4"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("clip.mp4"), "stand-in").unwrap();
+        let original_props = r#"{"speed":{"type":"slider","value":1,"min":0,"max":5}}"#;
+        std::fs::write(folder.join("LivelyProperties.json"), original_props).unwrap();
+
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            video_player: LivelyMediaPlayer::vlc,
+            ..Default::default()
+        };
+        let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (native_tx, mut native_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(vec![display(1)], Box::new(Layer::default()), web_tx);
+        wallpapers.native_sender = Some(native_tx);
+        wallpapers
+            .set(&paths, &settings, &folder, "test-1", true)
+            .unwrap();
+        assert_eq!(wallpapers.running["1"].backend, Backend::Vlc);
+        assert!(wallpapers.running["1"].property.is_empty());
+        assert!(!root.path().join("Library/SaveData/wpdata").exists());
+        assert!(matches!(
+            native_rx.try_recv().unwrap(),
+            crate::native_players::Command::Launch { .. }
+        ));
+
+        wallpapers
+            .event(
+                json!({"id":"1","msg":{"Type":0,"Hwnd":300}}),
+                settings.wallpaper_arrangement,
+            )
+            .unwrap();
+        wallpapers
+            .event(
+                json!({"id":"1","msg":{"Type":2}}),
+                settings.wallpaper_arrangement,
+            )
+            .unwrap();
+        while native_rx.try_recv().is_ok() {}
+
+        wallpapers.seek(&["1".into()], 0.0, false).unwrap();
+        wallpapers.seek(&["1".into()], 50.0, false).unwrap();
+        wallpapers.seek(&["1".into()], 10.0, true).unwrap();
+        assert!(
+            native_rx.try_recv().is_err(),
+            "seek must do nothing for VLC"
+        );
+
+        for payload in [
+            json!({"Type":7}),
+            json!({"Type":8}),
+            json!({"Type":9,"Volume":30}),
+            json!({"Type":12,"Name":"speed","Value":2.5,"Step":0.1}),
+            json!({"Type":18,"Name":"mute","Value":true}),
+        ] {
+            wallpapers.message("test-1", "", payload).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(folder.join("LivelyProperties.json")).unwrap(),
+            original_props
+        );
+        wallpapers.screenshot("1", r"C:\tmp\vlc.jpg").unwrap();
+        assert!(
+            !wallpapers
+                .event(
+                    json!({"id":"1","msg":{"Type":3,"FileName":"vlc.jpg","Success":false,"Message":"this player cannot take screenshots"}}),
+                    settings.wallpaper_arrangement
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    // PLAY-14: shared web-host console errors without a wallpaper id, empty-id host errors, and
+    // fatal native player console errors are all written to the core log.
+    fn host_and_native_console_errors_are_logged() {
+        let root = tempfile::tempdir().unwrap();
+        let wmf = root.path().join("media.exe");
+        std::fs::write(&wmf, "stand-in").unwrap();
+        let _env = crate::native_factory::TestEnvGuard::set(&[("LIVELY_MEDIA_PLAYER", &wmf)]);
+
+        let folder = root.path().join("clip");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type": WallpaperType::video.0, "FileName": "clip.mp4"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("clip.mp4"), "stand-in").unwrap();
+
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            video_player: LivelyMediaPlayer::wmf,
+            ..Default::default()
+        };
+        let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (native_tx, _native_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(vec![display(1)], Box::new(Layer::default()), web_tx);
+        wallpapers.native_sender = Some(native_tx);
+        wallpapers
+            .set(&paths, &settings, &folder, "test-1", true)
+            .unwrap();
+
+        let log = lively_shell::logging::RunLog::open(root.path(), "20261217_000000").unwrap();
+        tracing::dispatcher::with_default(&log.dispatch(), || {
+            // Shared web host panic envelope (no `id`).
+            assert!(
+                !wallpapers
+                    .event(
+                        json!({"msg":{"Type":1,"Category":1,"Message":"Unhandled error: web host panic"}}),
+                        settings.wallpaper_arrangement,
+                    )
+                    .unwrap()
+            );
+            // Empty-id host error envelope.
+            assert!(
+                !wallpapers
+                    .event(
+                        json!({"id":"","failed":true,"msg":{"Type":1,"Category":1,"Message":"web player exited: exit code 101"}}),
+                        settings.wallpaper_arrangement,
+                    )
+                    .unwrap()
+            );
+            // Native player fatal error console message.
+            let err = wallpapers
+                .event(
+                    json!({"id":"1","msg":{"Type":1,"Category":1,"Message":"Unhandled error: media panic"}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("media panic"));
+        });
+
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(text.contains("Unhandled error: web host panic"), "{text}");
+        assert!(text.contains("web player exited: exit code 101"), "{text}");
+        assert!(text.contains("Unhandled error: media panic"), "{text}");
+    }
+
+    #[test]
+    // Every engine sees every player event (the host fans them out and open viewer windows get
+    // them all), so each console message must still reach the log exactly once: a late message
+    // of a closed wallpaper is logged by the engine that handed out its id, and a message without
+    // an id by the primary engine alone.
+    fn console_message_is_logged_once_with_secondary_engines() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = |ids: Option<std::ops::Range<u64>>| {
+            let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut engine = Wallpapers::new(vec![display(1)], Box::new(Layer::default()), web_tx);
+            if let Some(ids) = ids {
+                engine.start_ids_at(ids);
+            }
+            engine
+        };
+        let window = |index: u64| {
+            let first = crate::viewer::FIRST_ID + index * (1 << 16);
+            first..first + (1 << 16)
+        };
+        let mut engines = vec![
+            engine(None),
+            engine(Some(crate::screensaver::FIRST_ID..crate::preview::FIRST_ID)),
+            engine(Some(crate::preview::FIRST_ID..crate::viewer::FIRST_ID)),
+            engine(Some(window(0))),
+            engine(Some(window(1))),
+        ];
+        // An id of each engine, then ids no engine can claim, then no id.
+        let ids = [
+            Some("5".to_owned()),
+            Some((crate::screensaver::FIRST_ID + 3).to_string()),
+            Some((crate::preview::FIRST_ID + 3).to_string()),
+            Some((window(0).start + 3).to_string()),
+            Some((window(1).start + 3).to_string()),
+            Some("not-a-number".to_owned()),
+            Some(String::new()),
+            None,
+        ];
+        let log = lively_shell::logging::RunLog::open(root.path(), "20261217_000001").unwrap();
+        tracing::dispatcher::with_default(&log.dispatch(), || {
+            for (index, id) in ids.iter().enumerate() {
+                for engine in &mut engines {
+                    let mut event = json!({"msg":{"Type":1,"Category":0,"Message":format!("console line {index}")}});
+                    if let Some(id) = id {
+                        event["id"] = id.clone().into();
+                    }
+                    assert!(!engine.event(event, WallpaperArrangement::per).unwrap());
+                }
+            }
+        });
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            let line = format!("console line {index}");
+            assert_eq!(
+                text.matches(&line).count(),
+                1,
+                "{line} ({id:?}) must be logged exactly once:\n{text}"
+            );
+        }
     }
 }

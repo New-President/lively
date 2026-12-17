@@ -168,7 +168,7 @@ impl Preview {
     ) -> Self {
         let mut players = Wallpapers::new(Vec::new(), Box::new(Layer), web);
         players.native_sender = Some(native);
-        players.start_ids_at(FIRST_ID);
+        players.start_ids_at(FIRST_ID..crate::viewer::FIRST_ID);
         Self {
             players,
             window,

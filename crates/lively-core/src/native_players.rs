@@ -47,6 +47,10 @@ pub struct ProcessLaunch {
     pub args: Vec<String>,
     /// Speaks the JSON line protocol. Otherwise it is an ordinary program.
     pub protocol: bool,
+    /// Applies volume changes through the Windows audio session mixer (program wallpapers only).
+    pub mixer_volume: bool,
+    /// Wallpaper category used for non-protocol window discovery (Godot `Engine`, Unity `Play!`).
+    pub window_kind: lively_models::WallpaperType,
     pub timeout: Duration,
     pub screenshot: Screenshot,
 }
@@ -331,6 +335,37 @@ impl Drop for Registration {
     }
 }
 
+fn dispatch_non_protocol(
+    id: &str,
+    options: &ProcessLaunch,
+    command: &IpcMessage,
+    emit: &Emit,
+    apply_volume: impl FnOnce(f32),
+) -> bool {
+    if let IpcMessage::LivelyScreenshotCmd(screenshot) = command
+        && options.screenshot == Screenshot::Unsupported
+    {
+        if let Some(path) = screenshot.file_path.as_deref() {
+            screenshot_result(
+                emit,
+                id,
+                &file_name(path),
+                Some("this player cannot take screenshots"),
+            );
+        }
+        return true;
+    }
+    if !options.protocol {
+        if options.mixer_volume
+            && let IpcMessage::LivelyVolumeCmd(volume) = command
+        {
+            apply_volume(volume.volume as f32);
+        }
+        return true;
+    }
+    false
+}
+
 async fn write_line(
     input: &mut tokio::process::ChildStdin,
     command: &IpcMessage,
@@ -379,6 +414,7 @@ async fn process(
     let mut ready = false;
     let mut probe = Instant::now();
     let mut window = None;
+    let mut dismissed_dialog = None;
     let mut captures = BTreeMap::<String, Instant>::new();
     let mut lines_open = output.is_some();
     let end = loop {
@@ -402,6 +438,12 @@ async fn process(
                     }
                     Some(command) => command,
                 };
+                if dispatch_non_protocol(id, options, &command, emit, |volume| {
+                    // No audio session yet is not an error.
+                    let _ = lively_common::platform::volume::set_application_volume(pid, volume);
+                }) {
+                    continue;
+                }
                 if let IpcMessage::LivelyScreenshotCmd(screenshot) = &command {
                     let Some(path) = screenshot.file_path.clone() else {
                         continue;
@@ -425,30 +467,14 @@ async fn process(
                             screenshot_result(emit, id, &name, failure.as_deref());
                             continue;
                         }
-                        Screenshot::Unsupported => {
-                            screenshot_result(
-                                emit,
-                                id,
-                                &name,
-                                Some("this player cannot take screenshots"),
-                            );
-                            continue;
-                        }
+                        Screenshot::Unsupported => unreachable!("handled by dispatch_non_protocol"),
                     }
                 }
-                if options.protocol {
-                    if let Some(input) = input.as_mut() {
-                        // A write fails when the player is gone; the exit branch reports that.
-                        if let Err(failure) = write_line(input, &command).await {
-                            error(emit, id, format!("player input: {failure}"));
-                        }
+                if let Some(input) = input.as_mut() {
+                    // A write fails when the player is gone; the exit branch reports that.
+                    if let Err(failure) = write_line(input, &command).await {
+                        error(emit, id, format!("player input: {failure}"));
                     }
-                } else if let IpcMessage::LivelyVolumeCmd(volume) = &command {
-                    // No audio session yet is not an error.
-                    let _ = lively_common::platform::volume::set_application_volume(
-                        pid,
-                        volume.volume as f32,
-                    );
                 }
             }
             line = async {
@@ -487,6 +513,21 @@ async fn process(
             }
             status = child.wait() => {
                 let status = status?;
+                // Drain any final JSON console/error lines (such as a panic hook message)
+                // buffered on stdout before the process exited.
+                if lines_open && let Some(lines) = output.as_mut() {
+                    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            match serde_json::from_str::<Value>(&line) {
+                                Ok(event) => message(emit, id, event),
+                                Err(failure) => {
+                                    error(emit, id, format!("invalid player JSON: {failure}"));
+                                }
+                            }
+                        }
+                    })
+                    .await;
+                }
                 break if !close_requested(inbox, emit, id) {
                     if !ready && status.code() == Some(ERROR_INVALID_PARAMETER) {
                         // LVLC-06: the player refused its launch arguments. Starting it again
@@ -520,7 +561,13 @@ async fn process(
                         );
                     }
                     if !options.protocol {
-                        if let Some(found) = lively_common::platform::process_window(pid)? {
+                        if let Some(found) =
+                            lively_common::platform::system::probe_process_or_game_window(
+                                pid,
+                                options.window_kind,
+                                &mut dismissed_dialog,
+                            )?
+                        {
                             message(emit, id, json!({"Type":0,"Hwnd":found.0 as i64}));
                             message(emit, id, json!({"Type":2,"Success":true}));
                             ready = true;
@@ -748,4 +795,100 @@ async fn mpv(
     };
     drop(job);
     Ok(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lively_models::*;
+    use std::sync::Mutex;
+
+    fn launch(mixer_volume: bool) -> ProcessLaunch {
+        ProcessLaunch {
+            executable: PathBuf::from("vlc.exe"),
+            args: vec![],
+            protocol: false,
+            mixer_volume,
+            window_kind: WallpaperType::video,
+            timeout: Duration::from_secs(20),
+            screenshot: Screenshot::Unsupported,
+        }
+    }
+
+    #[test]
+    // VLC-03: pause, resume, volume, mute, properties and screenshot do nothing or report
+    // unsupported without emitting a user-facing error.
+    fn external_vlc_controls_are_no_ops_or_unsupported_without_error() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: Emit = Arc::new(move |value| sink.lock().unwrap().push(value));
+        let vlc = launch(false);
+        let mut mixer_calls = Vec::new();
+        let commands = [
+            IpcMessage::LivelySuspendCmd(LivelySuspendCmd::default()),
+            IpcMessage::LivelyResumeCmd(LivelyResumeCmd::default()),
+            IpcMessage::LivelyVolumeCmd(LivelyVolumeCmd {
+                volume: 42,
+                ..Default::default()
+            }),
+            IpcMessage::LivelyCheckbox(LivelyCheckbox {
+                name: Some("mute".into()),
+                value: true,
+                ..Default::default()
+            }),
+            IpcMessage::LivelySlider(LivelySlider {
+                name: Some("speed".into()),
+                value: 1.5,
+                step: 0.1,
+                ..Default::default()
+            }),
+            IpcMessage::LivelyDropdownScaler(LivelyDropdownScaler {
+                name: Some("scaler".into()),
+                value: 2,
+                ..Default::default()
+            }),
+        ];
+        for command in &commands {
+            assert!(dispatch_non_protocol("vlc-1", &vlc, command, &emit, |v| {
+                mixer_calls.push(v);
+            }));
+        }
+        assert!(mixer_calls.is_empty());
+        assert!(events.lock().unwrap().is_empty());
+
+        let screenshot = IpcMessage::LivelyScreenshotCmd(LivelyScreenshotCmd {
+            file_path: Some(r"C:\tmp\frame.jpg".into()),
+            ..Default::default()
+        });
+        assert!(dispatch_non_protocol(
+            "vlc-1",
+            &vlc,
+            &screenshot,
+            &emit,
+            |v| mixer_calls.push(v)
+        ));
+        let emitted = events.lock().unwrap();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0]["id"], "vlc-1");
+        assert_eq!(emitted[0]["msg"]["Type"], 3);
+        assert_eq!(emitted[0]["msg"]["FileName"], "frame.jpg");
+        assert_eq!(emitted[0]["msg"]["Success"], false);
+        assert!(
+            emitted[0]["msg"]["Message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot take screenshots")
+        );
+
+        // Contrast with an application wallpaper, which uses the system mixer.
+        let app = launch(true);
+        assert!(dispatch_non_protocol(
+            "app-1",
+            &app,
+            &commands[2],
+            &emit,
+            |v| mixer_calls.push(v)
+        ));
+        assert_eq!(mixer_calls, [42.0]);
+    }
 }

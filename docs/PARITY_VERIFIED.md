@@ -210,3 +210,36 @@ them under CPU load. No cause was found and the 5-second limit is unchanged.
 defaults with the C# constructor and enums, ran the crate's tests and strict Clippy, and saw
 the test fail for a wrong number, a wrong enum default and a wrong name. Only the formatting
 was corrected.
+
+## System, interface and library pass, 2026-12-17 18:30
+
+54 rows: MPV-21, VLC-03, PLAY-14, APP-01 to 05, APP-07, TYPE-13, AUD-01 to 04, CLI-39,
+IPC-04, IPC-06, WDOG-01, WDOG-02, UPD-08, L10N-01, 02, 03, 06, 07, DESK-13, DESK-18,
+HW-04, AV-01, PROP-07, 19, 23, 27, 30, 32, 34, THEME-05, 06, 08, 10, 11, 16, 17, 18,
+LIB-01, 06, 07, 08, 09, 13, 55, GAL-13, ML-01, ML-06.
+
+Most come from a Gemini 4 Neon pass. The manager read the whole diff and found four
+problems behind passing tests, fixed by a Sonnet 5.5 agent before the rows were marked:
+a blocking click on the Unity dialog from the core's async thread, console messages
+logged once per open preview window, and two functions (interface language, update
+channel) that only their own tests called. The player language tables were compared by
+script with upstream's `.resx` and `.resw` files: 18,048 strings in 47 languages, no
+difference. Format, strict Clippy and tests ran on an export of this commit, separate
+from the files agents were editing.
+
+Held: PROP-35, THEME-09, L10N-05, AV-03, NP-01, NP-03, ML-02, ML-07, LIB-12, 17, 54.
+
+## Tray, startup, taskbar and desktop rows, 2026-12-17 18:40
+
+10 rows: TASK-01, 07, 10, 14, 15, START-10, 19, 24, SCR2-07, DESK-03. The evidence per row is in the
+PROGRESS files of `lively-shell`, `lively-desktop` and `lively-screensaver`. The manager
+read the diff, checked that the core calls the code behind the START and TASK rows, and
+ran every check of the four crates and the installer tests.
+
+Two defects fixed: the tray menu opened on the wrong side in the middle of a monitor with
+an odd size (TRAY-23, still manual), and the watchdog refreshed the desktop before the
+processes it had ended were gone (WDOG-06, still manual). It now waits up to 2 seconds.
+
+Deviation kept, TASK-01: the version limit includes the update revision, as the row says.
+Upstream compares a .NET version whose revision is always 0, so it accepts every 22621
+build. INST-07 is held: the language list is tested, the manual part is not done.

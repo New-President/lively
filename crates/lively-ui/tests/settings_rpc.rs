@@ -295,6 +295,82 @@ fn language_change_reloads_texts() {
     assert_ne!(first_label(&english), first_label(&german));
 }
 
+// L10N-06: a malformed language code in the saved settings is ignored and the texts in use
+// stay, as upstream's SetCulture returns without changing the language; an unsupported but
+// well-formed one such as xx-XX falls back to English. Driven through the worker that answers
+// every settings read.
+#[test]
+fn invalid_saved_language_keeps_the_texts_in_use() {
+    let title = |bundle: &lively_ui::worker::SettingsBundle| {
+        bundle.resources.get("TitleGeneral").to_owned()
+    };
+    let rig = Rig::new(|_| {});
+    assert_eq!(title(&rig.bundle(Command::SettingsUi)), "General");
+    rig.choose("Language", json!("de-DE"));
+    assert_eq!(title(&rig.bundle(Command::SettingsUi)), "Allgemein");
+    // Malformed: German stays.
+    rig.core().settings.language = "not a culture".into();
+    assert_eq!(title(&rig.bundle(Command::SettingsUi)), "Allgemein");
+    // An edit made while the stored code is malformed is validated against the same texts.
+    assert_eq!(title(&rig.edit("WallpaperArrangement", "0")), "Allgemein");
+    // Well-formed but unsupported: English.
+    rig.core().settings.language = "xx-XX".into();
+    assert_eq!(title(&rig.bundle(Command::SettingsUi)), "General");
+    // Back to a supported language.
+    rig.core().settings.language = "fr-FR".into();
+    let french =
+        lively_ui::Resources::load(&lively_ui::resource_directory().unwrap(), "fr-FR").unwrap();
+    assert_eq!(
+        title(&rig.bundle(Command::SettingsUi)),
+        french.get("TitleGeneral")
+    );
+
+    // Before any language was applied, a malformed code leaves the system's language.
+    let fresh = Rig::new(|settings| settings.language = Some("not a culture".into()));
+    let preferred = lively_ui::localization::preferred_ui_languages().unwrap();
+    let system = lively_ui::Resources::load(
+        &lively_ui::resource_directory().unwrap(),
+        &lively_ui::localization::resolve_culture("", &preferred),
+    )
+    .unwrap();
+    assert_eq!(
+        title(&fresh.bundle(Command::SettingsUi)),
+        system.get("TitleGeneral")
+    );
+}
+
+// L10N-06: a malformed language never makes the wallpaper metadata texts fail.
+#[test]
+fn invalid_saved_language_does_not_fail_metadata_texts() {
+    use lively_ui::localization::metadata_culture;
+    let culture = metadata_culture("not a culture");
+    assert!(!culture.is_empty());
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("LivelyInfo.loc.json");
+    std::fs::write(&file, r#"{"Languages":{"de":{"Title":"Titel"}}}"#).unwrap();
+    // The file is readable: a supported code finds its texts, the malformed one finds none.
+    assert!(
+        lively_common::localization::load_localized_info(&file, "de-DE")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        lively_common::localization::load_localized_info(&file, &culture)
+            .unwrap()
+            .is_none()
+    );
+    let rig = Rig::new(|settings| settings.language = Some("not a culture".into()));
+    match rig
+        .send(Command::AddUrl {
+            address: "example.com/page".into(),
+        })
+        .unwrap()
+    {
+        Reply::Created(entry) => assert_eq!(entry.title, "Created"),
+        other => panic!("{other:?}"),
+    }
+}
+
 // SET-21, SET-43: the address is remembered and typed by the upstream rule.
 #[test]
 fn added_address_is_saved_and_typed() {

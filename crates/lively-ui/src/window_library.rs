@@ -13,21 +13,7 @@ thread_local! {
 
 /// Upstream's `WallpaperType` names; product names stay untranslated (L10N-07).
 pub fn type_name(kind: i32, resources: &lively_ui::Resources) -> String {
-    use lively_models::WallpaperType as Type;
-    let key = match Type(kind) {
-        Type::unity | Type::unityaudio => return "Unity".into(),
-        Type::godot => return "Godot".into(),
-        Type::bizhawk => return "Bizhawk".into(),
-        Type::gif => return "Gif".into(),
-        Type::app => "Application.Text",
-        Type::web | Type::url => "Website.Header",
-        Type::webaudio => "AudioGroup.Text",
-        Type::video => "TextVideo",
-        Type::videostream => "TextWebStream",
-        Type::picture => "TextPicture",
-        _ => "TextError",
-    };
-    resources.get(key).into()
+    lively_ui::localization::wallpaper_type_label(kind, resources)
 }
 
 /// `FileUtil.SizeSuffix` with two decimals.
@@ -115,6 +101,14 @@ pub fn import_files(app: &App, ui: &MainWindow, files: Vec<PathBuf>) {
 
 /// The "import" action for one file: the command to send, if one is due now.
 pub fn import_one(app: &App, ui: &MainWindow, path: &Path) -> Option<Command> {
+    if lively_common::file_util::file_type(path) == lively_models::WallpaperType::picture {
+        window_depth::choose(app, ui, Some(path.to_path_buf()));
+        return None;
+    }
+    import_original(app, ui, path)
+}
+
+pub fn import_original(app: &App, ui: &MainWindow, path: &Path) -> Option<Command> {
     if lively_common::file_util::is_package_extension(path) {
         start_import(app, ui, vec![path.to_path_buf()]);
         return None;

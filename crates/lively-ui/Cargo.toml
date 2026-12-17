@@ -18,7 +18,12 @@ path = "src/main.rs"
 lively-models.workspace = true
 lively-ipc.workspace = true
 lively-common.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+lively-gallery.workspace = true
+lively-ml.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["charset", "default-tls", "http2", "multipart", "stream"] }
+tokio-util = { version = "0.7", default-features = false }
+tracing.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
 tonic = { workspace = true, features = ["transport"] }
 tokio-stream = "0.1"
 async-stream = "0.3"
@@ -31,8 +36,10 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "bac
 slint-build = "=1.19.1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_Controls_Dialogs", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_Controls_Dialogs", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Storage_Xps", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
 png = "0.18"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+tokio = { workspace = true, features = ["sync", "rt", "time", "net", "io-util", "macros", "rt-multi-thread"] }
 

@@ -5,6 +5,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -110,6 +111,16 @@ impl Process {
         } else {
             Err(io::Error::last_os_error())
         }
+    }
+
+    /// Wait until the process has ended or the deadline has passed.
+    fn wait_until(&self, deadline: Instant) {
+        let millis = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(u128::from(u32::MAX - 1)) as u32;
+        // SAFETY: The retained process handle has SYNCHRONIZE access.
+        unsafe { WaitForSingleObject(self.raw(), millis) };
     }
 
     fn terminate(&self) -> windows::core::Result<()> {
@@ -250,24 +261,41 @@ impl Watchdog {
         self.parent.wait()?;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.ended = true;
-        let mut cleaned = 0;
-        for process in state.children.values() {
-            cleaned += usize::from(process.terminate().is_ok());
+        // Terminate everything first so one slow process cannot delay the rest.
+        let mut ended = Vec::new();
+        for (_, process) in state.children.drain() {
+            if process.terminate().is_ok() {
+                ended.push(process);
+            }
         }
-        state.children.clear();
         // Upstream killed all processes named Lively.UI.WinUI, including other
         // installations. Limit the fallback to this parent's UI children.
         match ui_children(self.parent_pid, &self.install) {
             Ok(children) => {
                 for process in children {
-                    cleaned += usize::from(process.terminate().is_ok());
+                    if process.terminate().is_ok() {
+                        ended.push(process);
+                    }
                 }
             }
             Err(error) => eprintln!("Watchdog could not enumerate UI children: {error}"),
         }
         drop(state);
+        // TerminateProcess is asynchronous: wait on the retained handles, so the
+        // refresh cannot repaint while a wallpaper window is still alive.
+        let cleaned = ended.len();
+        wait_all(&ended, Instant::now() + END_TIMEOUT);
         refresh();
         Ok(cleaned)
+    }
+}
+
+/// One deadline shared by all processes, so the total wait stays bounded.
+const END_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn wait_all(processes: &[Process], deadline: Instant) {
+    for process in processes {
+        process.wait_until(deadline);
     }
 }
 
@@ -363,6 +391,43 @@ pub fn refresh_desktop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn waiting_for_processes_that_stay_alive_shares_one_deadline() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut children: Vec<_> = (0..3)
+            .map(|_| {
+                Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "Start-Sleep -Seconds 60",
+                    ])
+                    .creation_flags(0x0800_0000)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let processes: Vec<_> = children
+            .iter()
+            .map(|child| Process::open(child.id(), false).unwrap())
+            .collect();
+        let started = Instant::now();
+        wait_all(&processes, started + Duration::from_millis(300));
+        let elapsed = started.elapsed();
+        for child in &mut children {
+            assert!(child.try_wait().unwrap().is_none());
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        // Three separate 300 ms waits would take 900 ms.
+        assert!(elapsed >= Duration::from_millis(250), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(800), "{elapsed:?}");
+    }
     #[test]
     fn launch_args_preserve_legacy_form_and_allow_no_desktop() {
         assert_eq!(

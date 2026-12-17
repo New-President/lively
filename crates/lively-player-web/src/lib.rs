@@ -84,11 +84,12 @@ impl StartArgs {
     /// Whether pausing also pauses `<video>` and `<audio>`: on request, and always for YouTube.
     pub fn pauses_media(&self) -> bool {
         self.wallpaper_pause_media
-            || self
-                .wallpaper_url
-                .as_deref()
-                .and_then(lively_common::links::youtube_id)
-                .is_some()
+            || (self.wallpaper_type == "online"
+                && self
+                    .wallpaper_url
+                    .as_deref()
+                    .and_then(lively_common::links::youtube_id)
+                    .is_some())
     }
     pub fn validate(&self) -> anyhow::Result<()> {
         self.size()?;
@@ -383,8 +384,9 @@ pub enum Target {
     Page(String),
 }
 pub fn online_target(url: &str) -> Target {
-    // Upstream accepts a view link with a trailing slash.
-    if let Some(shader) = lively_common::links::shadertoy_id(url.trim_end_matches('/')) {
+    // A share link can have both a trailing slash and a query or fragment.
+    let shader_path = url.split(['?', '#']).next().unwrap_or(url);
+    if let Some(shader) = lively_common::links::shadertoy_id(shader_path.trim_end_matches('/')) {
         Target::Shadertoy(format!(
             "https://www.shadertoy.com/embed/{shader}?gui=false&t=10&paused=false&muted=true"
         ))
@@ -477,6 +479,7 @@ mod tests {
         for url in [
             "https://www.shadertoy.com/view/XsXXDn",
             "shadertoy.com/view/XsXXDn/",
+            "https://www.shadertoy.com/view/XsXXDn/?utm_source=share#shader",
         ] {
             assert_eq!(
                 online_target(url),
@@ -508,12 +511,18 @@ mod tests {
     fn media_is_paused_on_request_and_always_for_youtube() {
         let args = |url: &str, pause| StartArgs {
             wallpaper_url: Some(url.into()),
+            wallpaper_type: "online".into(),
             wallpaper_pause_media: pause,
             ..Default::default()
         };
         assert!(args("https://youtu.be/dQw4w9WgXcQ", false).pauses_media());
         assert!(args("https://example.com", true).pauses_media());
         assert!(!args("https://example.com", false).pauses_media());
+        let mut local = args("https://youtu.be/dQw4w9WgXcQ", false);
+        local.wallpaper_type = "local".into();
+        assert!(!local.pauses_media());
+        local.wallpaper_pause_media = true;
+        assert!(local.pauses_media());
     }
     #[test]
     fn only_a_numeric_port_enables_debugging() {

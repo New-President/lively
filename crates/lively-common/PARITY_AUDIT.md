@@ -2,13 +2,13 @@
 
 Scope: the lively-models/lively-common targets in docs/PARITY.md, reviewed 2026-12-16. Tests contain literal row IDs. These statuses describe the model/utility portion of each row, not end-to-end UI/player/startup signoff. Shared consumer behavior still needs its own integration or manual verification. The root parity document was not edited.
 
-## Tested portions (100)
+## Tested portions (102)
 
-`FIRST-02`, `FIRST-03`, `FIRST-22`, `FIRST-23`, `FIRST-24`, `FIRST-25`, `FIRST-26`, `TYPE-01`, `TYPE-02`, `TYPE-03`, `TYPE-04`, `PLAY-11`, `WEB-02`, `WEB-04`, `WEB-32`, `DISP-03`, `PAUSE-17`, `PAUSE-18`, `PAUSE-19`, `PAUSE-20`, `PAUSE-21`, `APPR-04`, `INP-06`, `INP-07`, `SCR-01`, `SCR-30`, `SET-05`, `SET-06`, `SET-07`, `SET-17`, `SET-18`, `SET-19`, `SET-22`, `SET-25`, `SET-26`, `SET-29`, `SET-30`, `SET-37`, `SET-45`, `SET-48`, `SET-53`, `SET-54`, `SET-56`, `SET-60`, `SET-62`, `SET-63`, `SET-70`, `SET-74`, `IPC-01`, `IPC-02`, `IPC-04`, `IPC-05`, `IPC-06`, `IPC-07`, `IPC-08`, `IPC-09`, `IPC-10`, `IPC-11`, `IPC-12`, `RPC-01`, `JS-03`, `JS-06`, `JS-07`, `JS-08`, `UPD-04`, `UPD-09`, `PROP-01`, `PROP-02`, `PROP-03`, `PROP-04`, `PROP-05`, `PROP-06`, `PROP-08`, `PROP-09`, `PROP-10`, `PROP-11`, `PROP-14`, `PROP-15`, `PROP-16`, `PROP-17`, `PROP-36`, `LIB-02`, `LIB-03`, `LIB-04`, `LIB-05`, `LIB-06`, `LIB-07`, `LIB-10`, `LIB-11`, `LIB-13`, `LIB-31`, `LIB-34`, `LIB-37`, `LIB-50`, `GAL-05`, `ML-01`, `THEME-04`, `THEME-07`, `UI-52`, `PKG-04`
+`FIRST-02`, `FIRST-03`, `FIRST-22`, `FIRST-23`, `FIRST-24`, `FIRST-25`, `FIRST-26`, `TYPE-01`, `TYPE-02`, `TYPE-03`, `TYPE-04`, `PLAY-11`, `APP-03`, `APP-04`, `WEB-02`, `WEB-04`, `WEB-32`, `DISP-03`, `PAUSE-17`, `PAUSE-18`, `PAUSE-19`, `PAUSE-20`, `PAUSE-21`, `APPR-04`, `INP-06`, `INP-07`, `SCR-01`, `SCR-30`, `SET-05`, `SET-06`, `SET-07`, `SET-17`, `SET-18`, `SET-19`, `SET-22`, `SET-25`, `SET-26`, `SET-29`, `SET-30`, `SET-37`, `SET-45`, `SET-48`, `SET-53`, `SET-54`, `SET-56`, `SET-60`, `SET-62`, `SET-63`, `SET-70`, `SET-74`, `IPC-01`, `IPC-02`, `IPC-04`, `IPC-05`, `IPC-06`, `IPC-07`, `IPC-08`, `IPC-09`, `IPC-10`, `IPC-11`, `IPC-12`, `RPC-01`, `JS-03`, `JS-06`, `JS-07`, `JS-08`, `UPD-04`, `UPD-09`, `PROP-01`, `PROP-02`, `PROP-03`, `PROP-04`, `PROP-05`, `PROP-06`, `PROP-08`, `PROP-09`, `PROP-10`, `PROP-11`, `PROP-14`, `PROP-15`, `PROP-16`, `PROP-17`, `PROP-36`, `LIB-02`, `LIB-03`, `LIB-04`, `LIB-05`, `LIB-06`, `LIB-07`, `LIB-10`, `LIB-11`, `LIB-13`, `LIB-31`, `LIB-34`, `LIB-37`, `LIB-50`, `GAL-05`, `ML-01`, `THEME-04`, `THEME-07`, `UI-52`, `PKG-04`
 
-## Open or not exercised here (55)
+## Open or not exercised here (53)
 
-`START-08`, `START-09`, `START-10`, `START-26`, `START-27`, `START-28`, `FIRST-14`, `FIRST-15`, `FIRST-21`, `FIRST-27`, `MPV-19`, `APP-02`, `APP-03`, `APP-04`, `APP-05`, `WEB-03`, `WEB-26`, `DESK-02`, `DESK-16`, `DISP-09`, `PAUSE-07`, `PAUSE-08`, `PAUSE-09`, `APPR-01`, `APPR-03`, `INP-01`, `INP-05`, `INP-08`, `SCR-08`, `SCR-28`, `CLI-04`, `CLI-05`, `CLI-09`, `CLI-25`, `SET-41`, `IPC-03`, `JS-01`, `UPD-03`, `PROP-07`, `PROP-12`, `LIB-01`, `LIB-18`, `LIB-22`, `LIB-32`, `LIB-35`, `LIB-36`, `LIB-51`, `LIB-52`, `LIB-54`, `THEME-06`, `THEME-10`, `UI-03`, `UI-42`, `PKG-01`, `PKG-03`
+`START-08`, `START-09`, `START-10`, `START-26`, `START-27`, `START-28`, `FIRST-14`, `FIRST-15`, `FIRST-21`, `FIRST-27`, `MPV-19`, `APP-02`, `APP-05`, `WEB-03`, `WEB-26`, `DESK-02`, `DESK-16`, `DISP-09`, `PAUSE-07`, `PAUSE-08`, `PAUSE-09`, `APPR-01`, `APPR-03`, `INP-01`, `INP-05`, `INP-08`, `SCR-08`, `SCR-28`, `CLI-04`, `CLI-05`, `CLI-09`, `CLI-25`, `SET-41`, `IPC-03`, `JS-01`, `UPD-03`, `PROP-07`, `PROP-12`, `LIB-01`, `LIB-18`, `LIB-22`, `LIB-32`, `LIB-35`, `LIB-36`, `LIB-51`, `LIB-52`, `LIB-54`, `THEME-06`, `THEME-10`, `UI-03`, `UI-42`, `PKG-01`, `PKG-03`
 
 ## Per-row evidence
 
@@ -38,8 +38,8 @@ Scope: the lively-models/lively-common targets in docs/PARITY.md, reviewed 2026-
 | PLAY-11 | model/utility portion tested | `crates/lively-common/tests/compatibility.rs:library_path_modes_and_default_media_properties` |
 | MPV-19 | not signed off | A screenshot of a GIF is its first frame, upscaled to 1920 wide if smaller. |
 | APP-02 | not signed off | Lively waits up to `WallpaperWaitTime` for the program's main window. |
-| APP-03 | not signed off | For godot programs the window of class `Engine` is used. |
-| APP-04 | not signed off | A Unity configuration dialog with a "Play!" button is clicked automatically and the game window that follows is used. |
+| APP-03 | model/utility portion tested | `crates/lively-common/tests/game_windows.rs:godot_lookup_selects_engine_window_class` (`platform::system::probe_process_or_game_window` / `wait_for_process_or_game_window`, PID-scoped `"Engine"` check) |
+| APP-04 | model/utility portion tested | `crates/lively-common/tests/game_windows.rs:unity_play_dialog_is_clicked_and_game_window_is_returned` (clicks `"Play!"` via a posted `BM_CLICK`, returns follow-up game window), `unity_play_click_does_not_block_a_hung_dialog` (a handler that hangs for 3 s does not block the probe; the dialog is neither returned nor clicked twice) |
 | APP-05 | not signed off | The program window is made borderless, loses its menu and is removed from the taskbar and Alt+Tab. |
 | WEB-02 | model/utility portion tested | `crates/lively-common/tests/compatibility.rs:stable_host_name_has_fixed_upstream_hash` |
 | WEB-03 | not signed off | A shadertoy.com view URL is shown as the embedded shader, muted, running, with the GUI hidden. |
@@ -169,3 +169,9 @@ Scope: the lively-models/lively-common targets in docs/PARITY.md, reviewed 2026-
 | PKG-01 | not signed off | Packaged mode is detected from the process package identity (`GetCurrentPackageFullName` not returning `APPMODEL_ERROR_NO_PACKAGE`). |
 | PKG-03 | not signed off | Paths given to processes outside the package are resolved to the real location under `Packages\<family>\LocalCache\Local\Lively Wallpaper` when virtualised. |
 | PKG-04 | model/utility portion tested | `crates/lively-common/tests/compatibility.rs:unpackaged_paths_keep_their_spelling` |
+
+## 2026-12-17 update
+
+- Extracted `platform::system::probe_process_or_game_window` (non-blocking PID-scoped `EnumWindows` check used by both `wait_for_process_or_game_window` and `lively-core::native_players::process`), fixing upstream's global `"Engine"` lookup for Godot.
+- Added `crates/lively-common/tests/game_windows.rs` covering `APP-03` and `APP-04` (uses `HINSTANCE::default()` and a `WINDOW_TEST_LOCK` mutex to serialize in-process tests).
+- Validation (`CARGO_TARGET_DIR=D:\lively-rs\target-lively-common`, `bench/QUIET` absent): `cargo fmt -p lively-common`, `cargo clippy -p lively-common -j 2 --all-targets -- -D warnings` (0 warnings), `cargo test -p lively-common -j 2` (60 passed, 0 failed, 2 ignored: lib 1, compatibility 39/1, coverage 2, game_windows 2, identity 10, network 6/1).

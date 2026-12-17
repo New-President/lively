@@ -456,8 +456,8 @@ fn callback_payloads_match_upstream_and_missing_callbacks_are_harmless() {
         r#"<!doctype html><script>
 window.got={};
 const livelySystemInformation=v=>{got.system=[typeof v,JSON.parse(v)]};
-let livelyCurrentTrack=v=>{got.tracks=(got.tracks||[]).concat([JSON.parse(v)])};
-const livelyAudioListener=a=>{got.audio=[Array.isArray(a),a.length,a[1]]};
+let livelyCurrentTrack=v=>{(got.tracks??=[]).push([typeof v,JSON.parse(v)])};
+const livelyAudioListener=a=>{(got.audio??=[]).push([Array.isArray(a),a.length,a[1]])};
 </script>"#,
     );
     let silent = player.file("plain/index.html", "<!doctype html><p>no callbacks</p>");
@@ -469,21 +469,30 @@ const livelyAudioListener=a=>{got.audio=[Array.isArray(a),a.length,a[1]]};
     let track = json!({"AlbumArtist":"aa","AlbumTitle":"at","AlbumTrackCount":1,"Artist":"a",
         "Genres":["g"],"PlaybackType":"Music","Subtitle":"s","Thumbnail":"AA==","Title":"t",
         "TrackNumber":2});
-    let audio: Vec<f64> = (0..128).map(|i| f64::from(i) / 4.0).collect();
     for id in ["a", "b"] {
         player.message(id, json!({"Type":10,"Info":system}));
         player.message(id, json!({"Type":11,"Info":track}));
         player.message(id, json!({"Type":11,"Info":null}));
-        player.send(json!({"id":id,"audio":audio}));
+        for magnitude in [0.25, 0.5, 0.75] {
+            let mut audio = vec![0.0; 128];
+            audio[1] = magnitude;
+            player.send(json!({"id":id,"audio":audio}));
+        }
         player.message(id, json!({"Type":13,"Name":"n","Value":"v"}));
         player.message(id, json!({"Type":7}));
         player.message(id, json!({"Type":8}));
     }
-    player.wait_page("a", "!!got.audio");
+    player.wait_page("a", "got.audio?.length >= 3 && got.tracks?.length >= 3");
     assert_eq!(player.eval("a", "got.system"), json!(["string", system]));
     // The second null is the latest track, sent again on resume.
-    assert_eq!(player.eval("a", "got.tracks"), json!([track, null, null]));
-    assert_eq!(player.eval("a", "got.audio"), json!([true, 128, 0.25]));
+    assert_eq!(
+        player.eval("a", "got.tracks"),
+        json!([["string", track], ["string", null], ["string", null]])
+    );
+    assert_eq!(
+        player.eval("a", "got.audio"),
+        json!([[true, 128, 0.25], [true, 128, 0.5], [true, 128, 0.75]])
+    );
     assert_eq!(
         player.eval("b", "document.body.textContent"),
         "no callbacks"
@@ -608,17 +617,33 @@ fn pause_stops_frames_and_media() {
 #[test]
 fn pause_before_load_is_not_lost() {
     let mut player = Player::new();
-    player.file("silent.wav", silent_wav());
-    let page = player.file("index.html", MOTION);
-    let request = player.arguments("a", &page, json!({"wallpaper_pause_event":true}));
+    let gate = Gate::new(
+        r#"<!doctype html><script>
+const marks=[];
+function livelyWallpaperPlaybackChanged(v){marks.push([JSON.parse(v).IsPaused,document.readyState])}
+</script><script src="/slow.js"></script>"#,
+    );
+    let request = player.arguments(
+        "a",
+        Path::new(&gate.address),
+        json!({"wallpaper_type":"online","wallpaper_pause_event":true}),
+    );
     player.send(request);
+    player.wait_type("a", 0);
+    gate.wait_for("/slow.js", 1);
     player.message("a", json!({"Type":7}));
-    player.wait_type("a", 2);
-    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(player.state("a")["paused"], false);
+    assert!(!player.seen.iter().any(|v| v["msg"]["Type"] == 2));
+    gate.release();
+    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
     assert_eq!(player.state("a")["paused"], true);
     assert_eq!(player.state("a")["visible"], false);
     player.message("a", json!({"Type":8}));
     player.wait_page("a", "marks.length===2");
+    assert_eq!(
+        player.eval("a", "marks"),
+        json!([[true, "complete"], [false, "complete"]])
+    );
 }
 
 /// A page producing sound through Web Audio pauses like any other.
@@ -699,6 +724,9 @@ fn window_is_a_hidden_tool_window_until_placed() {
     let hwnd = HWND(hwnd as _);
     // SAFETY: read-only queries of a window of the player this test started.
     unsafe {
+        let mut pid = 0;
+        assert_ne!(GetWindowThreadProcessId(hwnd, Some(&mut pid)), 0);
+        assert_eq!(pid, player.child.id());
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
         assert_ne!(style & WS_EX_NOACTIVATE.0, 0);
@@ -708,6 +736,19 @@ fn window_is_a_hidden_tool_window_until_placed() {
         GetWindowRect(hwnd, &mut rect).unwrap();
         assert_eq!(rect.left, -9999);
     }
+}
+
+/// IPC-06: a failed local navigation must not report a successful load.
+#[test]
+fn missing_local_wallpaper_reports_failed_load() {
+    let mut player = Player::new();
+    let missing = player.dir.path().join("missing.html");
+    let request = player.arguments("missing", &missing, json!({}));
+    player.send(request);
+    player.wait_type("missing", 0);
+    let error = player.wait_type("missing", 1);
+    assert_eq!(error["msg"]["Category"], 1);
+    assert_eq!(player.wait_type("missing", 2)["msg"]["Success"], false);
 }
 
 /// WEB-10, WEB-11, AUD-05 (player part): volume 0 mutes; no developer or browser UI.
@@ -1072,22 +1113,37 @@ fn missing_runtime_exits_with_code_two() {
 /// PLAY-14: a panic reaches the core as an error console message.
 #[test]
 fn a_panic_is_reported_before_the_player_dies() {
-    let output = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
-        .arg("--multi")
-        .env("LIVELY_WEB_TEST_PANIC", "1")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-    assert_eq!((&line["Type"], &line["Category"]), (&json!(1), &json!(1)));
-    assert!(
-        line["Message"]
-            .as_str()
-            .unwrap()
-            .contains("requested by the test")
-    );
+    use lively_models::{ConsoleMessageType, IpcMessage};
+
+    for multi in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+        if multi {
+            command.arg("--multi");
+        }
+        let output = command
+            .env("LIVELY_WEB_TEST_PANIC", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(101));
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        let line: Value = serde_json::from_str(text).expect("expected one console message");
+        assert!(text.ends_with('\n'));
+        let payload = if multi {
+            assert!(line.get("id").is_none());
+            line["msg"].clone()
+        } else {
+            line
+        };
+        let IpcMessage::LivelyMessageConsole(report) = serde_json::from_value(payload).unwrap()
+        else {
+            panic!("expected a console message, got {text}");
+        };
+        assert_eq!(report.category, ConsoleMessageType::error);
+        let message = report.message.unwrap();
+        assert!(message.starts_with("Unhandled error:"), "{message}");
+        assert!(message.contains("requested by the test"), "{message}");
+    }
 }
 
 /// WEB-29: a reload command reloads the page and bypasses the cache, like upstream's CefSharp

@@ -346,7 +346,7 @@ impl Screensaver {
     ) -> Self {
         let mut players = Wallpapers::new(Vec::new(), Box::new(TopLayer { private }), web);
         players.native_sender = Some(native);
-        players.start_ids_at(FIRST_ID);
+        players.start_ids_at(FIRST_ID..crate::preview::FIRST_ID);
         Self {
             owner,
             players,

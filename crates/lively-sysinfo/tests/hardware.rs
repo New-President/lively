@@ -186,3 +186,196 @@ fn active_gpu_load_matches_the_wildcard_query() {
         );
     }
 }
+
+struct NetworkPdhReference {
+    query: PDH_HQUERY,
+    down: PDH_HCOUNTER,
+    up: PDH_HCOUNTER,
+}
+
+impl NetworkPdhReference {
+    fn start(interface: &str) -> Self {
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let mut query = PDH_HQUERY::default();
+        let mut down = PDH_HCOUNTER::default();
+        let mut up = PDH_HCOUNTER::default();
+        // SAFETY: writable outputs and NUL-terminated counter paths; owned until Drop.
+        unsafe {
+            assert_eq!(PdhOpenQueryW(None, 0, &mut query), 0);
+            let down_path = wide(&format!(
+                r"\Network Interface({interface})\Bytes Received/sec"
+            ));
+            let up_path = wide(&format!(r"\Network Interface({interface})\Bytes Sent/sec"));
+            assert_eq!(
+                PdhAddEnglishCounterW(
+                    query,
+                    windows::core::PCWSTR(down_path.as_ptr()),
+                    0,
+                    &mut down
+                ),
+                0
+            );
+            assert_eq!(
+                PdhAddEnglishCounterW(query, windows::core::PCWSTR(up_path.as_ptr()), 0, &mut up),
+                0
+            );
+            assert_eq!(PdhCollectQueryData(query), 0);
+        }
+        Self { query, down, up }
+    }
+
+    fn read(&self) -> (f64, f64) {
+        let mut down = PDH_FMT_COUNTERVALUE::default();
+        let mut up = PDH_FMT_COUNTERVALUE::default();
+        // SAFETY: query and counter handles remain owned by `self`.
+        unsafe {
+            assert_eq!(PdhCollectQueryData(self.query), 0);
+            assert_eq!(
+                PdhGetFormattedCounterValue(self.down, PDH_FMT_DOUBLE, None, &mut down),
+                0
+            );
+            assert_eq!(
+                PdhGetFormattedCounterValue(self.up, PDH_FMT_DOUBLE, None, &mut up),
+                0
+            );
+            (down.Anonymous.doubleValue, up.Anonymous.doubleValue)
+        }
+    }
+}
+
+impl Drop for NetworkPdhReference {
+    fn drop(&mut self) {
+        // SAFETY: sole owner of `self.query`.
+        unsafe {
+            PdhCloseQuery(self.query);
+        }
+    }
+}
+
+#[test]
+// HW-04: NameNetCard is the first Network Interface instance, and rates are bytes/sec from PDH.
+fn network_card_matches_upstream_first_and_reads_pdh_rates() {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("powershell.exe")
+        .creation_flags(0x0800_0000)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "([System.Diagnostics.PerformanceCounterCategory]::new('Network Interface')).GetInstanceNames() | Select-Object -First 1",
+        ])
+        .output()
+        .expect("PowerShell query for Network Interface instances");
+    assert!(output.status.success());
+    let expected_card = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let mut sampler = HardwareSampler::new(NetworkSelection::UpstreamFirst).unwrap();
+    let initial = sampler.sample().unwrap();
+    assert_eq!(initial.name_net_card, expected_card);
+
+    if let Some(card) = initial.name_net_card.as_deref() {
+        let reference = NetworkPdhReference::start(card);
+        std::thread::sleep(Duration::from_secs(1));
+        let (ref_down, ref_up) = reference.read();
+        let sample = sampler.sample().unwrap();
+        assert!(sample.current_net_down.is_finite() && sample.current_net_down >= 0.0);
+        assert!(sample.current_net_up.is_finite() && sample.current_net_up >= 0.0);
+        // On an idle adapter both are 0; on an active adapter allow sampling-window skew.
+        let down_tol = (ref_down * 0.35).max(4096.0);
+        let up_tol = (ref_up * 0.35).max(4096.0);
+        assert!(
+            (sample.current_net_down - ref_down).abs() <= down_tol,
+            "down {} vs reference {ref_down} on {card}",
+            sample.current_net_down
+        );
+        assert!(
+            (sample.current_net_up - ref_up).abs() <= up_tol,
+            "up {} vs reference {ref_up} on {card}",
+            sample.current_net_up
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires an active internet route to generate NIC traffic"]
+// HW-04: download while sampling and compare byte/sec rates against PDH and GetIfEntry2.
+fn active_network_download_matches_byte_rates() {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let mut sampler = HardwareSampler::new(NetworkSelection::DefaultRoute).unwrap();
+    let card = sampler
+        .sample()
+        .unwrap()
+        .name_net_card
+        .expect("active default-route network interface required");
+    let reference = NetworkPdhReference::start(&card);
+    let mut probe = lively_sysinfo::hardware::NetworkProbe::new(&card).unwrap();
+
+    let addr = ("speed.cloudflare.com", 80u16)
+        .to_socket_addrs()
+        .expect("resolve download host")
+        .next()
+        .expect("no address resolved");
+    let (octets_before_down, octets_before_up) = probe.octets().unwrap();
+    let started = Instant::now();
+    sampler.sample().unwrap();
+    let _ = reference.read();
+
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .write_all(
+            b"GET /__down?bytes=262144 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    let mut downloaded = 0usize;
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        downloaded += n;
+    }
+    if started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_secs(1) - started.elapsed());
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let sample = sampler.sample().unwrap();
+    let (ref_down, ref_up) = reference.read();
+    let (octets_after_down, octets_after_up) = probe.octets().unwrap();
+    let if_down = (octets_after_down.saturating_sub(octets_before_down)) as f64 / elapsed;
+    let if_up = (octets_after_up.saturating_sub(octets_before_up)) as f64 / elapsed;
+
+    eprintln!(
+        "HW-04 card={card} downloaded={downloaded}B elapsed={elapsed:.2}s sample=({:.1}, {:.1}) pdh=({ref_down:.1}, {ref_up:.1}) if=({if_down:.1}, {if_up:.1})",
+        sample.current_net_down, sample.current_net_up
+    );
+    assert!(downloaded >= 200_000, "download too small: {downloaded}");
+    assert!(
+        sample.current_net_down >= 50_000.0,
+        "expected active download rate, got {}",
+        sample.current_net_down
+    );
+    let pdh_tol = (ref_down * 0.25).max(8192.0);
+    assert!(
+        (sample.current_net_down - ref_down).abs() <= pdh_tol,
+        "sample down {:.1} differed from PDH {:.1}",
+        sample.current_net_down,
+        ref_down
+    );
+    let if_tol = (if_down * 0.35).max(16384.0);
+    assert!(
+        (sample.current_net_down - if_down).abs() <= if_tol,
+        "sample down {:.1} differed from GetIfEntry2 {:.1}",
+        sample.current_net_down,
+        if_down
+    );
+}

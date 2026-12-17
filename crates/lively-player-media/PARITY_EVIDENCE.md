@@ -40,7 +40,7 @@ done: the remaining rows are listed under "Next".
 | MPV-20 | proven | media: start_failures_are_told_apart | - |
 | MPV-21 | partly | common (not mine): is_device_input_allowed | needs its test in lively-common |
 | WMF-01, WMF-02 | proven | media: video_first_frame_two_loops_pause_resume_volume_malformed_ipc_and_clean_shutdown, video_scalers_match_reference_background_ring_and_crop_pixels | core must start the player with volume 0 (launch::wmf_player_args) |
-| WMF-03 | partly | media: pictures_render_all_scalers_and_stdin_eof_closes_the_process, png_picture_is_shown_with_transparency_over_the_background | manual: PicturePlayer wmf on the desktop |
+| WMF-03 | partly | media: pictures_render_all_scalers_and_stdin_eof_closes_the_process, png_picture_is_shown_with_transparency_over_the_background | Manual: select PicturePlayer wmf and apply a PNG through the core on the desktop. The off-screen player test checks opaque and transparent pixels. |
 | LVLC-01 | proven | (ign) libvlc_real_playback_loops_properties_snapshot_reload_pause_and_close, libvlc_close_around_the_loop_point_never_faults, libvlc_volume_and_mute_reach_the_native_audio_session | - |
 | LVLC-02 | proven | (ign) libvlc_property_messages_change_what_is_shown, libvlc_property_output_matches_direct_native_calls; media: libvlc_property_mapping_has_upstream_pivots_clamping_and_scalers | D3D11 tint/black at extremes is upstream libVLC behaviour |
 | LVLC-03 | proven | (ign) libvlc_without_hardware_decoding_leaves_the_filters_off | - |
@@ -54,7 +54,9 @@ done: the remaining rows are listed under "Next".
 | TYPE-09, TYPE-11, TYPE-12 | partly | media: player_launch_arguments_round_trip_spaces_unicode_and_hardware_setting, external_vlc_arguments_match_upstream | routing table by `VideoPlayer`/`GifPlayer`/`PicturePlayer` and the plugin errors are lively-core |
 | PLAY-04 | partly | media: handshake_sends_an_off_screen_window_then_loaded | core shows the window after attach; manual flash check |
 | PLAY-13 | proven | media: player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session (new: logoff and shutdown flags answer 0 and the window stays), video_first_frame_... | core must still shut players down itself |
-| PLAY-14 | proven | media: panic_reaches_the_core_as_an_error_console_message | - |
+| PLAY-14 | partly | media: panic_reaches_the_core_as_an_error_console_message | Forced subprocess panic emits an error console message. Core log capture was not tested. |
+| IPC-04 | partly | media: handshake_sends_an_off_screen_window_then_loaded | The real player sends a valid off-screen HWND. Core desktop attachment was not tested. |
+| IPC-06 | proven | media: handshake_sends_an_off_screen_window_then_loaded, failed_decode_and_missing_file_send_distinct_errors_and_never_report_success | |
 | DISP-05 | partly | media: player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session (new, reads the child window's DPI context), (ign) libvlc_screenshot_answers_success_or_failure (same check for libVLC) | mpv uses its own manifest; core and web host need their own check; manual 100%/150% fill |
 | DESK-02 | partly | desktop: raised_and_classic_selection | tree search is in lively-common `desktop_shell_view` |
 | DESK-03 | open | - | `WS_EX_NOREDIRECTIONBITMAP` read in `WinDesktopLayer::initialize` needs a real Progman |

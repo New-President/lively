@@ -9,6 +9,8 @@ export struct TileRow {
     images: [image],
     customisable: [bool],
     subscribed: [bool],
+    // "12/40 MB" while a gallery download holds the place of the item, else empty.
+    progress: [string],
     // Runs on the selected display.
     active: [bool],
 }
@@ -50,6 +52,7 @@ export component LibraryPage inherits VerticalBox {
                 border-width: row.active[index] ? 2px : 1px;
                 border-color: row.active[index] ? Palette.accent-background : Palette.border;
                 menu := ContextMenuArea {
+                    enabled: row.progress[index] == "";
                     Menu {
                         MenuItem { title: root.text.about-wallpaper; activated => { root.action("Details", row.ids[index]); } }
                         MenuItem { title: root.text.set; activated => { root.action("set", row.ids[index]); } }
@@ -62,13 +65,19 @@ export component LibraryPage inherits VerticalBox {
                     }
                     hover := TouchArea {
                         changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
-                        clicked => { root.action("set", row.ids[index]); }
+                        clicked => { if row.progress[index] == "" { root.action("set", row.ids[index]); } }
                         VerticalBox {
                             padding: 10px;
                             spacing: 8px;
                             Image { source: row.images[index]; image-fit: cover; height: 135px; min-width: 0; }
                             Text { text: row.subscribed[index] ? "☁ " + title : title; font-size: 15px; overflow: elide; vertical-stretch: 1; }
-                            HorizontalBox {
+                            if row.progress[index] != "": HorizontalBox {
+                                padding: 0;
+                                spacing: 6px;
+                                Text { text: row.progress[index]; horizontal-stretch: 1; vertical-alignment: center; }
+                                Button { text: root.text.cancel; accessible-label: root.text.cancel + ": " + title; clicked => { root.action("gallery-cancel", row.ids[index]); } }
+                            }
+                            if row.progress[index] == "": HorizontalBox {
                                 padding: 0;
                                 spacing: 6px;
                                 Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }

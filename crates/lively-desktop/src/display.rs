@@ -221,6 +221,22 @@ mod device_tests {
     }
 
     #[test]
+    // DISP-01: the display list is rebuilt from the system on WM_DISPLAYCHANGE
+    // (read-only enumeration) and by no unrelated message.
+    fn a_display_change_message_refreshes_the_list() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_NULL, WM_SIZE};
+        let mut manager = DisplayManager::default();
+        for message in [WM_NULL, WM_SIZE] {
+            assert!(!manager.on_message(message).unwrap());
+            assert!(manager.displays.is_empty());
+        }
+        assert!(manager.on_message(WM_DISPLAYCHANGE).unwrap());
+        assert!(!manager.displays.is_empty());
+        // Nothing changed, so the next notification reports no change.
+        assert!(!manager.on_message(WM_DISPLAYCHANGE).unwrap());
+    }
+
+    #[test]
     fn refresh_keeps_enumeration_order_and_previous_displays_on_query_error() {
         let mut manager = DisplayManager::default();
         let mut second = 0_u8;

@@ -119,3 +119,32 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ```
 
 Final output is in `target-lively-sysinfo/parity-clippy.log` and `target-lively-sysinfo/parity-test-final.log`. The hardware GPU test is opt-in and passed its separate live run.
+
+## HW-04, AV-01, AV-03, NP-01, NP-03 pass, 2026-12-17
+
+- **HW-04** (`HardwareUsageService.cs:53, 63-70` → `hardware.rs::HardwareSampler` / `Query`):
+  - Default suite: `tests/hardware.rs::network_card_matches_upstream_first_and_reads_pdh_rates` verifies `NameNetCard` equals the first `Network Interface` counter instance and compares `current_net_down`/`current_net_up` against an independent PDH query.
+  - Opt-in live download: `tests/hardware.rs::active_network_download_matches_byte_rates` (`#[ignore]`) downloaded 263,468 B in 1.00 s on `Custom AX1650w` (`NetworkSelection::DefaultRoute`) and matched both independent PDH and `GetIfEntry2`: sample `(272491.1, 1513.8) B/s`, PDH `(272233.0, 1512.4) B/s`, `GetIfEntry2` `(272476.2, 1513.8) B/s`.
+- **AV-01** (`NAudioVisualizerService.cs:36-64` → `audio.rs::source`):
+  - Opt-in live loopback: `tests/audio.rs::wasapi_loopback_captures_tone_from_default_and_chosen_device` (`#[ignore]`) renders a quiet 1 kHz IEEE-float sine tone on the default output and verifies WASAPI loopback detects the spectral peak at bin 51 (expected ~50, amplitude `0.12215`) for both `None` (default endpoint) and the explicit default device ID.
+- **AV-03** (`NAudioVisualizerService.cs:118-134` → `audio.rs::Notification`, `initialize_loopback`, `source_with_hooks`):
+  - Defect fixed: under virtual-surround APOs (`NahimicService` on `Realtek(R) Audio`), `IAudioClient::GetMixFormat` can return a spoofed 8-channel 7.1 format after COM STA initialization in the process, causing shared loopback `IAudioClient::Initialize` to fail with `AUDCLNT_E_UNSUPPORTED_FORMAT` (`0x88890008`) while `IsFormatSupported` reports `S_OK` with `closest = null`. `initialize_loopback` now retries with `IsFormatSupported`'s closest format or falls back to stereo 32-bit IEEE float at the endpoint's sample rate.
+  - Unit test: `audio::tests::default_device_notification_signals_render_changes_only` verifies `OnDefaultDeviceChanged` ignores `eCapture` and signals on `eRender` (no device needed). `audio::tests::default_device_change_restarts_capture` (`#[ignore]`: opens a loopback capture on the real default output, plays and changes nothing) verifies the notification restarts the live capture worker, which continues emitting 128-bin frames. Manual check of switching the real Windows output device remains open.
+- **NP-01, NP-03** (`NpsmNowPlayingService.cs:38-124` → `now_playing.rs::apply_session_state`, `source`):
+  - Unit test: `now_playing::tests::session_lifecycle_reports_updates_and_null_when_last_session_ends` covers title/artist/artwork updates, stopped/closed suppression, null emission when the last session ends, and re-emission when a subsequent session plays the same track. Manual checks with a real media player (skipping tracks and closing the player) remain open.
+
+Final validation (`CARGO_TARGET_DIR=D:\lively-rs\target-lively-sysinfo`, `bench/QUIET` absent):
+
+```text
+cargo fmt -p lively-sysinfo
+cargo clippy -p lively-sysinfo -j 2 --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.86s
+cargo test -p lively-sysinfo -j 2
+    lib: 24 passed; 0 failed; 0 ignored (verified 6/6 parallel runs)
+    tests/audio.rs: 0 passed; 0 failed; 1 ignored
+    tests/hardware.rs: 3 passed; 0 failed; 2 ignored
+cargo test -p lively-sysinfo -j 2 --test audio -- --ignored --nocapture
+    1 passed; 0 failed
+cargo test -p lively-sysinfo -j 2 --test hardware active_network_download_matches_byte_rates -- --ignored --exact --nocapture
+    1 passed; 0 failed
+```

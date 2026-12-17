@@ -1,5 +1,75 @@
 # lively-ui implementation checkpoint
 
+## 2026-12-17 depth wallpaper and library checkpoint
+
+- Gallery image caching uses the resolved profile's identity-specific temp
+  directory. An injected profile keeps its cache inside its own root.
+- The import picture choice and the Create route in Add wallpaper open the depth
+  page. It decodes the preview off-thread, offers the MiDaS model when missing,
+  and uses an HTTPS-only streaming client on a worker. Cancelling a transfer
+  stops blocked reads and leaves the dialog available to retry. ONNX Runtime is
+  loaded only on Continue. The localized template description and the core's
+  settings version are passed to the generator. When the core omits its version,
+  the UI uses the shared default application version. The generated item stays outside
+  the scan folders until the depth preview has been shown, then follows the
+  normal Created reply to refresh the library and apply to the selected display.
+- The library reports bad folders to the runner's stderr, preserves explicit empty metadata
+  translations, uses linguistic title sorting on Windows, and treats a blank
+  search as no filter. The native picker exposes the upstream lists by type.
+  Opening Add wallpaper reads the saved URL and completing the URL operation
+  refreshes the UI's saved settings.
+- The depth view is an in-window Slint page without the WinUI acrylic and
+  background animation. On success it shows the depth preview immediately
+  before the 1.5-second preview interval. ONNX Runtime's loaded library remains
+  available to the process after first inference, while the model session is
+  dropped. The download follows the upstream latest-release asset selection
+  without an independent publisher checksum. The native picker remains classic
+  for ordinary users as well as elevated users, and its filter labels are in
+  English. Search uses Rust Unicode lowercasing for case-insensitive comparison.
+Source mapping:
+
+- App.xaml.cs and DiskCacheService.cs -> window_gallery::ensure and DiskCache::profile_dir.
+- DepthEstimateWallpaperViewModel.cs and DepthEstimateWallpaperView.xaml ->
+  window_depth::open, download and run, depth_download::download, and the Slint
+  depth page. DialogService.cs and MainViewModel.cs -> window_depth::choose,
+  window_library::import_one, the picture picker, and the Created reply.
+- LibraryViewModel.cs and LivelyInfoUtil.cs -> library::scan, library::entry,
+  the subscription tile field, and LibraryViewModel::filtered. MainWindow.xaml.cs
+  search uses the same view model in the Slint search callback.
+- AddWallpaperViewModel.cs and FileService.cs -> the Add wallpaper view,
+  pickers::WALLPAPER_FILTERS, and the saved URL in the settings bundle.
+
+Every targeted test failed with its corresponding temporary change, then the
+production source was restored:
+
+| Row | Temporary change |
+|---|---|
+| GAL-13 | Passed the old profile-data temp directory directly. |
+| ML-01 | Suppressed the final progress update. |
+| ML-02 | Removed the cancellation signal. |
+| ML-06 | Passed an empty description. |
+| ML-07 | Left the source image in the preview. |
+| LIB-01 | Silently skipped directories without metadata. |
+| LIB-06 | Cleared the subscription flag on every tile. |
+| LIB-07 | Discarded explicitly empty translations. |
+| LIB-08 | Sorted lowercased title bytes. |
+| LIB-09 | Treated only an empty string as a blank search. |
+| LIB-12 | Removed the TIFF picker pattern. |
+| LIB-13 | Kept unsaved input when reopening Add wallpaper. |
+| LIB-17 | Skipped the picture choice for PNGs. |
+
+The final checks passed using the dedicated UI target directory and offline Cargo:
+`cargo fmt -p lively-ui -- --check`, `cargo clippy -p lively-ui --all-targets
+--locked -- -D warnings`, `cargo test -p lively-ui --locked` (161 passed, 0
+failed, 0 ignored), and `python crates/lively-ui/scripts/test_resources.py`
+(3 passed). The default Rust data folder was absent before and after the tests.
+The UI tests used isolated profiles, fake core IPC, loopback HTTP, and a fake
+estimator. They did not run a real model or set the desktop wallpaper.
+
+Manual checks and remaining cases are in PARITY_EVIDENCE.md. Browser URL drop,
+administrator warning and the later library rows remain outside this checkpoint,
+except for the single-picture choice shared with the depth work.
+
 ## 2026-12-16 (night): parity pass, in progress
 
 Parity rows and their evidence: `PARITY_EVIDENCE.md` (update it with every step).
@@ -337,3 +407,11 @@ Review outcome: headings/controls readable and aligned in both themes, with expe
 **One remaining visual defect:** `general-dark.png` has no visible System-tray Icon caption at the row around y=490, while `general-light.png` shows it. This might be reused-window/ListView/software-renderer invalidation; do not mark screenshot review clean. First resume action after benchmark pause: render General dark in a fresh MainWindow/component, compare against reused-window output, fix the harness or binding cause and re-review. No fix was built after pause notification. All 32 images are current development evidence, not proof of full parity.
 
 Follow-up cleanup: scripts/package.ps1 is an earlier local helper; parent owns the final unified packaging script. Ensure repeated copying cannot nest resources/resources if that helper is retained. `settings-pages.json` and `settings-labels.json` now contain 33 visible field mappings derived from upstream cards; review any fields whose effects are coupled through another selector before adding separate controls.
+
+## Second pass (eyedropper, gallery, SET table)
+
+- Added `eyedropper.rs` (colour from the screen, PROP-29), `gallery.rs` plus `window_gallery.rs` and `ui/gallery.slint` (GAL rows, mock server only, sign-in off in release builds), gallery placeholder tiles with progress and cancel, Share-page upload, screensaver arrangement flyout, name tooltips for property help.
+- TRAY-20: nothing new; the core already owns the diagnostic window and the UI button sends `show_debugger`.
+- `tests/settings_table.rs` checks per setting: page, control type, label, options and stored values, default, enabled state. `hover_clip` is split out of `tile_hover` and tested (SET-39).
+- Found: upstream stores the idle-delay list position as the enum value; Rust stores the minutes shown.
+- Not run in this pass: strict clippy over everything, the full test suite and the Python resource test (the usage limit came first). UI, LIB, PROP (other than 02 and 29), THEME and SCR rows are still "open" in PARITY_EVIDENCE.md.

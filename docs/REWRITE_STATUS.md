@@ -1,5 +1,21 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-17 18:40
+
+420 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance was not measured again
+since the 14:30 checkpoint.
+
+Running: a Sonnet 5.5 agent on `lively-ui` (TASK-02, PROP-35, then UI, PROP, LIB and THEME
+rows). Its unfinished files are not in this commit. The interrupted web player and
+interface runs named under 14:40 below were read and checked; no deliberate break is left.
+
+Next for core, found by the shell and desktop review: TRAY-06, 07, 20, 21, START-25,
+DESK-08, 14, 15, 18 to 20, 24, 26, 27, AUD-05, INP-03 (only when the desktop is in front),
+INP-10 (the screensaver must register raw input itself).
+
+Open problems: one unexplained "watchdog receipt timed out"; ML-04 against the real model;
+WEB-32; the installer was never compiled; rows that need a manual check on a real desktop.
+
 ## Checkpoint 2026-12-17 14:30
 
 335 of 789 rows are verified (`PARITY_VERIFIED.md`). Core, desktop, shell, gallery, ML and
@@ -10,6 +26,12 @@ and 36 % less memory than upstream (`bench/WHOLE_APP_RESULTS.md`, with its limit
 Running: GPT 6.2 Sol on `lively-ui` (gallery cache folder, depth dialog, LIB rows). Its
 files, `Cargo.lock` and the already checked 13:55 interface work are not in this commit;
 they follow when that agent is done and checked.
+
+14:40: Codex reached its limit (back at 18:42). The web player agent stopped DURING its
+deliberate break checks: read `git diff crates/lively-player-web crates/lively-player-media
+crates/lively-common` for a break left in the code before anything is marked or committed.
+Treat unfinished desktop and interface runs the same way. The finished depth dialog work is
+saved in `target-review/snapshots`.
 
 Open problems: one unexplained "watchdog receipt timed out"; ML-04 against the real model;
 WEB-32; a web player test for PLAY-14; the installer was never compiled; interface rows

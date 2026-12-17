@@ -132,54 +132,52 @@ fn find_install(
     })
 }
 
-/// Read only; registry handles are managed by RegGetValueW itself.
-fn installed_executable(identity: Identity) -> Option<PathBuf> {
+/// One `REG_SZ` value, read only. `RegGetValueW` opens and closes the key itself.
+fn read_registry_path(hive: Hive, view: View, key: &str, value: &str) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows::{Win32::System::Registry::*, core::HSTRING};
     let mut buffer = vec![0u16; 32768];
-    find_install(
-        identity,
-        |hive, view, key, value| {
-            let key = HSTRING::from(key);
-            let value = HSTRING::from(value);
-            let hive = match hive {
-                Hive::CurrentUser => HKEY_CURRENT_USER,
-                Hive::LocalMachine => HKEY_LOCAL_MACHINE,
-            };
-            let flags = RRF_RT_REG_SZ
-                | match view {
-                    View::X64 => RRF_SUBKEY_WOW6464KEY,
-                    View::X86 => RRF_SUBKEY_WOW6432KEY,
-                };
-            let mut size = (buffer.len() * 2) as u32;
-            // SAFETY: The predefined hive is borrowed. Buffer has size bytes and
-            // key/value are terminated UTF-16 strings alive for this read-only call.
-            let status = unsafe {
-                RegGetValueW(
-                    hive,
-                    &key,
-                    &value,
-                    flags,
-                    None,
-                    Some(buffer.as_mut_ptr().cast()),
-                    Some(&mut size),
-                )
-            };
-            if status.is_err() {
-                return None;
-            }
-            let end = buffer
-                .iter()
-                .position(|ch| *ch == 0)
-                .unwrap_or(buffer.len());
-            if end == 0 {
-                return None;
-            }
-            Some(PathBuf::from(OsString::from_wide(&buffer[..end])))
-        },
-        Path::is_file,
-    )
+    let key = HSTRING::from(key);
+    let value = HSTRING::from(value);
+    let hive = match hive {
+        Hive::CurrentUser => HKEY_CURRENT_USER,
+        Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+    };
+    let flags = RRF_RT_REG_SZ
+        | match view {
+            View::X64 => RRF_SUBKEY_WOW6464KEY,
+            View::X86 => RRF_SUBKEY_WOW6432KEY,
+        };
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: The predefined hive is borrowed. Buffer has size bytes and
+    // key/value are terminated UTF-16 strings alive for this read-only call.
+    let status = unsafe {
+        RegGetValueW(
+            hive,
+            &key,
+            &value,
+            flags,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|ch| *ch == 0)
+        .unwrap_or(buffer.len());
+    if end == 0 {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(&buffer[..end])))
+}
+
+fn installed_executable(identity: Identity) -> Option<PathBuf> {
+    find_install(identity, read_registry_path, Path::is_file)
 }
 
 pub fn foreground_locked() -> bool {
@@ -401,6 +399,110 @@ mod tests {
             |path| path == Path::new(r"C:\release\Lively.exe"),
         );
         assert_eq!(result.as_deref(), Some(Path::new(r"C:\release\Lively.exe")));
+    }
+
+    /// The real reader, on a private key under HKCU (never the real uninstall
+    /// key). Only `Software\Classes\CLSID` is redirected between the 64-bit and
+    /// 32-bit view of HKCU, so the key lives there; only the value named
+    /// `Inno Setup: App Path` is read.
+    #[test]
+    fn real_registry_reader_separates_the_two_views() {
+        use windows::{Win32::System::Registry::*, core::HSTRING};
+        let name = format!(
+            "{{4C1E5A52-0000-4000-8000-{:012X}}}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+                & 0xFFFF_FFFF_FFFF
+        );
+        let key = format!(r"Software\Classes\CLSID\{name}");
+        struct Cleanup(Vec<REG_SAM_FLAGS>, HSTRING);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for view in &self.0 {
+                    let mut handle = HKEY::default();
+                    // SAFETY: opens the private test key's parent for deletion of the key only.
+                    unsafe {
+                        if RegOpenKeyExW(
+                            HKEY_CURRENT_USER,
+                            windows::core::w!(r"Software\Classes\CLSID"),
+                            None,
+                            KEY_ALL_ACCESS | *view,
+                            &mut handle,
+                        )
+                        .is_ok()
+                        {
+                            let _ = RegDeleteTreeW(handle, &self.1);
+                            let _ = RegCloseKey(handle);
+                        }
+                    }
+                }
+            }
+        }
+        let name_h = HSTRING::from(name.as_str());
+        let _cleanup = Cleanup(vec![KEY_WOW64_64KEY, KEY_WOW64_32KEY], name_h);
+        let write = |view: REG_SAM_FLAGS, value: &str, data: &str| {
+            let key = HSTRING::from(key.as_str());
+            let value = HSTRING::from(value);
+            let data: Vec<u16> = data.encode_utf16().chain([0]).collect();
+            let mut handle = HKEY::default();
+            // SAFETY: a private key under HKCU, a terminated UTF-16 value, and the
+            // handle is closed right after.
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    &key,
+                    None,
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE | view,
+                    None,
+                    &mut handle,
+                    None,
+                )
+                .ok()
+                .unwrap();
+                RegSetValueExW(
+                    handle,
+                    &value,
+                    None,
+                    REG_SZ,
+                    Some(std::slice::from_raw_parts(
+                        data.as_ptr().cast::<u8>(),
+                        data.len() * 2,
+                    )),
+                )
+                .ok()
+                .unwrap();
+                let _ = RegCloseKey(handle);
+            }
+        };
+        let read = |hive, view| read_registry_path(hive, view, &key, INSTALL_VALUE);
+        assert_eq!(read(Hive::CurrentUser, View::X64), None);
+        assert_eq!(read(Hive::CurrentUser, View::X86), None);
+        write(KEY_WOW64_64KEY, "Other value", r"C:\wrong");
+        assert_eq!(
+            read(Hive::CurrentUser, View::X64),
+            None,
+            "other values are ignored"
+        );
+        write(KEY_WOW64_64KEY, INSTALL_VALUE, r"C:\sixty four");
+        assert_eq!(
+            read(Hive::CurrentUser, View::X64),
+            Some(PathBuf::from(r"C:\sixty four"))
+        );
+        assert_eq!(read(Hive::CurrentUser, View::X86), None);
+        assert_eq!(read(Hive::LocalMachine, View::X64), None);
+        write(KEY_WOW64_32KEY, INSTALL_VALUE, r"C:\thirty two");
+        assert_eq!(
+            read(Hive::CurrentUser, View::X86),
+            Some(PathBuf::from(r"C:\thirty two"))
+        );
+        assert_eq!(
+            read(Hive::CurrentUser, View::X64),
+            Some(PathBuf::from(r"C:\sixty four"))
+        );
     }
 
     #[test]

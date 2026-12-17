@@ -17,3 +17,30 @@ fn native_picker_decodes_single_multiple_and_cancelled_results() {
     );
     assert!(decode_file_selection(&[0; 20]).is_empty());
 }
+
+// LIB-12
+#[test]
+fn wallpaper_picker_filters_cover_upstream_file_types() {
+    use lively_ui::pickers::{WALLPAPER_FILTERS, file_filter_buffer};
+    let raw = String::from_utf16(&file_filter_buffer(WALLPAPER_FILTERS)).unwrap();
+    assert!(raw.ends_with("\0\0"));
+    let fields: Vec<_> = raw.trim_end_matches('\0').split('\0').collect();
+    assert_eq!(fields.len(), 14);
+    assert_eq!(&fields[..2], ["All files", "*.*"]);
+    for (label, patterns, examples) in [
+        ("Video", fields[3], ["*.avi", "*.ogx"]),
+        ("Pictures", fields[5], ["*.tiff", "*.jfif"]),
+        ("GIF", fields[7], ["*.gif", "*.gif"]),
+        ("HTML", fields[9], ["*.html", "*.html"]),
+        ("Applications", fields[11], ["*.exe", "*.exe"]),
+        ("Lively Wallpaper", fields[13], ["*.zip", "*.zip"]),
+    ] {
+        assert!(fields.iter().step_by(2).any(|field| *field == label));
+        for pattern in examples {
+            assert!(
+                patterns.split(';').any(|item| item == pattern),
+                "{label} missing {pattern}"
+            );
+        }
+    }
+}

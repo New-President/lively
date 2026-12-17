@@ -21,10 +21,7 @@ pub fn entry(paths: &CommonPaths, folder: &Path, culture: &str) -> Result<Librar
             .map_err(fail)?
             .unwrap_or_default();
     let pick = |translated: Option<String>, stored: Option<String>| {
-        translated
-            .filter(|text| !text.trim().is_empty())
-            .or(stored)
-            .unwrap_or_default()
+        translated.or(stored).unwrap_or_default()
     };
     Ok(LibraryEntry {
         id: folder.to_string_lossy().into_owned(),
@@ -63,9 +60,22 @@ pub fn scan(
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
     for source in sources(base).iter().filter(|source| source.exists()) {
-        for folder in std::fs::read_dir(source).map_err(|e| UiError(e.to_string()))? {
-            let folder = folder.map_err(|e| UiError(e.to_string()))?.path();
-            if !folder.join("LivelyInfo.json").is_file() {
+        let folders = match std::fs::read_dir(source) {
+            Ok(folders) => folders,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", source.display()));
+                continue;
+            }
+        };
+        for folder in folders {
+            let folder = match folder {
+                Ok(folder) => folder.path(),
+                Err(error) => {
+                    skipped.push(format!("{}: {error}", source.display()));
+                    continue;
+                }
+            };
+            if !folder.is_dir() {
                 continue;
             }
             match entry(paths, &folder, culture) {

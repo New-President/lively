@@ -22,36 +22,36 @@ visibility/cadence are unchanged.
 | --- | --- | --- | --- |
 | WEB-01 | proven | `entry_files_with_reserved_characters_load`; [webview] `real_webview_property_system_audio_pause_screenshot` | |
 | WEB-02 | partly | [common] `stable_host_name_has_fixed_upstream_hash`; [webview] `virtual_origin_storage_survives_restart` | Upgrade: localStorage also needs upstream's profile folder, which the core does not pass (WEB-20). |
-| WEB-03 | partly | [unit] `online_addresses_are_rewritten_like_upstream` | Manual: apply a shader URL. |
-| WEB-04 | partly | [unit] `online_addresses_are_rewritten_like_upstream` | Manual: apply a video; the Referer header is not tested. |
+| WEB-03 | partly | [unit] `online_addresses_are_rewritten_like_upstream` | Covers a trailing slash with share parameters. Manual: apply a shader and observe playback, mute and hidden controls. |
+| WEB-04 | partly | [unit] `online_addresses_are_rewritten_like_upstream` | Manual: apply a video and verify playback. The `https://localhost/` Referer fallback is wired through the WebView2 request event but was not exercised against YouTube. |
 | WEB-05 | proven | `pause_stops_frames_and_media` | |
 | WEB-06 | partly | | Manual only. The `HardwareMediaKeyHandling` flag is set. |
 | WEB-07 | proven | `window_is_a_hidden_tool_window_until_placed` | |
 | WEB-08 | proven | `background_before_load_follows_the_theme` | The row asks for a manual check; the test reads the pixel of a page that never answers. |
 | WEB-09 | proven | `colour_scheme_and_scale_reach_the_page` | Following a theme change of the app while running is the core's (upstream reads it at start too). |
 | WEB-10 | proven | `volume_mutes_and_browser_ui_is_disabled` | |
-| WEB-11 | partly | `volume_mutes_and_browser_ui_is_disabled`; [unit] `only_a_numeric_port_enables_debugging` | The enabled case is not run: it opens a developer tools window on the desktop. |
+| WEB-11 | partly | `volume_mutes_and_browser_ui_is_disabled`; [unit] `only_a_numeric_port_enables_debugging` | Manual: launch with a numeric debug port and confirm DevTools opens and context menus and accelerators are enabled. |
 | WEB-12 | partly | [unit] `only_a_numeric_port_enables_debugging` | Manual: set a port; developer tools should open. |
 | WEB-13 | partly | [unit] `only_web_and_mail_links_reach_the_default_browser`; `pop_ups_load_in_view_only_when_asked_to` (no gesture: nothing opens) | Manual: a real click with mouse forwarding. No test starts the default browser. |
 | WEB-14 | proven | `downloads_are_cancelled` | |
 | WEB-15 | proven | `a_dead_render_process_is_reported` | |
 | WEB-16 | proven | `pause_stops_frames_and_media`, `a_page_playing_web_audio_still_pauses`, `hidden_and_paused_do_not_resume_each_other` | A refused `TrySuspend` (the page then stays paused, hidden and muted) could not be provoked and is not tested. |
-| WEB-17 | partly | [unit] `media_is_paused_on_request_and_always_for_youtube` | Manual: pause a YouTube wallpaper and listen. |
-| WEB-18 | partly | `pause_before_load_is_not_lost` | The core does not send pause to a wallpaper that is not ready and sends it after; that order is the core's to test. |
+| WEB-17 | partly | [unit] `media_is_paused_on_request_and_always_for_youtube` | Automatic media pause applies to online YouTube wallpapers. Manual: pause and resume an actual YouTube wallpaper. |
+| WEB-18 | partly | `pause_before_load_is_not_lost` | A gated page stays unpaused during navigation and receives the queued pause after load. The core's send order and upstream CEF's extra one-second transition delay are outside the player check. |
 | WEB-19 | proven | `online_pages_load_and_failures_show_the_error_page` | |
 | WEB-20 | open | | Core: it passes one user-data folder for all wallpapers, not `PerScreen\Monitor_N`, `Span`, `Duplicate`, and ignores `CefDiskCache`. |
 | WEB-21 | partly | `colour_scheme_and_scale_reach_the_page` | Core never passes `wallpaper_scale`. |
 | WEB-22 | partly | `paused_pages_get_no_data_and_the_track_returns_on_resume` | Pause events are gated by the player. Statistics and track are gated by what the core sends. |
 | WEB-23 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` (relay) | Core subscribes for `--audio` and `webaudio`; system capture is `lively-sysinfo`. |
 | WEB-24 | partly | [unit] `upstream_launch_arguments_are_accepted` | The `--x` to `--wallpaper-x` rewrite is in the core. |
-| WEB-25 | partly | `missing_runtime_exits_with_code_two` | Core does not map exit code 2 to "WebView2 not found". |
+| WEB-25 | partly | `missing_runtime_exits_with_code_two` | Player exit and diagnostic covered using an empty runtime directory. Core mapping exists in `player_host.rs`; the resulting application error was not exercised here. |
 | WEB-26 | open | | Core and packaging; out of the web host. |
 | WEB-27 | proven | `closing_input_leaves_no_process` | |
 | WEB-28 | proven | `screenshots_decode_in_every_format` | |
 | WEB-29 | proven | `saved_properties_load_in_order_and_again_after_reload`, `reload_fetches_cached_resources_again` | The second test serves a script cacheable for an hour and counts server requests: a reload fetches it again (checked by turning `ignoreCache` off in the source: the test then fails). Reload while paused uses the same `reload()`; not separately tested. |
 | WEB-30 | open | | Core: routing of `WebBrowser=cef` settings. |
-| WEB-31 | partly | `pop_ups_load_in_view_only_when_asked_to` | Core must set `wallpaper_popups_in_view` when `WebBrowser=cef`. |
-| WEB-32 | open | | No separate CEF-style log file is written. Player errors reach the core log. |
+| WEB-31 | partly | `pop_ups_load_in_view_only_when_asked_to` | Core sets `wallpaper_popups_in_view` for `WebBrowser=cef`. Manual: select `cef` and confirm a popup stays in the wallpaper through normal core launch. |
+| WEB-32 | partly | [common] `exported_logs_include_web_host_log` | Export includes an existing `Cef/logfile.txt`. The WebView2 host leaves that file alone and does not create a replacement. WebView2 offers development-only error and network logging switches, with no documented equivalent to CEF's production log lifecycle. [Microsoft WebView2 browser flags](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/webview-features-flags) |
 
 ## JS
 
@@ -63,9 +63,9 @@ visibility/cadence are unchanged.
 | JS-04 | proven | `changes_reach_the_listener_with_upstream_types` | |
 | JS-05 | proven | `changes_reach_the_listener_with_upstream_types` | Copying the original file over the copy is the UI's (PROP-27). |
 | JS-06 | proven | `saved_properties_load_in_order_and_again_after_reload` | |
-| JS-07 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | Real values come from `lively-sysinfo`. |
-| JS-08 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | The media session source is `lively-sysinfo`. |
-| JS-09 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless`, `a_hung_page_does_not_stall_the_host` | Rate and test tone are `lively-sysinfo`. |
+| JS-07 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | The real page receives a JSON string with the fixture's keys and types. Live hardware samples come from `lively-sysinfo`. |
+| JS-08 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless` | A real page receives the complete fixture and the string `"null"`. Live media sessions and artwork are `lively-sysinfo`. |
+| JS-09 | partly | `callback_payloads_match_upstream_and_missing_callbacks_are_harmless`, `a_hung_page_does_not_stall_the_host` | The real page receives three ordered 128-bin arrays. The capture rate and test tone belong to `lively-sysinfo`. |
 | JS-10 | proven | `paused_pages_get_no_data_and_the_track_returns_on_resume` | |
 | JS-11 | proven | `paused_pages_get_no_data_and_the_track_returns_on_resume` | |
 | JS-12 | proven | `paused_pages_get_no_data_and_the_track_returns_on_resume`, `resume_reports_that_there_is_no_track` | |
@@ -86,7 +86,9 @@ visibility/cadence are unchanged.
 | PLAY-08 | partly | `screenshots_decode_in_every_format`, `hidden_and_paused_do_not_resume_each_other` | Timeouts are the core's. |
 | PLAY-12 | partly | [unit] `upstream_launch_arguments_are_accepted` | Core passes the arguments. |
 | PLAY-13 | open | | Manual: log off with a web wallpaper. The player does not exit by itself on the end-session message; Windows ends it. |
-| PLAY-14 | partly | `a_panic_is_reported_before_the_player_dies` | Core log not read by a test. |
+| PLAY-14 | partly | `a_panic_is_reported_before_the_player_dies` | The crashing binary sends an error console message on stdout in both modes. Shared-host errors have a `msg` envelope with no wallpaper `id`. Core forwards this event, but `wallpapers.rs` returns before logging when there is no `id`; core log integration remains open. |
+| IPC-04 | partly | `window_is_a_hidden_tool_window_until_placed` | The emitted HWND belongs to the player process. Core desktop attachment remains to be tested. |
+| IPC-06 | proven | `pause_before_load_is_not_lost`, `missing_local_wallpaper_reports_failed_load` | A gated navigation reports success after load and a missing local entry reports failure. |
 | PROP-01 | partly | `saved_properties_load_in_order_and_again_after_reload` (with `FolderDropdown`) | The every-type model fixture is `lively-models`. |
 | PROP-05 | partly | `changes_reach_the_listener_with_upstream_types` | UI must send `lp_dropdown_scaler`. |
 | PROP-12 | partly | `unsupported_control_fails_the_whole_property_file` | UI error text and wiki link. |
@@ -142,11 +144,9 @@ Every behaviour of the setup program itself is therefore untested. The tests nam
 2. `videostream` must be passed as `wallpaper_type: "online"` (TYPE-08).
 3. Pass `wallpaper_scale` on multi-monitor systems (WEB-21).
 4. Profile folder per display and `CefDiskCache`; upstream's folder for upgrades (WEB-20, WEB-02).
-5. Set `wallpaper_popups_in_view` when `WebBrowser=cef` (WEB-31).
-6. A console message of category 1 makes the core fail the wallpaper. The player now sends
-   category 1 only for real failures, but a renderer that dies and recovers still ends the
-   wallpaper.
-7. Exit code 2 should read "WebView2 not found" (WEB-25).
+5. Verify that the core's `WebBrowser=cef` setting opens popups in the same view (WEB-31).
+6. Log shared-host console errors without a wallpaper `id` before handling the host exit (PLAY-14).
+7. Verify the application reports "WebView2 not found" for player exit code 2 (WEB-25).
 8. Desktop wallpapers cannot use mirror mode: `DwmRegisterThumbnail` refuses child windows
    (details in `PERF_REPORT.md`).
 9. A release install runs without `--data-dir`. The core treats `--data-dir` and
