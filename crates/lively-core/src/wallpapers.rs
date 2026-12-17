@@ -264,37 +264,16 @@ impl Wallpapers {
             }
             self.next += 1;
             let id = self.next.to_string();
-            let property_dir = Path::new(
+            let property = property_copy(
                 settings
                     .wallpaper_dir
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("library path missing"))?,
-            )
-            .join("SaveData/wpdata")
-            .join(
-                folder
-                    .file_name()
-                    .ok_or_else(|| anyhow::anyhow!("wallpaper folder has no name"))?,
-            )
-            .join(
-                if settings.wallpaper_arrangement == WallpaperArrangement::span {
-                    "span".to_owned()
-                } else if settings.wallpaper_arrangement == WallpaperArrangement::duplicate {
-                    "duplicate".to_owned()
-                } else {
-                    display.index.to_string()
-                },
-            );
-            std::fs::create_dir_all(&property_dir)?;
-            let property = property_dir.join("LivelyProperties.json");
-            if !property.exists()
-                && let Some(source) = model
-                    .lively_property_path
-                    .as_ref()
-                    .filter(|p| Path::new(p).is_file())
-            {
-                std::fs::copy(source, &property)?;
-            }
+                folder,
+                display.index,
+                settings.wallpaper_arrangement,
+                model.lively_property_path.as_deref(),
+            )?;
             let bounds = if settings.wallpaper_arrangement == WallpaperArrangement::span {
                 lively_desktop::display::virtual_bounds(&self.displays)
                     .ok_or_else(|| anyhow::anyhow!("no displays"))?
@@ -311,8 +290,9 @@ impl Wallpapers {
             }
             .into();
             options.wallpaper_property = property
-                .is_file()
-                .then(|| property.to_string_lossy().into_owned());
+                .as_ref()
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().into_owned());
             options.wallpaper_display = display.device_id.clone();
             options.wallpaper_geometry = format!("{}x{}", bounds.width, bounds.height);
             if backend == Backend::Web {
@@ -380,7 +360,7 @@ impl Wallpapers {
                     &model,
                     settings,
                     paths,
-                    property.is_file().then_some(property.as_path()),
+                    property.as_deref().filter(|p| p.is_file()),
                     bounds,
                     no_desktop,
                 )?;
@@ -406,7 +386,10 @@ impl Wallpapers {
                     id: WallpaperId(self.next),
                     model: model.clone(),
                     display,
-                    property: property.to_string_lossy().into_owned(),
+                    property: property
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                     ready: backend == Backend::PictureApi,
                     paused: false,
                     hardware: backend == Backend::Web && options.wallpaper_system_information,
@@ -1008,6 +991,40 @@ impl Wallpapers {
     }
 }
 
+/// The wallpaper's own copy of `LivelyProperties.json` (PLAY-09, PLAY-10). Without a source
+/// file the wallpaper cannot be customised and nothing is created. The copy is made once and
+/// keeps later edits.
+fn property_copy(
+    library: &str,
+    folder: &Path,
+    display: i32,
+    arrangement: WallpaperArrangement,
+    source: Option<&str>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let leaf = match arrangement {
+        WallpaperArrangement::span => "span".to_owned(),
+        WallpaperArrangement::duplicate => "duplicate".to_owned(),
+        _ => display.to_string(),
+    };
+    let directory = Path::new(library)
+        .join("SaveData/wpdata")
+        .join(
+            folder
+                .file_name()
+                .ok_or_else(|| anyhow::anyhow!("wallpaper folder has no name"))?,
+        )
+        .join(leaf);
+    std::fs::create_dir_all(&directory)?;
+    let copy = directory.join("LivelyProperties.json");
+    if !copy.exists() && Path::new(source).is_file() {
+        std::fs::copy(source, &copy)?;
+    }
+    Ok(Some(copy))
+}
+
 fn dispatch(
     web: &UnboundedSender<Value>,
     native: Option<&UnboundedSender<crate::native_players::Command>>,
@@ -1232,6 +1249,151 @@ impl DesktopLayer for SharedLayer {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+    #[test]
+    fn property_copies_per_display_span_and_duplicate() {
+        // PLAY-09 and PLAY-10: one copy per display, per span and per duplicate, made once.
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().to_str().unwrap();
+        let folder = temp.path().join("wallpapers/clean");
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("LivelyProperties.json");
+        std::fs::write(&source, "original").unwrap();
+        let source = source.to_str().unwrap();
+        let cases = [
+            (WallpaperArrangement::per, 1, "clean/1"),
+            (WallpaperArrangement::per, 2, "clean/2"),
+            (WallpaperArrangement::span, 2, "clean/span"),
+            (WallpaperArrangement::duplicate, 2, "clean/duplicate"),
+        ];
+        for (arrangement, display, leaf) in cases {
+            let copy = property_copy(library, &folder, display, arrangement, Some(source))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                copy,
+                temp.path()
+                    .join("SaveData/wpdata")
+                    .join(leaf)
+                    .join("LivelyProperties.json")
+            );
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), "original");
+            // An edit survives the next application, and the source is not read again.
+            std::fs::write(&copy, "edited").unwrap();
+            std::fs::write(source, "changed upstream").unwrap();
+            let again = property_copy(library, &folder, display, arrangement, Some(source))
+                .unwrap()
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(again).unwrap(), "edited");
+            std::fs::write(source, "original").unwrap();
+        }
+        // No source file: no copy, no folder (upstream returns before creating any).
+        let none = tempfile::tempdir().unwrap();
+        let plain = none.path().join("wallpapers/plain");
+        assert!(
+            property_copy(
+                none.path().to_str().unwrap(),
+                &plain,
+                1,
+                WallpaperArrangement::per,
+                None
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(!none.path().join("SaveData").exists());
+    }
+    /// Remembers where each window was last put.
+    #[derive(Clone, Default)]
+    struct Placed(Rc<RefCell<Vec<(WallpaperId, Rectangle)>>>);
+    impl DesktopLayer for Placed {
+        fn attach(
+            &mut self,
+            surface: WallpaperSurface,
+            _: WallpaperArrangement,
+        ) -> Result<(), LayerError> {
+            self.0
+                .borrow_mut()
+                .push((surface.id, surface.display.bounds));
+            Ok(())
+        }
+        fn detach(&mut self, _: WallpaperId) {}
+        fn relayout(&mut self, _: WallpaperArrangement) -> Result<(), LayerError> {
+            Ok(())
+        }
+    }
+    #[test]
+    // DISP-15, DISP-16: a display that moved or changed size moves and resizes its window; a
+    // span window follows the joint bounds of the displays.
+    fn display_changes_move_and_resize_the_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type":1,"FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let wide = |index: i32, width: i32, left: i32| DisplayMonitor {
+            bounds: Rectangle::new(left, 0, width, 300),
+            ..display(index)
+        };
+        for arrangement in [WallpaperArrangement::per, WallpaperArrangement::span] {
+            let settings = SettingsModel {
+                wallpaper_arrangement: arrangement,
+                wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let layer = Placed::default();
+            let placed = layer.0.clone();
+            let mut wallpapers = Wallpapers::new(
+                vec![wide(1, 400, 0), wide(2, 400, 400)],
+                Box::new(layer),
+                sender,
+            );
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            if arrangement == WallpaperArrangement::per {
+                wallpapers
+                    .set(&paths, &settings, &folder, "test-2", true)
+                    .unwrap();
+            }
+            while receiver.try_recv().is_ok() {}
+            let ids: Vec<String> = wallpapers.running.keys().cloned().collect();
+            for id in &ids {
+                wallpapers
+                    .event(json!({"id":id,"msg":{"Type":0,"Hwnd":100}}), arrangement)
+                    .unwrap();
+            }
+            placed.borrow_mut().clear();
+            // The second display is replaced by a wider one at another place.
+            let errors = wallpapers.update_displays(
+                vec![wide(1, 400, 0), wide(2, 700, 500)],
+                &[],
+                &paths,
+                &settings,
+            );
+            assert!(errors.is_empty(), "{errors:?}");
+            let last = |id: &str| {
+                placed
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|(placed, _)| placed.0 == id.parse::<u64>().unwrap())
+                    .map(|(_, bounds)| *bounds)
+            };
+            if arrangement == WallpaperArrangement::span {
+                assert_eq!(wallpapers.running.len(), 1);
+                assert_eq!(last(&ids[0]), Some(Rectangle::new(0, 0, 1200, 300)));
+            } else {
+                assert_eq!(last("1"), Some(Rectangle::new(0, 0, 400, 300)));
+                assert_eq!(last("2"), Some(Rectangle::new(500, 0, 700, 300)));
+            }
+        }
+    }
     #[test]
     fn experiments_remain_off_without_metadata() {
         let options = web_options("").unwrap();

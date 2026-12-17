@@ -400,6 +400,44 @@ mod tests {
             assert_eq!(got.2, LivelyPicturePlayer::mpv);
             assert_eq!(got.3, LivelyWebBrowser::cef);
         }
+        // A gif player whose binary is missing is replaced; the media player carries libvlc.
+        let gif_media_only = Installed {
+            media: true,
+            ..Default::default()
+        };
+        for (installed, gif, expected) in [
+            (none, LivelyGifPlayer::libvlcExt, LivelyGifPlayer::mpv),
+            (none, LivelyGifPlayer::mpv, LivelyGifPlayer::mpv),
+            (
+                gif_media_only,
+                LivelyGifPlayer::libvlcExt,
+                LivelyGifPlayer::libvlcExt,
+            ),
+        ] {
+            let got = apply(
+                V::mpv,
+                gif,
+                LivelyPicturePlayer::mpv,
+                LivelyWebBrowser::webview2,
+                installed,
+            );
+            assert_eq!(got.1, expected, "{gif:?}");
+        }
+        // Upstream turns any other picture player into mpv. Here that holds while mpv exists;
+        // without it the working player stays instead of trading it for one that is not there.
+        let wmf = |installed| {
+            apply(
+                V::mpv,
+                LivelyGifPlayer::mpv,
+                LivelyPicturePlayer::wmf,
+                LivelyWebBrowser::webview2,
+                installed,
+            )
+            .2
+        };
+        assert_eq!(wmf(all), LivelyPicturePlayer::mpv);
+        assert_eq!(wmf(gif_media_only), LivelyPicturePlayer::wmf);
+        assert_eq!(wmf(none), LivelyPicturePlayer::mpv);
     }
 
     #[test]
@@ -480,6 +518,7 @@ mod tests {
             state.settings.is_updated = true;
             state.settings.app_previous_version = Some(previous.into());
             state.settings.language = Some("de-DE".into());
+            state.settings.web_browser = LivelyWebBrowser::cef;
             state.settings.cef_disk_cache = true;
             state.settings.web_debug_port = Some("9222".into());
             state.settings.process_monitor_algorithm = ProcessMonitorAlgorithm::foreground;
@@ -510,6 +549,7 @@ mod tests {
         );
         assert_eq!(state.rules.len(), 1);
         assert!(state.settings.cef_disk_cache);
+        assert_eq!(state.settings.web_browser, LivelyWebBrowser::cef);
 
         changed(&mut state, "2.1.0.0");
         let settings = &state.settings;

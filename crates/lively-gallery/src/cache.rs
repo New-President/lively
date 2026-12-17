@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use lively_common::identity::Profile;
+
 use crate::GalleryError;
 
 /// How long a cached file counts as fresh.
@@ -18,10 +20,11 @@ pub struct DiskCache {
 }
 
 impl DiskCache {
-    /// `%TEMP%\Lively Wallpaper\gallery`, as `App.xaml.cs` passes it.
-    pub fn upstream_dir() -> PathBuf {
-        std::env::temp_dir()
-            .join("Lively Wallpaper")
+    /// The gallery folder in the selected product's temp cache.
+    pub fn profile_dir(profile: &Profile) -> PathBuf {
+        profile
+            .temp_root
+            .join(profile.identity.application_name())
             .join("gallery")
     }
 

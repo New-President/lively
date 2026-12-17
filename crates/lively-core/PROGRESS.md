@@ -37,27 +37,32 @@ the temporary web profile exist only after something asks for them.
 - A web player that exits with code 2 is "WebView2 not found" (WEB-25, category 8) and is
   not restarted.
 
-## Checked (2026-12-17)
+## Checked (2026-12-17, second pass)
 
-`cargo fmt -p lively-core --check`, `cargo clippy -p lively-core --all-targets -- -D warnings`
-and `cargo test -p lively-core` pass: 60 unit tests (including
-`layouts::tests::disconnected_layout_and_future_fields_survive_live_save`), the pipe
-integration and `web_runtime`. The ignored tests that start only owned fixtures pass with
-`--include-ignored --test-threads=1`: `preview` 7, `launch` 3, `playback` 4, `windows` 2,
-`private_profile` 1, `screensaver` 4, `close_completion` 1, `native_fixtures` 6,
-`cli_verbs` 1. Not rerun: `native_media`, `watchdog_crash` (need
-the real web player, mpv/libVLC or other crates' binaries).
+`cargo fmt`, `cargo clippy -p lively-core -p lively-desktop --all-targets -- -D warnings` and
+`cargo test -p lively-core -p lively-desktop` pass (72 core unit tests, 35 desktop). The ignored
+tests that start only owned fixtures pass with `--include-ignored --test-threads=1`:
+`cli_verbs` 1, `close_completion` 1, `launch` 4, `native_fixtures` 6, `playback` 5, `preview` 7,
+`private_profile` 1, `rpc` 1, `screensaver` 6, `screenshot_timeout` 1, `startup` 3, `windows` 2,
+`pipes` 1, `web_runtime` 1, `watchdog_crash` 1; with the web player (`LIVELY_WEB_PLAYER`):
+`web_close`, `web_e2e`, `web_input`. Cannot run here: `native_media` (needs `LIVELY_MPV`
+and `LIVELY_LIBVLC_DIR`).
+
+Defects fixed in this pass: the property folder was created for programs that have no
+properties (PLAY-10); libVLC exit code 87 is a player error of category 2 (LVLC-06); the web
+screenshot waits 5 s, not 15 (PLAY-08); a changed display list re-resolves the selected
+display (DISP-12); `WorkerW:` and `WallpaperPluginFail:` have their upstream categories.
+Every row's status and what is missing: PARITY_EVIDENCE.md, "Second pass".
 
 ## Next (in order)
 
-1. Close the test gaps listed in PARITY_EVIDENCE.md: RUN-05 (3.5 s), PLAY-03 and PLAY-05
-   (reported message), PLAY-09 (span, duplicate), PLAY-12 (media player), START-01; walk
-   RPC-05, RPC-14, DISP-21 against their row text.
-2. `tests/playback.rs::property_copies` ignores the result of `core.set(&plain, 2)`; assert
-   that the program runs, or the PLAY-10 check also passes when it never starts.
-3. `web_close` and `web_e2e` passed with the current web player (2026-12-17); rerun after player changes.
-4. Remaining todo rows: RUN, RPC, CLI, PAUSE, DISP, SCR, UPD, FIRST, LIB.
-5. WEB-20: pass the per-wallpaper storage separation only when the web player supports it.
+1. Manual steps on the real desktop (not allowed in tests): splash (FIRST-01), lock/RDP/battery
+   (PAUSE-04/06/07), real screensaver input, cursor, lock and topmost (SCR-14/17..19/21), tray
+   rows. Each is written in PARITY_EVIDENCE.md next to its row.
+2. Owners elsewhere: the UI deletes library items (LIB-48) and clears `IsUpdatedNotify`
+   (FIRST-06); RPC-22 overlay; the pipe name differs from upstream on purpose (RPC-01).
+3. Re-run `native_media` where mpv and libVLC exist.
+4. WEB-20: pass the per-wallpaper storage separation only when the web player supports it.
 
 ## Open
 

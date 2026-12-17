@@ -1,0 +1,372 @@
+//! The core's RPC services over a real pipe, with stand-in players and a stand-in UI.
+#![cfg(windows)]
+mod support;
+
+use lively_ipc::{
+    AppUpdaterClient, CommandsClient, DisplayManagerClient, UserSettingsClient,
+    commands::RestartRequest,
+    desktop::{
+        CloseAllWallpapersRequest, CloseWallpaperLibraryRequest, CloseWallpaperMonitorRequest,
+    },
+    update::{GetLatestReleaseRequest, SwitchReleaseChannelRequest},
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use support::harness::{Core, Data, example};
+
+const VIDEO: i32 = 7;
+const PLAYER: &str = "fake_media.exe";
+const UI: &str = "preview_ui.exe";
+
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// One message of a stream, or a failure when none comes.
+async fn next<T>(stream: &mut tonic::Streaming<T>, what: &str) -> T {
+    tokio::time::timeout(Duration::from_secs(20), stream.message())
+        .await
+        .unwrap_or_else(|_| panic!("no event: {what}"))
+        .unwrap()
+        .unwrap_or_else(|| panic!("the stream ended: {what}"))
+}
+
+/// What the stand-in UI was asked, one line each.
+fn ui_lines(record: &Path) -> Vec<String> {
+    std::fs::read_to_string(record)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn starts(record: &Path) -> Vec<String> {
+    ui_lines(record)
+        .into_iter()
+        .filter(|line| line.starts_with("STARTED"))
+        .collect()
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// RPC-03, RPC-06, RPC-08 (app theme), RPC-09, RPC-11, RPC-13 (fields), RPC-16, RPC-18, RPC-20,
+// RPC-21: every service answers over the pipe, and the streams deliver without polling.
+fn services_over_the_pipe() {
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+        settings.audio_volume_global = 40;
+    });
+    let (folder, file) = data.wallpaper("rich", VIDEO, "rich.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    std::fs::write(Path::new(&folder).join("thumb.jpg"), "t").unwrap();
+    std::fs::write(Path::new(&folder).join("prev.gif"), "p").unwrap();
+    std::fs::write(
+        Path::new(&folder).join("LivelyInfo.json"),
+        serde_json::json!({"Type":VIDEO,"FileName":"rich.mp4","Thumbnail":"thumb.jpg","Preview":"prev.gif"})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        Path::new(&folder).join("LivelyProperties.json"),
+        r#"{"speed":{"type":"slider","value":1,"min":0,"max":10}}"#,
+    )
+    .unwrap();
+    let record = data.temp.path().join("ui.txt");
+    let ui = example("preview_ui");
+    let fake = example("fake_media");
+    let environment: [(&str, &Path); 3] = [
+        ("LIVELY_UI", &ui),
+        ("LIVELY_PREVIEW_RECORD", &record),
+        ("LIVELY_MEDIA_PLAYER", &fake),
+    ];
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Services", &environment).await;
+        let mut commands = CommandsClient::new(core.channel());
+        let mut settings = UserSettingsClient::new(core.channel());
+        let mut screens = DisplayManagerClient::new(core.channel());
+        let mut updates = AppUpdaterClient::new(core.channel());
+
+        // RPC-11: where the program is, its version, and that the desktop layer is up.
+        let stats = core.desktop.get_core_stats(()).await.unwrap().into_inner();
+        assert_eq!(
+            Path::new(&stats.base_directory),
+            Path::new(env!("CARGO_BIN_EXE_Lively")).parent().unwrap()
+        );
+        assert_eq!(stats.assembly_version, lively_models::default_app_version());
+        assert!(stats.is_core_initialized);
+
+        // RPC-03: the UI commands. The first start, a second show goes to the same process,
+        // a restart is a new process, restart with arguments passes them on, and close ends it.
+        commands.show_ui(()).await.unwrap();
+        until("the UI started", || starts(&record).len() == 1).await;
+        commands.show_ui(()).await.unwrap();
+        until("the UI was asked forward", || {
+            ui_lines(&record).iter().any(|line| line == "WM SHOW")
+        })
+        .await;
+        assert_eq!(starts(&record).len(), 1);
+        commands.save_rect_ui(()).await.unwrap();
+        commands.restart_ui(()).await.unwrap();
+        until("the UI restarted", || starts(&record).len() == 2).await;
+        commands
+            .restart_ui_with_args(RestartRequest {
+                start_args: "--menu library".into(),
+            })
+            .await
+            .unwrap();
+        until("the UI restarted with arguments", || {
+            starts(&record)
+                .iter()
+                .any(|s| s.ends_with("--menu library"))
+        })
+        .await;
+        let processes = core.wait_players(UI, 1).await;
+        commands.close_ui(()).await.unwrap();
+        for process in processes {
+            assert!(process.exited(10_000), "the UI was not closed");
+            process.release();
+        }
+        // An automation command is the command line a second launch forwards.
+        commands
+            .automation_command(lively_ipc::commands::AutomationCommandRequest {
+                args: vec!["app".into(), "--volume".into(), "+5".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            settings
+                .get_settings(())
+                .await
+                .unwrap()
+                .into_inner()
+                .audio_volume_global,
+            45
+        );
+
+        // RPC-06: the screens, their joint bounds, and the stream that follows a change.
+        let mut changed = screens
+            .subscribe_display_changed(())
+            .await
+            .unwrap()
+            .into_inner();
+        let all = screens.get_screens(()).await.unwrap().into_inner().screens;
+        assert_eq!(all.len(), 2);
+        let bounds = screens
+            .get_virtual_screen_bounds(())
+            .await
+            .unwrap()
+            .into_inner();
+        let widest = all
+            .iter()
+            .map(|s| s.bounds.unwrap().x + s.bounds.unwrap().width);
+        assert_eq!(bounds.width, widest.max().unwrap());
+
+        // RPC-09 and RPC-08: a display that is not there becomes the primary one; a new
+        // application theme restarts the UI.
+        let mut wanted = settings.get_settings(()).await.unwrap().into_inner();
+        wanted.selected_display = Some(lively_ipc::settings::GetScreensResponse {
+            device_id: "gone".into(),
+            ..Default::default()
+        });
+        wanted.application_theme = wanted.application_theme % 2 + 1;
+        commands.show_ui(()).await.unwrap();
+        let before = starts(&record).len();
+        settings.set_settings(wanted).await.unwrap();
+        let after = settings.get_settings(()).await.unwrap().into_inner();
+        let primary = all.iter().find(|s| s.is_primary).unwrap();
+        assert_eq!(after.selected_display.unwrap().device_id, primary.device_id);
+        let saved: serde_json::Value =
+            lively_common::JsonStorage::load(data.temp.path().join("Settings.json")).unwrap();
+        assert_eq!(
+            saved["SelectedDisplay"]["DeviceId"],
+            serde_json::json!(primary.device_id)
+        );
+        until("the UI restarted for the theme", || {
+            starts(&record).len() > before
+        })
+        .await;
+
+        // RPC-16 and RPC-13: a change is announced, and the wallpaper is described.
+        let mut wallpaper_changes = core
+            .desktop
+            .subscribe_wallpaper_changed(())
+            .await
+            .unwrap()
+            .into_inner();
+        core.set(&folder, 1).await.unwrap();
+        next(&mut wallpaper_changes, "wallpaper set").await;
+        let mut listed = core.desktop.get_wallpapers(()).await.unwrap().into_inner();
+        let item = next(&mut listed, "the running wallpaper").await;
+        assert_eq!(Path::new(&item.lively_info_path), Path::new(&folder));
+        assert_eq!(item.screen.as_ref().unwrap().device_id, primary.device_id);
+        assert!(item.thumbnail_path.ends_with("thumb.jpg"), "{item:?}");
+        assert!(item.preview_path.ends_with("prev.gif"), "{item:?}");
+        assert!(
+            Path::new(&item.property_copy_path).is_file()
+                && item.property_copy_path.contains("SaveData"),
+            "{item:?}"
+        );
+        assert_eq!(item.category, VIDEO);
+
+        // RPC-18: a message for one display reaches that player, and an empty display id all.
+        core.set(&folder, 2).await.unwrap();
+        core.message(r#"{"Type":9,"Volume":12}"#).await;
+        let log = Path::new(&folder).join("rich.mp4.log");
+        until("the volume reached both players", || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.contains(r#""Volume":12"#))
+                .count()
+                >= 2
+        })
+        .await;
+
+        // RPC-16: closing is announced as well.
+        core.desktop
+            .close_wallpaper_monitor(CloseWallpaperMonitorRequest {
+                monitor_id: "virtual-2".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        next(&mut wallpaper_changes, "wallpaper closed").await;
+        core.desktop
+            .close_wallpaper_library(CloseWallpaperLibraryRequest {
+                lively_info_path: folder.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        core.wait_running(0).await;
+        core.wait_players(PLAYER, 0).await;
+        // RPC-15: and all of them at once.
+        core.set(&folder, 1).await.unwrap();
+        core.set(&folder, 2).await.unwrap();
+        core.wait_running(2).await;
+        core.desktop
+            .close_all_wallpapers(CloseAllWallpapersRequest::default())
+            .await
+            .unwrap();
+        core.wait_running(0).await;
+        core.wait_players(PLAYER, 0).await;
+
+        // DISP-12 and RPC-06 again: with the second display selected, removing it reaches the
+        // subscriber, GetScreens follows, and the selection falls back to the primary display.
+        let mut wanted = settings.get_settings(()).await.unwrap().into_inner();
+        let second = all.iter().find(|s| !s.is_primary).unwrap();
+        wanted.selected_display = Some(lively_ipc::settings::GetScreensResponse {
+            device_id: second.device_id.clone(),
+            index: second.index,
+            ..Default::default()
+        });
+        settings.set_settings(wanted).await.unwrap();
+        assert_eq!(
+            settings
+                .get_settings(())
+                .await
+                .unwrap()
+                .into_inner()
+                .selected_display
+                .unwrap()
+                .device_id,
+            second.device_id
+        );
+        data.set_displays(1);
+        core.displays_changed();
+        next(&mut changed, "display change").await;
+        assert_eq!(
+            settings
+                .get_settings(())
+                .await
+                .unwrap()
+                .into_inner()
+                .selected_display
+                .unwrap()
+                .device_id,
+            primary.device_id
+        );
+        let saved: serde_json::Value =
+            lively_common::JsonStorage::load(data.temp.path().join("Settings.json")).unwrap();
+        assert_eq!(
+            saved["SelectedDisplay"]["DeviceId"],
+            serde_json::json!(primary.device_id)
+        );
+        assert_eq!(
+            screens
+                .get_screens(())
+                .await
+                .unwrap()
+                .into_inner()
+                .screens
+                .len(),
+            1
+        );
+
+        // RPC-20: the update service of a fork with no release feed (as the tests run): the
+        // status is "not checked", a request that needs the feed is refused with that reason,
+        // and the subscribers are told after each check.
+        let mut checked = updates
+            .subscribe_update_checked(())
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(
+            updates
+                .get_update_status(())
+                .await
+                .unwrap()
+                .into_inner()
+                .status,
+            3
+        );
+        // A build that never checks answers the check and leaves the status as it was.
+        updates.check_update(()).await.unwrap();
+        assert_eq!(
+            updates
+                .get_update_status(())
+                .await
+                .unwrap()
+                .into_inner()
+                .status,
+            3
+        );
+        next(&mut checked, "update checked").await;
+        let refused = updates
+            .switch_release_channel(SwitchReleaseChannelRequest { channel: 1 })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("no update repository"),
+            "{refused}"
+        );
+        next(&mut checked, "channel switched").await;
+        // UPD-08: a switch to the channel already in use is ignored, so it needs no
+        // repository and starts no download; an unknown channel is refused.
+        updates
+            .switch_release_channel(SwitchReleaseChannelRequest { channel: 0 })
+            .await
+            .unwrap();
+        updates
+            .switch_release_channel(SwitchReleaseChannelRequest { channel: 7 })
+            .await
+            .unwrap_err();
+        let refused = updates
+            .get_latest_release(GetLatestReleaseRequest { channel: 0 })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("no update repository"),
+            "{refused}"
+        );
+        // Nothing was found, so starting an update does nothing.
+        updates.start_update(()).await.unwrap();
+        core.shut_down().await;
+    });
+}

@@ -163,6 +163,22 @@ fn create_accept_cancel_and_edit_are_pending_until_final_publication() {
         let saved: Value =
             lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
         assert_eq!(saved["Title"], "Accepted title");
+        assert_eq!(saved["Author"], "Author");
+        assert_eq!(saved["Desc"], "Description");
+        assert_eq!(saved["Contact"], "https://example.org/");
+        let thumbnail = saved["Thumbnail"].as_str().unwrap();
+        assert!(
+            thumbnail.starts_with("preview-") && thumbnail.ends_with(".jpg"),
+            "{thumbnail}"
+        );
+        assert_eq!(
+            image::ImageReader::open(folder.join(thumbnail))
+                .unwrap()
+                .with_guessed_format()
+                .unwrap()
+                .format(),
+            Some(image::ImageFormat::Jpeg)
+        );
         assert!(image::open(folder.join(saved["Thumbnail"].as_str().unwrap())).is_ok());
         assert_eq!(
             std::fs::read(folder.join("import.mp4")).unwrap(),
@@ -263,6 +279,35 @@ fn create_accept_cancel_and_edit_are_pending_until_final_publication() {
         assert!(!destination.exists());
         let work = destination.parent().unwrap().join(".lively-preview-work");
         assert!(!work.exists(), "staging left behind");
+        // RPC-22: the UI is told to show its busy overlay when a session begins (again when
+        // the UI has only just started) and to hide it when the session has ended: one hide
+        // for each of the four sessions, each after a show, and the last line is a hide.
+        let busy: Vec<String> = std::fs::read_to_string(&record)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("LM "))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            busy.first().map(String::as_str),
+            Some("LM SHOWBUSY"),
+            "{busy:?}"
+        );
+        assert_eq!(
+            busy.last().map(String::as_str),
+            Some("LM HIDEBUSY"),
+            "{busy:?}"
+        );
+        assert_eq!(
+            busy.iter().filter(|l| *l == "LM HIDEBUSY").count(),
+            4,
+            "{busy:?}"
+        );
+        assert!(
+            busy.windows(2)
+                .all(|pair| pair != ["LM HIDEBUSY", "LM HIDEBUSY"]),
+            "{busy:?}"
+        );
         core.shut_down().await;
     });
 }

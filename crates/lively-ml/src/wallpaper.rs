@@ -6,6 +6,7 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -63,12 +64,23 @@ pub fn create_depth_wallpaper(
     let image = limit_size(image);
     let depth = resize_exact(&depth, image.width(), image.height());
 
+    if let Some(parent) = request.destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // Claim the folder before writing so a competing caller's folder is never cleaned up.
+    fs::create_dir(request.destination)?;
     let result = write(&request, &image, &depth);
     if result.is_err()
-        && request.destination.exists()
         && let Err(error) = fs::remove_dir_all(request.destination)
+        && error.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!("cannot remove unfinished wallpaper: {error}");
+        // FileUtil.TryDeleteDirectoryAsync retries once after one second.
+        std::thread::sleep(Duration::from_secs(1));
+        if let Err(error) = fs::remove_dir_all(request.destination)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("cannot remove unfinished wallpaper: {error}");
+        }
     }
     result
 }

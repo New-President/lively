@@ -73,7 +73,11 @@ pub fn select(
     Ok(backend)
 }
 pub fn error_category(message: &str) -> i32 {
-    if message.contains("MediaCodecMissing:") {
+    if message.contains("WorkerW:") {
+        0
+    } else if message.contains("WallpaperPluginFail:") {
+        2
+    } else if message.contains("MediaCodecMissing:") {
         4
     } else if message.contains("PluginNotFound:") {
         3
@@ -98,7 +102,9 @@ mod tests {
     // RPC-17: the category a subscriber receives, in upstream's numbering.
     fn error_categories() {
         for (message, category) in [
+            ("WorkerW: no desktop layer", 0),
             ("WallpaperNotFound: file not found: a.mp4", 1),
+            ("WallpaperPluginFail: Error initializing", 2),
             ("PluginNotFound: mpv.exe", 3),
             ("MediaCodecMissing: hevc", 4),
             ("MsixNotAllowed: applications", 5),
@@ -109,6 +115,75 @@ mod tests {
         ] {
             assert_eq!(error_category(message), category, "{message}");
         }
+    }
+    #[test]
+    // TYPE-09, TYPE-10, TYPE-11, TYPE-12: the player each setting value runs, or the error.
+    fn media_routing_tables() {
+        let run = |kind, adjust: &dyn Fn(&mut SettingsModel), no_desktop| {
+            let mut settings = SettingsModel::default();
+            adjust(&mut settings);
+            select(kind, &settings, false, no_desktop).map_err(|e| e.to_string())
+        };
+        let video = |player| {
+            run(
+                WallpaperType::video,
+                &move |s: &mut SettingsModel| s.video_player = player,
+                true,
+            )
+        };
+        for (player, backend) in [
+            (LivelyMediaPlayer::wmf, Backend::Wmf),
+            (LivelyMediaPlayer::libvlcExt, Backend::LibVlc),
+            (LivelyMediaPlayer::mpv, Backend::Mpv),
+            (LivelyMediaPlayer::vlc, Backend::Vlc),
+        ] {
+            assert_eq!(video(player), Ok(backend), "{player:?}");
+        }
+        for player in [
+            LivelyMediaPlayer::libmpv,
+            LivelyMediaPlayer::libmpvExt,
+            LivelyMediaPlayer::libvlc,
+        ] {
+            let error = video(player).unwrap_err();
+            assert!(error.starts_with("DeprecatedPlayer:"), "{player:?} {error}");
+        }
+        let gif = |player| {
+            run(
+                WallpaperType::gif,
+                &move |s: &mut SettingsModel| s.gif_player = player,
+                true,
+            )
+        };
+        assert_eq!(gif(LivelyGifPlayer::mpv), Ok(Backend::Mpv));
+        assert_eq!(gif(LivelyGifPlayer::libvlcExt), Ok(Backend::LibVlc));
+        assert!(
+            gif(LivelyGifPlayer::libmpvExt)
+                .unwrap_err()
+                .starts_with("DeprecatedPlayer:")
+        );
+        assert!(
+            gif(LivelyGifPlayer::win10Img)
+                .unwrap_err()
+                .starts_with("PluginNotFound:")
+        );
+        let picture = |player, no_desktop| {
+            run(
+                WallpaperType::picture,
+                &move |s: &mut SettingsModel| s.picture_player = player,
+                no_desktop,
+            )
+        };
+        assert_eq!(picture(LivelyPicturePlayer::mpv, false), Ok(Backend::Mpv));
+        assert_eq!(picture(LivelyPicturePlayer::wmf, false), Ok(Backend::Wmf));
+        assert_eq!(
+            picture(LivelyPicturePlayer::winApi, false),
+            Ok(Backend::PictureApi)
+        );
+        assert!(
+            picture(LivelyPicturePlayer::picture, false)
+                .unwrap_err()
+                .starts_with("PluginNotFound:")
+        );
     }
     #[test]
     // TYPE-01..14: every wallpaper category, explicit deprecation, packaged app restriction and safe no-desktop pictures.

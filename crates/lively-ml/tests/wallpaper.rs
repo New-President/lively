@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use image::{Rgb, RgbImage};
+use image::{ImageDecoder, ImageReader, Rgb, RgbImage};
 use lively_ml::{DepthEstimator, DepthMap, DepthWallpaper, MlError, create_depth_wallpaper};
 
 /// Depth rising from left to right on a 4x2 grid.
@@ -51,7 +51,7 @@ impl Fixture {
                 image: picture,
                 template_dir: &self.template,
                 destination: &destination,
-                description: "Made from a picture",
+                description: "AI generated depth wallpaper",
                 app_version: "3.0.0",
             },
         );
@@ -106,10 +106,34 @@ fn writes_the_files_the_template_expects() {
         serde_json::from_str(&fs::read_to_string(out.join("LivelyInfo.json")).unwrap()).unwrap();
     assert_eq!(info["title"], "Holiday");
     assert_eq!(info.get("Title"), None);
-    assert_eq!(info["Desc"], "Made from a picture");
+    assert_eq!(info["Desc"], "AI generated depth wallpaper");
     assert_eq!(info["AppVersion"], "3.0.0");
     assert_eq!(info["Type"], 1);
     assert_eq!(info["Extra"][0], 1);
+}
+
+#[test]
+fn thumbnail_fills_the_frame_with_a_centred_crop() {
+    let fixture = Fixture::new(INFO);
+    let picture = fixture.dir.path().join("panorama.png");
+    // A 960x270 source has to lose 240 pixels from each end at 480x270.
+    RgbImage::from_fn(960, 270, |x, _| {
+        Rgb(match x {
+            0..200 | 760.. => [220, 220, 220],
+            200..400 => [45, 45, 45],
+            400..560 => [135, 135, 135],
+            _ => [90, 90, 90],
+        })
+    })
+    .save(&picture)
+    .unwrap();
+    let (result, out) = fixture.create(&mut Ramp { seen: None }, &picture);
+    result.unwrap();
+    let thumbnail = image::open(out.join("thumbnail.jpg")).unwrap().into_rgb8();
+    assert_eq!(thumbnail.dimensions(), (480, 270));
+    for (x, expected) in [(8, 45), (240, 135), (471, 90)] {
+        assert!(thumbnail.get_pixel(x, 135).0[0].abs_diff(expected) <= 3);
+    }
 }
 
 #[test]
@@ -158,11 +182,34 @@ fn photos_are_turned_upright() {
 }
 
 #[test]
+fn wallpaper_images_drop_source_exif_metadata() {
+    let fixture = Fixture::new(INFO);
+    let picture = fixture.dir.path().join("metadata.jpg");
+    rotated_jpeg(&picture, 64, 32);
+    let exif = |path: &Path| {
+        ImageReader::open(path)
+            .unwrap()
+            .into_decoder()
+            .unwrap()
+            .exif_metadata()
+            .unwrap()
+    };
+    assert!(exif(&picture).is_some());
+
+    let (result, out) = fixture.create(&mut Ramp { seen: None }, &picture);
+    result.unwrap();
+    assert!(exif(&out.join("media/image.jpg")).is_none());
+    assert!(exif(&out.join("thumbnail.jpg")).is_none());
+}
+
+#[test]
 fn a_failure_removes_the_unfinished_folder() {
     let fixture = Fixture::new("not json");
     let picture = fixture.picture("a.png", 8, 8);
     let (result, out) = fixture.create(&mut Ramp { seen: None }, &picture);
-    assert!(matches!(result, Err(MlError::Template(_))));
+    assert!(
+        matches!(result, Err(MlError::Template(message)) if message.starts_with("bad LivelyInfo.json:"))
+    );
     assert!(!out.exists());
 }
 

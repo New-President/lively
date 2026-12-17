@@ -6,6 +6,15 @@ use windows::Win32::{
 };
 pub struct Pinned(HANDLE);
 impl Pinned {
+    #[allow(
+        dead_code,
+        reason = "Only tests that compare player identities need the PID."
+    )]
+    pub fn pid(&self) -> u32 {
+        // SAFETY: the retained process handle has limited-query access.
+        unsafe { GetProcessId(self.0) }
+    }
+
     pub fn release(self) {
         let handle = self.0;
         std::mem::forget(self);

@@ -21,6 +21,11 @@ fn media_player() -> PathBuf {
     std::env::var_os("LIVELY_MEDIA_PLAYER")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
+            let player =
+                Path::new(env!("CARGO_BIN_EXE_Lively")).with_file_name("Lively_Player_Media.exe");
+            if player.is_file() {
+                return player;
+            }
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../target-lively-player-media/debug/Lively_Player_Media.exe")
         })
@@ -131,7 +136,13 @@ fn media_foundation_picture_and_video() {
     let (video, file) = data.wallpaper("video", VIDEO, "green.mp4");
     green_video(&mpv, &file);
     lively_ipc::runtime().unwrap().block_on(async {
-        let mut core = Core::start(&data, "NativeWmf", &[("LIVELY_MEDIA_PLAYER", &player)]).await;
+        let mut core = Core::start_configured(&data, "NativeWmf", &[], |command| {
+            // mpv encodes the fixture, but detecting it would select the mpv picture player.
+            command
+                .env("LIVELY_MEDIA_PLAYER", &player)
+                .env_remove("LIVELY_MPV");
+        })
+        .await;
         let name = file_name(&player);
         lifecycle(&mut core, &data, &picture, &name, "picture").await;
         lifecycle(&mut core, &data, &video, &name, "video").await;

@@ -109,22 +109,34 @@ impl Core {
         environment: &[(&str, &Path)],
         args: &[&str],
     ) -> Self {
+        Self::start_configured(data, label, args, |command| {
+            command.envs(environment.iter().copied());
+        })
+        .await
+    }
+
+    pub async fn start_configured(
+        data: &Data,
+        label: &str,
+        args: &[&str],
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let pipe = format!(r"\\.\pipe\LivelyRust.{label}.{}", std::process::id());
-        let mut command = Command::new(env!("CARGO_BIN_EXE_Lively"));
+        let executable = Path::new(env!("CARGO_BIN_EXE_Lively"));
+        let mut watchdog = executable.with_file_name("lively-watchdog.exe");
+        if !watchdog.is_file() {
+            watchdog = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target-lively-cli/debug/lively-watchdog.exe");
+        }
+        let mut command = Command::new(executable);
         command
-            .env(
-                "LIVELY_WATCHDOG",
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target-lively-cli/debug/lively-watchdog.exe"),
-            )
+            .env("LIVELY_WATCHDOG", watchdog)
             .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
             .arg(data.temp.path())
             .arg("--virtual-displays")
             .arg(&data.displays)
             .args(args);
-        for (name, value) in environment {
-            command.env(name, value);
-        }
+        configure(&mut command);
         let process = command.spawn().unwrap();
         let channel = lively_ipc::connect(&pipe, Duration::from_secs(30))
             .await

@@ -16,7 +16,8 @@ fn main() -> anyhow::Result<()> {
     let mut modes = BTreeMap::<String, String>::new();
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
-        let value: Value = serde_json::from_str(&line?)?;
+        let line = line?;
+        let value: Value = serde_json::from_str(&line)?;
         let id = value["id"].as_str().unwrap_or_default().to_owned();
         if value.get("create").is_some() {
             let mode = value
@@ -24,6 +25,14 @@ fn main() -> anyhow::Result<()> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
+            // Tests that need to know what the core asked for set this to a file name.
+            if let Some(path) = std::env::var_os("LIVELY_FAKE_WEB_RECORD") {
+                use std::fs::OpenOptions;
+                writeln!(
+                    OpenOptions::new().create(true).append(true).open(path)?,
+                    "{line}"
+                )?;
+            }
             modes.insert(id.clone(), mode);
             writeln!(out, "{}", json!({"id":id,"msg":{"Type":2,"Success":true}}))?;
         } else if value.pointer("/msg/Type").and_then(Value::as_i64) == Some(5) {

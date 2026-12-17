@@ -28,7 +28,8 @@ impl MessageWindow {
         };
         // SAFETY: procedure has static lifetime; class name is a terminated static string.
         unsafe {
-            if RegisterClassW(&class) == 0 {
+            // A second window of the process (tests make several) finds the class there.
+            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
                 return Err(windows::core::Error::from_thread());
             }
             match CreateWindowExW(

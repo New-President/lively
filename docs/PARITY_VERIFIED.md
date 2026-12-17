@@ -122,3 +122,83 @@ core tests, 33 isolated core integration tests (with the current web player, als
 
 Rows: SCR-26, 28, 29, 31 (`crates/lively-ui/tests/screensaver.rs`) and PROP-14
 (`crates/lively-ui/tests/property_localization.rs`).
+
+## Media and desktop rows read by the manager, 2026-12-17 12:40
+
+Read against the upstream source; the suites passed in the 11:40 run.
+
+- MPV-01 to 18 and 20, VLC-01 and 02: argument lists, commands and exit codes match
+  `VideoMpvPlayer.cs` and `VideoVlcPlayer.cs` (`tests/contracts.rs`, `tests/mpv_player.rs`).
+- DESK-07, DESK-16: parent of real windows on a fake desktop; DESK-25: scaler to position.
+- DISP-04: the synthetic id was recomputed separately from upstream's
+  `X-Y-Width-Height` string.
+
+Held: DESK-12 and DESK-21 (manual part open), DESK-13 (error box and reset in the core
+not shown), DESK-05, DESK-22 and PLAY-13 (manual or core check), DISP-03 (the layout
+fixture has no display in it) and PLAY-14 (only the media player is tested, not the web player).
+
+## Core rows, 2026-12-17 13:40
+
+161 rows from the second pass in `crates/lively-core/PARITY_EVIDENCE.md`. The manager read
+the source changes, the service, start, playback, launch, migration and bundle tests, and
+accepted the other rows from the named tests and their results. Run again by the manager:
+format, strict Clippy, 72 core and 34 desktop unit tests, 75 shell tests and every isolated
+core integration test.
+
+- PLAY: 03, 05, 08, 09, 10
+- TYPE: 09, 10, 11, 12
+- LVLC: 06
+- RUN: 03, 04, 05
+- START: 01, 02, 06, 07, 08, 09, 23, 26, 27, 28, 29
+- CLI: 06, 07, 10, 11, 12, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, 35, 37, 38, 42, 43, 44
+- RPC: 03, 06, 09, 10, 11, 12, 13, 15, 16, 17, 18, 19
+- DISP: 03, 06, 07, 09, 10, 12, 13, 14, 15, 18, 19
+- PAUSE: 02, 03, 10, 11, 12, 13, 15, 16
+- FIRST: 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 17, 21, 27
+- UPD: 01, 04, 05, 06
+- SCR: 01, 03, 06, 07, 08, 10, 11, 15, 20, 22, 23, 25
+- LIB: 25, 26, 35, 36
+- TRAY: 09, 10, 11, 12, 14, 15, 16, 18, 19
+- SET: 01, 02, 72, 10, 11, 12, 13, 14, 15, 16, 50, 23, 24, 31, 33, 34, 35, 44, 32, 51, 36, 47, 77, 49, 65, 78, 79, 80
+
+Two first-run failures came from the manager's `LIVELY_MPV` setting: with mpv present the
+core replaces the Media Foundation picture player, as upstream does. `playback` passes
+without it. `media_foundation_picture_and_video` still has to keep `LIVELY_MPV` away from
+its core before it can pass. `cli_verbs` failed once with "watchdog receipt timed out" and
+then passed four times; the cause of that 5-second stall is not known.
+
+Held: CLI-18 (a new process is not asserted), DISP-08 (three displays not run), DISP-17
+(unreadable folder not tested), LIB-37 (program project not run), UPD-07 (only a tampered
+download is tested, not a failed start), TRAY-17 (manual).
+
+## Interface rows, 2026-12-17 13:55
+
+Format, strict Clippy and the full interface test run passed again for the manager. Rows:
+SCR-33, SET-09, 21, 39, 43, 59, 60, 61, 73, GAL-01, 06, 09, 11, 12, 15, 17, 18, 19, 20.
+The gallery tests use a local mock server. SET-59 to 61 combine the control (interface)
+with the layout and timer (core).
+
+Deviation kept, SET-61: upstream stores the list position as the number of minutes
+(`SettingsScreensaverViewModel.cs:82-89`), so "10 minutes" becomes 5. Ours stores 10.
+
+An early gallery test wrote mock wallpapers into the default Rust profile. The agent
+removed them and passes the library folder explicitly now; after a full test run the
+folder does not exist.
+
+## Depth model and gallery cache (GPT 6.2 Sol trial), 2026-12-17
+
+The manager read the whole diff against `DepthEstimateWallpaperViewModel.cs` and
+`MiDaS.cs`, and ran format, Clippy, the tests of both crates and the two tests that need
+ONNX Runtime 1.22. ML-03 and ML-08 are verified. Held: ML-01, 02, 06, 07 (dialog and
+HTTPS download not built), ML-04 (no comparison with the real upstream model), GAL-13
+(the interface still passes its own cache folder).
+
+## Core gaps (GPT 6.2 Sol trial), 2026-12-17 14:15
+
+The manager read the diff and ran format, Clippy, the default tests and every isolated core
+suite again, with `native_media` on real players; all passed. Verified: CLI-18, DISP-08,
+DISP-17, LIB-37, UPD-07. Reload now closes the old player before it replies, like
+`WinDesktopCore.RestartWallpaper`.
+
+Open: the single "watchdog receipt timed out" was not reproduced in 16 more runs, half of
+them under CPU load. No cause was found and the 5-second limit is unchanged.

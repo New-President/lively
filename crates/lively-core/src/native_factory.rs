@@ -156,3 +156,86 @@ pub fn set_picture(
     )?;
     Ok(())
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(file: &str) -> LibraryModel {
+        LibraryModel {
+            file_path: Some(file.into()),
+            lively_info: Some(LivelyInfoModel {
+                kind: WallpaperType::video,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn process(backend: Backend, settings: &SettingsModel, file: &str) -> ProcessLaunch {
+        let paths = lively_common::CommonPaths::new(Path::new("."), Path::new("."));
+        let bounds = Rectangle::new(0, 0, 1920, 1080);
+        match launch(backend, &model(file), settings, &paths, None, bounds, true).unwrap() {
+            Launch::Process(process) => process,
+            Launch::Mpv(..) => panic!("not a process"),
+        }
+    }
+
+    #[test]
+    // SET-24, SET-32, SET-51: the wait time, hardware decoding and scaling reach the players.
+    fn settings_reach_the_player_launches() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("program.exe");
+        std::fs::write(&program, "x").unwrap();
+        // SAFETY: the only test that sets these; they name stand-in files for the lookups.
+        unsafe {
+            std::env::set_var("LIVELY_MEDIA_PLAYER", &program);
+            std::env::set_var("LIVELY_VLC", &program);
+            std::env::set_var("LIVELY_MPV", &program);
+        }
+        let with = |change: &dyn Fn(&mut SettingsModel)| {
+            let mut settings = SettingsModel::default();
+            change(&mut settings);
+            settings
+        };
+        let hardware = |on| with(&|s| s.video_player_hw_accel = on);
+        let scaling = |value| with(&|s| s.wallpaper_scaling = value);
+        for backend in [Backend::LibVlc, Backend::Vlc] {
+            assert_ne!(
+                process(backend, &hardware(true), "a.mp4").args,
+                process(backend, &hardware(false), "a.mp4").args,
+                "{backend:?} ignores hardware decoding"
+            );
+        }
+        for backend in [Backend::Wmf, Backend::Vlc] {
+            assert_ne!(
+                process(backend, &scaling(WallpaperScaler::fill), "a.mp4").args,
+                process(backend, &scaling(WallpaperScaler::uniform), "a.mp4").args,
+                "{backend:?} ignores the scaler"
+            );
+        }
+        let settings = with(&|s| {
+            s.wallpaper_wait_time = 1234;
+            s.video_player_hw_accel = false;
+            s.wallpaper_scaling = WallpaperScaler::uniform;
+        });
+        assert_eq!(
+            process(Backend::Wmf, &settings, "a.mp4").timeout,
+            Duration::from_millis(1234)
+        );
+        let paths = lively_common::CommonPaths::new(Path::new("."), Path::new("."));
+        let Launch::Mpv(options, scaler) = launch(
+            Backend::Mpv,
+            &model("a.mp4"),
+            &settings,
+            &paths,
+            None,
+            Rectangle::new(0, 0, 1, 1),
+            true,
+        )
+        .unwrap() else {
+            panic!("mpv is not a process launch");
+        };
+        assert!(!options.hardware_decoding);
+        assert_eq!(scaler, WallpaperScaler::uniform);
+    }
+}

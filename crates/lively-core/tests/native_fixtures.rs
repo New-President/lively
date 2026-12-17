@@ -70,6 +70,74 @@ fn assert_exited(processes: Vec<Pinned>) {
 
 #[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
+// DISP-08: each of three libVLC-style players gets volume and a restart to position zero.
+fn duplicate_syncs_three_players() {
+    let data = Data::new(3, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::libvlcExt;
+        settings.wallpaper_arrangement = WallpaperArrangement::duplicate;
+        settings.audio_volume_global = 40;
+    });
+    let folder = video(&data, "clean");
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core =
+            Core::start(&data, "DuplicateThree", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.set(&folder, 1).await.unwrap();
+        assert_eq!(
+            core.running().await,
+            ["virtual-1", "virtual-2", "virtual-3"]
+        );
+        let players = core.wait_players(PLAYER, 3).await;
+        let pids: Vec<_> = players
+            .iter()
+            .map(|player| player.pid().to_string())
+            .collect();
+        let state = || {
+            let received = commands(&data, "clean");
+            let mut per_player: Vec<_> = pids
+                .iter()
+                .map(|pid| {
+                    let volume = received.iter().rev().find_map(|(sender, command)| {
+                        (sender == pid && command["Type"] == 9)
+                            .then(|| command["Volume"].as_i64().unwrap())
+                    });
+                    let restarted = received
+                        .iter()
+                        .any(|(sender, command)| sender == pid && command["Type"] == 4);
+                    (volume, restarted)
+                })
+                .collect();
+            per_player.sort();
+            per_player
+        };
+        until(
+            "all three players get their initial volume and seek to zero",
+            || state() == [(Some(0), true), (Some(0), true), (Some(40), true)],
+            || log(&data),
+        )
+        .await;
+
+        core.desktop
+            .send_message_wallpaper(lively_ipc::desktop::WallpaperMessageRequest {
+                monitor_id: "virtual-1".into(),
+                msg: r#"{"Type":9,"Volume":60}"#.into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        until(
+            "only the primary is audible and its volume changes",
+            || state() == [(Some(0), true), (Some(0), true), (Some(60), true)],
+            || log(&data),
+        )
+        .await;
+        core.shut_down().await;
+        assert_exited(players);
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
 // RPC-12/13: an application wallpaper is restarted three times after crashes, then given up;
 // closing replies only when the process is gone.
 fn application_lifecycle_crash_recovery_and_restart_limit() {

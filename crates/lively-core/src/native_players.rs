@@ -155,6 +155,9 @@ fn close_requested(inbox: &mut mpsc::UnboundedReceiver<Input>, emit: &Emit, id: 
     requested
 }
 
+/// What a media player exits with when it cannot use the arguments it was given.
+const ERROR_INVALID_PARAMETER: i32 = 87;
+
 fn exit_text(status: ExitStatus) -> String {
     match status.code() {
         Some(code) if code < 0 => format!("exit code 0x{:08X}", code as u32),
@@ -485,7 +488,16 @@ async fn process(
             status = child.wait() => {
                 let status = status?;
                 break if !close_requested(inbox, emit, id) {
-                    End::Crashed(format!("native player exited: {}", exit_text(status)))
+                    if !ready && status.code() == Some(ERROR_INVALID_PARAMETER) {
+                        // LVLC-06: the player refused its launch arguments. Starting it again
+                        // with the same arguments cannot help, so it is not restarted.
+                        End::LoadFailed(
+                            "WallpaperPluginFail: Error initializing. Unknown options are passed."
+                                .into(),
+                        )
+                    } else {
+                        End::Crashed(format!("native player exited: {}", exit_text(status)))
+                    }
                 } else if status.success() || !options.protocol {
                     End::Closed
                 } else {

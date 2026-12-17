@@ -6,7 +6,10 @@
 use std::path::Path;
 
 use image::{Rgb, RgbImage};
-use lively_ml::{DepthEstimator, MiDaS, default_runtime_path, load_runtime};
+use lively_ml::{
+    DepthEstimator, DepthWallpaper, MiDaS, MlError, create_depth_wallpaper, default_runtime_path,
+    load_runtime,
+};
 
 /// Protocol buffers, just enough of them for ONNX.
 mod pb {
@@ -98,4 +101,36 @@ fn runs_a_non_square_model() {
     let map = model.estimate(&flat).unwrap();
     assert_eq!((map.original_width, map.original_height), (9, 5));
     assert_eq!(map.depth, [0.0; 8]);
+}
+
+#[test]
+#[ignore = "needs ONNX Runtime 1.17+: set ORT_DYLIB_PATH to onnxruntime.dll and run with --ignored"]
+fn a_corrupt_onnx_model_returns_the_runtime_error_without_a_wallpaper() {
+    load_runtime(&default_runtime_path().unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("model.onnx");
+    std::fs::write(&model, b"invalid ONNX protobuf").unwrap();
+    let input = dir.path().join("source.png");
+    RgbImage::from_pixel(8, 8, Rgb([0, 0, 0]))
+        .save(&input)
+        .unwrap();
+    let template = dir.path().join("template");
+    std::fs::create_dir(&template).unwrap();
+    std::fs::write(template.join("LivelyInfo.json"), b"{}").unwrap();
+    let destination = dir.path().join("wallpaper");
+
+    let result = MiDaS::load(&model).and_then(|mut estimator| {
+        create_depth_wallpaper(
+            &mut estimator,
+            DepthWallpaper {
+                image: &input,
+                template_dir: &template,
+                destination: &destination,
+                description: "AI generated depth wallpaper",
+                app_version: "3.0.0",
+            },
+        )
+    });
+    assert!(matches!(result, Err(MlError::Runtime(message)) if !message.is_empty()));
+    assert!(!destination.exists());
 }

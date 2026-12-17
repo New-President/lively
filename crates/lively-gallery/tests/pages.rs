@@ -250,18 +250,48 @@ async fn pictures_are_cached_for_twelve_hours() {
         "a fresh file is not fetched again"
     );
 
-    set_accessed(&file, 11 * HOUR);
+    let one_minute = Duration::from_secs(60);
+    set_accessed(&file, 12 * HOUR - one_minute);
     cache.get_file(&url).await.unwrap();
-    assert_eq!(server.requests().len(), 1, "11 hours old is still fresh");
+    assert_eq!(server.requests().len(), 1, "11h 59m old is still fresh");
 
-    set_accessed(&file, 13 * HOUR);
+    set_accessed(&file, 12 * HOUR + one_minute);
     cache.get_file(&url).await.unwrap();
-    assert_eq!(server.requests().len(), 2, "13 hours old is fetched again");
+    assert_eq!(server.requests().len(), 2, "12h 1m old is fetched again");
     assert_eq!(
         std::fs::read_dir(&cache_dir).unwrap().count(),
         1,
         "no .part left"
     );
+}
+
+#[test]
+fn gallery_cache_uses_the_selected_profile() {
+    use lively_common::identity::{Environment, Identity, Profile};
+
+    let root = tempfile::tempdir().unwrap();
+    let environment = Environment {
+        local_app_data: Some(root.path().join("local").into_os_string()),
+        temp: root.path().join("os-temp"),
+        data_dir: None,
+    };
+    for (identity, folder) in [
+        (Identity::Rust, "Lively Wallpaper Rust"),
+        (Identity::Upstream, "Lively Wallpaper"),
+    ] {
+        let profile = Profile::resolve_with(None, identity, &environment).unwrap();
+        let expected = environment.temp.join(folder).join("gallery");
+        let cache = DiskCache::new(DiskCache::profile_dir(&profile)).unwrap();
+        assert_eq!(cache.dir(), expected);
+        assert!(expected.is_dir());
+
+        let data = root.path().join("explicit");
+        let profile = Profile::resolve_with(Some(&data), identity, &environment).unwrap();
+        assert_eq!(
+            DiskCache::profile_dir(&profile),
+            data.join("temp").join(folder).join("gallery")
+        );
+    }
 }
 
 #[tokio::test]

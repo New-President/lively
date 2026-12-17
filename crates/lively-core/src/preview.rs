@@ -1312,4 +1312,151 @@ mod tests {
             .is_ok()
         );
     }
+    fn staged(root: &Path, source: &str, kind: WallpaperType, token: &str) -> Package {
+        let paths = CommonPaths::new(root, root.join("temp"));
+        let package = prepare(
+            &paths,
+            &root.join("Library"),
+            token,
+            Some((source.into(), kind, String::new())),
+            None,
+            &cancellation(),
+        )
+        .unwrap();
+        jpeg(&package.stage.0.join("capture-0.jpg"));
+        package
+    }
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+    #[test]
+    // LIB-26, LIB-37: a link copies nothing and keeps its address; a web project copies its
+    // whole folder; the staged package names the file absolutely until it is accepted.
+    fn what_an_item_copies_depends_on_its_kind() {
+        let temp = tempfile::tempdir().unwrap();
+        let site = temp.path().join("site");
+        fs::create_dir_all(site.join("css")).unwrap();
+        fs::write(site.join("index.html"), "<html></html>").unwrap();
+        fs::write(site.join("css/style.css"), "body{}").unwrap();
+        fs::write(site.join("data.txt"), "data").unwrap();
+        let index = site.join("index.html").to_string_lossy().into_owned();
+        let package = staged(temp.path(), &index, WallpaperType::web, "web");
+        let staged_info: Value = JsonStorage::load(package.folder.join("LivelyInfo.json")).unwrap();
+        assert_eq!(staged_info["IsAbsolutePath"], true);
+        assert!(
+            staged_info["FileName"]
+                .as_str()
+                .unwrap()
+                .ends_with("index.html")
+        );
+        assert_eq!(staged_info["Title"], "index");
+        let package = finalize(package, false, &[], &cancellation()).unwrap();
+        publish(&package).unwrap();
+        let kept = names(&package.destination);
+        assert_eq!(kept.iter().filter(|n| n.ends_with(".jpg")).count(), 1);
+        for name in ["LivelyInfo.json", "css", "data.txt", "index.html"] {
+            assert!(kept.contains(&name.to_owned()), "{kept:?}");
+        }
+        assert!(package.destination.join("css/style.css").is_file());
+        let saved: Value = JsonStorage::load(package.destination.join("LivelyInfo.json")).unwrap();
+        assert_eq!(
+            (&saved["FileName"], &saved["IsAbsolutePath"]),
+            (&json!("index.html"), &json!(false))
+        );
+
+        let address = "https://example.com/watch/clip";
+        let package = staged(temp.path(), address, WallpaperType::url, "link");
+        let staged_info: Value = JsonStorage::load(package.folder.join("LivelyInfo.json")).unwrap();
+        assert_eq!(staged_info["Contact"], address);
+        assert_eq!(staged_info["Title"], "clip");
+        let package = finalize(package, false, &[], &cancellation()).unwrap();
+        publish(&package).unwrap();
+        let kept = names(&package.destination);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept.contains(&"LivelyInfo.json".to_owned()));
+        let saved: Value = JsonStorage::load(package.destination.join("LivelyInfo.json")).unwrap();
+        assert_eq!(saved["FileName"], address);
+        assert_eq!(saved["Contact"], address);
+    }
+    #[test]
+    // LIB-37: accepting an application project copies all its files and uses relative paths.
+    fn accepting_program_copies_the_whole_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("program");
+        fs::create_dir_all(project.join("assets/textures")).unwrap();
+        let files = [
+            ("wallpaper.exe", b"stand-in executable".as_slice()),
+            ("config.ini", b"asset=assets/textures/frame.bin"),
+            ("assets/textures/frame.bin", b"image data"),
+        ];
+        for (name, contents) in files {
+            fs::write(project.join(name), contents).unwrap();
+        }
+        let source = project.join("wallpaper.exe");
+        let package = staged(
+            temp.path(),
+            &source.to_string_lossy(),
+            WallpaperType::app,
+            "app",
+        );
+        let package = finalize(package, false, &[], &cancellation()).unwrap();
+        publish(&package).unwrap();
+
+        for (name, contents) in files {
+            assert_eq!(
+                fs::read(package.destination.join(name)).unwrap(),
+                contents,
+                "{name}"
+            );
+        }
+        let saved: LivelyInfoModel =
+            JsonStorage::load(package.destination.join("LivelyInfo.json")).unwrap();
+        assert_eq!(saved.kind, WallpaperType::app);
+        assert!(!saved.is_absolute_path);
+        assert_eq!(saved.file_name.as_deref(), Some("wallpaper.exe"));
+        let thumbnail = Path::new(saved.thumbnail.as_deref().unwrap());
+        assert!(thumbnail.is_relative());
+        assert!(package.destination.join(thumbnail).is_file());
+    }
+    #[test]
+    // LIB-25: a project folder that already holds a LivelyInfo.json is not packaged again.
+    fn a_packaged_project_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let site = temp.path().join("done");
+        fs::create_dir_all(&site).unwrap();
+        fs::write(site.join("index.html"), "<html></html>").unwrap();
+        fs::write(
+            site.join("LivelyInfo.json"),
+            r#"{"Type":1,"FileName":"index.html"}"#,
+        )
+        .unwrap();
+        let paths = CommonPaths::new(temp.path(), temp.path().join("temp"));
+        let error = prepare(
+            &paths,
+            &temp.path().join("Library"),
+            "again",
+            Some((
+                site.join("index.html").to_string_lossy().into_owned(),
+                WallpaperType::web,
+                String::new(),
+            )),
+            None,
+            &cancellation(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("already packaged"), "{error}");
+        assert!(
+            !temp
+                .path()
+                .join("Library/SaveData/wptmp")
+                .join("again")
+                .exists()
+        );
+    }
 }

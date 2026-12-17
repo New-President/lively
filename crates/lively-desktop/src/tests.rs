@@ -213,6 +213,65 @@ fn span_duplicate_pause() {
     }
 }
 #[test]
+// PAUSE-15, PAUSE-16: all and grid, per-display setting, one of two displays covered.
+fn span_and_duplicate_pause_in_all_and_grid() {
+    for algorithm in [ProcessMonitorAlgorithm::all, ProcessMonitorAlgorithm::grid] {
+        for arrangement in [
+            WallpaperArrangement::per,
+            WallpaperArrangement::span,
+            WallpaperArrangement::duplicate,
+        ] {
+            for covered in [(false, false), (true, false), (false, true), (true, true)] {
+                let settings = SettingsModel {
+                    process_monitor_algorithm: algorithm,
+                    wallpaper_arrangement: arrangement,
+                    display_pause_settings: DisplayPause::perdisplay,
+                    app_fullscreen_pause: AppRules::pause,
+                    app_focus_pause: AppRules::ignore,
+                    ..Default::default()
+                };
+                let mut state = snapshot();
+                state.displays[0].covered = covered.0;
+                state.displays[1].covered = covered.1;
+                let commands = playback::evaluate(&settings, &state);
+                let paused: Vec<_> = commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        PlaybackCommand::Pause(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let any = covered.0 || covered.1;
+                match arrangement {
+                    WallpaperArrangement::duplicate => assert_eq!(
+                        paused,
+                        if any { vec![Target::All] } else { vec![] },
+                        "{algorithm:?} duplicate {covered:?}"
+                    ),
+                    WallpaperArrangement::span => assert_eq!(
+                        paused,
+                        if covered.0 && covered.1 {
+                            vec![Target::All]
+                        } else {
+                            vec![]
+                        },
+                        "{algorithm:?} span {covered:?}"
+                    ),
+                    _ => {
+                        let expected: Vec<_> = [covered.0, covered.1]
+                            .iter()
+                            .zip(&state.displays)
+                            .filter(|(c, _)| **c)
+                            .map(|(_, d)| Target::Display(d.display.clone()))
+                            .collect();
+                        assert_eq!(paused, expected, "{algorithm:?} per {covered:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
 // PAUSE-23: changed commands only, including global/per-display transitions.
 fn dedup_all_to_display() {
     let state = snapshot();

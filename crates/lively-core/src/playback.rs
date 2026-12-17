@@ -94,3 +94,54 @@ impl Drop for Playback {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message_window::MessageWindow;
+    use std::time::{Duration, Instant};
+
+    /// Counts our WM_TIMER messages that arrive within `span`.
+    fn ticks(span: Duration) -> usize {
+        let end = Instant::now() + span;
+        let mut count = 0;
+        while Instant::now() < end {
+            let mut msg = MSG::default();
+            // SAFETY: PeekMessageW only writes the local message of this thread's queue.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.message == WM_TIMER && msg.wParam.0 == TIMER {
+                    count += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        count
+    }
+
+    #[test]
+    // PAUSE-01: the period comes from ProcessTimerInterval; no timer while idle or stopped.
+    fn timer_period_follows_the_settings_and_only_runs_while_needed() {
+        let window = MessageWindow::create(false).unwrap();
+        let mut playback = Playback::new(window.handle()).unwrap();
+        let mut settings = SettingsModel {
+            process_timer_interval: 50,
+            ..Default::default()
+        };
+        assert_eq!(SettingsModel::default().process_timer_interval, 500);
+        playback.reconcile(&settings, false, false).unwrap();
+        assert_eq!(playback.interval, None);
+        assert_eq!(ticks(Duration::from_millis(300)), 0, "idle core ticked");
+        playback.reconcile(&settings, true, false).unwrap();
+        assert_eq!(playback.interval, Some(50));
+        let fast = ticks(Duration::from_millis(1000));
+        assert!((10..=21).contains(&fast), "{fast} ticks at 50 ms");
+        settings.process_timer_interval = 250;
+        playback.reconcile(&settings, true, false).unwrap();
+        assert_eq!(playback.interval, Some(250));
+        let slow = ticks(Duration::from_millis(1000));
+        assert!((2..=5).contains(&slow), "{slow} ticks at 250 ms");
+        playback.reconcile(&settings, false, false).unwrap();
+        assert_eq!(ticks(Duration::from_millis(400)), 0, "stopped core ticked");
+        playback.reconcile(&settings, true, true).unwrap();
+        assert!(playback.monitor.state.manual_pause);
+    }
+}

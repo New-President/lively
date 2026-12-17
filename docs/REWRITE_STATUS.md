@@ -1,5 +1,20 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-17 14:30
+
+335 of 789 rows are verified (`PARITY_VERIFIED.md`). Core, desktop, shell, gallery, ML and
+interface suites passed for the manager. The whole-app comparison measured 68 % less CPU
+and 36 % less memory than upstream (`bench/WHOLE_APP_RESULTS.md`, with its limits). The
+50 % interim target is met; the 90 % goal is not.
+
+Running: GPT 6.2 Sol on `lively-ui` (gallery cache folder, depth dialog, LIB rows). Its
+files, `Cargo.lock` and the already checked 13:55 interface work are not in this commit;
+they follow when that agent is done and checked.
+
+Open problems: one unexplained "watchdog receipt timed out"; ML-04 against the real model;
+WEB-32; a web player test for PLAY-14; the installer was never compiled; interface rows
+for UI, LIB, THEME and PROP.
+
 ## Checkpoint 2026-12-17 11:50
 
 123 of 789 rows are verified. The whole workspace compiles and all suites pass; see the

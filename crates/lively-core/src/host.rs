@@ -18,6 +18,7 @@ type Reply = tokio::sync::oneshot::Sender<Result<Vec<u8>, Status>>;
 type PendingScreenshots = std::collections::BTreeMap<(String, String), Reply>;
 struct PendingLoad {
     ids: std::collections::BTreeSet<String>,
+    closing: std::collections::BTreeSet<String>,
     reply: Reply,
 }
 struct PendingClose {
@@ -585,6 +586,19 @@ pub fn run() -> anyhow::Result<()> {
                         })
                         .collect();
                 }
+                // DISP-12: a selected display that is gone becomes the primary one.
+                if let Some(wallpapers) = state.wallpapers.as_ref() {
+                    let resolved = resolve_display(
+                        state.settings.selected_display.as_ref(),
+                        &wallpapers.displays,
+                    );
+                    if resolved != state.settings.selected_display {
+                        state.settings.selected_display = resolved;
+                        if let Err(error) = state.save_settings() {
+                            tracing::warn!(%error, "cannot save the selected display");
+                        }
+                    }
+                }
                 playback.monitor.invalidate();
                 if !state.exclusive_screensaver {
                     persist_running_layout(&mut state)
@@ -762,6 +776,22 @@ pub fn run() -> anyhow::Result<()> {
                 if !results.is_empty() {
                     preview.original_close_results(&results);
                     let mut keep = Vec::new();
+                    for mut pending in loads.drain(..) {
+                        let failure = results.iter().find_map(|(id, result)| {
+                            if pending.closing.remove(id) {
+                                result.as_ref().err()
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(error) = failure {
+                            let _ = pending.reply.send(Err(Status::internal(error)));
+                        } else {
+                            keep.push(pending);
+                        }
+                    }
+                    loads = keep;
+                    let mut keep = Vec::new();
                     for mut pending in closes.drain(..) {
                         for (id, result) in &results {
                             if pending.ids.remove(id)
@@ -836,6 +866,7 @@ pub fn run() -> anyhow::Result<()> {
                             )));
                         } else {
                             if loaded
+                                && pending.closing.is_empty()
                                 && state
                                     .wallpapers
                                     .as_ref()
@@ -847,7 +878,7 @@ pub fn run() -> anyhow::Result<()> {
                             {
                                 pending.ids.remove(id);
                             }
-                            if pending.ids.is_empty() {
+                            if pending.ids.is_empty() && pending.closing.is_empty() {
                                 let result = persist_running_layout(&mut state).map(|()| vec![]);
                                 let _ = pending.reply.send(result);
                             } else {
@@ -859,7 +890,9 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 let mut keep = Vec::new();
                 for mut pending in loads.drain(..) {
-                    if let Some(wallpapers) = state.wallpapers.as_ref() {
+                    if pending.closing.is_empty()
+                        && let Some(wallpapers) = state.wallpapers.as_ref()
+                    {
                         pending.ids.retain(|id| {
                             wallpapers.running.get(id).is_none_or(|r| {
                                 !r.ready
@@ -868,7 +901,7 @@ pub fn run() -> anyhow::Result<()> {
                             })
                         });
                     }
-                    if pending.ids.is_empty() {
+                    if pending.ids.is_empty() && pending.closing.is_empty() {
                         let result = persist_running_layout(&mut state).map(|()| vec![]);
                         let _ = pending.reply.send(result);
                         continue;
@@ -951,21 +984,8 @@ pub fn run() -> anyhow::Result<()> {
                 {
                     subscribers.push((call.method, events));
                 }
-                if !requested.is_empty() && response.is_ok() {
-                    closes.push(PendingClose {
-                        ids: requested,
-                        reply: call.reply,
-                        failures: Vec::new(),
-                    });
-                } else if let Some(key) = screenshot
-                    && response.is_ok()
-                {
-                    // Also the command line's screenshot: the reply follows the capture.
-                    screenshots.insert(key, call.reply);
-                } else if let Some(before) = before
-                    && response.is_ok()
-                {
-                    let ids = state
+                let new_ids = before.map_or_else(Default::default, |before| {
+                    state
                         .wallpapers
                         .as_ref()
                         .map(|w| {
@@ -981,15 +1001,25 @@ pub fn run() -> anyhow::Result<()> {
                                 .cloned()
                                 .collect::<std::collections::BTreeSet<_>>()
                         })
-                        .unwrap_or_default();
-                    if ids.is_empty() {
-                        let _ = call.reply.send(response);
-                    } else {
-                        loads.push(PendingLoad {
-                            ids,
-                            reply: call.reply,
-                        });
-                    }
+                        .unwrap_or_default()
+                });
+                if !new_ids.is_empty() && response.is_ok() {
+                    loads.push(PendingLoad {
+                        ids: new_ids,
+                        closing: requested,
+                        reply: call.reply,
+                    });
+                } else if !requested.is_empty() && response.is_ok() {
+                    closes.push(PendingClose {
+                        ids: requested,
+                        reply: call.reply,
+                        failures: Vec::new(),
+                    });
+                } else if let Some(key) = screenshot
+                    && response.is_ok()
+                {
+                    // Also the command line's screenshot: the reply follows the capture.
+                    screenshots.insert(key, call.reply);
                 } else {
                     let _ = call.reply.send(response);
                 }

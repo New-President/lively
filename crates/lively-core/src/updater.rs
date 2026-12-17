@@ -493,4 +493,60 @@ mod tests {
         assert_eq!(launch.0.get(), 0);
         assert!(shown.0[0].starts_with("Failed to update"), "{:?}", shown.0);
     }
+
+    #[test]
+    // UPD-07: both a missing installer and an OS launch failure show the message and decline to quit.
+    fn missing_or_unstartable_installer_is_reported_without_quitting() {
+        struct Download(Option<&'static [u8]>);
+        impl Transport for Download {
+            fn releases(&self, _: &str) -> anyhow::Result<Vec<Release>> {
+                unreachable!("the update was already checked")
+            }
+            fn download(&self, _: &str, path: &Path) -> anyhow::Result<()> {
+                if let Some(bytes) = self.0 {
+                    std::fs::write(path, bytes)?;
+                }
+                Ok(())
+            }
+        }
+        struct LaunchProbe(Cell<Option<i32>>);
+        impl Installer for LaunchProbe {
+            fn launch(&self, path: &Path) -> anyhow::Result<()> {
+                SystemInstaller.launch(path).inspect_err(|error| {
+                    self.0.set(
+                        error
+                            .downcast_ref::<std::io::Error>()
+                            .unwrap()
+                            .raw_os_error(),
+                    );
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let updater = checked("v9.0.0.0", "3.0.0");
+        // The second fixture matches the published checksum but isn't a valid Windows executable.
+        for bytes in [None, Some(b"installer".as_slice())] {
+            let mut shown = Shown(Vec::new());
+            let installer = LaunchProbe(Cell::new(None));
+            let quit = run_installer(
+                &updater,
+                &Download(bytes),
+                &installer,
+                folder.path(),
+                "Failed to update",
+                &mut shown,
+            );
+            assert!(!quit, "an installer failure requested core shutdown");
+            assert_eq!(shown.0.len(), 1);
+            assert!(shown.0[0].starts_with("Failed to update\n\nException:\n"));
+            assert_eq!(installer.0.get().is_some(), bytes.is_some());
+            let os_error = installer.0.get().unwrap_or(2);
+            assert!(
+                shown.0[0].contains(&format!("(os error {os_error})")),
+                "{:?}",
+                shown.0
+            );
+        }
+    }
 }

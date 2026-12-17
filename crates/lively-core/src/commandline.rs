@@ -368,6 +368,17 @@ pub fn execute(state: &mut State, args: &[String]) -> anyhow::Result<bool> {
                     if state.settings.wallpaper_arrangement != WallpaperArrangement::per {
                         targets.truncate(1);
                     }
+                    if !targets.is_empty() {
+                        let display =
+                            if state.settings.wallpaper_arrangement == WallpaperArrangement::per {
+                                only.as_deref()
+                            } else {
+                                None
+                            };
+                        engine(state)?.request_close(|subject| {
+                            display.is_none_or(|id| subject.device_id == Some(id))
+                        })?;
+                    }
                     for (folder, monitor) in targets {
                         set(state, Path::new(&folder), &monitor)?;
                     }
@@ -515,10 +526,34 @@ mod tests {
         assert_eq!(value(dropdown, "++5"), Some((14, json!(2))));
         let folder = json!({"type":"folderDropdown","folder":"images"});
         assert_eq!(value(folder, "a.jpg"), Some((15, json!(r"images\a.jpg"))));
+        // CLI-33: a plain index, and a relative one that runs below the first item.
+        let dropdown = json!({"type":"dropdown","value":1,"items":["a","b","c"]});
+        assert_eq!(value(dropdown.clone(), "2"), Some((14, json!(2))));
+        assert_eq!(value(dropdown.clone(), "9"), Some((14, json!(2))));
+        assert_eq!(value(dropdown, "--5"), Some((14, json!(0))));
+        // CLI-34: only the exact text `true` checks the box.
+        for (text, checked) in [
+            ("true", true),
+            ("True", false),
+            ("1", false),
+            ("false", false),
+        ] {
+            assert_eq!(
+                value(json!({"type":"checkbox"}), text),
+                Some((18, json!(checked))),
+                "{text}"
+            );
+        }
+        // CLI-36: text and colour are taken as written; a button needs no value.
         assert_eq!(
-            value(json!({"type":"checkbox"}), "True"),
-            Some((18, json!(false)))
+            value(json!({"type":"textbox"}), "two words"),
+            Some((13, json!("two words")))
         );
+        assert_eq!(
+            value(json!({"type":"color"}), "#ff0000"),
+            Some((17, json!("#ff0000")))
+        );
+        assert_eq!(value(json!({"type":"button"}), ""), Some((16, json!(true))));
         assert_eq!(value(json!({"type":"label"}), "x"), None);
     }
 

@@ -27,7 +27,8 @@ pub const FIRST_ID: u64 = 1 << 32;
 /// Timers on the core's message window.
 pub const IDLE_TIMER: usize = 0x5353;
 pub const TICK_TIMER: usize = 0x5354;
-const IDLE_PERIOD_MS: u32 = 30_000;
+/// How often the idle wait looks at the user's last input. Tests count the beats.
+const IDLE_PERIOD_MS: u32 = if cfg!(test) { 40 } else { 30_000 };
 const TICK_MS: u32 = 50;
 const FADE_IN: Duration = Duration::from_secs(10);
 const FADE_OUT: Duration = Duration::from_millis(500);
@@ -956,7 +957,7 @@ mod tests {
 
         std::fs::write(
             &state.paths.screensaver_layout_path,
-            r#"[{"Wallpapers":[{"Display":{"DeviceId":"d1"},"LivelyInfoPath":"chosen"}],"Layout":2},
+            r#"[{"Wallpapers":[{"LivelyScreen":{"DeviceId":"d1"},"LivelyInfoPath":"chosen"}],"Layout":2},
                 {"Wallpapers":[],"Layout":0}]"#,
         )
         .unwrap();
@@ -1003,9 +1004,65 @@ mod tests {
     }
 
     #[test]
+    // SCR-21, SCR-22: the defaults and the rule for locking on resume.
     fn locking_waits_for_the_grace_period() {
+        let defaults = SettingsModel::default();
+        assert_eq!(defaults.screensaver_grace_period, 5);
+        assert_eq!(defaults.screensaver_lock_wait_timeout, 5);
         assert!(!should_lock(false, Duration::from_secs(60), 5));
         assert!(!should_lock(true, Duration::from_secs(5), 5));
         assert!(should_lock(true, Duration::from_millis(5001), 5));
+    }
+
+    #[test]
+    // SCR-03: a changed idle delay starts, keeps, restarts or stops the wait at once, and
+    // nothing is scheduled while there is no delay.
+    fn idle_delay_changes_start_and_stop_the_wait() {
+        let window = crate::message_window::MessageWindow::create(false).unwrap();
+        let (web, _) = tokio::sync::mpsc::unbounded_channel();
+        let (native, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut saver = Screensaver::new(window.handle(), web, native, true);
+        let beats = |span: Duration| {
+            let end = Instant::now() + span;
+            let mut count = 0;
+            while Instant::now() < end {
+                let mut msg = MSG::default();
+                // SAFETY: reads this thread's own queue into a local message.
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    count += usize::from(msg.message == WM_TIMER && msg.wParam.0 == IDLE_TIMER);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            count
+        };
+        let delay = |minutes| SettingsModel {
+            screensaver_idle_delay: ScreensaverIdleTime(minutes),
+            ..Default::default()
+        };
+        saver.sync(&delay(0)).unwrap();
+        assert_eq!(
+            beats(Duration::from_millis(250)),
+            0,
+            "waiting without a delay"
+        );
+        saver.sync(&delay(5)).unwrap();
+        assert_eq!(saver.idle_minutes, 5);
+        assert!(
+            beats(Duration::from_millis(400)) >= 3,
+            "no wait after setting a delay"
+        );
+        saver.sync(&delay(10)).unwrap();
+        assert_eq!(saver.idle_minutes, 10);
+        assert!(
+            beats(Duration::from_millis(400)) >= 3,
+            "no wait after changing it"
+        );
+        saver.sync(&delay(0)).unwrap();
+        beats(Duration::from_millis(100));
+        assert_eq!(
+            beats(Duration::from_millis(300)),
+            0,
+            "wait kept running at none"
+        );
     }
 }

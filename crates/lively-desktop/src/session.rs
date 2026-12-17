@@ -69,3 +69,30 @@ pub fn apply_change(state: &mut crate::playback::Snapshot, reason: usize) {
         _ => {}
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playback::Snapshot;
+
+    #[test]
+    // PAUSE-04, PAUSE-05: notifications set and clear lock and remote state, other
+    // reasons change nothing, and the start-up query of the session flags works.
+    fn session_changes_follow_the_notification_reason() {
+        let mut state = Snapshot::default();
+        for (reason, locked, remote) in [
+            (7, true, false),
+            (1, true, false),
+            (8, false, false),
+            (3, false, true),
+            (5, false, true),
+            (4, false, false),
+            (9, false, false),
+        ] {
+            apply_change(&mut state, reason);
+            assert_eq!((state.locked, state.remote), (locked, remote), "{reason}");
+        }
+        // The state of the running session is read once at start (a lock screen already
+        // showing is flagged by the session, not by a window name).
+        is_locked().expect("session flags are readable");
+    }
+}

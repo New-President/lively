@@ -102,7 +102,12 @@ fn second_launch_and_ui() {
             assert!(process.exited(10_000), "the UI was not ended");
             process.release();
         }
-        assert!(asked.elapsed() < Duration::from_secs(8));
+        // RUN-05: a UI that ignores the close request is ended after 3.5 s, not before or long after.
+        let waited = asked.elapsed();
+        assert!(
+            waited >= Duration::from_millis(3300) && waited < Duration::from_secs(6),
+            "the UI was ended after {waited:?}"
+        );
         core.command(&["screensaver", "--configure", "true"])
             .await
             .unwrap();
@@ -136,6 +141,24 @@ fn restore_after_a_kill_and_session_end() {
         core.wait_running(1).await;
         let players = core.wait_players(PLAYER, 1).await;
 
+        // START-01: a second core finds the first, hands its arguments over and leaves. It
+        // makes nothing of its own: its (empty) data folder stays empty, and the first core
+        // keeps its one wallpaper, its one player and its one hidden window.
+        let other = tempfile::tempdir().unwrap();
+        let pipe = format!(r"\\.\pipe\LivelyRust.Restore.{}", std::process::id());
+        let second = Command::new(env!("CARGO_BIN_EXE_Lively"))
+            .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
+            .arg(other.path())
+            .args(["app", "--volume", "20"])
+            .status()
+            .unwrap();
+        assert!(second.success());
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+        assert_eq!(core.running().await.len(), 1);
+        let again = core.players(PLAYER);
+        assert_eq!(again.len(), 1);
+        again.into_iter().for_each(Pinned::release);
+
         let windows = core.windows("LivelyRust.Core.MessageWindow");
         assert_eq!(windows.len(), 1);
         // SAFETY: a scalar message to the hidden window of the test's own core.
@@ -159,6 +182,65 @@ fn first_run_shows_the_ui() {
     lively_ipc::runtime().unwrap().block_on(async {
         let core = Core::start(&data, "FirstRun", &ui.environment()).await;
         until("the UI started", || ui.starts() == 1).await;
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// RUN-03: the UI window comes back where the user left it, within one run of the core.
+fn ui_window_position_is_remembered() {
+    let data = Data::new(1, |_| {});
+    // One display with a working area, so that the remembered place is on it.
+    let area = lively_models::Rectangle::new(0, 0, 1920, 1080);
+    let display = lively_models::DisplayMonitor {
+        device_id: Some("virtual-1".into()),
+        index: 1,
+        is_primary: true,
+        bounds: area,
+        working_area: area,
+        ..Default::default()
+    };
+    lively_common::JsonStorage::store(data.temp.path().join("displays.json"), &vec![display])
+        .unwrap();
+    let ui = Ui::new(&data);
+    let mut environment = ui.environment().to_vec();
+    let window_marker = Path::new("1");
+    environment.push(("LIVELY_UI_WINDOW", window_marker));
+    let find = || {
+        // SAFETY: looks a window up by its class name; nothing is changed.
+        unsafe { FindWindowW(windows::core::w!("LivelyRust.Test.Ui"), None).ok() }
+    };
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Remember", &environment).await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        until("the UI window", || find().is_some()).await;
+        let window = find().unwrap();
+        // The user moves and resizes it.
+        // SAFETY: a scalar-only call on the test's own stand-in window.
+        unsafe {
+            SetWindowPos(
+                window,
+                None,
+                300,
+                200,
+                500,
+                400,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        }
+        core.command(&["app", "--showApp", "false"]).await.unwrap();
+        until("the UI is gone", || find().is_none()).await;
+        core.wait_players(UI, 0).await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        until("the UI started again", || ui.starts() == 2).await;
+        until("the remembered place was passed on", || {
+            ui.lines()
+                .iter()
+                .any(|line| line == "WM RECT 300 200 500 400")
+        })
+        .await;
         core.shut_down().await;
     });
 }

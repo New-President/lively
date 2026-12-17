@@ -149,8 +149,15 @@ fn command_line_verbs() {
             .await
             .unwrap();
         assert_eq!(shown(&mut core).await, ["second"]);
+        let old = core.wait_players(PLAYER, 1).await.remove(0);
         core.command(&["setwp", "--file", "reload"]).await.unwrap();
+        let old_gone = old.exited(0);
         assert_eq!(shown(&mut core).await, ["second"]);
+        let new = core.wait_players(PLAYER, 1).await.remove(0);
+        assert_ne!(old.pid(), new.pid(), "reload kept the old player");
+        assert!(old_gone, "reload replied before the old player exited");
+        old.release();
+        new.release();
 
         core.command(&["setwp", "--file", &loose.to_string_lossy()])
             .await
@@ -183,6 +190,37 @@ fn command_line_verbs() {
         );
         // --layout saves the settings, with whatever changed before it.
         assert_eq!(saved.audio_volume_global, 55);
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// CLI-18: a replacement loading quickly must not hide a failure to close its predecessor.
+fn reload_waits_for_old_player_close() {
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let (folder, media) = data.wallpaper("hang", VIDEO, "hang-on-close.mp4");
+    std::fs::write(media, "stand-in").unwrap();
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core =
+            Core::start(&data, "CliReloadClose", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.set(&folder, 1).await.unwrap();
+        let old = core.wait_players(PLAYER, 1).await.remove(0);
+        let result = core.command(&["setwp", "--file", "reload"]).await;
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.contains("did not exit within five seconds")),
+            "reload did not report the old player's close failure: {result:?}"
+        );
+        assert!(
+            old.exited(0),
+            "reload replied before the old player was terminated"
+        );
+        old.release();
         core.shut_down().await;
     });
 }

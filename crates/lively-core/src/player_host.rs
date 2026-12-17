@@ -79,7 +79,8 @@ impl Drop for Job {
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an idle host may take to exit after its input closed.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
-const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a screenshot may take (PLAY-08: upstream waits five seconds for the answer).
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Restarts after crashes before the wallpapers are given up.
 const RESTART_LIMIT: u32 = 3;
 const STABLE_RUN: Duration = Duration::from_secs(60);

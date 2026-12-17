@@ -48,6 +48,7 @@ fn failures_are_reported_and_cleaned_up() {
     let (missing, _) = data.wallpaper("missing", VIDEO, "not-there.mp4");
     let silent = video(&data, "silent");
     let exits = video(&data, "exit-at-once");
+    let refused = video(&data, "exit-87");
     let chatty = video(&data, "chatty");
     let fake = example("fake_media");
     lively_ipc::runtime().unwrap().block_on(async {
@@ -59,15 +60,31 @@ fn failures_are_reported_and_cleaned_up() {
             "{error}"
         );
 
+        // PLAY-05: the wait time is the setting (3 s here, 20 s by default); the report names it.
+        assert_eq!(
+            lively_models::SettingsModel::default().wallpaper_wait_time,
+            20000
+        );
         let started = Instant::now();
-        let _ = core.set(&silent, 1).await;
-        core.wait_players(PLAYER, 0).await;
-        core.wait_running(0).await;
+        let error = core.set(&silent, 1).await.unwrap_err();
+        assert!(error.contains("PlayerLoadTimeout"), "{error}");
         assert!(started.elapsed() >= Duration::from_secs(3));
+        core.wait_players(PLAYER, 0).await;
+        core.wait_running(0).await;
 
-        let _ = core.set(&exits, 1).await;
+        // PLAY-03: a player that exits at once is a general error with its message.
+        let error = core.set(&exits, 1).await.unwrap_err();
+        assert!(error.contains("exit code 4"), "{error}");
         core.wait_running(0).await;
         core.wait_players(PLAYER, 0).await;
+
+        // LVLC-06: exit code 87 before a window is "unknown options", and is not started again.
+        let error = core.set(&refused, 1).await.unwrap_err();
+        assert!(error.contains("Unknown options are passed"), "{error}");
+        assert_eq!(lively_core::plugins::error_category(&error), 2);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        core.wait_players(PLAYER, 0).await;
+        core.wait_running(0).await;
 
         core.set(&chatty, 1).await.unwrap();
         core.wait_running(1).await;
@@ -114,6 +131,15 @@ fn property_copies() {
     .unwrap();
     let (plain, program) = data.wallpaper("plain", APPLICATION, "plain.exe");
     std::fs::copy(example("fake_media"), program).unwrap();
+    // The program records its arguments next to the file it is told to play.
+    let ran = Path::new(&plain).join("visible.mp4.args");
+    std::fs::write(
+        Path::new(&plain).join("LivelyInfo.json"),
+        serde_json::json!({"Type":APPLICATION,"FileName":"plain.exe",
+            "Arguments":format!(r#"--path "{}""#, Path::new(&plain).join("visible.mp4").display())})
+        .to_string(),
+    )
+    .unwrap();
     let saved = data.temp.path().join("Library/SaveData/wpdata");
     let fake = example("fake_media");
     lively_ipc::runtime().unwrap().block_on(async {
@@ -130,9 +156,16 @@ fn property_copies() {
                 .unwrap()
                 .contains(r#""value":7"#)
         );
-        // A program without properties gets none, unlike the media above.
-        let _ = core.set(&plain, 2).await;
+        // A program without properties gets none, unlike the media above. First prove that the
+        // program really ran, or the missing copy would say nothing.
+        core.set(&plain, 2).await.unwrap();
+        until("the program ran", || ran.is_file()).await;
+        core.wait_running(2).await;
         assert!(!saved.join("plain/2/LivelyProperties.json").exists());
+        assert!(
+            !saved.join("plain").exists(),
+            "a copy was made for a program"
+        );
         core.shut_down().await;
     });
 }
@@ -144,7 +177,7 @@ fn program_arguments() {
     let data = Data::new(1, |_| {});
     let (folder, file) = data.wallpaper("program", APPLICATION, "program.exe");
     std::fs::copy(example("fake_media"), &file).unwrap();
-    let media = Path::new(&folder).join("run.mp4");
+    let media = Path::new(&folder).join("visible.mp4");
     let arguments = format!(r#"--path "{}" --marker "two words""#, media.display());
     std::fs::write(
         Path::new(&folder).join("LivelyInfo.json"),
@@ -152,14 +185,43 @@ fn program_arguments() {
             .to_string(),
     )
     .unwrap();
-    let recorded = Path::new(&folder).join("run.mp4.args");
+    let recorded = Path::new(&folder).join("visible.mp4.args");
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(&data, "Arguments", &[]).await;
-        let _ = core.set(&folder, 1).await;
+        core.set(&folder, 1).await.unwrap();
         until("the program ran", || {
             std::fs::read_to_string(&recorded).is_ok_and(|args| args.contains("two words"))
         })
         .await;
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// PLAY-08: a player that ignores the screenshot command fails the request after five seconds.
+// (A player of the Media Foundation kind is captured from its window, so libVLC's kind is used.)
+fn native_screenshot_timeout() {
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::libvlcExt;
+        settings.wallpaper_wait_time = 3000;
+    });
+    let folder = video(&data, "chatty");
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Shot", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.set(&folder, 1).await.unwrap();
+        let asked = Instant::now();
+        let error = core
+            .screenshot(1, &data.temp.path().join("never.jpg"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        let waited = asked.elapsed();
+        assert!(
+            waited >= Duration::from_millis(4800) && waited < Duration::from_secs(9),
+            "failed after {waited:?}"
+        );
         core.shut_down().await;
     });
 }

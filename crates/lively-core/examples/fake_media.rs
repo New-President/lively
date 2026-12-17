@@ -15,7 +15,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let media = args
         .iter()
-        .position(|a| a == "--path")
+        .position(|a| a == "--path" || a == "--wallpaper-path")
         .and_then(|i| args.get(i + 1))
         .ok_or_else(|| anyhow::anyhow!("--path missing"))?
         .clone();
@@ -42,6 +42,11 @@ fn main() -> anyhow::Result<()> {
         )?
     };
     let handle = window.0 as i64;
+    // A program wallpaper is found by its visible window; "visible" plays that program.
+    if mode == "visible" {
+        // SAFETY: shows this thread's own window without taking the focus.
+        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    }
     std::fs::write(format!("{media}.args"), args[1..].join("\n"))?;
     // A test creates `<media file>.lose-window` to take the window away from a live player.
     let trigger = format!("{media}.lose-window");
@@ -69,6 +74,9 @@ fn main() -> anyhow::Result<()> {
         if mode == "silent" {
             std::thread::sleep(Duration::from_secs(120));
             std::process::exit(0);
+        }
+        if mode == "exit-87" {
+            std::process::exit(87);
         }
         if mode == "exit-at-once" {
             std::process::exit(4);

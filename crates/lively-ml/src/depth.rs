@@ -131,6 +131,18 @@ mod tests {
             preprocess(&image, 2, 1),
             [1.0, 0.0, 0.0, 102.0 / 255.0, 51.0 / 255.0, 1.0]
         );
+
+        let image = RgbImage::from_raw(
+            2,
+            2,
+            vec![0, 51, 102, 153, 204, 255, 255, 204, 153, 102, 51, 0],
+        )
+        .unwrap();
+        // MiDaS.cs visits each plane row by row and divides each channel by 255.
+        let red = [0.0, 0.6, 1.0, 0.4];
+        let green = [0.2, 0.8, 0.8, 0.2];
+        let blue = [0.4, 1.0, 0.6, 0.0];
+        assert_eq!(preprocess(&image, 2, 2), [red, green, blue].concat());
     }
 
     #[test]
@@ -151,6 +163,7 @@ mod tests {
             // Far from the edge in the middle, so ringing has died out.
             assert!(at(0, y, 0) > 0.98 && at(2, y, 0) < 0.02);
             assert!(at(2, y, 7) > 0.98 && at(0, y, 7) < 0.02);
+            assert!(at(2, y, 5) > 0.9 && at(0, y, 5) < 0.1);
             assert!(at(1, y, 0) == 0.0 && at(1, y, 7) == 0.0);
         }
     }
@@ -167,6 +180,7 @@ mod tests {
     #[test]
     fn normalisation_matches_hand_computed_values() {
         let map = DepthMap::from_raw(vec![-2.0, 0.0, 6.0, 2.0], 2, 2, (20, 10)).unwrap();
+        // MiDaS.cs gives (value + 2) / 8 for this range of -2 to 6.
         assert_eq!(map.depth, [0.0, 0.25, 1.0, 0.5]);
         assert_eq!((map.original_width, map.original_height), (20, 10));
         assert_eq!(map.to_image().into_raw(), [0, 63, 255, 127]);

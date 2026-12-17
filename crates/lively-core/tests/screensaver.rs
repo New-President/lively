@@ -42,6 +42,20 @@ async fn until(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// Placement and window styles of a window.
+fn frame(window: HWND) -> (RECT, u32, u32) {
+    let mut rect = RECT::default();
+    // SAFETY: plain queries of a window that belongs to the core under test.
+    unsafe {
+        GetWindowRect(window, &mut rect).unwrap();
+        (
+            rect,
+            GetWindowLongPtrW(window, GWL_STYLE) as u32,
+            GetWindowLongPtrW(window, GWL_EXSTYLE) as u32,
+        )
+    }
+}
+
 async fn players(core: &Core, count: usize) {
     core.wait_players(PLAYER, count)
         .await
@@ -64,6 +78,22 @@ fn show_and_stop() {
             .unwrap();
         // One black window per display, and a second player for the saved layout.
         assert_eq!(core.windows(COVER).len(), 2);
+        // SCR-14: borderless, never in the task switcher, exactly over each display.
+        let mut covers: Vec<_> = core.windows(COVER).into_iter().map(frame).collect();
+        covers.sort_by_key(|c| c.0.left);
+        for (index, (rect, style, extended)) in covers.iter().enumerate() {
+            let left = index as i32 * 320;
+            assert_eq!(
+                (rect.left, rect.top, rect.right, rect.bottom),
+                (left, 0, left + 320, 240)
+            );
+            assert_eq!(style & (WS_CAPTION.0 | WS_THICKFRAME.0), 0);
+            assert_ne!(style & WS_POPUP.0, 0);
+            assert_ne!(extended & WS_EX_TOOLWINDOW.0, 0);
+            assert_ne!(extended & WS_EX_NOACTIVATE.0, 0);
+            // A private profile keeps them below the topmost band; a real one adds it.
+            assert_eq!(extended & WS_EX_TOPMOST.0, 0);
+        }
         players(&core, 2).await;
         // The wallpaper list does not show the screensaver's players.
         assert_eq!(core.running().await, ["virtual-1"]);
@@ -194,6 +224,88 @@ fn exclusive_mode() {
         core.wait_exit().await;
         assert_eq!(std::fs::read_to_string(&layout).unwrap(), saved);
     });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// SCR-10, SCR-11: per display, a wallpaper that cannot start leaves its display black and
+// an entry for a display that is not there is skipped.
+fn per_display_entries_with_a_broken_and_a_missing_one() {
+    let data = Data::new(3, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+        settings.screensaver_type = lively_models::ScreensaverType::different;
+        settings.screensaver_arragement = WallpaperArrangement::per;
+    });
+    let (good, file) = data.wallpaper("good", VIDEO, "good.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let broken = data.temp.path().join("Library/wallpapers/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("LivelyInfo.json"), "{").unwrap();
+    let entry = |display: &str, folder: &str| serde_json::json!({"LivelyScreen":{"DeviceId":display},"LivelyInfoPath":folder});
+    std::fs::write(
+        data.temp.path().join("ScreenSaverLayout.json"),
+        serde_json::json!([{"Layout":0,"Wallpapers":[
+            entry("virtual-1", &good),
+            entry("virtual-2", &broken.to_string_lossy()),
+            entry("virtual-9", &good),
+        ]}])
+        .to_string(),
+    )
+    .unwrap();
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "SaverBroken", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.command(&["screensaver", "--show", "true"])
+            .await
+            .unwrap();
+        // Black windows on all three displays, one player for the one wallpaper that works.
+        assert_eq!(core.windows(COVER).len(), 3);
+        players(&core, 1).await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        players(&core, 1).await;
+        assert_eq!(core.windows(COVER).len(), 3);
+        core.command(&["screensaver", "--show", "false"])
+            .await
+            .unwrap();
+        assert!(core.windows(COVER).is_empty());
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// SCR-09: with no wallpaper set, or an empty saved layout, only black windows show.
+fn no_layout_leaves_black_windows() {
+    for different in [false, true] {
+        let data = Data::new(2, |settings| {
+            if different {
+                settings.screensaver_type = lively_models::ScreensaverType::different;
+            }
+        });
+        if different {
+            std::fs::write(
+                data.temp.path().join("ScreenSaverLayout.json"),
+                r#"[{"Layout":0,"Wallpapers":[]}]"#,
+            )
+            .unwrap();
+        }
+        let fake = example("fake_media");
+        lively_ipc::runtime().unwrap().block_on(async {
+            let mut core =
+                Core::start(&data, "SaverEmpty", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+            core.command(&["screensaver", "--show", "true"])
+                .await
+                .unwrap();
+            assert_eq!(core.windows(COVER).len(), 2);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            players(&core, 0).await;
+            core.command(&["screensaver", "--show", "false"])
+                .await
+                .unwrap();
+            assert!(core.windows(COVER).is_empty());
+            core.shut_down().await;
+        });
+    }
 }
 
 /// A stand-in for the preview area of the Windows screensaver dialog, with its own thread.
