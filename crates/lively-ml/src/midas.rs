@@ -51,9 +51,45 @@ pub fn load_runtime(library: &Path) -> Result<(), MlError> {
     Ok(())
 }
 
+/// Execution provider selected when loading a [`MiDaS`] session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionProvider {
+    /// DirectX 12 GPU acceleration via ONNX Runtime's DirectML execution provider.
+    DirectML,
+    /// CPU fallback when DirectML is unavailable, unsupported, or disabled via `LIVELY_ML_FORCE_CPU`.
+    Cpu,
+}
+
+fn force_cpu() -> bool {
+    parse_truthy_env(std::env::var("LIVELY_ML_FORCE_CPU").ok().as_deref())
+}
+
+fn parse_truthy_env(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+#[cfg(windows)]
+fn try_load_directml(environment: &Environment, model_path: &Path) -> Result<Session, ort::Error> {
+    let ep = ort::ep::DirectML::default()
+        .with_device_filter(ort::ep::directml::DeviceFilter::Gpu)
+        .with_performance_preference(ort::ep::directml::PerformancePreference::Default)
+        .build()
+        .error_on_failure();
+    // DirectML requires memory pattern optimization and parallel execution to be disabled.
+    Session::builder(environment)?
+        .with_memory_pattern(false)?
+        .with_parallel_execution(false)?
+        .with_execution_providers([ep])?
+        .commit_from_file(model_path)
+}
+
 /// A loaded MiDaS model.
 pub struct MiDaS {
     session: Session,
+    provider: ExecutionProvider,
     model_path: PathBuf,
     input_name: String,
     width: u32,
@@ -62,6 +98,10 @@ pub struct MiDaS {
 
 impl MiDaS {
     /// Loads a model; [`load_runtime`] must have succeeded before.
+    ///
+    /// On Windows, prefers the DirectML GPU execution provider and falls back
+    /// cleanly to CPU if the loaded `onnxruntime.dll` lacks DirectML support,
+    /// no DX12 GPU is available, or `LIVELY_ML_FORCE_CPU=1` is set.
     pub fn load(model_path: &Path) -> Result<Self, MlError> {
         if !model_path.is_file() {
             return Err(MlError::NotFound(model_path.into()));
@@ -71,10 +111,7 @@ impl MiDaS {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or(MlError::RuntimeNotLoaded)?;
-        let session = Session::builder(&environment)
-            .map_err(runtime_error)?
-            .commit_from_file(model_path)
-            .map_err(runtime_error)?;
+        let (session, provider) = load_session(&environment, model_path)?;
 
         let input = session
             .inputs()
@@ -87,6 +124,7 @@ impl MiDaS {
         let input_name = input.name().to_string();
         Ok(Self {
             session,
+            provider,
             model_path: model_path.into(),
             input_name,
             width,
@@ -98,10 +136,45 @@ impl MiDaS {
         &self.model_path
     }
 
+    /// Execution provider backing this session (`DirectML` GPU or `Cpu` fallback).
+    pub fn execution_provider(&self) -> ExecutionProvider {
+        self.provider
+    }
+
     /// Width and height the model takes.
     pub fn input_size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
+}
+
+fn load_session(
+    environment: &Environment,
+    model_path: &Path,
+) -> Result<(Session, ExecutionProvider), MlError> {
+    #[cfg(windows)]
+    if !force_cpu() {
+        match try_load_directml(environment, model_path) {
+            Ok(session) => {
+                tracing::info!(
+                    model = %model_path.display(),
+                    "MiDaS loaded on DirectML GPU execution provider"
+                );
+                return Ok((session, ExecutionProvider::DirectML));
+            }
+            Err(error) => {
+                tracing::info!(
+                    %error,
+                    model = %model_path.display(),
+                    "DirectML GPU provider unavailable; falling back to CPU"
+                );
+            }
+        }
+    }
+    let session = Session::builder(environment)
+        .map_err(runtime_error)?
+        .commit_from_file(model_path)
+        .map_err(runtime_error)?;
+    Ok((session, ExecutionProvider::Cpu))
 }
 
 /// Width and height from an NCHW shape.
@@ -185,6 +258,17 @@ mod tests {
         assert_eq!(output_size(&[4, 8]).unwrap(), (8, 4));
         assert!(output_size(&[2, 4, 8]).is_err());
         assert!(output_size(&[8]).is_err());
+    }
+
+    #[test]
+    fn force_cpu_env_parser_recognizes_truthy_values_only() {
+        for truthy in ["1", "true", "TRUE", " yes "] {
+            assert!(parse_truthy_env(Some(truthy)), "{truthy}");
+        }
+        for falsy in ["", "0", "false", "no", "directml"] {
+            assert!(!parse_truthy_env(Some(falsy)), "{falsy}");
+        }
+        assert!(!parse_truthy_env(None));
     }
 
     #[test]

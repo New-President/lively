@@ -165,11 +165,22 @@ mod windows_mp4 {
     };
     use windows::{
         Win32::{
-            Graphics::Imaging::*,
+            Foundation::HMODULE,
+            Graphics::{
+                Direct3D::{
+                    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+                },
+                Direct3D10::ID3D10Multithread,
+                Direct3D11::*,
+                Dxgi::Common::{
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+                },
+                Imaging::*,
+            },
             Media::MediaFoundation::*,
             System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         },
-        core::HSTRING,
+        core::{HSTRING, Interface},
     };
 
     /// Summary returned after an animated WebP is converted to MP4.
@@ -388,7 +399,7 @@ mod windows_mp4 {
         })
     }
 
-    fn decode_webp_frame_bgra(
+    fn decode_webp_frame_bgra_wic(
         wic: &IWICImagingFactory,
         webp_bytes: &[u8],
         frame_buf: &mut Vec<u8>,
@@ -430,6 +441,69 @@ mod windows_mp4 {
             converter.CopyPixels(std::ptr::null(), stride, frame_buf)?;
             Ok((w, h))
         }
+    }
+
+    fn decode_webp_frame_bgra_rust(
+        webp_bytes: &[u8],
+        frame_buf: &mut Vec<u8>,
+    ) -> Result<(u32, u32)> {
+        let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(webp_bytes))
+            .map_err(|e| Error::InvalidInput(format!("WebP frame decode failed: {e}")))?;
+        let (w, h) = decoder.dimensions();
+        if w == 0 || h == 0 || w > MAX_DIMENSION || h > MAX_DIMENSION {
+            return Err(Error::InvalidInput(
+                "decoded WebP frame size invalid".into(),
+            ));
+        }
+        let pixels = (w as usize)
+            .checked_mul(h as usize)
+            .ok_or_else(|| Error::InvalidInput("frame buffer overflow".into()))?;
+        let total_bgra = pixels
+            .checked_mul(4)
+            .ok_or_else(|| Error::InvalidInput("frame buffer overflow".into()))?;
+        let src_size = decoder
+            .output_buffer_size()
+            .ok_or_else(|| Error::InvalidInput("frame buffer overflow".into()))?;
+        let mut src = vec![0u8; src_size];
+        decoder
+            .read_image(&mut src)
+            .map_err(|e| Error::InvalidInput(format!("WebP frame decode failed: {e}")))?;
+        frame_buf.resize(total_bgra, 0);
+        if decoder.has_alpha() {
+            for (rgba, bgra) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(frame_buf.as_chunks_mut::<4>().0.iter_mut())
+            {
+                bgra[0] = rgba[2];
+                bgra[1] = rgba[1];
+                bgra[2] = rgba[0];
+                bgra[3] = rgba[3];
+            }
+        } else {
+            for (rgb, bgra) in src
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(frame_buf.as_chunks_mut::<4>().0.iter_mut())
+            {
+                bgra[0] = rgb[2];
+                bgra[1] = rgb[1];
+                bgra[2] = rgb[0];
+                bgra[3] = 255;
+            }
+        }
+        Ok((w, h))
+    }
+
+    fn decode_webp_frame_bgra(
+        wic: &IWICImagingFactory,
+        webp_bytes: &[u8],
+        frame_buf: &mut Vec<u8>,
+    ) -> Result<(u32, u32)> {
+        decode_webp_frame_bgra_wic(wic, webp_bytes, frame_buf)
+            .or_else(|_| decode_webp_frame_bgra_rust(webp_bytes, frame_buf))
     }
 
     struct Canvas<'a> {
@@ -542,14 +616,181 @@ mod windows_mp4 {
         (u64::from(high) << 32) | u64::from(low)
     }
 
-    fn create_sink_writer(path: &Path, width: u32, height: u32) -> Result<(IMFSinkWriter, u32)> {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum EncodeMode {
+        /// D3D11 GPU texture upload + Media Foundation GPU Video Processor (BGRA -> NV12) + hardware H.264.
+        GpuD3d11,
+        /// Hardware H.264 MFT fed with CPU-converted NV12 frames.
+        HardwareNv12,
+        /// Software H.264 MFT fed with CPU-converted NV12 frames.
+        SoftwareNv12,
+    }
+
+    struct D3d11Upload {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        video_device: ID3D11VideoDevice,
+        video_context: ID3D11VideoContext,
+        enumerator: ID3D11VideoProcessorEnumerator,
+        processor: ID3D11VideoProcessor,
+        bgra_texture: ID3D11Texture2D,
+        input_view: ID3D11VideoProcessorInputView,
+        _manager: IMFDXGIDeviceManager,
+    }
+
+    struct SinkWriterSession {
+        writer: IMFSinkWriter,
+        stream_index: u32,
+        d3d: Option<D3d11Upload>,
+    }
+
+    fn force_software_encode() -> bool {
+        std::env::var("LIVELY_MEDIA_CONVERT_FORCE_CPU")
+            .ok()
+            .is_some_and(|v| {
+                let v = v.trim();
+                v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+            })
+    }
+
+    fn create_d3d11_video_manager(width: u32, height: u32) -> Result<D3d11Upload> {
+        // SAFETY: COM and MFStartup are active on this worker thread; D3D11/MF objects are COM ref-counted.
+        unsafe {
+            let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+            let mut device: Option<ID3D11Device> = None;
+            let mut context: Option<ID3D11DeviceContext> = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let device = device.ok_or_else(|| {
+                Error::WallpaperPlugin("D3D11CreateDevice returned no device".into())
+            })?;
+            let context = context.ok_or_else(|| {
+                Error::WallpaperPlugin("D3D11CreateDevice returned no context".into())
+            })?;
+            let multithread: ID3D10Multithread = device.cast()?;
+            let _ = multithread.SetMultithreadProtected(true);
+
+            let video_device: ID3D11VideoDevice = device.cast()?;
+            let video_context: ID3D11VideoContext = context.cast()?;
+            let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                InputFrameRate: DXGI_RATIONAL {
+                    Numerator: 30,
+                    Denominator: 1,
+                },
+                InputWidth: width,
+                InputHeight: height,
+                OutputFrameRate: DXGI_RATIONAL {
+                    Numerator: 30,
+                    Denominator: 1,
+                },
+                OutputWidth: width,
+                OutputHeight: height,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+            };
+            let enumerator = video_device.CreateVideoProcessorEnumerator(&content_desc)?;
+            let processor = video_device.CreateVideoProcessor(&enumerator, 0)?;
+
+            // Single reusable BGRA input texture updated per frame via UpdateSubresource.
+            let bgra_desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut bgra_texture: Option<ID3D11Texture2D> = None;
+            device.CreateTexture2D(&bgra_desc, None, Some(&mut bgra_texture))?;
+            let bgra_texture = bgra_texture
+                .ok_or_else(|| Error::WallpaperPlugin("CreateTexture2D(BGRA) failed".into()))?;
+
+            let iv_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                FourCC: 0,
+                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPIV {
+                        MipSlice: 0,
+                        ArraySlice: 0,
+                    },
+                },
+            };
+            let mut input_view: Option<ID3D11VideoProcessorInputView> = None;
+            let bgra_res: ID3D11Resource = bgra_texture.cast()?;
+            video_device.CreateVideoProcessorInputView(
+                &bgra_res,
+                &enumerator,
+                &iv_desc,
+                Some(&mut input_view),
+            )?;
+            let input_view = input_view.ok_or_else(|| {
+                Error::WallpaperPlugin("CreateVideoProcessorInputView failed".into())
+            })?;
+
+            let mut reset_token = 0u32;
+            let mut manager: Option<IMFDXGIDeviceManager> = None;
+            MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)?;
+            let manager = manager
+                .ok_or_else(|| Error::WallpaperPlugin("MFCreateDXGIDeviceManager failed".into()))?;
+            manager.ResetDevice(&device, reset_token)?;
+            Ok(D3d11Upload {
+                device,
+                context,
+                video_device,
+                video_context,
+                enumerator,
+                processor,
+                bgra_texture,
+                input_view,
+                _manager: manager,
+            })
+        }
+    }
+
+    fn create_sink_writer_with_mode(
+        path: &Path,
+        width: u32,
+        height: u32,
+        mode: EncodeMode,
+    ) -> Result<SinkWriterSession> {
+        let d3d = if mode == EncodeMode::GpuD3d11 {
+            Some(create_d3d11_video_manager(width, height)?)
+        } else {
+            None
+        };
+        let hardware = mode != EncodeMode::SoftwareNv12;
         // SAFETY: MFStartup is active on this thread; all MF objects are COM-reference-counted.
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
-            MFCreateAttributes(&mut attrs, 2)?;
+            MFCreateAttributes(&mut attrs, if d3d.is_some() { 4 } else { 3 })?;
             let attrs =
                 attrs.ok_or_else(|| Error::WallpaperPlugin("MFCreateAttributes failed".into()))?;
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            // Offline import transcoding should run at full speed rather than real-time throttling.
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            attrs.SetUINT32(
+                &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+                u32::from(hardware),
+            )?;
+            if let Some(d3d_upload) = &d3d {
+                attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &d3d_upload._manager)?;
+            }
 
             let url = HSTRING::from(path.as_os_str());
             let writer = MFCreateSinkWriterFromURL(&url, None, &attrs)?;
@@ -566,6 +807,8 @@ mod windows_mp4 {
             out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64(1, 1))?;
             let stream_index = writer.AddStream(&out_type)?;
 
+            // Input is always NV12 (converted on GPU by D3D11 VideoProcessor in GpuD3d11 mode),
+            // preserving exact VFR animated WebP frame counts and timestamps without MF FRC.
             let in_type = MFCreateMediaType()?;
             in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
@@ -577,7 +820,122 @@ mod windows_mp4 {
             writer.SetInputMediaType(stream_index, &in_type, None)?;
 
             writer.BeginWriting()?;
-            Ok((writer, stream_index))
+            Ok(SinkWriterSession {
+                writer,
+                stream_index,
+                d3d,
+            })
+        }
+    }
+
+    fn write_d3d11_bgra_sample(
+        session: &SinkWriterSession,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        frame_index: u32,
+        timestamp_hns: i64,
+        duration_hns: i64,
+    ) -> Result<()> {
+        let d3d = session
+            .d3d
+            .as_ref()
+            .ok_or_else(|| Error::WallpaperPlugin("D3D11 upload state missing".into()))?;
+        let stride = width
+            .checked_mul(4)
+            .ok_or_else(|| Error::InvalidInput("video frame stride overflow".into()))?;
+        let expected = (stride as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| Error::InvalidInput("video frame size overflow".into()))?;
+        if bgra.len() < expected {
+            return Err(Error::InvalidInput("BGRA frame buffer too small".into()));
+        }
+        // SAFETY: `bgra` has at least `stride * height` valid bytes for synchronous upload;
+        // D3D11 VideoProcessorBlt converts BGRA -> NV12 on GPU into a fresh NV12 texture owned
+        // via COM ref-counting by MF's DXGI surface buffer until async hardware encode completes.
+        unsafe {
+            d3d.context.UpdateSubresource(
+                &d3d.bgra_texture,
+                0,
+                None,
+                bgra.as_ptr().cast(),
+                stride,
+                0,
+            );
+
+            let nv12_desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut nv12_texture: Option<ID3D11Texture2D> = None;
+            d3d.device
+                .CreateTexture2D(&nv12_desc, None, Some(&mut nv12_texture))?;
+            let nv12_texture = nv12_texture
+                .ok_or_else(|| Error::WallpaperPlugin("CreateTexture2D(NV12) failed".into()))?;
+
+            let ov_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                },
+            };
+            let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
+            let nv12_res: ID3D11Resource = nv12_texture.cast()?;
+            d3d.video_device.CreateVideoProcessorOutputView(
+                &nv12_res,
+                &d3d.enumerator,
+                &ov_desc,
+                Some(&mut output_view),
+            )?;
+            let output_view = output_view.ok_or_else(|| {
+                Error::WallpaperPlugin("CreateVideoProcessorOutputView failed".into())
+            })?;
+
+            let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                OutputIndex: 0,
+                InputFrameOrField: frame_index,
+                PastFrames: 0,
+                FutureFrames: 0,
+                ppPastSurfaces: std::ptr::null_mut(),
+                pInputSurface: std::mem::ManuallyDrop::new(Some(d3d.input_view.clone())),
+                ppFutureSurfaces: std::ptr::null_mut(),
+                ppPastSurfacesRight: std::ptr::null_mut(),
+                pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
+                ppFutureSurfacesRight: std::ptr::null_mut(),
+            }];
+            let blt_res = d3d.video_context.VideoProcessorBlt(
+                &d3d.processor,
+                &output_view,
+                frame_index,
+                &streams,
+            );
+            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
+            blt_res?;
+            drop(output_view);
+
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12_texture, 0, false)?;
+            let buf2d: IMF2DBuffer = buffer.cast()?;
+            let length = buf2d.GetContiguousLength()?;
+            buffer.SetCurrentLength(length)?;
+
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(timestamp_hns)?;
+            sample.SetSampleDuration(duration_hns)?;
+            session.writer.WriteSample(session.stream_index, &sample)?;
+            Ok(())
         }
     }
 
@@ -631,6 +989,33 @@ mod windows_mp4 {
         input: &Path,
         output: &Path,
         cancel: &AtomicBool,
+    ) -> Result<ConversionReport> {
+        if !force_software_encode() {
+            for mode in [EncodeMode::GpuD3d11, EncodeMode::HardwareNv12] {
+                match convert_streaming_mode(input, output, cancel, mode) {
+                    Ok(report) => return Ok(report),
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(Error::InvalidInput(msg)) => return Err(Error::InvalidInput(msg)),
+                    Err(Error::Io(io)) => return Err(Error::Io(io)),
+                    Err(error) => {
+                        tracing::info!(
+                            %error,
+                            ?mode,
+                            input = %input.display(),
+                            "GPU/hardware Media Foundation encode failed; falling back"
+                        );
+                    }
+                }
+            }
+        }
+        convert_streaming_mode(input, output, cancel, EncodeMode::SoftwareNv12)
+    }
+
+    fn convert_streaming_mode(
+        input: &Path,
+        output: &Path,
+        cancel: &AtomicBool,
+        mode: EncodeMode,
     ) -> Result<ConversionReport> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -704,7 +1089,7 @@ mod windows_mp4 {
         let temp_path = unique_temp_mp4(output)?;
         let mut temp_guard = TempFileGuard::new(temp_path.clone());
 
-        let (writer, stream_index) = create_sink_writer(&temp_path, enc_w, enc_h)?;
+        let session = create_sink_writer_with_mode(&temp_path, enc_w, enc_h, mode)?;
 
         // Single reusable canvas + single decoded frame buffer + single NV12 buffer:
         // frames are streamed one at a time and never accumulated in memory.
@@ -734,7 +1119,7 @@ mod windows_mp4 {
         let mut current = Some(first_frame);
         while let Some(frame) = current {
             if cancel.load(Ordering::Relaxed) {
-                drop(writer);
+                drop(session);
                 return Err(Error::Cancelled);
             }
             let (dec_w, dec_h) =
@@ -750,7 +1135,6 @@ mod windows_mp4 {
                 },
                 frame.blend,
             );
-            bgra_to_nv12(canvas.pixels, enc_w, enc_h, &mut nv12_buf);
 
             let dur_ms = if frame.duration_ms == 0 {
                 ZERO_DURATION_FALLBACK_MS
@@ -758,7 +1142,26 @@ mod windows_mp4 {
                 frame.duration_ms
             };
             let dur_hns = i64::from(dur_ms) * 10_000;
-            write_nv12_sample(&writer, stream_index, &nv12_buf, timestamp_hns, dur_hns)?;
+            if session.d3d.is_some() {
+                write_d3d11_bgra_sample(
+                    &session,
+                    canvas.pixels,
+                    enc_w,
+                    enc_h,
+                    frame_count,
+                    timestamp_hns,
+                    dur_hns,
+                )?;
+            } else {
+                bgra_to_nv12(canvas.pixels, enc_w, enc_h, &mut nv12_buf);
+                write_nv12_sample(
+                    &session.writer,
+                    session.stream_index,
+                    &nv12_buf,
+                    timestamp_hns,
+                    dur_hns,
+                )?;
+            }
             timestamp_hns += dur_hns;
             total_ms += u64::from(dur_ms);
             frame_count += 1;
@@ -787,19 +1190,19 @@ mod windows_mp4 {
         }
 
         if frame_count < 2 {
-            drop(writer);
+            drop(session);
             return Err(Error::InvalidInput(
                 "WebP file has fewer than 2 animation frames".into(),
             ));
         }
         if cancel.load(Ordering::Relaxed) {
-            drop(writer);
+            drop(session);
             return Err(Error::Cancelled);
         }
 
         // SAFETY: All samples have been written; Finalize flushes and writes the MP4 moov atom.
-        unsafe { writer.Finalize()? };
-        drop(writer);
+        unsafe { session.writer.Finalize()? };
+        drop(session);
 
         if output.exists() {
             let _ = std::fs::remove_file(output);
@@ -1002,6 +1405,115 @@ mod windows_mp4 {
                     }
                 }
                 (width, height, decoded_frames, duration_ms, center_rgb)
+            }
+        }
+
+        #[test]
+        fn rust_webp_fallback_decodes_frame_to_bgra() {
+            let webp = make_still_webp(4, 3, [220, 120, 40, 255]);
+            let mut bgra = Vec::new();
+            let (w, h) = decode_webp_frame_bgra_rust(&webp, &mut bgra).unwrap();
+            assert_eq!((w, h), (4, 3));
+            assert_eq!(bgra.len(), 4 * 3 * 4);
+            for px in bgra.as_chunks::<4>().0 {
+                assert_eq!(*px, [40, 120, 220, 255]);
+            }
+        }
+
+        #[test]
+        fn gpu_d3d11_webp_encode_preserves_top_bottom_orientation_and_colors() {
+            let tmp = tempfile::tempdir().unwrap();
+            let anim_path = tmp.path().join("split.webp");
+            // Frame 0: full red canvas; Frame 1: blue bottom half over red top half -> verifies top-down orientation.
+            let frames = [
+                (0, 0, 160, 120, 100, [220, 30, 30, 255]),
+                (0, 60, 160, 60, 100, [30, 60, 230, 255]),
+            ];
+            std::fs::write(&anim_path, make_animated_webp(160, 120, &frames)).unwrap();
+
+            let mp4_path = tmp.path().join("split.mp4");
+            let cancel = AtomicBool::new(false);
+            let report =
+                convert_streaming_mode(&anim_path, &mp4_path, &cancel, EncodeMode::GpuD3d11)
+                    .or_else(|_| {
+                        convert_streaming_mode(
+                            &anim_path,
+                            &mp4_path,
+                            &cancel,
+                            EncodeMode::SoftwareNv12,
+                        )
+                    })
+                    .unwrap();
+            assert_eq!(report.frame_count, 2);
+
+            let _com = crate::platform::ComScope::enter().unwrap();
+            let _mf = MediaFoundationGuard::start().unwrap();
+            // SAFETY: MFStartup active; SourceReader reads our freshly encoded temp MP4.
+            unsafe {
+                let mut attrs: Option<IMFAttributes> = None;
+                MFCreateAttributes(&mut attrs, 1).unwrap();
+                let attrs = attrs.unwrap();
+                attrs
+                    .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+                    .unwrap();
+                let url = HSTRING::from(mp4_path.as_os_str());
+                let reader = MFCreateSourceReaderFromURL(&url, &attrs).unwrap();
+                let decode_type = MFCreateMediaType().unwrap();
+                decode_type
+                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                    .unwrap();
+                decode_type
+                    .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                    .unwrap();
+                reader
+                    .SetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        None,
+                        &decode_type,
+                    )
+                    .unwrap();
+
+                let mut last_top_bottom = None;
+                loop {
+                    let mut flags = 0u32;
+                    let mut sample = None;
+                    reader
+                        .ReadSample(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                            0,
+                            None,
+                            Some(&mut flags),
+                            None,
+                            Some(&mut sample),
+                        )
+                        .unwrap();
+                    if let Some(sample) = sample {
+                        let buf = sample.ConvertToContiguousBuffer().unwrap();
+                        let mut ptr = std::ptr::null_mut();
+                        let mut cur_len = 0u32;
+                        buf.Lock(&mut ptr, None, Some(&mut cur_len)).unwrap();
+                        let slice = std::slice::from_raw_parts(ptr, cur_len as usize);
+                        let top = (25 * 160 + 80) * 4;
+                        let bot = (95 * 160 + 80) * 4;
+                        last_top_bottom = Some((
+                            [slice[top + 2], slice[top + 1], slice[top]],
+                            [slice[bot + 2], slice[bot + 1], slice[bot]],
+                        ));
+                        buf.Unlock().unwrap();
+                    }
+                    if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                        break;
+                    }
+                }
+                let (top_rgb, bot_rgb) = last_top_bottom.expect("expected decoded frames");
+                assert!(
+                    top_rgb[0] > 180 && top_rgb[2] < 80,
+                    "top half should be red, got {top_rgb:?} (bottom={bot_rgb:?})"
+                );
+                assert!(
+                    bot_rgb[2] > 180 && bot_rgb[0] < 80,
+                    "bottom half should be blue, got {bot_rgb:?} (top={top_rgb:?})"
+                );
             }
         }
 

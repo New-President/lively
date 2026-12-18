@@ -14,7 +14,7 @@ mod wallpaper;
 use std::path::PathBuf;
 
 pub use depth::{DepthEstimator, DepthMap, preprocess};
-pub use midas::{MiDaS, default_runtime_path, load_runtime};
+pub use midas::{ExecutionProvider, MiDaS, default_runtime_path, load_runtime};
 pub use model_store::{MODEL_ASSET, ModelStore, RELEASES_URL, model_asset_url};
 pub use wallpaper::{DepthWallpaper, create_depth_wallpaper};
 

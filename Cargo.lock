@@ -2785,6 +2785,7 @@ version = "3.0.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
  "glob",
+ "image-webp",
  "indexmap",
  "jpeg-encoder",
  "lively-models",
