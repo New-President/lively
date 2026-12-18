@@ -6,8 +6,8 @@
 
 **Completed in this milestone:**
 - **Branch layout:** `lively-rs` is now the default/main branch containing the Rust rewrite; `old-lively` preserves the original upstream C# Lively 2.2.1.0 codebase (`core-separation`); obsolete legacy upstream branches have been removed.
-- **Core & web player performance:** Windowless child spawning, `WebHost` command draining before `stop_if_idle`, Duplicate single-reload, concurrent `--multi` controller initialization, pipelined property restoration, and default `--process-per-site` same-origin renderer sharing (`set` `1.17–1.33 s`, `switch` `0.31–0.33 s`, `-1` process / `-25` threads / `-369` handles in Duplicate playing, `-20.7%` Private WS with UI open). Full measured tables in `bench/RESULTS.md`.
-- **Installer size:** Evergreen WebView2 bootstrapper + solid `lzma2/ultra64` cut compressed installer size from 451.19 MiB to 153.98 MiB (`-26.0%` vs upstream 2.2.1.0's 207.96 MiB), and `-SharedVlc` is now enabled by default (`-136.43 MiB` uncompressed installed files). Details in `installer/SIZE_REPORT.md`.
+- **Core, web player, and GPU acceleration:** Windowless child spawning, `WebHost` command draining, Duplicate single-reload, concurrent `--multi` controller initialization, pipelined property restoration, default `--process-per-site` same-origin renderer sharing, DirectML GPU inference for MiDaS depth wallpapers (`lively-ml`), and D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports (`lively-common`, with pure-Rust WebP decode and software encode fallbacks). Full `old-lively` vs. `lively-rs` comparison in `bench/RESULTS.md` (`-67.9%` CPU, `-36.3%` memory, `-10.8%` GPU 3D, `16 → 10` processes).
+- **Installer size:** Evergreen WebView2 bootstrapper + solid `lzma2/ultra64` produce a `153.98 MiB` compressed installer (`-26.0%` vs `old-lively`'s `207.96 MiB`), with `-SharedVlc` enabled by default (`~330.10 MiB` uncompressed staged payload). Details in `installer/SIZE_REPORT.md`.
 - **CI:** Added `.github/workflows/ci.yml` (Windows `cargo fmt`, strict `clippy`, workspace tests, and Python bench/installer tests).
 
 **Only remaining TODO (VM & manual testing):**

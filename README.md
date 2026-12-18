@@ -48,29 +48,21 @@ All automated implementation, parity, optimization, benchmarking, installer, and
 
 ---
 
-## Measured Performance & Size
+## `old-lively` vs. `lively-rs` Comparison
 
-Full methodology, raw run caveats, and per-process attribution live in [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
+Measured comparison between **`old-lively`** (upstream C# Lively Wallpaper 2.2.1.0) and **`lively-rs`** (Rust rewrite) on 2× 1920×1080 displays (Duplicate arrangement, native FPS, live hardware telemetry). Full methodology, caveats, and per-process attribution live in [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
 
-### Runtime Comparison (2× 1920×1080 Duplicate)
-
-| Metric | Upstream 2.2.1.0 | `lively-rs` (Measured) | Improvement | Attribution (Our Rust Code vs. WebView2) |
+| Metric | `old-lively` (2.2.1.0) | `lively-rs` | Improvement | Attribution (Rust Code vs. External Runtimes) |
 |---|---:|---:|---:|---|
 | **CPU — Playing (`Simple System`, matched)** | 7.54 % | **2.42 %** | **-67.9 %** | Rust + helpers: `0.046 %` · WebView2: `2.374 %` |
 | **Memory (Private WS) — Playing (matched)** | 436.09 MiB | **277.84 MiB** | **-36.3 %** | Rust + helpers: `12.03 MiB` · WebView2: `265.81 MiB` |
 | **GPU 3D — Playing (matched)** | 1.218 % | **1.086 %** | **-10.8 %** | Rust: `0.000 %` · WebView2: `1.086 %` |
-| **Processes — Playing** | 16 | **10** *(isolated)* / **11** *(pre-`--process-per-site`)* | **-31.3 % to -37.5 %** | Rust + helpers: `4` · WebView2: `6` |
+| **Processes — Playing** | 16 | **10** | **-37.5 %** | Rust + helpers: `4` · WebView2: `6` |
 | **Idle (no wallpaper, isolated release)** | — | **0.000 % CPU · 2.24 MiB WS · 1 proc** | — | 100 % Rust (`Lively.exe`, `0.07` wake-ups/s) |
 | **Paused (isolated release)** | — | **0.161 % CPU · 11.19 MiB WS · 0.03 % GPU** | — | Rust: `0.035 %` CPU / `7.77 MiB` WS |
 | **Responsiveness (isolated release)** | — | Core ready `0.04–0.32 s` · UI open `0.23 s` · Switch `0.30 s` | — | Graceful shutdown `0.46–0.51 s` (`0` forced kills) |
-
-### Installer Footprint
-
-| Build | Compressed Installer | Staged Payload (Uncompressed) |
-|---|---:|---:|
-| **Upstream 2.2.1.0** | 207.96 MiB | — |
-| **Previous Rust build** | 451.19 MiB | 466.53 MiB |
-| **Current `lively-rs`** | **153.98 MiB** *(-26.0 % vs. upstream, pre-`-SharedVlc` rebuild)* | **~330.10 MiB** *(with `-SharedVlc` default, `-136.43 MiB`)* |
+| **Compressed Installer** | 207.96 MiB | **153.98 MiB** | **-26.0 %** | Rust binaries: `37.35 MiB` uncompressed; rest is bundled players, runtimes & packs |
+| **Staged Installed Payload (Uncompressed)** | — | **~330.10 MiB** *(with `-SharedVlc` default)* | — | Rust binaries: `37.35 MiB` · Third-party players/runtimes/bundles: `~292.75 MiB` |
 
 > **Note on the 90 % stretch goal:** Our Rust binaries account for only `0.02–0.05 %` CPU, `0.00 %` GPU, `2.2–15.8 MiB` Private WS, and `37.35 MiB` uncompressed on disk. **96–100 %** of active HTML/Canvas wallpaper cost lives inside Microsoft's WebView2 Chromium runtime, and most of the installer payload is third-party media runtimes (VLC `179.72 MiB`, mpv `63.52 MiB`, ONNX Runtime `13.55 MiB`, VC++ redist `17.99 MiB`) plus bundled wallpaper/theme packs (`34.03 MiB`).
 
@@ -168,8 +160,8 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 * [docs/RUST_BUILD.md](docs/RUST_BUILD.md) — Detailed build, staging, and isolated-run instructions
 * [docs/PARITY.md](docs/PARITY.md) & [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) — Full 789-row parity matrix and verification log
 * [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) — The 219 remaining manual, hardware, and VM verification steps
-* [bench/RESULTS.md](bench/RESULTS.md) — Consolidated runtime, latency, and A/B benchmark tables
-* [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) & [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md) — Installer payload breakdown and locked crate notices
+* [bench/RESULTS.md](bench/RESULTS.md) — `old-lively` vs. `lively-rs` runtime, latency, and size comparison
+* [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) & [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md) — `old-lively` vs. `lively-rs` installer size breakdown and locked crate notices
 
 ---
 

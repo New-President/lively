@@ -77,8 +77,9 @@ All picture-changing options default off:
   origin (such as Duplicate mode across displays) while keeping distinct wallpapers in
   separate renderers and preserving independent pause, resume, and screenshot behavior.
   Quoted user values are retained, duplicate `--process-per-site` tokens are removed,
-  and `--disable-features` lists are merged. Background-service switch experiments and
-  measurements are in `PERFORMANCE.md` and `../../bench/RESULTS.md`.
+  and `--disable-features` lists are merged. Web-host performance notes live in
+  `PERFORMANCE.md`, and the `old-lively` vs. `lively-rs` comparison is in
+  `../../bench/RESULTS.md`.
 * `{"id":"right","mirror":"left"}`: creates a second ordinary nonactivating window displaying
   a live DWM thumbnail of left. It has no renderer or independent input/state.
   When `show` is enabled (inherited from source by default or explicitly passed),
