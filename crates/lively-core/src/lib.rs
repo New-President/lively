@@ -2,6 +2,8 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod child;
+#[cfg(windows)]
 pub mod commandline;
 #[cfg(windows)]
 pub mod diagnostic;

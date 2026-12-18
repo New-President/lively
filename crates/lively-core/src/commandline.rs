@@ -53,8 +53,14 @@ fn library(state: &State) -> anyhow::Result<PathBuf> {
 }
 
 /// Windows paths compare without case and with either separator.
-fn same_folder(left: &str, right: &str) -> bool {
-    let normal = |path: &str| path.replace('/', "\\").to_lowercase();
+pub(crate) fn same_folder(left: &str, right: &str) -> bool {
+    let normal = |path: &str| {
+        let mut s = path.replace('/', "\\").to_lowercase();
+        while s.len() > 3 && s.ends_with('\\') {
+            s.pop();
+        }
+        s
+    };
     normal(left) == normal(right)
 }
 

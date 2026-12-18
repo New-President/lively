@@ -1,4 +1,5 @@
 //! Lazy acknowledged helper actor, polled by the existing IPC runtime.
+use crate::child::Windowless;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 use tokio::{
@@ -107,18 +108,24 @@ impl Worker {
             emit: Box::new(emit),
         })
     }
-    async fn start(&self) -> anyhow::Result<Connection> {
+    fn command(&self) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.path);
         command
             .arg(std::process::id().to_string())
-            .env("LIVELY_WATCHDOG_ACK", "1")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .kill_on_drop(false);
+            .env("LIVELY_WATCHDOG_ACK", "1");
         if self.no_desktop {
             command.arg("--no-desktop");
         }
-        let mut child = command.spawn()?;
+        command.windowless();
+        command
+    }
+    async fn start(&self) -> anyhow::Result<Connection> {
+        let mut child = self
+            .command()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(false)
+            .spawn()?;
         let input = child
             .stdin
             .take()
@@ -202,5 +209,26 @@ impl Worker {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // The watchdog starts without a console window, with its acknowledgement switch and, in a
+    // windowed run, `--no-desktop`.
+    fn the_watchdog_starts_without_a_console_window() {
+        for no_desktop in [false, true] {
+            let (_sender, receiver) = mpsc::unbounded_channel();
+            let worker = Worker::new(no_desktop, receiver, |_| {}).unwrap();
+            let before = crate::child::tests::applied();
+            let command = worker.command();
+            assert_eq!(crate::child::tests::applied() - before, 1);
+            let std = command.as_std();
+            assert_eq!(std.get_args().any(|arg| arg == "--no-desktop"), no_desktop);
+            assert!(std.get_envs().any(|(key, _)| key == "LIVELY_WATCHDOG_ACK"));
+        }
     }
 }

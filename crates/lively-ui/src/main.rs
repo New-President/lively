@@ -59,6 +59,9 @@ struct State {
     /// Tests answer the native dialogs themselves (UI-24).
     #[cfg(test)]
     picker_fake: Option<PickerFake>,
+    /// Tests intercept external URL opens (UI-12) without launching a browser.
+    #[cfg(test)]
+    url_opener_fake: Option<UrlOpenerFake>,
     release_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     /// The tip that points at the control panel was shown by this window (UI-10). A settings
     /// read that was under way when the flag was stored can bring the old value back, so the
@@ -100,6 +103,10 @@ struct State {
 /// What a test answers a native dialog with.
 #[cfg(test)]
 type PickerFake = Arc<dyn Fn(&PickerRequest) -> Result<Picked, lively_ui::UiError> + Send + Sync>;
+
+/// What a test records when the UI opens a web page (UI-12).
+#[cfg(test)]
+type UrlOpenerFake = Arc<dyn Fn(&str) -> Result<(), lively_ui::UiError> + Send + Sync>;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum AppTarget {
@@ -253,6 +260,14 @@ impl App {
             key: key.into(),
             input: input.into(),
         });
+    }
+
+    fn open_url(&self, target: &str) -> Result<(), lively_ui::UiError> {
+        #[cfg(test)]
+        if let Some(fake) = self.state().url_opener_fake.clone() {
+            return fake(target);
+        }
+        lively_ui::shell::open(target)
     }
 }
 
@@ -591,7 +606,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
                 app.send(Command::RestartUi {
                     arguments: "--appUpdate true".into(),
                 });
-            } else if let Err(error) = lively_ui::shell::open(lively_ui::webview::DOWNLOAD_URL) {
+            } else if let Err(error) = app.open_url(lively_ui::webview::DOWNLOAD_URL) {
                 ui.set_notification(error.0.into());
             }
         }
@@ -2462,7 +2477,11 @@ mod command_integration {
             return true;
         }
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("command_integration::{name}")])
+            .args([
+                "--exact",
+                &format!("command_integration::{name}"),
+                "--include-ignored",
+            ])
             .env("LIVELY_UI_WINDOW_PROBE", name)
             .env_remove("LIVELY_UI_TEST_LIBRARY")
             .output()
@@ -5679,6 +5698,289 @@ mod command_integration {
                 "run /silent /install"
             ]
         );
+
+        // UI-12 failure path: when the installer fails, the download page opens via the seam
+        // without restarting the UI; if opening the page fails too, the error is shown.
+        let opened: Arc<Mutex<Vec<String>>> = Default::default();
+        let opener_error: Arc<Mutex<Option<String>>> = Default::default();
+        let opened_sink = opened.clone();
+        let error_source = opener_error.clone();
+        h.app.state().url_opener_fake = Some(Arc::new(move |url| {
+            opened_sink.lock().unwrap().push(url.to_owned());
+            if let Some(msg) = error_source.lock().unwrap().clone() {
+                Err(lively_ui::UiError(msg))
+            } else {
+                Ok(())
+            }
+        }));
+        let restarts_before = h
+            .rig
+            .core()
+            .log
+            .iter()
+            .filter(|line| line.starts_with("restart-ui"))
+            .count();
+        h.rig.setup.lock().unwrap().fail = true;
+        h.window.invoke_activate("webview:install".into());
+        h.until("download page opened", || {
+            !opened.lock().unwrap().is_empty()
+        });
+        assert!(!h.window.get_webview_installing());
+        assert_eq!(
+            opened.lock().unwrap().as_slice(),
+            [lively_ui::webview::DOWNLOAD_URL]
+        );
+        assert_eq!(
+            h.rig
+                .core()
+                .log
+                .iter()
+                .filter(|line| line.starts_with("restart-ui"))
+                .count(),
+            restarts_before
+        );
+
+        *opener_error.lock().unwrap() = Some("browser unavailable".into());
+        h.window.invoke_activate("webview:install".into());
+        h.until("opener error shown", || {
+            h.window.get_notification() == "browser unavailable"
+        });
+        assert!(!h.window.get_webview_installing());
+        assert_eq!(opened.lock().unwrap().len(), 2);
+    }
+
+    // LIB-40 (real core + real Slint UI): invoking Edit from MainWindow through the real core
+    // closes the playing wallpaper, opens the staged preview session, publishes the edited title
+    // on acceptance, and refreshes the library tile without restarting the UI.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts real Lively.exe, lively-watchdog.exe, and lively-core examples (fake_media, preview_ui)"]
+    fn real_core_edit_closes_playing_wallpaper_and_refreshes_tile() {
+        if !in_own_process("real_core_edit_closes_playing_wallpaper_and_refreshes_tile") {
+            return;
+        }
+        let core_exe = std::env::var_os("LIVELY_CORE_EXE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let mut dir = std::env::current_exe().unwrap();
+                while dir.pop() {
+                    let candidate = dir.join("Lively.exe");
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+                PathBuf::from("Lively.exe")
+            });
+        assert!(
+            core_exe.is_file(),
+            "build lively-core first or set LIVELY_CORE_EXE (missing {})",
+            core_exe.display()
+        );
+        let debug_dir = core_exe.parent().unwrap();
+        let fake_media = debug_dir.join("examples/fake_media.exe");
+        let preview_ui = debug_dir.join("examples/preview_ui.exe");
+        let watchdog = std::env::var_os("LIVELY_WATCHDOG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| debug_dir.join("lively-watchdog.exe"));
+        assert!(fake_media.is_file(), "missing {}", fake_media.display());
+        assert!(preview_ui.is_file(), "missing {}", preview_ui.display());
+        assert!(watchdog.is_file(), "missing {}", watchdog.display());
+
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Library");
+        let folder = library.join("wallpapers/editable-real");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("video.mp4"), "fixture media").unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &serde_json::json!({
+                "Title": "Before real edit",
+                "Type": 7,
+                "FileName": "video.mp4"
+            }),
+        )
+        .unwrap();
+        let settings = lively_models::SettingsModel {
+            wallpaper_dir: Some(library.to_string_lossy().into_owned()),
+            is_first_run: false,
+            control_panel_opened: true,
+            video_player: lively_models::LivelyMediaPlayer::wmf,
+            gif_capture: false,
+            ..Default::default()
+        };
+        lively_common::JsonStorage::store(temp.path().join("Settings.json"), &settings).unwrap();
+        let displays_file = temp.path().join("displays.json");
+        lively_common::JsonStorage::store(
+            &displays_file,
+            &vec![lively_models::DisplayMonitor {
+                device_id: Some("virtual-1".into()),
+                device_name: Some("virtual-1".into()),
+                display_name: Some("virtual-1".into()),
+                index: 1,
+                is_primary: true,
+                bounds: lively_models::Rectangle::new(0, 0, 640, 480),
+                working_area: lively_models::Rectangle::new(0, 0, 640, 480),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let record = temp.path().join("preview-dialog.jsonl");
+        let pipe = format!(r"\\.\pipe\LivelyRust.UiLib40.{}", std::process::id());
+        struct OwnedChild(std::process::Child);
+        impl Drop for OwnedChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut core_cmd = std::process::Command::new(&core_exe);
+        core_cmd
+            .args(["--no-desktop", "--data-dir"])
+            .arg(temp.path())
+            .args(["--ipc-pipe", &pipe, "--virtual-displays"])
+            .arg(&displays_file)
+            .env("LIVELY_MEDIA_PLAYER", &fake_media)
+            .env("LIVELY_UI", &preview_ui)
+            .env("LIVELY_WATCHDOG", &watchdog)
+            .env("LIVELY_PREVIEW_RECORD", &record);
+        let mut core = OwnedChild(core_cmd.spawn().unwrap());
+
+        let rt = lively_ipc::runtime().unwrap();
+        let channel = rt
+            .block_on(lively_ipc::connect(
+                &pipe,
+                std::time::Duration::from_secs(20),
+            ))
+            .unwrap();
+        let mut desktop = lively_ipc::WinDesktopCoreClient::new(channel.clone());
+        let mut commands = lively_ipc::CommandsClient::new(channel);
+        #[allow(deprecated)]
+        rt.block_on(
+            desktop.set_wallpaper(lively_ipc::desktop::SetWallpaperRequest {
+                lively_info_path: folder.to_string_lossy().into_owned(),
+                monitor_id: "virtual-1".into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+        let (sender, events) = mpsc::channel();
+        let (_unused, receiver) = mpsc::channel();
+        let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless {
+            window: software,
+            sender,
+            receiver,
+        }))
+        .unwrap();
+        let worker = Worker::spawn_with(
+            pipe.clone(),
+            lively_ui::worker::WorkerOptions {
+                data_root: Some(temp.path().to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let window = MainWindow::new().unwrap();
+        let app = App {
+            state: Arc::new(Mutex::new(State {
+                columns: 3,
+                ..Default::default()
+            })),
+            queue: worker.queue().unwrap(),
+            pipe,
+            data_root: Some(temp.path().to_path_buf()),
+            window: window.as_weak(),
+        };
+        connect(&window, &app);
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                if let Ok(Event::Invoke(event)) =
+                    events.recv_timeout(std::time::Duration::from_millis(10))
+                {
+                    event();
+                }
+                slint::platform::update_timers_and_animations();
+                assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            }
+        };
+        app.send(Command::SettingsUi);
+        until("initial library tile", &|| {
+            app.state().library.entries.len() == 1
+                && app.state().library.entries[0].title == "Before real edit"
+        });
+        let id = app.state().library.entries[0].id.clone();
+
+        // Trigger the real UI Edit menu action against the real core.
+        window.invoke_action("Edit".into(), id.clone().into());
+
+        // Wait for the real core to emit WM LIBRARY_PREVIEW and confirm the playing wallpaper closed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let session: serde_json::Value = loop {
+            if let Ok(Event::Invoke(event)) =
+                events.recv_timeout(std::time::Duration::from_millis(10))
+            {
+                event();
+            }
+            if let Ok(text) = std::fs::read_to_string(&record)
+                && let Some(line) = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("WM LIBRARY_PREVIEW "))
+            {
+                break serde_json::from_str(line).unwrap();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "real core never opened preview dialog"
+            );
+        };
+        let running = rt.block_on(async {
+            let mut stream = desktop.get_wallpapers(()).await.unwrap().into_inner();
+            let mut count = 0;
+            while stream.message().await.unwrap().is_some() {
+                count += 1;
+            }
+            count
+        });
+        assert_eq!(running, 0, "real core must close playing wallpaper on Edit");
+
+        // Accept the edit through the core's real automation RPC.
+        let payload = serde_json::json!({
+            "session": session["session"],
+            "action": "accept",
+            "title": "After real edit",
+            "author": "Author",
+            "description": "Updated description",
+            "website": "https://example.org/"
+        })
+        .to_string();
+        rt.block_on(
+            commands.automation_command(lively_ipc::commands::AutomationCommandRequest {
+                args: vec!["library-preview".into(), payload],
+            }),
+        )
+        .unwrap();
+
+        // Real UI receives Reply::Edited and updates the Slint tile live.
+        until("refreshed library tile", &|| {
+            window
+                .get_tiles()
+                .iter()
+                .any(|row| row.titles.iter().any(|t| t == "After real edit"))
+        });
+        assert_eq!(app.state().library.entries.len(), 1);
+        assert_eq!(app.state().library.entries[0].title, "After real edit");
+        let saved: serde_json::Value =
+            lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+        assert_eq!(saved["Title"], "After real edit");
+
+        drop(worker);
+        rt.block_on(commands.shut_down(())).unwrap();
+        drop(desktop);
+        drop(commands);
+        drop(rt);
+        assert!(core.0.wait().unwrap().success());
     }
 
     // LIB-40 (interface half): an edit the user closes, or that fails, leaves the tile as it was

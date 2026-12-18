@@ -31,6 +31,29 @@ pub struct Running {
     pub muted: bool,
     /// Where input is posted, found once per window; see [`input_window`].
     pub input: std::cell::Cell<InputTarget>,
+    /// What a web view was created with; `None` for any other player.
+    pub(crate) created: Option<CreatedView>,
+}
+
+/// The size a web view was created at and whether moving it can change the page's scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CreatedView {
+    size: (i32, i32),
+    /// An explicit scale, or one display only: no monitor change can rescale the page.
+    fixed_scale: bool,
+}
+impl CreatedView {
+    /// DESK-20: attaching resizes a view that was created elsewhere. One that already has its
+    /// size, and a scale that cannot change, loads its page once and needs no reload.
+    fn survives_attach(self, now: Option<(i32, i32)>) -> bool {
+        self.fixed_scale && now == Some(self.size)
+    }
+}
+fn client_size(window: HWND) -> Option<(i32, i32)> {
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    // SAFETY: a read-only query with a writable rectangle; a stale handle only fails.
+    unsafe { GetClientRect(window, &mut rect) }.ok()?;
+    Some((rect.right - rect.left, rect.bottom - rect.top))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -447,6 +470,10 @@ impl Wallpapers {
                     window: None,
                     muted,
                     input: Default::default(),
+                    created: (backend == Backend::Web).then(|| CreatedView {
+                        size: (bounds.width, bounds.height),
+                        fixed_scale: options.wallpaper_scale.is_some() || self.displays.len() <= 1,
+                    }),
                 },
             );
         }
@@ -787,8 +814,13 @@ impl Wallpapers {
                     arrangement,
                 )?;
                 // DESK-20: the page may not handle the resize that attaching causes, so a web
-                // wallpaper reloads once it has its final window (`WinDesktopCore.cs:327`).
-                if running.backend == Backend::Web {
+                // wallpaper reloads once it has its final window (`WinDesktopCore.cs:327`),
+                // unless attaching changed nothing the page can see or Duplicate sync will
+                // already reload every attached display together once all are ready.
+                let unchanged = running
+                    .created
+                    .is_some_and(|view| view.survives_attach(client_size(HWND(handle as *mut _))));
+                if running.backend == Backend::Web && !unchanged && !self.sync_pending {
                     dispatch(
                         &sender,
                         native.as_ref(),
@@ -1495,8 +1527,28 @@ mod tests {
                     .event(json!({"id":id,"msg":{"Type":0,"Hwnd":100}}), arrangement)
                     .unwrap();
                 assert_eq!(placed.borrow()[index].1, *bounds, "{arrangement:?}");
-                // The attachment asks the web host to reload.
-                assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 4);
+                if arrangement == WallpaperArrangement::duplicate && expected.len() > 1 {
+                    // Duplicate reloads every display once together at sync rather than twice.
+                    assert!(commands.try_recv().is_err());
+                } else {
+                    // The attachment asks the web host to reload.
+                    assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 4);
+                }
+            }
+            if arrangement == WallpaperArrangement::duplicate && expected.len() > 1 {
+                for index in 0..expected.len() {
+                    let id = (index + 1).to_string();
+                    wallpapers
+                        .event(
+                            json!({"id":id,"msg":{"Type":2,"Success":true}}),
+                            arrangement,
+                        )
+                        .unwrap();
+                    assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 9);
+                }
+                for _ in 0..expected.len() {
+                    assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 4);
+                }
             }
         }
     }
@@ -1636,6 +1688,150 @@ mod tests {
                 assert!(receiver.try_recv().is_err());
             }
         }
+    }
+    #[test]
+    // DESK-20: the reload after attaching is skipped only when the view already has the size it
+    // is attached at and its scale cannot change; otherwise it stays.
+    fn web_wallpaper_reload_is_skipped_only_when_nothing_changes_for_the_page() {
+        use windows::{
+            Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+            core::w,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let mut index = 0;
+        // Whether a web wallpaper on `displays` displays, started with `arguments`, is told to
+        // reload when its window measures `size` at the time it is attached.
+        let mut reloads = |displays: i32, arguments: &str, size: (i32, i32)| {
+            index += 1;
+            let folder = root.path().join(format!("wallpaper{index}"));
+            std::fs::create_dir(&folder).unwrap();
+            lively_common::JsonStorage::store(
+                folder.join("LivelyInfo.json"),
+                &json!({"Type":1,"FileName":"index.html","Arguments":arguments}),
+            )
+            .unwrap();
+            std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers = Wallpapers::new(
+                (1..=displays).map(display).collect(),
+                Box::<Placed>::default(),
+                sender,
+            );
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            let create = receiver.try_recv().unwrap();
+            assert_eq!(create["create"]["wallpaper_geometry"], "400x300");
+            // SAFETY: a hidden window of the test's own, destroyed below.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    size.0,
+                    size.1,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let handle = window.0 as i64;
+            wallpapers
+                .event(
+                    json!({"id":"1","msg":{"Type":0,"Hwnd":handle}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+            // SAFETY: the window created above.
+            unsafe { DestroyWindow(window).unwrap() };
+            match receiver.try_recv() {
+                Ok(message) => {
+                    assert_eq!(message, json!({"id":"1","msg":{"Type":4}}));
+                    true
+                }
+                Err(_) => false,
+            }
+        };
+        // The view has the attached size and one display cannot rescale it.
+        assert!(!reloads(1, "", (400, 300)));
+        // It does not have it: the page sees a resize.
+        assert!(reloads(1, "", (399, 300)));
+        assert!(reloads(1, "", (400, 301)));
+        // Several displays in a window: moving the view may change its scale.
+        assert!(reloads(2, "", (400, 300)));
+        // A scale the page was started with is fixed.
+        assert!(!reloads(2, "--scale 1.25", (400, 300)));
+        assert!(reloads(2, "--scale 1.25", (200, 300)));
+        let _ = HWND::default();
+    }
+    #[test]
+    // Duplicate web wallpapers reload once together at sync rather than reloading at attach and
+    // then immediately reloading a second time at sync.
+    fn duplicate_web_reloads_once_at_sync_instead_of_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &json!({"Type": 1, "FileName": "index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let settings = SettingsModel {
+            wallpaper_arrangement: WallpaperArrangement::duplicate,
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(
+            vec![display(1), display(2)],
+            Box::<Placed>::default(),
+            sender,
+        );
+        wallpapers
+            .set(&paths, &settings, root.path(), "test-1", true)
+            .unwrap();
+        // Drain the two `create` messages.
+        assert!(receiver.try_recv().unwrap().get("create").is_some());
+        assert!(receiver.try_recv().unwrap().get("create").is_some());
+        // Attaching both displays must not emit an early Type:4 while Duplicate sync is pending.
+        for id in ["1", "2"] {
+            wallpapers
+                .event(
+                    json!({"id": id, "msg": {"Type": 0, "Hwnd": 100}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+        }
+        assert!(
+            receiver.try_recv().is_err(),
+            "unexpected early Type:4 reload before Duplicate sync"
+        );
+        // Once both displays report Type:2, Duplicate sync sends exactly one Type:4 per display.
+        for id in ["1", "2"] {
+            wallpapers
+                .event(
+                    json!({"id": id, "msg": {"Type": 2, "Success": true}}),
+                    settings.wallpaper_arrangement,
+                )
+                .unwrap();
+        }
+        let mut reloads = Vec::new();
+        while let Ok(msg) = receiver.try_recv() {
+            if msg.pointer("/msg/Type").and_then(Value::as_i64) == Some(4) {
+                reloads.push(msg["id"].as_str().unwrap().to_owned());
+            }
+        }
+        assert_eq!(reloads, ["1", "2"]);
     }
     #[test]
     // DISP-15, DISP-16: a display that moved or changed size moves and resizes its window; a

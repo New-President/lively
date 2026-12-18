@@ -12,6 +12,14 @@ struct Targets {
     audio: Vec<String>,
     track: Vec<String>,
 }
+impl Targets {
+    fn matches(&self, hardware: &[&str], audio: &[&str], track: &[&str]) -> bool {
+        let same = |have: &[String], want: &[&str]| {
+            have.len() == want.len() && have.iter().zip(want).all(|(a, b)| a == b)
+        };
+        same(&self.hardware, hardware) && same(&self.audio, audio) && same(&self.track, track)
+    }
+}
 type HardwareSubscription = CallbackSubscription<Result<HardwareUsage, String>>;
 type AudioSubscription = CallbackSubscription<Result<[f64; 128], String>>;
 type TrackSubscription = CallbackSubscription<Result<Option<now_playing::NowPlaying>, String>>;
@@ -70,27 +78,34 @@ impl Telemetry {
         &mut self,
         wallpapers: impl IntoIterator<Item = &'a crate::wallpapers::Wallpapers>,
     ) {
-        let mut next = Targets::default();
+        // Runs on every message of the main loop, so nothing is copied or locked for writing
+        // while the targets stay the same.
+        let (mut hardware, mut audio, mut track) = (Vec::new(), Vec::new(), Vec::new());
         for (id, running) in wallpapers.into_iter().flat_map(|w| &w.running) {
             if running.ready && !running.paused {
                 if running.hardware {
-                    next.hardware.push(id.clone());
+                    hardware.push(id.as_str());
                 }
                 if running.audio {
-                    next.audio.push(id.clone());
+                    audio.push(id.as_str());
                 }
                 if running.now_playing {
-                    next.track.push(id.clone());
+                    track.push(id.as_str());
                 }
             }
         }
-        let demand = (
-            !next.hardware.is_empty(),
-            !next.audio.is_empty(),
-            !next.track.is_empty(),
-        );
-        if let Ok(mut targets) = self.targets.write() {
-            *targets = next;
+        let demand = (!hardware.is_empty(), !audio.is_empty(), !track.is_empty());
+        let unchanged = self
+            .targets
+            .read()
+            .is_ok_and(|targets| targets.matches(&hardware, &audio, &track));
+        if !unchanged && let Ok(mut targets) = self.targets.write() {
+            let owned = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect();
+            *targets = Targets {
+                hardware: owned(hardware),
+                audio: owned(audio),
+                track: owned(track),
+            };
         }
         if !demand.0 {
             self.hardware_subscription = None;
@@ -288,6 +303,7 @@ mod tests {
                     window: None,
                     muted: false,
                     input: Default::default(),
+                    created: None,
                 },
             );
         }
@@ -334,5 +350,69 @@ mod tests {
         preview.running.clear();
         telemetry.refresh_many([&wallpapers, &preview]);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    // The main loop refreshes on every message: unchanged demand must not rebuild the target
+    // lists, and a changed one must.
+    fn unchanged_demand_leaves_the_targets_alone() {
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut telemetry = Telemetry {
+            hardware: Source::new(Duration::from_secs(60), || {
+                Ok(Box::new(|| Ok(HardwareUsage::default())))
+            }),
+            audio: EventSource::new(|_, _| {}),
+            track: EventSource::new(|_, _| {}),
+            hardware_subscription: None,
+            audio_subscription: None,
+            track_subscription: None,
+            targets: Arc::new(RwLock::new(Targets::default())),
+            sender: sender.clone(),
+        };
+        let mut wallpapers = Wallpapers::new(vec![], Box::new(WindowLayer), sender);
+        for id in 1..=2 {
+            wallpapers.running.insert(
+                id.to_string(),
+                Running {
+                    backend: crate::plugins::Backend::Web,
+                    pid: None,
+                    volume: 100,
+                    id: lively_desktop::contract::WallpaperId(id),
+                    model: Default::default(),
+                    display: Default::default(),
+                    property: String::new(),
+                    exited: false,
+                    ready: id == 1,
+                    paused: false,
+                    hardware: true,
+                    audio: false,
+                    now_playing: false,
+                    window: None,
+                    muted: false,
+                    input: Default::default(),
+                    created: None,
+                },
+            );
+        }
+        let storage = |telemetry: &Telemetry| {
+            let targets = telemetry.targets.read().unwrap();
+            (targets.hardware.clone(), targets.hardware.as_ptr())
+        };
+        telemetry.refresh(&wallpapers);
+        let (ids, first) = storage(&telemetry);
+        assert_eq!(ids, ["1"]);
+        for _ in 0..3 {
+            telemetry.refresh(&wallpapers);
+        }
+        assert_eq!(storage(&telemetry).1, first, "rebuilt for the same demand");
+        wallpapers.running.get_mut("2").unwrap().ready = true;
+        telemetry.refresh(&wallpapers);
+        assert_eq!(storage(&telemetry).0, ["1", "2"]);
+        wallpapers.running.get_mut("1").unwrap().paused = true;
+        telemetry.refresh(&wallpapers);
+        assert_eq!(storage(&telemetry).0, ["2"]);
+        wallpapers.running.clear();
+        telemetry.refresh(&wallpapers);
+        assert!(storage(&telemetry).0.is_empty());
     }
 }

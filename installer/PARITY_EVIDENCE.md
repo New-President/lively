@@ -1,11 +1,11 @@
 # Installer rows, audit of 2026-12-17
 
-Inno Setup is not installed on the build computer and was not installed for this
-audit, so `lively.iss` has **never been compiled**. What can be shown without the
-compiler is shown by `python -I installer/tests/test_package.py` (15 tests, all
-pass; the log is `test-results.txt`). Every row below that depends on a running
-Setup stays *partly* or *open* until the script is compiled and run once in a
-virtual machine.
+The original audit did not have an Inno Setup compiler. The packaging size work
+on 2026-12-18 compiles both product identities, builds and lists the installer
+without running it. `python -m unittest -v` from `installer/tests` covers packaging
+and compiler checks. See `SIZE_REPORT.md` for the measured build and its limits.
+Every row below that depends on a running Setup stays *partly* or *open* until
+the installer is exercised in a virtual machine.
 
 | Row | Status | Evidence | Remaining step |
 |---|---|---|---|
@@ -21,7 +21,7 @@ virtual machine.
 | INST-10 | partly | same test (`postinstall; Check: AutoLaunch`, `/NOAUTOLAUNCH`) | silent install with and without the switch |
 | INST-11 | open | a silent Setup waits up to 30 s for the app to exit (`WaitUntilClosed(60)`); upstream relies on Inno's retry. Not exercised | run while the app is quitting |
 | INST-12 | partly | `OutputBaseFilename=lively_installer` equal to upstream | build, check the updater finds the asset (`lively-core` updater) |
-| INST-13 | open | offline `VC_redist.x64.exe` and WebView2 runtime are supplied by the release builder; no .NET runtime is needed | clean Windows 10 1903 VM, one wallpaper of each type |
+| INST-13 | open | offline `VC_redist.x64.exe` and the small Evergreen WebView2 bootstrapper are supplied by the release builder; Setup checks per-user/per-machine runtime registration, runs the bootstrapper only when missing, verifies success before uninstalling the previous app; no .NET runtime is needed | clean Windows 10 1903 VM with and without WebView2, including download failure, one wallpaper of each type |
 | INST-14 | partly | `Packaging.test_core_layout`, `test_release_bundle` (programs, plugins, wallpaper and theme bundles) | list installed files |
 | INST-15 | open | uninstall offers to close, then ends only the `Lively.exe` of the install folder (upstream: `taskkill /im Lively.exe`, which also ends other copies) | uninstall while running |
 | INST-16 | partly | `test_release_matches_upstream` (`DeleteEverythigMsgBox` in five languages, `DelTree` path, default No) | uninstall interactively and silently |

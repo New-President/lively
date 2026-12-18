@@ -356,15 +356,43 @@ pub fn resolve_mirror_placement(
 pub fn browser_arguments(extra: &str) -> String {
     let mut disabled = vec!["HardwareMediaKeyHandling"];
     let mut rest = Vec::new();
-    for token in extra.split_whitespace() {
+    // Preserve quoted values while finding switches that Chromium must receive once.
+    let mut quoted = false;
+    let mut slashes = 0;
+    let mut start = 0;
+    let mut tokens = Vec::new();
+    for (index, ch) in extra.char_indices() {
+        if ch == '"' && slashes % 2 == 0 {
+            quoted = !quoted;
+        }
+        if ch.is_ascii_whitespace() && !quoted {
+            if start < index {
+                tokens.push(&extra[start..index]);
+            }
+            start = index + ch.len_utf8();
+        }
+        slashes = if ch == '\\' { slashes + 1 } else { 0 };
+    }
+    if start < extra.len() {
+        tokens.push(&extra[start..]);
+    }
+    for token in tokens {
         if let Some(features) = token.strip_prefix("--disable-features=") {
-            disabled.extend(features.split(',').filter(|s| !s.is_empty()));
-        } else {
+            for feature in features
+                .trim_matches('"')
+                .split(',')
+                .filter(|s| !s.is_empty())
+            {
+                if !disabled.contains(&feature) {
+                    disabled.push(feature);
+                }
+            }
+        } else if token != "--process-per-site" {
             rest.push(token)
         }
     }
     format!(
-        "--autoplay-policy=no-user-gesture-required --disable-features={} {}",
+        "--autoplay-policy=no-user-gesture-required --process-per-site --disable-features={} {}",
         disabled.join(","),
         rest.join(" ")
     )
@@ -437,6 +465,29 @@ h1 {{ font-size: 1.5em; margin: 0 0 0.3em; }} }} </style></head><body><div class
     )
 }
 pub fn message_script(msg: &IpcMessage, root: &std::path::Path) -> anyhow::Result<Option<String>> {
+    match msg {
+        IpcMessage::LivelySystemInformation(data) => {
+            return Ok(Some(script(
+                "livelySystemInformation",
+                &[json!(serde_json::to_string(&data.info)?)],
+            )));
+        }
+        IpcMessage::LivelySystemNowPlaying(data) => {
+            return Ok(Some(script(
+                "livelyCurrentTrack",
+                &[json!(serde_json::to_string(&data.info)?)],
+            )));
+        }
+        IpcMessage::LivelySlider(_)
+        | IpcMessage::LivelyTextBox(_)
+        | IpcMessage::LivelyDropdown(_)
+        | IpcMessage::LivelyDropdownScaler(_)
+        | IpcMessage::LivelyColorPicker(_)
+        | IpcMessage::LivelyCheckbox(_)
+        | IpcMessage::LivelyFolderDropdown(_)
+        | IpcMessage::LivelyButton(_) => {}
+        _ => return Ok(None),
+    }
     let v = serde_json::to_value(msg)?;
     let n = v.get("Name").cloned().unwrap_or(Value::Null);
     let value = v.get("Value").cloned().unwrap_or(Value::Null);
@@ -458,14 +509,6 @@ pub fn message_script(msg: &IpcMessage, root: &std::path::Path) -> anyhow::Resul
         IpcMessage::LivelyButton(b) if !b.is_default => {
             Some(script("livelyPropertyListener", &[n, json!(true)]))
         }
-        IpcMessage::LivelySystemInformation(_) => Some(script(
-            "livelySystemInformation",
-            &[json!(v["Info"].to_string())],
-        )),
-        IpcMessage::LivelySystemNowPlaying(_) => Some(script(
-            "livelyCurrentTrack",
-            &[json!(v["Info"].to_string())],
-        )),
         _ => None,
     })
 }

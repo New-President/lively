@@ -438,3 +438,20 @@ ignored core suites (without the two that need real libVLC and mpv).
 Fixed on the way: turning animations off did not stop a card that was already playing (UI-36).
 Still open: THEME-09, UI-10 and UI-36 need a person to look; UI-12 has no test of the failure
 path; LIB-40 is proven only against the fake core.
+
+## Final automated parity, performance, installer and benchmark pass, 2026-12-18 20:15
+
+Closed the last two automated `todo` rows in `docs/PARITY.md` (**570 of 789 verified**; all 219 remaining `todo` rows are exclusively manual, hardware, or VM checks tracked in `docs/MANUAL_CHECKS.md`).
+
+| Row | Evidence |
+|---|---|
+| UI-12 | UI `the_error_bar_and_the_runtime_bar_follow_the_core` (both success restart path and failure-opens-`DOWNLOAD_URL` + opener-error notification via injectable `url_opener_fake` seam, break-once verified) and `webview::tests::the_install_button_downloads_and_runs_the_setup`. |
+| LIB-40 | UI `real_core_edit_closes_playing_wallpaper_and_refreshes_tile` (real `Lively.exe` + headless Slint `MainWindow` closing the playing wallpaper, opening `WM LIBRARY_PREVIEW`, publishing `"After real edit"` on accept, and refreshing the live tile), `an_edit_reply_refreshes_the_library_title`, `a_cancelled_or_failed_edit_leaves_the_tile_as_it_was`, and Core `tests/preview.rs::successful_edit_publishes_title_and_brackets_busy_commands`. Fixed a real Windows path-comparison bug in `crates/lively-core/src/{commandline.rs, preview.rs, host.rs}` (`same_folder` case/separator/trailing-slash normalization) caught by the real-core UI edit test. |
+
+Performance, installer, benchmark, and CI changes in this commit:
+- **Core (`lively-core`):** Windowless child spawning (`child.rs`), `WebHost` command draining before `stop_if_idle`, Duplicate `sync_pending` single-reload, no-op telemetry refresh skipping, and default `<app>/plugins/vlc` lookup for libVLC.
+- **Web player (`lively-player-web`):** Default `--process-per-site` same-origin renderer sharing (`-1` process, `-25` threads, `-369` handles in Duplicate playing; `-20.7%` Private WS and `-14.4%` CPU with interface open), concurrent `--multi` `CreateCoreWebView2Controller` startup, pipelined `Player::restore()`, and `MemoryUsageTargetLevel::Low` for covered/refused-suspend views.
+- **Installer (`installer/`, `scripts/package.ps1`):** Replaced 281.72 MiB offline WebView2 installer with 1.90 MiB Evergreen bootstrapper, solid `lzma2/ultra64` compression (451.19 MiB -> 153.98 MiB compressed), and `-SharedVlc` enabled by default (`-136.43 MiB` uncompressed staged payload); documented in `installer/SIZE_REPORT.md`.
+- **Benchmarks (`bench/`):** Isolated rewrite runner (`bench/isolated.py` with `libraryOpenSeconds` and real-RPC `importWallpaperSeconds`), `measure.ps1` negative context-switch delta guard, root-runnable Python unit tests (34/34 passing), and consolidated `bench/RESULTS.md`.
+- **CI (`.github/workflows/ci.yml`):** Automated Windows workflow running `cargo fmt`, strict `clippy`, workspace tests, and Python unit tests on `lively-rs`.
+

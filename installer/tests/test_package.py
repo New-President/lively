@@ -27,8 +27,9 @@ class Packaging(unittest.TestCase):
   for source,name in [('runner.rs','Lively.UI.exe'),('host.rs','Lively.Player.Web.exe'),('watchdog.rs','Lively.Watchdog.exe')]:
    self.assertIn(name,(ROOT/'crates/lively-core/src'/source).read_text());self.assertIn("Name = '"+name+"'",script)
   factory=(ROOT/'crates/lively-core/src/native_factory.rs').read_text()
-  for path in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe']:
+  for path in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','plugins/vlc']:
    self.assertIn(path,factory);self.assertIn(path,script)
+  self.assertIn('shipped.join("libvlc.dll").is_file()',factory)
   self.assertIn('Lively.Player.Media.exe',(ROOT/'crates/lively-player-media/src/launch.rs').read_text())
   self.assertIn("Name = 'Lively.Player.Media.exe'",script)
  def test_package_hashes_and_refusals(self):
@@ -91,6 +92,40 @@ class Packaging(unittest.TestCase):
     (runtime/n).parent.mkdir(parents=True,exist_ok=True);(runtime/n).write_bytes(b'z')
    r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
    for n in ['bundle/wallpapers/1.zip','bundle/themes/1.zip']:self.assertEqual((t/'out'/n).read_bytes(),b'z')
+ def test_shared_vlc_is_default_and_preserves_all_files(self):
+  with tempfile.TemporaryDirectory(prefix='lively-installer-test-') as temp:
+   t=Path(temp);target=t/'target';(target/'debug').mkdir(parents=True);runtime=t/'runtime'
+   for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:(target/'debug'/n).write_bytes(b'x')
+   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','onnxruntime.dll','THIRD_PARTY_NOTICES.txt','libvlc/NOTICE.txt']:
+    (runtime/n).parent.mkdir(parents=True,exist_ok=True);(runtime/n).write_bytes(n.encode())
+   for root in ['plugins/vlc','libvlc/win-x64']:
+    for n in ['libvlc.dll','libvlccore.dll','plugins/p.dll']:
+     p=runtime/root/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(n.encode())
+   unique=runtime/'libvlc/win-x64/plugins/unique.dll';unique.write_bytes(b'only in libvlc')
+   args=['-Profile','debug','-TargetDirectory',target,'-RuntimeDirectory',runtime]
+   # Explicit -SharedVlc without -RuntimeDirectory is refused.
+   r=self.invoke('-Profile','debug','-TargetDirectory',target,'-SharedVlc','-OutputDirectory',t/'no-runtime')
+   self.assertNotEqual(r.returncode,0);self.assertIn('-SharedVlc requires -RuntimeDirectory',r.stderr)
+   # Default without -RuntimeDirectory succeeds and records sharedVlc=false.
+   r=self.invoke('-Profile','debug','-TargetDirectory',target,'-OutputDirectory',t/'debug-only')
+   self.assertEqual(r.returncode,0,r.stderr)
+   self.assertFalse(json.loads((t/'debug-only/package.json').read_text(encoding='utf-8-sig'))['sharedVlc'])
+   # Opt-out legacy two-copy layout still works.
+   r=self.invoke(*args,'-SharedVlc:$false','-OutputDirectory',t/'legacy');self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual(len(list((t/'legacy').rglob('libvlc.dll'))),2)
+   self.assertFalse(json.loads((t/'legacy/package.json').read_text(encoding='utf-8-sig'))['sharedVlc'])
+   # Default with -RuntimeDirectory shares one libVLC copy under plugins/vlc.
+   r=self.invoke(*args,'-OutputDirectory',t/'shared');self.assertEqual(r.returncode,0,r.stderr)
+   out=t/'shared';self.assertEqual(list(out.rglob('libvlc.dll')),[out/'plugins/vlc/libvlc.dll'])
+   self.assertFalse((out/'libvlc').exists());self.assertTrue((out/'plugins/vlc/vlc.exe').is_file())
+   self.assertEqual((out/'plugins/vlc/plugins/unique.dll').read_bytes(),b'only in libvlc')
+   self.assertEqual((out/'licenses/libvlc/NOTICE.txt').read_bytes(),b'libvlc/NOTICE.txt')
+   manifest=json.loads((out/'package.json').read_text(encoding='utf-8-sig'));self.assertTrue(manifest['sharedVlc'])
+   self.assertEqual(sum(f['path'].endswith('/libvlc.dll') for f in manifest['files']),1)
+   (runtime/'libvlc/win-x64/libvlc.dll').write_bytes(b'different version')
+   r=self.invoke(*args,'-OutputDirectory',t/'conflict')
+   self.assertNotEqual(r.returncode,0);self.assertIn('VLC distributions differ',r.stderr);self.assertFalse((t/'conflict').exists())
+   self.assertEqual(len(list(runtime.rglob('libvlc.dll'))),2)
 
 def identity_source():
  return (ROOT/'crates/lively-common/src/identity.rs').read_text(encoding='utf-8')
@@ -150,12 +185,42 @@ class Installer(unittest.TestCase):
   with tempfile.TemporaryDirectory(prefix='lively-inno-test-') as temp:
    stage=Path(temp)
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebView2RuntimeInstallerX64.exe']:
+   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebview2Setup.exe']:
     (stage/name).touch()
    result=subprocess.run([compiler,'/Q','/O-','/O'+temp,'/DRelease',
     '/DPackageDir='+temp,'/DPrerequisitesDir='+temp,str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+   with (stage/'MicrosoftEdgeWebview2Setup.exe').open('wb') as f:f.truncate(10485761)
+   result=subprocess.run([compiler,'/Q','/O-','/O'+temp,'/DRelease',
+    '/DPackageDir='+temp,'/DPrerequisitesDir='+temp,str(ROOT/'installer/lively.iss')],
+    capture_output=True,text=True,timeout=60)
+   self.assertNotEqual(result.returncode,0)
+   self.assertIn('Supply the Evergreen WebView2 bootstrapper',result.stdout+result.stderr)
+ def test_webview_bootstrapper_only_when_missing(self):
+  s=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig')
+  files=s.split('[Files]')[1].split('[Icons]')[0]
+  self.assertNotIn('MicrosoftEdgeWebView2RuntimeInstallerX64.exe',s)
+  self.assertIn('MicrosoftEdgeWebview2Setup.exe',files);self.assertIn('dontcopy noencryption',files)
+  self.assertLess(files.index('MicrosoftEdgeWebview2Setup.exe'),files.index('{#PackageDir}'))
+  self.assertIn('FileSize(PrerequisitesDir + "\\MicrosoftEdgeWebview2Setup.exe") > 10485760',s)
+  run=s.split('[Run]')[1].split('[Code]')[0];self.assertNotIn('Webview2Setup.exe',run)
+  ensure=s.split('function EnsureWebView2(): String;')[1].split('function VCRedistNeedsInstall')[0]
+  self.assertRegex(ensure,r'if not WebView2NeedsInstall\(\) then\s+Exit;')
+  self.assertLess(ensure.index('Exit;'),ensure.index('ExtractTemporaryFile('))
+  self.assertLess(ensure.index('Exit;'),ensure.index('if not Exec('))
+  self.assertIn("'/silent /install'",ensure);self.assertIn('ewWaitUntilTerminated',ensure)
+  self.assertIn('else if WebView2NeedsInstall() then',ensure)
+  detect=s.split('function WebView2NeedsInstall(): Boolean;')[1].split('function EnsureWebView2')[0]
+  for view in ['HKLM32','HKCU32','HKLM64','HKCU64']:self.assertIn('WebView2VersionPresent('+view+')',detect)
+  self.assertIn('F3017226-FE2A-4295-8BDF-00C3A9A7E4C5',s)
+  self.assertIn("(Trim(Version) <> '') and (Trim(Version) <> '0.0.0.0')",s)
+  prepare=s.split('function PrepareToInstall(')[1].split('function CmdLineParamNotExists')[0]
+  self.assertLess(prepare.index('EnsureWebView2()'),prepare.index('GetUninstallString()'))
+  self.assertRegex(prepare,r"if Result <> '' then\s+Exit;")
+ def test_solid_lzma2_compression(self):
+  for name,value in [('Compression','lzma2/ultra64'),('LZMADictionarySize','65536'),('LZMANumFastBytes','273'),('LZMANumBlockThreads','1'),('SolidCompression','yes')]:
+   self.assertEqual(self.setting(self.release,name),[value])
  def test_installer_names_match_the_apps_identity(self):
   """Data folder and Run value written by Setup are what the app itself uses."""
   src=identity_source()

@@ -39,7 +39,7 @@ tempfile.workspace = true
 lively-desktop = { workspace = true, features = ["test-windows"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Console"] }
 
 [[bin]]
 name = "Lively"

@@ -1,5 +1,5 @@
 
-> This branch contains the Rust rewrite in development. See the [current status](docs/REWRITE_STATUS.md), [build and isolated-run instructions](docs/RUST_BUILD.md), and [measured player comparison](bench/results/web-summary-20261216-170127-0c84c0f2-recovered.md). Full feature parity and the 90% performance target remain unverified.
+> **Rust Rewrite (`lively-rs`, default branch):** All automated parity work is complete (**570 / 789** rows verified in [PARITY.md](docs/PARITY.md); the only remaining items are VM and manual checks in [MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md)). The original C# Lively 2.2.1.0 codebase is preserved on the `old-lively` branch. See [current status](docs/REWRITE_STATUS.md), [build and isolated-run instructions](docs/RUST_BUILD.md), [performance results](bench/RESULTS.md), and [installer size report](installer/SIZE_REPORT.md).
 
 <p align="center">
   <img alt="Files Logo" src="resources/figma_promo_16x9.jpg" width="450" />
@@ -66,11 +66,11 @@ Animated desktop wallpapers, bring your desktop to life!
 * Leverage Machine Learning inference to create dynamic wallpapers.
 * [Learn more..](https://github.com/rocksdanister/lively/wiki/Machine-Learning)
 #### More Features
-- Minimal webpage renderer powered by chromium.
-- Hardware accelerated video playback using mpv/vlc player with customizable video filters.
+- Minimal webpage renderer powered by Chromium (WebView2, with same-origin renderer sharing via `--process-per-site`).
+- Hardware accelerated video playback using mpv/vlc/WMF players with customizable video filters.
 - Easy to use; Just drag'n'drop media or webpages into lively to set as wallpaper.
-- Latest Windows 11 design using WinUI 3 + WindowsAppSDK framework.
-- Efficient, Lively is native application designed for Windows.
+- Native Rust core and Windows 11 Fluent-styled UI powered by Slint (no .NET or WindowsAppSDK runtime required).
+- Efficient, Lively is a native Rust application designed for Windows.
 - Fully opensource & free; no blackmagic, no features behind paywall.
 - Shadertoy.com urls are supported as wallpaper.
 #### Performance
@@ -110,4 +110,4 @@ Suggest new features or file bug reports to improve Lively, [learn more..](https
 Star this repository, leave a Microsoft store review or tell your friend.. any help is welcome :)
 
 ## License
-Lively is licensed under [GPL-v3.](https://github.com/rocksdanister/lively/blob/core-separation/LICENSE)
+Lively is licensed under [GPL-v3](LICENSE). Based on upstream [rocksdanister/lively](https://github.com/rocksdanister/lively) (preserved on the `old-lively` branch).

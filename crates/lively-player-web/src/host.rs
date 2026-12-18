@@ -389,12 +389,12 @@ fn devtools(web: &ICoreWebView2, method: &str, params: &str) -> Result<String> {
     Ok(rx.recv()??)
 }
 fn suspend(web: &ICoreWebView2) -> Result<()> {
-    let web = web.cast::<ICoreWebView2_3>()?;
+    let suspend_web = web.cast::<ICoreWebView2_3>()?;
     let (tx, rx) = mpsc::channel();
     TrySuspendCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| {
             // SAFETY: suspension and its completion callback run on the owning STA.
-            unsafe { web.TrySuspend(&handler).map_err(Into::into) }
+            unsafe { suspend_web.TrySuspend(&handler).map_err(Into::into) }
         }),
         Box::new(move |hr, success| {
             let _ = tx.send(hr.map(|_| success));
@@ -403,6 +403,19 @@ fn suspend(web: &ICoreWebView2) -> Result<()> {
     )?;
     if !rx.recv()?? {
         return Err(anyhow!("WebView2 refused TrySuspend"));
+    }
+    Ok(())
+}
+fn memory_target(web: &ICoreWebView2, low: bool) -> Result<()> {
+    if let Ok(web) = web.cast::<ICoreWebView2_19>() {
+        // SAFETY: optional memory hint on the WebView's owning STA.
+        unsafe {
+            web.SetMemoryUsageTargetLevel(if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            })?;
+        }
     }
     Ok(())
 }
@@ -450,7 +463,7 @@ fn environment(args: &StartArgs, browser_log: Option<&Path>) -> Result<ICoreWebV
     Ok(rx.recv()??)
 }
 impl Player {
-    fn create(args: StartArgs, env: ICoreWebView2Environment, id: Option<String>) -> Result<Self> {
+    fn create_window(args: &StartArgs) -> Result<(Window, i32, i32)> {
         args.validate()?;
         let (w, h) = args.size()?;
         // SAFETY: creates a nonactivating top-level window on the initialized UI thread.
@@ -484,23 +497,16 @@ impl Player {
         unsafe {
             SetWindowLongPtrW(window.0, GWLP_USERDATA, color);
         }
-        let hwnd = window.0;
-        let (tx, rx) = mpsc::channel();
-        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
-            Box::new(move |handler| {
-                // SAFETY: environment and parent are live on this STA.
-                unsafe {
-                    env.CreateCoreWebView2Controller(hwnd, &handler)
-                        .map_err(Into::into)
-                }
-            }),
-            Box::new(move |hr, c| {
-                let _ = tx
-                    .send(hr.and_then(|_| c.ok_or_else(|| windows::core::Error::from(E_POINTER))));
-                Ok(())
-            }),
-        )?;
-        let controller = rx.recv()??;
+        Ok((window, w, h))
+    }
+    fn from_controller(
+        args: StartArgs,
+        window: Window,
+        w: i32,
+        h: i32,
+        controller: ICoreWebView2Controller,
+        id: Option<String>,
+    ) -> Result<Self> {
         // SAFETY: controller and all interfaces are used only on their owning STA.
         let web = unsafe {
             controller.SetBounds(RECT {
@@ -535,6 +541,27 @@ impl Player {
         player.setup(id)?;
         Ok(player)
     }
+    fn create(args: StartArgs, env: ICoreWebView2Environment, id: Option<String>) -> Result<Self> {
+        let (window, w, h) = Self::create_window(&args)?;
+        let hwnd = window.0;
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| {
+                // SAFETY: environment and parent are live on this STA.
+                unsafe {
+                    env.CreateCoreWebView2Controller(hwnd, &handler)
+                        .map_err(Into::into)
+                }
+            }),
+            Box::new(move |hr, c| {
+                let _ = tx
+                    .send(hr.and_then(|_| c.ok_or_else(|| windows::core::Error::from(E_POINTER))));
+                Ok(())
+            }),
+        )?;
+        let controller = rx.recv()??;
+        Self::from_controller(args, window, w, h, controller, id)
+    }
     fn restore(&self) -> Result<()> {
         if let Some(path) = &self.args.wallpaper_property {
             if path.is_empty() {
@@ -546,8 +573,11 @@ impl Player {
                 scripts.push(script("livelyPropertyListener", &[json!(key), value]));
                 Ok(())
             })?;
-            for code in scripts {
-                eval(&self.web, &code)?;
+            if let Some((last, rest)) = scripts.split_last() {
+                for code in rest {
+                    post(&self.web, code)?;
+                }
+                eval(&self.web, last)?;
             }
         }
         Ok(())
@@ -844,6 +874,7 @@ impl Player {
         let paused = self.paused.get();
         if !paused {
             self.show_controller(visible)?;
+            memory_target(&self.web, !visible)?;
         }
         self.hidden = !visible;
         if became_visible && !paused && self.loaded && self.args.wallpaper_system_nowplaying {
@@ -873,6 +904,7 @@ impl Player {
         }
         self.paused.set(true);
         if let Err(e) = suspend(&self.web) {
+            memory_target(&self.web, true)?;
             // WebView2 refuses while, for one, the page produces audio. Hidden and muted it
             // draws nothing and is not heard, so it stays paused.
             log(id, format!("page not suspended: {e}"));
@@ -885,6 +917,7 @@ impl Player {
         }
         // SAFETY: resume this WebView on its STA before making it visible.
         unsafe { self.web.cast::<ICoreWebView2_3>()?.Resume()? };
+        memory_target(&self.web, self.hidden)?;
         self.paused.set(false);
         self.mute(self.muted)?;
         if std::mem::take(&mut self.reload_pending) {
@@ -939,8 +972,20 @@ impl Player {
             let settings = self.web.Settings()?;
             let keys = settings.cast::<ICoreWebView2Settings3>()?;
             let audio = self.web.cast::<ICoreWebView2_8>()?;
+            let memory = if let Ok(web) = self.web.cast::<ICoreWebView2_19>() {
+                let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL;
+                web.MemoryUsageTargetLevel(&mut level)?;
+                Some(if level == COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW {
+                    "low"
+                } else {
+                    "normal"
+                })
+            } else {
+                None
+            };
             Ok(json!({
                 "paused": self.paused.get(),
+                "memoryTarget": memory,
                 "visible": flag(&|v| self.controller.IsVisible(v))?,
                 "muted": flag(&|v| audio.IsMuted(v))?,
                 "devTools": flag(&|v| settings.AreDevToolsEnabled(v))?,
@@ -962,8 +1007,11 @@ impl Player {
             self.pending.push(msg);
             return Ok(());
         }
-        if let IpcMessage::LivelySystemNowPlaying(_) = &msg {
-            self.track = Some(serde_json::to_value(&msg)?["Info"].clone());
+        if let IpcMessage::LivelySystemNowPlaying(track) = &msg {
+            self.track = Some(serde_json::to_value(&track.info)?);
+        }
+        if telemetry.is_some() && (self.paused.get() || self.hidden) {
+            return Ok(());
         }
         if let Some(code) = message_script(&msg, self.root())? {
             if !self.paused.get() && (telemetry.is_none() || !self.hidden) {
@@ -1017,6 +1065,7 @@ impl Player {
                     }
                     let captured = (|| -> Result<String> {
                         if wake {
+                            memory_target(&self.web, false)?;
                             self.show_controller(true)?;
                         }
                         devtools(
@@ -1027,8 +1076,12 @@ impl Player {
                     })();
                     if wake {
                         self.show_controller(false)?;
+                        if !paused {
+                            memory_target(&self.web, true)?;
+                        }
                     }
                     if paused && let Err(e) = suspend(&self.web) {
+                        memory_target(&self.web, true)?;
                         log(id, format!("page not suspended: {e}"));
                     }
                     let result = captured?;
@@ -1087,11 +1140,26 @@ pub fn run(args: StartArgs) -> Result<()> {
         });
     }
     let _apartment = Apartment;
+    struct PendingCreate {
+        seq: u64,
+        window: Window,
+        w: i32,
+        h: i32,
+        args: StartArgs,
+        pending_messages: Vec<IpcMessage>,
+        pending_visible: Option<bool>,
+    }
     let mut environments: HashMap<(Option<String>, String), ICoreWebView2Environment> =
         HashMap::new();
     // Declare players before mirrors so mirrors always drop and unregister before source windows.
     let mut players = HashMap::new();
+    let mut creating: HashMap<String, PendingCreate> = HashMap::new();
+    let mut cancelled_windows: HashMap<u64, Window> = HashMap::new();
+    let mut create_seq: u64 = 0;
     let mut mirrors: HashMap<String, Mirror> = HashMap::new();
+    type CreatedController = (String, u64, windows::core::Result<ICoreWebView2Controller>);
+    let created_controllers: std::rc::Rc<std::cell::RefCell<Vec<CreatedController>>> =
+        Default::default();
     if !args.multi {
         let env = environment(&args, browser_log.as_deref())?;
         players.insert(String::new(), Player::create(args.clone(), env, None)?);
@@ -1146,6 +1214,43 @@ pub fn run(args: StartArgs) -> Result<()> {
         // navigation or consume the reader's wake-up. Repeat until a pass finds nothing.
         loop {
             let mut worked = false;
+            let completed = std::mem::take(&mut *created_controllers.borrow_mut());
+            for (key, seq, controller) in completed {
+                worked = true;
+                if creating.get(&key).is_some_and(|p| p.seq == seq) {
+                    let pending = creating.remove(&key).expect("checked pending create");
+                    let id = Some(key.clone());
+                    let built = controller.map_err(anyhow::Error::from).and_then(|c| {
+                        let mut p = Player::from_controller(
+                            pending.args,
+                            pending.window,
+                            pending.w,
+                            pending.h,
+                            c,
+                            id.clone(),
+                        )?;
+                        if let Some(visible) = pending.pending_visible {
+                            p.set_visible(visible)?;
+                        }
+                        p.pending.extend(pending.pending_messages);
+                        Ok(p)
+                    });
+                    match built {
+                        Ok(p) => {
+                            players.insert(key, p);
+                        }
+                        Err(err) => error(&id, err),
+                    }
+                } else {
+                    if let Ok(controller) = controller {
+                        // SAFETY: closes the cancelled controller on its owning STA before dropping its HWND.
+                        unsafe {
+                            let _ = controller.Close();
+                        }
+                    }
+                    cancelled_windows.remove(&seq);
+                }
+            }
             for (key, p) in &mut players {
                 if let Some(success) = p.ready.take() {
                     worked = true;
@@ -1175,6 +1280,8 @@ pub fn run(args: StartArgs) -> Result<()> {
             while let Ok(line) = rx.try_recv() {
                 worked = true;
                 let Some(line) = line else {
+                    creating.clear();
+                    cancelled_windows.clear();
                     close_on_input_end(&mut players, &mut mirrors);
                     return Ok(());
                 };
@@ -1193,17 +1300,17 @@ pub fn run(args: StartArgs) -> Result<()> {
                         request: Request::Message { msg },
                     })
                 };
-                let parse_id = args
-                    .multi
-                    .then(|| {
-                        serde_json::from_str::<Value>(&line)
-                            .ok()
-                            .and_then(|v| v["id"].as_str().map(str::to_owned))
-                    })
-                    .flatten();
                 let e = match envelope {
                     Ok(e) => e,
                     Err(e) => {
+                        let parse_id = args
+                            .multi
+                            .then(|| {
+                                serde_json::from_str::<Value>(&line)
+                                    .ok()
+                                    .and_then(|v| v["id"].as_str().map(str::to_owned))
+                            })
+                            .flatten();
                         error(&parse_id, e);
                         continue;
                     }
@@ -1301,6 +1408,8 @@ pub fn run(args: StartArgs) -> Result<()> {
                                     .get_mut(&e.id)
                                     .context("unknown instance")?
                                     .set_visible(visible)?;
+                            } else if let Some(pending) = creating.get_mut(&e.id) {
+                                pending.pending_visible = Some(visible);
                             } else if let Some(m) = mirrors.get_mut(&e.id) {
                                 m.set_visible(visible)?;
                             } else {
@@ -1312,7 +1421,10 @@ pub fn run(args: StartArgs) -> Result<()> {
                             emit(&id, json!({"state": p.state()?}));
                         }
                         Request::Create { create } => {
-                            anyhow::ensure!(!players.contains_key(&e.id), "duplicate instance id");
+                            anyhow::ensure!(
+                                !players.contains_key(&e.id) && !creating.contains_key(&e.id),
+                                "duplicate instance id"
+                            );
                             create.validate()?;
                             let key = (
                                 create.wallpaper_user_data.clone(),
@@ -1347,8 +1459,48 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 environments.insert(key, env.clone());
                                 env
                             };
-                            let p = Player::create(create, env, id.clone())?;
-                            players.insert(e.id.clone(), p);
+                            let (window, w, h) = Player::create_window(&create)?;
+                            create_seq += 1;
+                            let seq = create_seq;
+                            let target_hwnd = window.0;
+                            let wake_hwnd = hwnd;
+                            let instance_id = e.id.clone();
+                            let sink = created_controllers.clone();
+                            let handler = CreateCoreWebView2ControllerCompletedHandler::create(
+                                Box::new(move |hr, c| {
+                                    let result = hr.and_then(|_| {
+                                        c.ok_or_else(|| windows::core::Error::from(E_POINTER))
+                                    });
+                                    sink.borrow_mut().push((instance_id.clone(), seq, result));
+                                    // SAFETY: posts only a wakeup to this thread's live message window.
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            Some(HWND(wake_hwnd as _)),
+                                            WM_APP,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    }
+                                    Ok(())
+                                }),
+                            );
+                            // SAFETY: environment, window, and handler stay on this STA; concurrent
+                            // controllers overlap WebView2 initialization across displays.
+                            unsafe {
+                                env.CreateCoreWebView2Controller(target_hwnd, &handler)?;
+                            }
+                            creating.insert(
+                                e.id.clone(),
+                                PendingCreate {
+                                    seq,
+                                    window,
+                                    w,
+                                    h,
+                                    args: create,
+                                    pending_messages: Vec::new(),
+                                    pending_visible: None,
+                                },
+                            );
                         }
                         Request::Message {
                             msg: IpcMessage::LivelyCloseCmd(_),
@@ -1372,6 +1524,11 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 if args.multi {
                                     emit_closed(&e.id, false);
                                 }
+                            } else if let Some(pending) = creating.remove(&e.id) {
+                                cancelled_windows.insert(pending.seq, pending.window);
+                                if args.multi {
+                                    emit_closed(&e.id, false);
+                                }
                             } else if let Some(mirror) = mirrors.get_mut(&e.id) {
                                 mirror.close()?;
                                 mirrors.remove(&e.id);
@@ -1387,16 +1544,23 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 !mirrors.contains_key(&e.id),
                                 "mirror instance does not support player messages"
                             );
-                            players
-                                .get_mut(&e.id)
-                                .context("unknown instance")?
-                                .message(msg, &id)?;
+                            if let Some(pending) = creating.get_mut(&e.id) {
+                                pending.pending_messages.push(msg);
+                            } else {
+                                players
+                                    .get_mut(&e.id)
+                                    .context("unknown instance")?
+                                    .message(msg, &id)?;
+                            }
                         }
                         Request::Audio { audio } => {
                             anyhow::ensure!(
                                 !mirrors.contains_key(&e.id),
                                 "mirror instance does not support audio"
                             );
+                            if creating.contains_key(&e.id) {
+                                return Ok(());
+                            }
                             let p = players.get(&e.id).context("unknown instance")?;
                             // Samples are not state: a hidden page is not woken for them.
                             if p.args.wallpaper_audio && p.loaded && !p.paused.get() && !p.hidden {

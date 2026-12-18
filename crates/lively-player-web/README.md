@@ -71,6 +71,14 @@ All picture-changing options default off:
   `window_x` / `--window-x` sets its horizontal position. Production starts offscreen.
 * `browser_flags` / `--browser-flags`: additional Chromium arguments for controlled
   experiments; unsupported flags may be silently ignored by Chromium.
+  Defaults always include `--autoplay-policy=no-user-gesture-required`,
+  `--process-per-site`, and `--disable-features=HardwareMediaKeyHandling`.
+  `--process-per-site` shares one renderer process across views of the same wallpaper
+  origin (such as Duplicate mode across displays) while keeping distinct wallpapers in
+  separate renderers and preserving independent pause, resume, and screenshot behavior.
+  Quoted user values are retained, duplicate `--process-per-site` tokens are removed,
+  and `--disable-features` lists are merged. Background-service switch experiments and
+  measurements are in `PERFORMANCE.md` and `../../bench/RESULTS.md`.
 * `{"id":"right","mirror":"left"}`: creates a second ordinary nonactivating window displaying
   a live DWM thumbnail of left. It has no renderer or independent input/state.
   When `show` is enabled (inherited from source by default or explicitly passed),
@@ -87,7 +95,9 @@ All picture-changing options default off:
   `true` shows it. Core coverage policy is responsible for calling this only when
   an opaque window fully covers the monitor.
 * `{"id":"left","state":true}` returns `msg:{"state":{"paused","visible","muted",
-  "devTools","contextMenus","acceleratorKeys"}}`, read only, for tests and diagnosis.
+  "memoryTarget","devTools","contextMenus","acceleratorKeys"}}`, read only,
+  for tests and diagnosis. `memoryTarget` is `"low"`, `"normal"`, or `null` on
+  runtimes without the memory-target API.
 * `{"id":"left","devtools":"SystemInfo.getInfo","params":{}}` forwards a CDP
   method and returns `msg:{"devtools":method,"result":<JSON>}`. Unsupported domains
   report console errors. This is a trusted core diagnostic interface.
@@ -99,6 +109,9 @@ muted. Resume (8) calls `Resume`, shows the controller unless `visible:false` ho
 restores the volume, applies what arrived while paused (properties, a reload), delivers
 media and playback events and sends the latest track again. `visible` and pause are
 independent: neither undoes the other. No debugger attaches to any Chromium process.
+Covered pages receive a Low memory target without suspension; uncover restores
+Normal. Successful suspension already sets Low. If suspension is refused, the
+host requests Low explicitly; resume restores Normal unless the page stays covered.
 CPU/GPU claims require a quiet measured run; implementation alone is not evidence of
 zero resource use.
 

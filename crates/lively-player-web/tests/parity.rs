@@ -723,6 +723,7 @@ function livelySystemInformation(v){got.push(['system',JSON.parse(v).CurrentCpu]
     let state = player.state("a");
     assert_eq!(state["paused"], false);
     assert_eq!(state["visible"], false);
+    assert_eq!(state["memoryTarget"], "low");
     player.message("a", json!({"Type":11,"Info":{"Title":"intermediate"}}));
     player.message("a", json!({"Type":11,"Info":{"Title":"latest"}}));
     player.message("a", json!({"Type":10,"Info":{"CurrentCpu":17}}));
@@ -731,6 +732,7 @@ function livelySystemInformation(v){got.push(['system',JSON.parse(v).CurrentCpu]
     player.send(json!({"id":"a","visible":true}));
     player.send(json!({"id":"a","visible":true}));
     assert_eq!(player.state("a")["visible"], true);
+    assert_eq!(player.state("a")["memoryTarget"], "normal");
     assert_eq!(
         player.eval("a", "got.splice(0)"),
         json!([["track", "latest"]])
@@ -952,8 +954,10 @@ function livelyWallpaperPlaybackChanged(v){marks.push([JSON.parse(v).IsPaused,pe
     let state = player.state("a");
     assert_eq!(state["paused"], true);
     assert_eq!(state["visible"], false);
+    assert_eq!(state["memoryTarget"], "low");
     std::thread::sleep(Duration::from_secs(2));
     player.message("a", json!({"Type":8}));
+    assert_eq!(player.state("a")["memoryTarget"], "normal");
     player.wait_page("a", "marks.length===2");
     assert!(player.eval("a", FRAMES_WHILE_PAUSED).as_i64().unwrap() <= 2);
 }
@@ -969,6 +973,7 @@ fn hidden_and_paused_do_not_resume_each_other() {
     player.message("a", json!({"Type":7}));
     player.send(json!({"id":"a","visible":true}));
     let state = player.state("a");
+    assert_eq!(state["memoryTarget"], "low");
     assert_eq!(
         (&state["paused"], &state["visible"]),
         (&json!(true), &json!(false))
@@ -976,12 +981,14 @@ fn hidden_and_paused_do_not_resume_each_other() {
     std::thread::sleep(Duration::from_secs(1));
     player.message("a", json!({"Type":8}));
     assert_eq!(player.state("a")["visible"], true);
+    assert_eq!(player.state("a")["memoryTarget"], "normal");
     player.wait_page("a", "marks.length===2");
     assert!(player.eval("a", FRAMES_WHILE_PAUSED).as_i64().unwrap() <= 2);
     player.send(json!({"id":"a","visible":false}));
     player.message("a", json!({"Type":7}));
     player.message("a", json!({"Type":8}));
     assert_eq!(player.state("a")["visible"], false);
+    assert_eq!(player.state("a")["memoryTarget"], "low");
     player.eval("a", "window.from=performance.now()+300");
     std::thread::sleep(Duration::from_secs(1));
     assert!(
@@ -996,8 +1003,10 @@ fn hidden_and_paused_do_not_resume_each_other() {
     player.message("a", json!({"Type":6,"Format":1,"FilePath":shot}));
     assert_eq!(player.wait_type("a", 3)["msg"]["Success"], true);
     assert_eq!(player.state("a")["visible"], false);
+    assert_eq!(player.state("a")["memoryTarget"], "low");
     player.send(json!({"id":"a","visible":true}));
     assert_eq!(player.state("a")["visible"], true);
+    assert_eq!(player.state("a")["memoryTarget"], "normal");
 }
 
 /// WEB-07, PLAY-04: no taskbar or Alt+Tab entry, and off screen until the core places it.
@@ -1793,4 +1802,65 @@ function livelyAudioListener(){note('audio')}
             ["late", "complete", true]
         ])
     );
+}
+
+/// Multiple create envelopes overlap controller initialization; closing an instance while its
+/// controller is still being created acknowledges teardown cleanly and allows reusing the id.
+#[test]
+fn concurrent_multi_create_and_cancel_during_creation() {
+    let mut player = Player::new();
+    let page_a = player.file("a.html", "<!doctype html><title>A</title>");
+    let page_b = player.file("b.html", "<!doctype html><title>B</title>");
+    let page_c = player.file("c.html", "<!doctype html><title>C</title>");
+
+    // Queue three creates back-to-back and cancel "c" before waiting for any controller.
+    let req_a = player.arguments("a", &page_a, json!({}));
+    let req_b = player.arguments("b", &page_b, json!({}));
+    let req_c = player.arguments("c", &page_c, json!({}));
+    player.send(req_a);
+    player.send(req_b);
+    player.send(req_c);
+    player.message("c", json!({"Type": 5}));
+
+    player.until(|v| v["id"] == "c" && v["closed"] == true);
+    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
+    assert_eq!(player.wait_type("b", 2)["msg"]["Success"], true);
+    assert_eq!(player.eval("a", "document.title"), "A");
+    assert_eq!(player.eval("b", "document.title"), "B");
+
+    // Reusing the cancelled id creates cleanly without colliding with the old callback.
+    player.create("c", &page_c, json!({}));
+    assert_eq!(player.eval("c", "document.title"), "C");
+}
+
+/// With `--process-per-site`, two displays showing the same wallpaper share one renderer yet
+/// still pause, resume, and capture screenshots independently.
+#[test]
+fn same_origin_wallpapers_pause_and_resume_independently() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        "<!doctype html><script>window.ticks=0;(function step(){window.ticks++;requestAnimationFrame(step);})();</script>",
+    );
+    player.create("a", &page, json!({"show": true, "window_x": 0}));
+    player.create("b", &page, json!({"show": true, "window_x": 320}));
+    player.wait_page("a", "window.ticks > 5");
+    player.wait_page("b", "window.ticks > 5");
+
+    // Pausing "a" must not freeze "b".
+    player.message("a", json!({"Type": 7}));
+    assert_eq!(player.state("a")["paused"], true);
+    assert_eq!(player.state("a")["memoryTarget"], "low");
+    let b_before = player.eval("b", "window.ticks").as_i64().unwrap();
+    player.wait_page("b", &format!("window.ticks > {}", b_before + 5));
+
+    // Pausing "b" as well puts both in low memory; resuming "a" leaves "b" paused.
+    player.message("b", json!({"Type": 7}));
+    assert_eq!(player.state("b")["memoryTarget"], "low");
+    player.message("a", json!({"Type": 8}));
+    assert_eq!(player.state("a")["paused"], false);
+    assert_eq!(player.state("a")["memoryTarget"], "normal");
+    assert_eq!(player.state("b")["paused"], true);
+    let a_before = player.eval("a", "window.ticks").as_i64().unwrap();
+    player.wait_page("a", &format!("window.ticks > {}", a_before + 5));
 }

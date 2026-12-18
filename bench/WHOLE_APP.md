@@ -102,3 +102,62 @@ Validation (no workloads launched or measurements collected):
 ```powershell
 python -m unittest discover -s bench -p test_whole_app.py -v
 ```
+
+## Isolated run of the rewrite (no one needs to be present)
+
+`isolated.py` measures only the rewrite and never touches the installed Lively. It
+starts its own core with `--no-desktop`, a temporary data folder, a private pipe and
+virtual displays, sends commands through the core's own command path (the same words
+`Livelycu` sends, forwarded over the private pipe), and measures with `measure.ps1`.
+
+```powershell
+python bench/isolated.py --build-dir <release folder> --seconds 60
+python bench/isolated.py --build-dir <release folder> --plan      # prints the commands, starts nothing
+```
+
+The release folder needs `Lively.exe` and the web player; `lively-ui` and the watchdog
+are used if they are there. Scenarios: idle, web wallpaper playing, paused, interface
+open. Timings: core start to ready, set to first frame, switching, interface opening,
+core shutdown. Result: `bench/results/isolated-<time>.json` and a short table.
+Every row is split into our code (core, player, UI, watchdog, helpers) and parts we
+do not control (WebView2, mpv, libVLC).
+
+Safety:
+- It refuses a build folder, wallpaper source or temp folder inside `%LOCALAPPDATA%\Lively
+  Wallpaper`, `...\Lively Wallpaper Rust`, `...\Packages`, a Lively install or WindowsApps.
+- Settings in the temporary profile switch startup and the tray icon off. It never
+  uses the desktop layer: wallpaper windows are ordinary windows at the bottom of the
+  z-order, placed at the virtual display bounds on the real screen (`--origin x,y`).
+  Leave the screen alone while it runs: covered windows may not render.
+- Only processes of its own tree are stopped (matched by PID and start time), and the
+  temporary folder is deleted in `finally`, even after a failure.
+- The numbers are only quiet if nothing else loads the machine. Warnings in the result
+  list another Lively, a compiler, or machine CPU above 25 %.
+
+How the timings are taken:
+- Core ready: first moment the private pipe accepts connections (bounded 5 ms retries,
+  start-up only).
+- First frame: the bench fixture pages (`bench/fixtures`) call a loopback socket of
+  the script after their second animation frame. The time is taken from just before
+  the command is forwarded, so it includes the forwarding process
+  (`forwardProcessOverheadSeconds`, measured with a no-op command). Operator-supplied
+  wallpapers (`--wallpaper-a/-b`) have no such page, so these timings stay empty.
+- The forwarding client gives up after 5 s. If the core is still loading the page, the
+  script goes on and notes it in `warnings`.
+- Interface open: first visible window of the UI process in the core's tree.
+- Library and import speed, disk/network per process and wake-ups are only partly
+  covered: see `ioReadBytes`..., `contextSwitchesPerSecond` (a proxy for wake-ups), and
+  machine-wide network/disk. Power comes from the energy meter if the machine has one.
+
+`measure.ps1` now also samples memory, handles and threads at every tick, follows
+children that start during the run, and reports GPU video memory, max-engine GPU,
+I/O bytes, context switches and machine-wide network/disk/power. `-AllowTreeChanges`
+keeps a run valid when children come and go; without it the run is invalid as before
+(the whole-app comparison needs that). A counter error caused by another process's
+vanished GPU instance is a warning in `counterWarnings`; invalid samples of our own
+processes are still errors.
+
+```powershell
+python -m unittest discover -s bench -p "test_*.py" -v
+```
+

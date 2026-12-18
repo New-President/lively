@@ -3,7 +3,7 @@
 //!
 //! Every actor ends with exactly one `{"id","closed":true}` once its process tree is gone. A
 //! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
-use crate::player_host::Job;
+use crate::{child::Windowless, player_host::Job};
 use lively_models::{IpcMessage, LivelyCloseCmd};
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
 use serde_json::{Value, json};
@@ -53,6 +53,8 @@ pub struct ProcessLaunch {
     pub window_kind: lively_models::WallpaperType,
     pub timeout: Duration,
     pub screenshot: Screenshot,
+    /// Start without a console window. Program wallpapers are left as they were.
+    pub windowless: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -377,6 +379,24 @@ async fn write_line(
     Ok(())
 }
 
+fn process_command(options: &ProcessLaunch) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(&options.executable);
+    command
+        .current_dir(options.executable.parent().unwrap_or(Path::new(".")))
+        .args(&options.args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(if options.protocol {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .kill_on_drop(true);
+    if options.windowless {
+        command.windowless();
+    }
+    command
+}
+
 async fn process(
     id: &str,
     options: &ProcessLaunch,
@@ -389,17 +409,7 @@ async fn process(
         options.executable.display()
     );
     let job = Job::new()?;
-    let mut child = tokio::process::Command::new(&options.executable)
-        .current_dir(options.executable.parent().unwrap_or(Path::new(".")))
-        .args(&options.args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(if options.protocol {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut child = process_command(options).spawn()?;
     job.assign(&child)?;
     let pid = child
         .id()
@@ -815,6 +825,21 @@ mod tests {
             window_kind: WallpaperType::video,
             timeout: Duration::from_secs(20),
             screenshot: Screenshot::Unsupported,
+            windowless: true,
+        }
+    }
+
+    #[test]
+    // A player that owns no console is started without one; a program wallpaper is not changed.
+    fn players_start_without_a_console_window_but_programs_do_not() {
+        for (windowless, applied) in [(true, 1), (false, 0)] {
+            let options = ProcessLaunch {
+                windowless,
+                ..launch(false)
+            };
+            let before = crate::child::tests::applied();
+            let _ = process_command(&options);
+            assert_eq!(crate::child::tests::applied() - before, applied);
         }
     }
 

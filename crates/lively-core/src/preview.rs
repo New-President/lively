@@ -427,8 +427,11 @@ impl Preview {
                         if package.original.is_some()
                             && let Some(wallpapers) = state.wallpapers.as_mut()
                         {
-                            wallpapers
-                                .request_close(|s| s.folder == package.destination.to_str())?;
+                            let dest = package.destination.to_string_lossy();
+                            wallpapers.request_close(|s| {
+                                s.folder
+                                    .is_some_and(|f| crate::commandline::same_folder(f, &dest))
+                            })?;
                             session.original_closes = wallpapers.take_close_requests();
                             state.sync_layouts()?;
                         }

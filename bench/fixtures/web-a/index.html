@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#101820}canvas{display:block;width:100vw;height:100vh}</style>
+<canvas id="c"></canvas>
+<script>
+// Bench fixture A: steady full-rate canvas animation, the common kind of web wallpaper.
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width = innerWidth; canvas.height = innerHeight; }
+addEventListener('resize', resize); resize();
+const shapes = Array.from({length: 40}, (_, i) => ({a: i * 0.157, r: 20 + (i % 7) * 9, s: 0.4 + (i % 5) * 0.15}));
+function frame(t) {
+  ctx.fillStyle = 'rgba(16,24,32,0.18)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (const s of shapes) {
+    const x = canvas.width / 2 + Math.cos(t / 1000 * s.s + s.a) * canvas.width * 0.35;
+    const y = canvas.height / 2 + Math.sin(t / 1300 * s.s + s.a * 2) * canvas.height * 0.35;
+    ctx.beginPath();
+    ctx.arc(x, y, s.r, 0, 6.2832);
+    ctx.fillStyle = 'hsl(' + ((t / 40 + s.a * 90) % 360) + ',70%,55%)';
+    ctx.fill();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// Two frames later the first one is on screen: tell the bench (loopback only; the port is filled in per run).
+requestAnimationFrame(() => requestAnimationFrame(() => fetch('http://127.0.0.1:__BENCH_PORT__/first-frame?A', {mode: 'no-cors', cache: 'no-store'}).catch(() => {})));
+</script>

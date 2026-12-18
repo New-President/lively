@@ -1,6 +1,6 @@
 //! `Services/RunnerService.cs`: the UI is an owned child with an explicit stdin bridge,
 //! opened only on demand.
-use crate::player_host::Job;
+use crate::{child::Windowless, player_host::Job};
 use lively_models::{DisplayMonitor, Rectangle};
 use std::{
     io::Write,
@@ -130,6 +130,18 @@ impl Runner {
         }
         Ok(())
     }
+    /// The UI is a console-subsystem program with a window of its own, never a console.
+    fn ui_command(&self, path: &Path, args: &[String]) -> Command {
+        let mut command = Command::new(path);
+        command.args(args).env("LIVELY_UI_TEST_PIPE", &self.pipe);
+        match &self.data {
+            Some(data) => command.env("LIVELY_DATA_DIR", data),
+            // A stray value would make the default profile look isolated.
+            None => command.env_remove("LIVELY_DATA_DIR"),
+        };
+        command.windowless();
+        command
+    }
     pub fn show(&mut self, args: &[String]) -> anyhow::Result<()> {
         self.reap()?;
         if self.child.is_some() {
@@ -144,13 +156,7 @@ impl Runner {
             ),
         };
         let job = Job::new()?;
-        let mut command = Command::new(&path);
-        command.args(args).env("LIVELY_UI_TEST_PIPE", &self.pipe);
-        match &self.data {
-            Some(data) => command.env("LIVELY_DATA_DIR", data),
-            // A stray value would make the default profile look isolated.
-            None => command.env_remove("LIVELY_DATA_DIR"),
-        };
+        let mut command = self.ui_command(&path, args);
         let spawned = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -315,5 +321,30 @@ mod tests {
         let lost = Rectangle::new(2500, 100, 500, 400);
         assert_eq!(on_screen(lost, &displays), Rectangle::new(50, 50, 500, 400));
         assert_eq!(on_screen(lost, &[]), lost);
+    }
+
+    #[test]
+    // The UI starts without a console window and keeps its environment: the pipe, and the data
+    // folder only when one was given.
+    fn the_ui_starts_without_a_console_window_with_its_environment() {
+        for data in [None, Some(PathBuf::from(r"C:\data"))] {
+            let runner = Runner::new("pipe-name".into(), data.clone());
+            let before = crate::child::tests::applied();
+            let command = runner.ui_command(Path::new("ui.exe"), &["--page".into()]);
+            assert_eq!(crate::child::tests::applied() - before, 1);
+            let envs: std::collections::BTreeMap<_, _> = command
+                .get_envs()
+                .map(|(key, value)| (key.to_string_lossy().into_owned(), value))
+                .collect();
+            assert_eq!(
+                envs["LIVELY_UI_TEST_PIPE"],
+                Some(std::ffi::OsStr::new("pipe-name"))
+            );
+            assert_eq!(
+                envs["LIVELY_DATA_DIR"],
+                data.as_deref().map(std::ffi::OsStr::new)
+            );
+            assert_eq!(command.get_args().next().unwrap(), "--page");
+        }
     }
 }

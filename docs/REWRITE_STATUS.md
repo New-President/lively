@@ -1,5 +1,19 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-18 20:15 — Automated work complete; only VM & manual checks remain
+
+570 of 789 parity rows in `docs/PARITY.md` are verified (`docs/PARITY_VERIFIED.md`). All automated parity rows are now closed (`UI-12` failure-path seam and `LIB-40` real-core + real-Slint-UI edit, including a real `same_folder` path-normalization fix in `crates/lively-core/src/{commandline.rs, preview.rs, host.rs}`).
+
+**Completed in this milestone:**
+- **Branch layout:** `lively-rs` is now the default/main branch containing the Rust rewrite; `old-lively` preserves the original upstream C# Lively 2.2.1.0 codebase (`core-separation`); obsolete legacy upstream branches have been removed.
+- **Core & web player performance:** Windowless child spawning, `WebHost` command draining before `stop_if_idle`, Duplicate single-reload, concurrent `--multi` controller initialization, pipelined property restoration, and default `--process-per-site` same-origin renderer sharing (`set` `1.17–1.33 s`, `switch` `0.31–0.33 s`, `-1` process / `-25` threads / `-369` handles in Duplicate playing, `-20.7%` Private WS with UI open). Full measured tables in `bench/RESULTS.md`.
+- **Installer size:** Evergreen WebView2 bootstrapper + solid `lzma2/ultra64` cut compressed installer size from 451.19 MiB to 153.98 MiB (`-26.0%` vs upstream 2.2.1.0's 207.96 MiB), and `-SharedVlc` is now enabled by default (`-136.43 MiB` uncompressed installed files). Details in `installer/SIZE_REPORT.md`.
+- **CI:** Added `.github/workflows/ci.yml` (Windows `cargo fmt`, strict `clippy`, workspace tests, and Python bench/installer tests).
+
+**Only remaining TODO (VM & manual testing):**
+- Run the 219 manual/VM/hardware parity rows in `docs/MANUAL_CHECKS.md` (58 sessions, plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a clean Windows VM, including installer install/upgrade/uninstall and MSIX checks if a Store release is planned).
+- Optionally run quiet whole-app A/B benchmarks (`bench/whole_app.py`) with installed upstream Lively stopped and decide whether to unbundle optional players (VLC/mpv) or wallpaper/theme ZIPs to shrink the installer further.
+
 ## Checkpoint 2026-12-18 17:10
 
 568 of 789 rows are verified. This batch: RPC-21 change events in the core and seven interface

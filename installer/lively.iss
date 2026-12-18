@@ -18,7 +18,11 @@
   #error Define PackageDir as an absolute staged package path
 #endif
 #ifndef PrerequisitesDir
-  #error Define PrerequisitesDir with offline x64 prerequisite installers
+  #error Define PrerequisitesDir with VC_redist.x64.exe and MicrosoftEdgeWebview2Setup.exe
+#endif
+; Refuse an offline runtime accidentally renamed as the small Evergreen bootstrapper.
+#if FileSize(PrerequisitesDir + "\MicrosoftEdgeWebview2Setup.exe") > 10485760
+  #error Supply the Evergreen WebView2 bootstrapper, not the offline runtime
 #endif
 #ifdef Release
   #if !FileExists(PackageDir + "\Lively.identity")
@@ -75,8 +79,12 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputBaseFilename=lively_installer
 SetupIconFile=..\src\installer\Icons\appicon_96.ico
-Compression=lzma
-;Compression=lzma2/ultra64
+Compression=lzma2/ultra64
+LZMADictionarySize=65536
+LZMANumFastBytes=273
+LZMAUseSeparateProcess=yes
+; One solid stream preserves matches across the native libraries.
+LZMANumBlockThreads=1
 SolidCompression=yes
 WizardStyle=modern
 ;Upstream holds this mutex; a release upgrades it, so it must be closed. The Rust app has
@@ -137,10 +145,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ;[UninstallDelete]
 
 [Files]
-Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Prerequisites are supplied offline by the release builder, never fetched by setup.
+; The small Evergreen bootstrapper downloads WebView2 only on machines missing it.
+; Keep it first so PrepareToInstall need not decode the entire solid app payload.
+Source: "{#PrerequisitesDir}\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy noencryption
 Source: "{#PrerequisitesDir}\VC_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
-Source: "{#PrerequisitesDir}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -149,11 +158,49 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 ;skipifsilent
 Filename: "{tmp}\VC_redist.x64.exe"; Parameters: /install /quiet /norestart; Flags: waituntilterminated; Check: VCRedistNeedsInstall; StatusMsg: Installing Visual C++ Redistributable...
-Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: /silent /install; Flags: waituntilterminated; StatusMsg: Installing WebView2 Runtime...
 
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall; Check: AutoLaunch
 
 [Code]
+// Microsoft's Evergreen detection: pv must be a nonzero version, per user or machine.
+// https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution
+function WebView2VersionPresent(Root: Integer): Boolean;
+var
+  Version: String;
+begin
+  Result := RegQueryStringValue(Root,
+    'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'pv', Version) and (Trim(Version) <> '') and (Trim(Version) <> '0.0.0.0');
+end;
+
+function WebView2NeedsInstall(): Boolean;
+begin
+  Result := not (WebView2VersionPresent(HKLM32) or WebView2VersionPresent(HKCU32) or
+    WebView2VersionPresent(HKLM64) or WebView2VersionPresent(HKCU64));
+end;
+
+// Run before uninstalling an older app so a failed prerequisite leaves it usable.
+function EnsureWebView2(): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  if not WebView2NeedsInstall() then
+    Exit;
+  try
+    ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
+    WizardForm.StatusLabel.Caption := 'Downloading and installing WebView2 Runtime...';
+    if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Result := 'Could not start the WebView2 installer.'
+    else if WebView2NeedsInstall() then
+      Result := 'WebView2 installation did not complete (exit code ' + IntToStr(ResultCode) +
+        '). Connect to the internet or install the Evergreen WebView2 Runtime, then retry.';
+  except
+    Result := 'Could not install WebView2: ' + GetExceptionMessage;
+  end;
+end;
+
 function VCRedistNeedsInstall: Boolean;
 begin
   Result := not IsMsiProductInstalled('{36F68A90-239C-34DF-B58C-64B30153CE35}', PackVersionComponents(14, 30, 30704, 0));
@@ -296,7 +343,9 @@ var
   Command: String;
   ResultCode: Integer;
 begin
-  Result := '';
+  Result := EnsureWebView2();
+  if Result <> '' then
+    Exit;
   Command := RemoveQuotes(GetUninstallString());
   if Command <> '' then
     if not (Exec(Command, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '', SW_HIDE,

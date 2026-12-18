@@ -12,6 +12,9 @@ data folder, temp cache and Run value. -Identity Upstream is a deliberate replac
 installed upstream Lively: the package carries Lively.identity beside Lively.exe, which makes
 the app use upstream's data folder and Run value. Setup's /DRelease requires that marker and
 /DSideBySide refuses it. Nothing is migrated or written outside the package.
+-SharedVlc (default on when -RuntimeDirectory is supplied) merges libVLC into plugins/vlc
+without dropping unique files, matching lively-core's default libVLC lookup. Pass
+-SharedVlc:$false for older cores that expect a separate libvlc/win-x64 copy.
 #>
 [CmdletBinding()]
 param(
@@ -22,6 +25,7 @@ param(
     [switch]$NoBuild, # Accepted for old command lines; the script never builds.
     [string]$RuntimeDirectory,
     [ValidateSet('Rust', 'Upstream')][string]$Identity = 'Rust',
+    [switch]$SharedVlc = $true, # Default on: lively-core resolves libVLC in plugins/vlc.
     [switch]$UseAgentTargets,
     [switch]$Plan
 )
@@ -80,6 +84,26 @@ if ($RuntimeDirectory) {
 }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
 if ($missing.Count) { throw ("Missing required files:`n" + ($missing -join "`n")) }
+# Both backends need the same VLC distribution. Validate every overlap before writing
+# anything; preserve libVLC-only plugins and licences when merging the two payloads.
+$useSharedVlc = [bool]($SharedVlc -and $RuntimeDirectory)
+if ($PSBoundParameters.ContainsKey('SharedVlc') -and $SharedVlc -and -not $RuntimeDirectory) {
+    throw '-SharedVlc requires -RuntimeDirectory.'
+}
+$vlcFiles = @()
+if ($useSharedVlc) {
+    $libraryRoot = Join-Path $RuntimeDirectory 'libvlc/win-x64'
+    $vlcRoot = Join-Path $RuntimeDirectory 'plugins/vlc'
+    $vlcFiles = @(Get-ChildItem -LiteralPath $libraryRoot -File -Recurse | ForEach-Object {
+        $relative = [IO.Path]::GetRelativePath($libraryRoot, $_.FullName)
+        $existing = Join-Path $vlcRoot $relative
+        if ((Test-Path -LiteralPath $existing) -and
+            ((Get-FileHash -LiteralPath $_.FullName).Hash -ne (Get-FileHash -LiteralPath $existing).Hash)) {
+            throw "VLC distributions differ at $relative. Supply matching VLC and libVLC versions."
+        }
+        [pscustomobject]@{ Source = $_.FullName; Relative = $relative }
+    })
+}
 # Directory.CreateDirectory would silently accept an existing directory; New-Item refuses it.
 $null = New-Item -ItemType Directory -Path $OutputDirectory
 foreach ($file in $files) { Copy-Item -LiteralPath $file.Source -Destination $file.Destination }
@@ -87,7 +111,28 @@ Copy-Item -LiteralPath $resources -Destination (Join-Path $OutputDirectory 'reso
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join-Path $OutputDirectory 'RUST_BUILD.md')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')
-if ($RuntimeDirectory) { Get-ChildItem -LiteralPath $RuntimeDirectory | Copy-Item -Destination $OutputDirectory -Recurse }
+if ($RuntimeDirectory) {
+    Get-ChildItem -LiteralPath $RuntimeDirectory |
+        Where-Object { -not ($useSharedVlc -and $_.Name -eq 'libvlc') } |
+        Copy-Item -Destination $OutputDirectory -Recurse
+    foreach ($file in $vlcFiles) {
+        $destination = Join-Path $OutputDirectory "plugins/vlc/$($file.Relative)"
+        if (-not (Test-Path -LiteralPath $destination)) {
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force
+            Copy-Item -LiteralPath $file.Source -Destination $destination
+        }
+    }
+    if ($useSharedVlc) {
+        # Retain notices outside win-x64 too; none of this changes the caller's payload.
+        Get-ChildItem -LiteralPath (Join-Path $RuntimeDirectory 'libvlc') |
+            Where-Object Name -ne 'win-x64' |
+            ForEach-Object {
+                $noticeDir = Join-Path $OutputDirectory 'licenses/libvlc'
+                $null = New-Item -ItemType Directory -Path $noticeDir -Force
+                Copy-Item -LiteralPath $_.FullName -Destination $noticeDir -Recurse
+            }
+    }
+}
 Copy-Item -LiteralPath (Join-Path $repo 'installer/THIRD_PARTY.md') -Destination $OutputDirectory
 # The marker the app reads (lively_common::identity::MARKER_FILE); absent means the Rust identity.
 if ($Identity -eq 'Upstream') { Set-Content -LiteralPath (Join-Path $OutputDirectory 'Lively.identity') -Value 'upstream' -Encoding ascii }
@@ -103,6 +148,7 @@ $manifest = [ordered]@{
     profile = $Profile
     identity = $Identity
     prebuiltInputs = $true
+    sharedVlc = $useSharedVlc
     binaryInputs = @($files | ForEach-Object {
         [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = [IO.Path]::GetFileName($_.Source) }
     })

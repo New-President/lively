@@ -1668,7 +1668,11 @@ fn handle_with(
                     monitor
                         .as_deref()
                         .is_none_or(|m| subject.device_id == Some(m))
-                        && folder.as_deref().is_none_or(|f| subject.folder == Some(f))
+                        && folder.as_deref().is_none_or(|f| {
+                            subject
+                                .folder
+                                .is_some_and(|s| crate::commandline::same_folder(s, f))
+                        })
                         && category.is_none_or(|c| subject.category == c)
                 })
                 .map_err(internal)?;

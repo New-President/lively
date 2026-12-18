@@ -1,8 +1,9 @@
 # Rust development build
 
-The Rust rewrite is under development. Full feature parity and the 90% performance
-target are not yet verified. The C# source in `src/` remains the behavior reference;
-`docs/PARITY.md` tracks the acceptance criteria.
+All automated parity checks (`570 / 789` rows in `docs/PARITY.md`) are verified;
+only the VM and manual checks in `docs/MANUAL_CHECKS.md` remain open. The C# source
+in `src/` remains in the repository as the behavior reference (and on the
+`old-lively` branch) until those manual checks are completed.
 
 Build on Windows x64 with the stable Rust MSVC toolchain, Visual Studio C++ build
 tools and Windows SDK, and PowerShell 7.2 or later. Web wallpapers require the
@@ -21,9 +22,14 @@ pwsh -File scripts/package.ps1 -RuntimeDirectory 'D:\path\to\runtimes'
 
 The script stages a new directory under `dist/`, maps Cargo binary names to their
 runtime filenames, copies locale files and the GPL license, and writes SHA-256
-hashes to `package.json`. It fails on a missing input and never replaces an older
-package. A successful package is not a feature-parity sign-off. Use `-Plan` to
-inspect the mapping without building or writing files.
+hashes to `package.json`. When `-RuntimeDirectory` is supplied, `-SharedVlc` is
+enabled by default so libVLC shares `<app>/plugins/vlc` without duplicating the
+136.43 MiB runtime copy (pass `-SharedVlc:$false` for the legacy two-copy layout).
+It fails on a missing input and never replaces an older package. Use `-Plan` to
+inspect the mapping without building or writing files. See
+[installer/SIZE_REPORT.md](../installer/SIZE_REPORT.md) and
+[bench/RESULTS.md](../bench/RESULTS.md) for measured sizes and performance, and
+`.github/workflows/ci.yml` for automated CI checks.
 
 While agents use separate build directories, stage their existing debug binaries:
 

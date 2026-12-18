@@ -1,4 +1,5 @@
 //! One asynchronous stdin/stdout actor for the shared web player. Run on the IPC runtime.
+use crate::child::Windowless;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -234,6 +235,17 @@ impl WebHost {
         }
     }
 
+    /// The player is a console-subsystem program with a window of its own, never a console.
+    fn player_command(&self) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(&self.executable);
+        command.arg("--multi");
+        if let Some(path) = &self.browser_log {
+            command.arg("--browser-log").arg(path);
+        }
+        command.windowless();
+        command
+    }
+
     fn start(&self) -> anyhow::Result<Process> {
         anyhow::ensure!(
             self.executable.is_file(),
@@ -241,12 +253,8 @@ impl WebHost {
             self.executable.display()
         );
         let job = Job::new()?;
-        let mut command = tokio::process::Command::new(&self.executable);
-        command.arg("--multi");
-        if let Some(path) = &self.browser_log {
-            command.arg("--browser-log").arg(path);
-        }
-        let mut child = command
+        let mut child = self
+            .player_command()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
@@ -304,9 +312,14 @@ impl WebHost {
     }
 
     /// The host runs only while a wallpaper is set or a close is awaiting its answer.
-    async fn stop_if_idle(&mut self) {
+    async fn stop_if_idle(&mut self) -> anyhow::Result<()> {
+        // Drain queued commands before checking idleness so a switch (`close` + `create`)
+        // never tears down and cold-restarts the shared WebView2 host.
+        while let Ok(command) = self.commands.try_recv() {
+            self.command(command).await?;
+        }
         if !self.desired.is_empty() || !self.closing.is_empty() {
-            return;
+            return Ok(());
         }
         self.retry = None;
         self.restarts = 0;
@@ -315,6 +328,7 @@ impl WebHost {
         for id in std::mem::take(&mut self.unconfirmed) {
             self.closed(&id, None);
         }
+        Ok(())
     }
 
     async fn command(&mut self, command: Value) -> anyhow::Result<()> {
@@ -529,11 +543,15 @@ impl WebHost {
             let retry = self.retry;
             let process = self.process.as_mut();
             tokio::select! {
+                biased;
                 command = self.commands.recv() => {
                     let Some(command) = command else {
                         break;
                     };
                     self.command(command).await?;
+                    while let Ok(command) = self.commands.try_recv() {
+                        self.command(command).await?;
+                    }
                 }
                 line = async {
                     match process {
@@ -561,7 +579,7 @@ impl WebHost {
                     }
                 } => self.expire().await?,
             }
-            self.stop_if_idle().await;
+            self.stop_if_idle().await?;
         }
         // The core is stopping. Give pending closes their answer, then end the host.
         while !self.closing.is_empty() {
@@ -585,5 +603,59 @@ impl WebHost {
         }
         self.stop().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // The shared web player is started without a console window.
+    fn the_web_player_starts_without_a_console_window() {
+        let (_sender, commands) = mpsc::unbounded_channel();
+        let host = WebHost::new(
+            PathBuf::from("player.exe"),
+            commands,
+            Duration::from_secs(1),
+            |_| {},
+        );
+        let before = crate::child::tests::applied();
+        let command = host.player_command();
+        assert_eq!(crate::child::tests::applied() - before, 1);
+        assert_eq!(command.as_std().get_args().next().unwrap(), "--multi");
+    }
+
+    #[test]
+    // Queued create commands are drained before stop_if_idle checks emptiness, so switching
+    // wallpapers does not tear down the shared host between close and create.
+    fn stop_if_idle_drains_queued_create_before_stopping() {
+        let (sender, commands) = mpsc::unbounded_channel();
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let mut host = WebHost::new(
+            PathBuf::from("nonexistent-player-for-unit-test.exe"),
+            commands,
+            Duration::from_secs(5),
+            move |event| seen.lock().unwrap().push(event),
+        );
+        // Simulate a host whose previous wallpaper just closed while the replacement create is
+        // already sitting in the command channel (with retry set so start() is deferred).
+        host.retry = Some(Instant::now() + Duration::from_secs(60));
+        sender
+            .send(json!({"id": "2", "create": {"wallpaper_url": "index.html"}}))
+            .unwrap();
+        lively_ipc::runtime()
+            .unwrap()
+            .block_on(host.stop_if_idle())
+            .unwrap();
+        assert!(
+            host.desired.contains_key("2"),
+            "queued create was not drained before idle check"
+        );
+        assert!(
+            host.retry.is_some(),
+            "stop_if_idle cleared host state despite queued create"
+        );
     }
 }

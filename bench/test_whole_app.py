@@ -4,11 +4,13 @@ import datetime as dt
 import json
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import whole_app as subject
 
 

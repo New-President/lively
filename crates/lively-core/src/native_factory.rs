@@ -8,15 +8,33 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+fn app_dir() -> anyhow::Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?
+        .to_path_buf())
+}
 fn executable(variable: &str, relative: &str) -> anyhow::Result<PathBuf> {
-    let path = std::env::var_os(variable).map(PathBuf::from).unwrap_or(
-        std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?
-            .join(relative),
-    );
+    let path = match std::env::var_os(variable) {
+        Some(path) => PathBuf::from(path),
+        None => app_dir()?.join(relative),
+    };
     anyhow::ensure!(path.is_file(), "PluginNotFound: {}", path.display());
     Ok(path)
+}
+/// Where the media player finds libVLC: `LIVELY_LIBVLC_DIR`, else the VLC that ships in the
+/// application folder, else nothing (the player searches its own `libvlc/win-x64`).
+fn libvlc_dir() -> Option<PathBuf> {
+    libvlc_dir_in(std::env::var_os("LIVELY_LIBVLC_DIR"), app_dir().ok())
+}
+fn libvlc_dir_in(
+    configured: Option<std::ffi::OsString>,
+    app_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    configured.map(PathBuf::from).or_else(|| {
+        let shipped = app_dir?.join("plugins/vlc");
+        shipped.join("libvlc.dll").is_file().then_some(shipped)
+    })
 }
 pub fn launch(
     backend: Backend,
@@ -47,6 +65,7 @@ pub fn launch(
             window_kind: info.kind,
             timeout,
             screenshot: Screenshot::Unsupported,
+            windowless: false,
         },
         Backend::Mpv => {
             let mut options = lively_player_media::mpv::MpvOptions::new(
@@ -59,10 +78,7 @@ pub fn launch(
             options.color_space = settings.video_target_color_space_mode;
             options.property_file = property.map(Path::to_path_buf);
             options.window_timeout = timeout;
-            let install = std::env::current_exe()?
-                .parent()
-                .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?
-                .to_path_buf();
+            let install = app_dir()?;
             options.config_dir = lively_player_media::mpv::resolve_config_dir(
                 &lively_player_media::mpv::config_dir_candidates(&install, paths),
             );
@@ -83,9 +99,10 @@ pub fn launch(
             screenshot: Screenshot::Window {
                 full_content: info.kind != WallpaperType::picture,
             },
+            windowless: true,
         },
         Backend::LibVlc => {
-            let runtime = std::env::var_os("LIVELY_LIBVLC_DIR").map(PathBuf::from);
+            let runtime = libvlc_dir();
             ProcessLaunch {
                 executable: executable(
                     "LIVELY_MEDIA_PLAYER",
@@ -107,6 +124,7 @@ pub fn launch(
                 window_kind: info.kind,
                 timeout,
                 screenshot: Screenshot::Player,
+                windowless: true,
             }
         }
         Backend::Vlc => ProcessLaunch {
@@ -123,6 +141,7 @@ pub fn launch(
             window_kind: info.kind,
             timeout,
             screenshot: Screenshot::Unsupported,
+            windowless: true,
         },
         _ => anyhow::bail!("PluginNotFound: backend is not a native media process"),
     };
@@ -299,6 +318,43 @@ mod tests {
         assert_eq!(app.screenshot, Screenshot::Unsupported);
         assert!(!options.hardware_decoding);
         assert_eq!(scaler, WallpaperScaler::uniform);
+    }
+
+    #[test]
+    // The media player gets libVLC from the variable, else from the installed VLC folder, else
+    // from nothing (it then searches its own `libvlc/win-x64`).
+    fn libvlc_directory_is_the_variable_then_the_shipped_vlc_then_nothing() {
+        let app = tempfile::tempdir().unwrap();
+        let shipped = app.path().join("plugins/vlc");
+        let app_dir = Some(app.path().to_path_buf());
+        assert_eq!(libvlc_dir_in(None, app_dir.clone()), None, "no folder");
+        std::fs::create_dir_all(&shipped).unwrap();
+        assert_eq!(libvlc_dir_in(None, app_dir.clone()), None, "no library");
+        std::fs::write(shipped.join("libvlc.dll"), "x").unwrap();
+        assert_eq!(libvlc_dir_in(None, app_dir.clone()), Some(shipped.clone()));
+        let own = std::ffi::OsString::from("D:\\own\\libvlc");
+        assert_eq!(
+            libvlc_dir_in(Some(own.clone()), app_dir),
+            Some(PathBuf::from(own)),
+            "the variable wins over the shipped folder"
+        );
+        assert_eq!(libvlc_dir_in(None, None), None, "no application folder");
+    }
+
+    #[test]
+    // The launch passes the variable's folder to the media player, and no folder otherwise.
+    fn libvlc_launch_carries_the_directory_only_when_there_is_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("program.exe");
+        std::fs::write(&program, "x").unwrap();
+        let library = folder.path().join("vlc-runtime");
+        let _env = TestEnvGuard::set(&[
+            ("LIVELY_MEDIA_PLAYER", &program),
+            ("LIVELY_LIBVLC_DIR", &library),
+        ]);
+        let args = process(Backend::LibVlc, &SettingsModel::default(), "a.mp4").args;
+        let at = args.iter().position(|a| a == "--libvlc-dir").unwrap();
+        assert_eq!(args[at + 1], library.to_string_lossy());
     }
 
     #[test]
