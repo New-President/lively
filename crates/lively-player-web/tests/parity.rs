@@ -22,7 +22,9 @@ struct Player {
 impl Drop for Player {
     fn drop(&mut self) {
         drop(self.input.take());
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Native browser teardown reached 33 seconds in a parallel suite. Do
+        // not kill a correctly closing host and orphan crashpad during cleanup.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 return;
@@ -1255,7 +1257,7 @@ fn downloads_are_cancelled() {
 fn a_dead_render_process_is_reported() {
     let mut player = Player::new();
     let page = player.file("index.html", "<!doctype html><p>x</p>");
-    player.create("a", &page, json!({}));
+    player.create("a", &page, json!({"wallpaper_verbose_log":true}));
     // Target our own WebView directly. A process list can be stale by the time
     // the renderer is stopped, and a recycled PID could belong to another app.
     player.send(json!({"id":"a","devtools":"Page.crash","params":{}}));
@@ -1280,6 +1282,19 @@ fn a_dead_render_process_is_reported() {
             player.seen
         );
     }
+    // A crash must not trap the host in the DevTools completion wait. Reporting
+    // still has the original 30-second deadline; browser teardown uses the same
+    // native-exit budget as closing_input_leaves_no_process.
+    drop(player.input.take());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while player.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "host stuck after renderer failure"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(player.child.wait().unwrap().success());
 }
 
 /// TYPE-07, WEB-19: an address loads directly; an unreachable one shows the error page
@@ -1349,18 +1364,55 @@ fn screenshots_decode_in_every_format() {
 /// WEB-27, PLAY-06: closing standard input ends the player and its browser processes.
 #[test]
 fn closing_input_leaves_no_process() {
-    let mut player = Player::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+    command.arg("--multi").env("LIVELY_WEB_TEST_SHUTDOWN", "1");
+    let mut player = Player::spawn(tempfile::tempdir().unwrap(), command);
     let page = player.file("index.html", "<!doctype html><p>x</p>");
     player.create("a", &page, json!({}));
+    let profile = player.dir.path().join("second-profile");
+    player.create("b", &page, json!({"wallpaper_user_data":profile}));
     let children = player.descendants();
     assert!(!children.is_empty());
     drop(player.input.take());
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // Real parallel runs delivered browser exits at 25.797 and 33.238 seconds.
+    // The old 30-second deadline killed a correctly closing host. Allow teardown to
+    // finish; still require both exit events and no surviving child processes.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while player.child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "player did not exit");
+        if Instant::now() >= deadline {
+            while let Ok(line) = player.lines.try_recv() {
+                player.seen.push(serde_json::from_str(&line).unwrap());
+            }
+            panic!("player did not exit; messages: {:?}", player.seen);
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(player.child.wait().unwrap().success());
+    // These events must arrive before the STA exits, for both environments.
+    // Checking surviving PIDs alone would pass when Windows cleans up later.
+    while player
+        .next(deadline.saturating_duration_since(Instant::now()))
+        .is_some()
+    {}
+    assert_eq!(
+        player
+            .seen
+            .iter()
+            .filter(|v| v["Message"] == "BrowserProcessExited")
+            .count(),
+        2,
+        "shutdown messages: {:?}",
+        player.seen
+    );
+    eprintln!(
+        "browser exit milliseconds: {:?}",
+        player
+            .seen
+            .iter()
+            .filter(|v| v["Message"] == "BrowserProcessExited")
+            .map(|v| &v["ElapsedMs"])
+            .collect::<Vec<_>>()
+    );
     loop {
         // SAFETY: opening with no access only tests whether the process still runs.
         let alive: Vec<_> = children
@@ -1390,6 +1442,25 @@ unsafe fn running(pid: u32) -> bool {
         CloseHandle(handle);
         waiting
     }
+}
+
+/// Awaiting a browser's exit is safe because another host cannot keep that profile alive.
+#[test]
+fn a_profile_cannot_be_shared_by_another_host() {
+    let mut owner = Player::new();
+    let page = owner.file("index.html", "<!doctype html><p>owned profile</p>");
+    owner.create("a", &page, json!({}));
+    let mut other = Player::new();
+    let profile = owner.dir.path().join("profile");
+    let request = other.arguments("b", &page, json!({"wallpaper_user_data":profile}));
+    other.send(request);
+    other.until(|v| v["id"] == "b" && v["msg"]["Category"] == 1);
+    assert!(!other.seen.iter().any(|v| v["msg"]["Type"] == 2));
+    drop(other);
+    assert_eq!(
+        owner.eval("a", "document.body.textContent"),
+        "owned profile"
+    );
 }
 
 /// INP-02, INP-05, INP-06 (player part): messages the core posts to the last child window

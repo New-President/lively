@@ -243,7 +243,10 @@ impl desktop::desktop_service_server::DesktopService for Mock {
         &self,
         _: Request<()>,
     ) -> Result<Response<desktop::GetCoreStatsResponse>, Status> {
-        Ok(Response::new(Default::default()))
+        Ok(Response::new(desktop::GetCoreStatsResponse {
+            is_core_initialized: true,
+            ..Default::default()
+        }))
     }
     async fn take_screenshot(
         &self,

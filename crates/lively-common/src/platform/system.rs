@@ -26,11 +26,11 @@ pub fn power_status() -> Result<SYSTEM_POWER_STATUS> {
     Ok(status)
 }
 /// Pure battery-state decision from Windows `SYSTEM_POWER_STATUS` (`PowerUtil.cs:25-27`).
-/// Returns `true` only when `ACLineStatus` is `Offline` (`0`) and a system battery is present;
-/// `Online` (`1`), `Unknown` (`255`), desktops with `NoSystemBattery` (`128`), and API failures
-/// all return `false`.
+/// Returns `true` only when `ACLineStatus` is `Offline` (`0`), matching upstream
+/// `PowerUtil.GetACPowerStatus() == ACLineStatus.Offline`. `Online` (`1`), `Unknown` (`255`),
+/// and API failures (`None`) all count as AC power (`false`).
 pub fn is_on_battery_status(status: Option<SYSTEM_POWER_STATUS>) -> bool {
-    status.is_some_and(|s| s.ACLineStatus == 0 && s.BatteryFlag != 128)
+    status.is_some_and(|s| s.ACLineStatus == 0)
 }
 /// Whether this machine is currently running on battery power (`PowerUtil.GetACPowerStatus`).
 pub fn is_on_battery() -> bool {
@@ -141,8 +141,18 @@ pub fn packaged_local_app_data(local: &Path) -> Result<PathBuf> {
 }
 /// Resolve filesystem virtualization; canonicalize handles Windows reparse points correctly.
 pub fn validate_and_resolve_path(path: &Path) -> Result<PathBuf> {
-    if package_full_name()?.is_some() {
-        Ok(path.canonicalize()?)
+    validate_and_resolve_path_with(path, package_full_name()?.is_some())
+}
+fn validate_and_resolve_path_with(path: &Path, packaged: bool) -> Result<PathBuf> {
+    if packaged {
+        let resolved = path.canonicalize()?;
+        // Upstream strips Windows' `\\?\` prefix (`PackageUtil.cs:111-113`).
+        Ok(resolved
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .filter(|s| !s.starts_with(r"UNC\"))
+            .map(PathBuf::from)
+            .unwrap_or(resolved))
     } else if path.exists() {
         Ok(path.into())
     } else {
@@ -418,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    // PARITY: PAUSE-07 (battery state from SYSTEM_POWER_STATUS: offline, online, unknown, no-battery desktop, API failure).
+    // PARITY: PAUSE-07 (battery state from SYSTEM_POWER_STATUS matching PowerUtil.cs:25-27).
     fn battery_state_handles_online_offline_unknown_desktop_and_failure() {
         let sps = |ac: u8, battery: u8| {
             Some(SYSTEM_POWER_STATUS {
@@ -427,8 +437,8 @@ mod tests {
                 ..Default::default()
             })
         };
-        // Running on battery (Offline = 0) with high, low, critical, normal, or unknown battery flag.
-        for flag in [0u8, 1, 2, 4, 255] {
+        // Running on battery (Offline = 0): upstream ignores BatteryFlag (including NoSystemBattery = 128).
+        for flag in [0u8, 1, 2, 4, 128, 255] {
             assert!(is_on_battery_status(sps(0, flag)), "ac=0 flag={flag}");
         }
         // Plugged in / charging (Online = 1).
@@ -439,11 +449,83 @@ mod tests {
         for flag in [0u8, 1, 128, 255] {
             assert!(!is_on_battery_status(sps(255, flag)), "ac=255 flag={flag}");
         }
-        // Desktop without a system battery (BatteryFlag::NoSystemBattery = 128) never pauses.
-        assert!(!is_on_battery_status(sps(0, 128)));
         // GetSystemPowerStatus failure defaults to Online (not on battery), matching PowerUtil.cs:27.
         assert!(!is_on_battery_status(None));
         // Live read succeeds without panicking.
         let _ = is_on_battery();
+    }
+
+    #[test]
+    // PARITY: PKG-04 (packaged branch resolves reparse/virtualized paths to a fake package root without `\\?\`).
+    fn validate_and_resolve_path_handles_packaged_junction_and_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp
+            .path()
+            .join("Packages")
+            .join("12030fixture.LivelyWallpaper_97hta09mmv6hy")
+            .join("LocalCache")
+            .join("Local")
+            .join("Lively Wallpaper");
+        let real_screenshots = pkg_dir.join("Screenshots");
+        std::fs::create_dir_all(&real_screenshots).unwrap();
+        let real_file = real_screenshots.join("shot.jpg");
+        std::fs::write(&real_file, b"img").unwrap();
+
+        // Directory junction simulates MSIX LocalCache virtualization without elevation.
+        let virtual_root = tmp.path().join("virtual");
+        std::fs::create_dir_all(&virtual_root).unwrap();
+        let virtual_dir = virtual_root.join("Lively Wallpaper");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&virtual_dir)
+            .arg(&pkg_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let virtual_file = virtual_dir.join("Screenshots").join("shot.jpg");
+        // Unpackaged: returns the input path spelling as-is.
+        assert_eq!(
+            validate_and_resolve_path_with(&virtual_file, false).unwrap(),
+            virtual_file
+        );
+
+        // Packaged: resolves through the junction to the real package root, stripping `\\?\`.
+        let resolved_file = validate_and_resolve_path_with(&virtual_file, true).unwrap();
+        let resolved_dir = validate_and_resolve_path_with(&virtual_dir, true).unwrap();
+        let expected_file = real_file.canonicalize().unwrap();
+        let expected_file = PathBuf::from(
+            expected_file
+                .to_str()
+                .unwrap()
+                .strip_prefix(r"\\?\")
+                .unwrap(),
+        );
+        let expected_dir = pkg_dir.canonicalize().unwrap();
+        let expected_dir = PathBuf::from(
+            expected_dir
+                .to_str()
+                .unwrap()
+                .strip_prefix(r"\\?\")
+                .unwrap(),
+        );
+        assert_eq!(resolved_file, expected_file);
+        assert_eq!(resolved_dir, expected_dir);
+        assert!(
+            !resolved_file.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim prefix must be stripped: {resolved_file:?}"
+        );
+
+        // Missing file fails with NotFound in both packaged and unpackaged modes.
+        let missing = virtual_dir.join("Screenshots").join("absent.jpg");
+        for packaged in [false, true] {
+            let err = validate_and_resolve_path_with(&missing, packaged).unwrap_err();
+            assert!(
+                matches!(err, Error::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound),
+                "packaged={packaged}: {err:?}"
+            );
+        }
     }
 }

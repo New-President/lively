@@ -400,3 +400,87 @@ fn display_disconnect_and_reconnect() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// MPV-01..20, RPC-12/13/19: pure-Rust fake_mpv exercises core-to-mpv picture/video playback,
+// JSON-IPC pause/volume/resume, screenshot capture, crash reporting, and automatic recovery
+// without requiring an external mpv.exe binary.
+fn mpv_ipc_screenshot_and_crash_recovery_without_external_mpv() {
+    let fake_mpv = example("fake_mpv");
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::mpv;
+        settings.picture_player = lively_models::LivelyPicturePlayer::mpv;
+    });
+    let (picture, pic_file) = data.wallpaper("mpv-pic", 11, "green.png");
+    image::RgbImage::from_pixel(64, 48, image::Rgb([0, 255, 0]))
+        .save(&pic_file)
+        .unwrap();
+    let (video, vid_file) = data.wallpaper("mpv-vid", VIDEO, "green.mp4");
+    std::fs::write(&vid_file, "fixture video").unwrap();
+    let mpv_log = format!("{}.mpv.log", vid_file.display());
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "FakeMpv", &[("LIVELY_MPV", &fake_mpv)]).await;
+
+        // 1. Picture lifecycle + screenshot via mpv JSON-IPC.
+        core.set(&picture, 1).await.unwrap();
+        core.wait_running(1).await;
+        let pic_players = core.wait_players("fake_mpv.exe", 1).await;
+        let pic_shot = data.temp.path().join("mpv-pic-shot.jpg");
+        core.screenshot(1, &pic_shot).await.unwrap();
+        let img = image::open(&pic_shot).unwrap().to_rgb8();
+        let px = img.get_pixel(img.width() / 2, img.height() / 2).0;
+        assert!(px[1] > 180 && px[0] < 80 && px[2] < 80, "pixel={px:?}");
+        core.close(1).await.unwrap();
+        for process in pic_players {
+            assert!(process.exited(0), "picture close replied too early");
+            process.release();
+        }
+        core.wait_running(0).await;
+
+        // 2. Video lifecycle + pause/volume/resume + forced crash recovery.
+        core.set(&video, 1).await.unwrap();
+        core.wait_running(1).await;
+        let mut vid_players = core.wait_players("fake_mpv.exe", 1).await;
+        core.message(r#"{"Type":7}"#).await;
+        core.message(r#"{"Type":9,"Volume":25}"#).await;
+        core.message(r#"{"Type":8}"#).await;
+        let vid_shot = data.temp.path().join("mpv-vid-shot.jpg");
+        core.screenshot(1, &vid_shot).await.unwrap();
+        assert!(vid_shot.is_file());
+
+        let log_text = std::fs::read_to_string(&mpv_log).unwrap();
+        assert!(
+            log_text.contains(r#"["set_property","pause",true]"#),
+            "{log_text}"
+        );
+        assert!(
+            log_text.contains(r#"["set_property","volume",25]"#),
+            "{log_text}"
+        );
+        assert!(
+            log_text.contains(r#"["set_property","pause",false]"#),
+            "{log_text}"
+        );
+
+        // Crash fake_mpv -> core reports "mpv exited" and restarts a fresh fake_mpv.
+        let crashed = vid_players.remove(0);
+        let crashed_pid = crashed.pid();
+        crashed.terminate().unwrap();
+        assert!(crashed.exited(5000));
+        crashed.release();
+        core.expect_error("mpv exited").await;
+        let recovered = core.wait_players("fake_mpv.exe", 1).await;
+        assert_ne!(recovered[0].pid(), crashed_pid);
+        recovered.into_iter().for_each(Pinned::release);
+
+        let recovered_shot = data.temp.path().join("mpv-recovered-shot.jpg");
+        core.screenshot(1, &recovered_shot).await.unwrap();
+        assert!(recovered_shot.is_file());
+
+        core.close(1).await.unwrap();
+        core.wait_players("fake_mpv.exe", 0).await;
+        core.shut_down().await;
+    });
+}

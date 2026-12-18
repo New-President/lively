@@ -130,3 +130,108 @@ fn wallpaper_preview_window() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// UI-63, UI-64: preview cannot be closed while loading; resizing updates the child bounds
+// and formats the window title as "WxH - title".
+fn wallpaper_preview_locks_close_while_loading_and_formats_title_on_resize() {
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let (folder, file) = data.wallpaper("slow-preview", VIDEO, "held-load.mp4");
+    std::fs::write(
+        std::path::Path::new(&folder).join("LivelyInfo.json"),
+        serde_json::json!({"Title": "Slow Preview", "Type": VIDEO, "FileName": "held-load.mp4"})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&file, "stand-in").unwrap();
+    let release = format!("{}.release", file.display());
+    let fake = example("fake_media");
+
+    let window_text = |hwnd: HWND| -> String {
+        let mut buf = [0u16; 256];
+        // SAFETY: read-only window title query on the test core's own preview window.
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+        String::from_utf16_lossy(&buf[..len])
+    };
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "ViewerResize", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        core.desktop
+            .preview_wallpaper(PreviewWallpaperRequest {
+                lively_info_path: folder.clone(),
+            })
+            .await
+            .unwrap();
+        let windows = core.windows(viewer::CLASS);
+        assert_eq!(windows.len(), 1);
+        let hwnd = windows[0];
+        let players = core.wait_players(PLAYER, 1).await;
+
+        // Child attaches on Type:0, while Type:2 (loaded) is still held by `held-load`.
+        // SAFETY: read-only query on the test core's preview window.
+        until("the player is a child", || unsafe {
+            GetWindow(hwnd, GW_CHILD).is_ok()
+        })
+        .await;
+
+        // UI-63: WM_CLOSE while still loading must be ignored.
+        send(hwnd, WM_CLOSE);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        // SAFETY: read-only visibility query on the test core's own preview window.
+        let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+        assert!(visible, "preview window closed while still loading");
+        assert!(!players[0].exited(0), "player exited while still loading");
+
+        // Release load completion.
+        std::fs::write(&release, "go").unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        // UI-64: resizing resizes the child player and updates the title to "WxH - title".
+        // SAFETY: resizes only the test core's own preview window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                640,
+                480,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        }
+        let mut client = RECT::default();
+        // SAFETY: read-only client rect query on the test core's preview window.
+        unsafe { GetClientRect(hwnd, &mut client) }.unwrap();
+        let expected_title = format!("{}x{} - Slow Preview", client.right, client.bottom);
+        until("preview title reflects resized dimensions", || {
+            window_text(hwnd) == expected_title
+        })
+        .await;
+
+        // SAFETY: read-only child lookup on the test core's preview window.
+        let child = unsafe { GetWindow(hwnd, GW_CHILD) }.unwrap();
+        let mut child_rect = RECT::default();
+        // SAFETY: read-only rect query on the test core's embedded player window.
+        unsafe { GetClientRect(child, &mut child_rect) }.unwrap();
+        assert_eq!(
+            (child_rect.right, child_rect.bottom),
+            (client.right, client.bottom)
+        );
+
+        // Now that loading completed, WM_CLOSE destroys the preview and exits its player.
+        send(hwnd, WM_CLOSE);
+        until("the window is destroyed", || {
+            core.windows(viewer::CLASS).is_empty()
+        })
+        .await;
+        for player in players {
+            assert!(player.exited(15_000), "the preview player survived");
+            player.release();
+        }
+        core.shut_down().await;
+    });
+}

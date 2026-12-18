@@ -259,6 +259,12 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("delete_account_failed", "GalleryAccountDeleteFail.Text"),
     ("update_completed", "UpdateCompleted.Text"),
     ("whats_new", "UpdateWhatsNew.Text"),
+    ("convert_title", "TextConvertVideo"),
+    ("convert_confirm", "DescriptionConfirmFileConvertion.Text"),
+    ("download_in_progress", "TitleDownloadProgress.Text"),
+    ("confirm_cancel", "TextConfirmCancel.Text"),
+    ("yes", "TextYes"),
+    ("wait", "TextWait.Text"),
 ];
 
 /// The text of one `TEXTS` key.

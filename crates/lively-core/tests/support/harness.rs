@@ -83,6 +83,48 @@ pub fn example(name: &str) -> PathBuf {
     path
 }
 
+/// Resolve the watchdog executable if available via `LIVELY_WATCHDOG` or beside `Lively.exe`.
+pub fn find_watchdog() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("LIVELY_WATCHDOG").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let core = Path::new(env!("CARGO_BIN_EXE_Lively"));
+    ["lively-watchdog.exe", "Lively.Watchdog.exe"]
+        .into_iter()
+        .map(|name| core.with_file_name(name))
+        .find(|path| path.is_file())
+}
+
+/// Resolve the watchdog executable: `LIVELY_WATCHDOG` env var first, then `lively-watchdog.exe`
+/// or `Lively.Watchdog.exe` next to the built core binary.
+pub fn watchdog_executable() -> PathBuf {
+    find_watchdog().unwrap_or_else(|| {
+        panic!(
+            "set LIVELY_WATCHDOG or build lively-watchdog next to {}",
+            env!("CARGO_BIN_EXE_Lively")
+        )
+    })
+}
+
+/// Resolve the real web player executable: `LIVELY_WEB_PLAYER` env var first, then
+/// `lively-player-web.exe` or `Lively.Player.Web.exe` next to the built core binary.
+pub fn web_player_executable() -> PathBuf {
+    if let Some(path) = std::env::var_os("LIVELY_WEB_PLAYER").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let core = Path::new(env!("CARGO_BIN_EXE_Lively"));
+    ["lively-player-web.exe", "Lively.Player.Web.exe"]
+        .into_iter()
+        .map(|name| core.with_file_name(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "set LIVELY_WEB_PLAYER or build lively-player-web next to {}",
+                core.display()
+            )
+        })
+}
+
 pub struct Core {
     process: Child,
     pub desktop: WinDesktopCoreClient<Channel>,
@@ -123,14 +165,20 @@ impl Core {
     ) -> Self {
         let pipe = format!(r"\\.\pipe\LivelyRust.{label}.{}", std::process::id());
         let executable = Path::new(env!("CARGO_BIN_EXE_Lively"));
-        let mut watchdog = executable.with_file_name("lively-watchdog.exe");
-        if !watchdog.is_file() {
-            watchdog = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target-lively-cli/debug/lively-watchdog.exe");
-        }
         let mut command = Command::new(executable);
+        if let Some(watchdog) = std::env::var_os("LIVELY_WATCHDOG")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                ["lively-watchdog.exe", "Lively.Watchdog.exe"]
+                    .into_iter()
+                    .map(|name| executable.with_file_name(name))
+                    .find(|path| path.is_file())
+            })
+        {
+            command.env("LIVELY_WATCHDOG", watchdog);
+        }
         command
-            .env("LIVELY_WATCHDOG", watchdog)
             .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
             .arg(data.temp.path())
             .arg("--virtual-displays")

@@ -168,11 +168,8 @@ impl Glue {
         release_instance: impl Fn() + 'static,
     ) -> anyhow::Result<Self> {
         let applied = Applied::from(state);
-        let events = Rc::new(RefCell::new(VecDeque::new()));
-        let queue = events.clone();
-        // SAFETY: returns the identifier of the calling thread.
-        let thread = unsafe { GetCurrentThreadId() };
-        let shell = Shell::new(
+        Self::with_backends(
+            state,
             ShellConfig {
                 packaged: system::packaged(),
                 debug_build: cfg!(debug_assertions),
@@ -180,6 +177,27 @@ impl Glue {
                 app_theme: applied.app_theme,
                 taskbar_theme: applied.taskbar_theme,
             },
+            lively_shell::Backends::windows(),
+            end_session,
+            release_instance,
+        )
+    }
+
+    pub(crate) fn with_backends(
+        state: &State,
+        config: ShellConfig,
+        backends: lively_shell::Backends,
+        end_session: impl Fn() + 'static,
+        release_instance: impl Fn() + 'static,
+    ) -> anyhow::Result<Self> {
+        let applied = Applied::from(state);
+        let events = Rc::new(RefCell::new(VecDeque::new()));
+        let queue = events.clone();
+        // SAFETY: returns the identifier of the calling thread.
+        let thread = unsafe { GetCurrentThreadId() };
+        let shell = Shell::with_backends(
+            config,
+            backends,
             texts(applied.language.as_deref())?,
             move |_, event| match event {
                 ShellEvent::ReleaseInstance => release_instance(),
@@ -204,6 +222,11 @@ impl Glue {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn shell(&self) -> &Shell {
+        &self.shell
+    }
+
     pub fn shutdown(&self) {
         self.shell.shutdown();
     }
@@ -219,13 +242,28 @@ impl Glue {
         state: &mut State,
         quit: &mut bool,
     ) -> anyhow::Result<bool> {
+        self.handle_with(
+            event,
+            state,
+            &lively_common::network::HttpDownloadService::default(),
+            quit,
+        )
+    }
+
+    pub(crate) fn handle_with(
+        &mut self,
+        event: ShellEvent,
+        state: &mut State,
+        transport: &impl crate::updater::Transport,
+        quit: &mut bool,
+    ) -> anyhow::Result<bool> {
         match event {
             ShellEvent::Menu(action) => menu(action, state, quit)?,
             ShellEvent::UpdateCheckDue => {
-                if let Err(error) = state.updater.check(
-                    &lively_common::network::HttpDownloadService::default(),
-                    &lively_models::default_app_version(),
-                ) {
+                if let Err(error) = state
+                    .updater
+                    .check(transport, &lively_models::default_app_version())
+                {
                     tracing::warn!(%error, "update check failed");
                 }
                 self.update_checked(state);
@@ -734,5 +772,154 @@ mod tests {
         let saved: Vec<WallpaperLayoutModel> =
             lively_common::JsonStorage::load(&state.paths.wallpaper_layout_path).unwrap();
         assert!(saved.is_empty());
+    }
+
+    #[test]
+    // UPD-02: core-side update schedule via Glue::with_backends + Glue::handle_with + Shell's
+    // real UpdateSchedule with a fake clock: 30 s initial, 30 min after error, 12 h after success.
+    fn update_schedule_repeats_after_30_minutes_on_error_and_12_hours_on_success() {
+        use crate::updater::{Repositories, Transport};
+        use lively_common::network::Release;
+        use lively_shell::{Backends, taskbar::TaskbarSystem, tray::NotificationIcon};
+        use std::{cell::Cell, time::Duration};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_TIMER};
+
+        struct FakeIcon;
+        impl NotificationIcon for FakeIcon {
+            fn set(&mut self, _: bool, _: bool) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn balloon(&mut self, _: &str, _: &str, _: u32) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct FakeTaskbar;
+        impl TaskbarSystem for FakeTaskbar {
+            fn apply_all(&mut self, _: taskbar::Accent) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn reset_all(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct FakeFeed {
+            fail: Cell<bool>,
+            calls: Cell<usize>,
+        }
+        impl Transport for FakeFeed {
+            fn releases(&self, _: &str) -> anyhow::Result<Vec<Release>> {
+                self.calls.set(self.calls.get() + 1);
+                if self.fail.get() {
+                    anyhow::bail!("simulated network failure");
+                }
+                Ok(vec![serde_json::from_value(json!({
+                    "tag_name": "v9.0.0",
+                    "prerelease": false,
+                    "assets": [{
+                        "name": "lively_setup_x64_full.exe",
+                        "browser_download_url": "https://example.invalid/setup.exe",
+                        "digest": format!("sha256:{}", "ab".repeat(32)),
+                    }]
+                }))?])
+            }
+            fn download(&self, _: &str, _: &Path) -> anyhow::Result<()> {
+                panic!("scheduled check must not download")
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.updater = crate::updater::Updater::new(Repositories {
+            stable: Some("fixture/stable".into()),
+            beta: None,
+        });
+        let clock = Rc::new(Cell::new(1_000u64));
+        let clock_reader = clock.clone();
+        let backends = Backends {
+            icon: Box::new(|_, _| Ok(Box::new(FakeIcon))),
+            taskbar: Box::new(FakeTaskbar),
+            windows_version: (10, 0, 19045, 0),
+            taskbar_conflict: None,
+            windows_theme: Box::new(|| AppTheme::Dark),
+            register_restart: Box::new(|_| Ok(())),
+            clock: Box::new(move || Duration::from_secs(clock_reader.get())),
+        };
+        let mut glue = Glue::with_backends(
+            &state,
+            ShellConfig {
+                packaged: false,
+                debug_build: false,
+                tray_visible: true,
+                app_theme: AppTheme::Dark,
+                taskbar_theme: TaskbarTheme::none,
+            },
+            backends,
+            || {},
+            || {},
+        )
+        .unwrap();
+
+        let feed = FakeFeed {
+            fail: Cell::new(true),
+            calls: Cell::new(0),
+        };
+        let fire_timer = |glue: &Glue| {
+            // SAFETY: sends the shell window's own UPDATE_TIMER (id 2) synchronously on this thread.
+            unsafe {
+                SendMessageW(
+                    glue.shell().window(),
+                    WM_TIMER,
+                    Some(WPARAM(2)),
+                    Some(LPARAM(0)),
+                );
+            }
+        };
+
+        // Initial check: due at 30 s, not at 29 s.
+        clock.set(1_029);
+        fire_timer(&glue);
+        assert_eq!(glue.next_event(), None);
+        clock.set(1_030);
+        fire_timer(&glue);
+        let event = glue.next_event().expect("initial update check due at 30 s");
+        assert_eq!(event, ShellEvent::UpdateCheckDue);
+        assert!(
+            glue.handle_with(event, &mut state, &feed, &mut false)
+                .unwrap()
+        );
+        assert_eq!(feed.calls.get(), 1);
+        assert_eq!(state.updater.status, 4);
+
+        // After error: repeats after 30 minutes (1800 s), not at 1799 s.
+        clock.set(1_030 + 1_799);
+        fire_timer(&glue);
+        assert_eq!(glue.next_event(), None);
+        clock.set(1_030 + 1_800);
+        fire_timer(&glue);
+        let event = glue.next_event().expect("retry due 30 min after error");
+        assert_eq!(event, ShellEvent::UpdateCheckDue);
+        feed.fail.set(false);
+        assert!(
+            glue.handle_with(event, &mut state, &feed, &mut false)
+                .unwrap()
+        );
+        assert_eq!(feed.calls.get(), 2);
+        assert_eq!(state.updater.status, 1);
+
+        // After success: repeats after 12 hours (43200 s), not at 43199 s.
+        let after_ok = 1_030 + 1_800;
+        clock.set(after_ok + 43_199);
+        fire_timer(&glue);
+        assert_eq!(glue.next_event(), None);
+        clock.set(after_ok + 43_200);
+        fire_timer(&glue);
+        let event = glue.next_event().expect("repeat due 12 h after success");
+        assert_eq!(event, ShellEvent::UpdateCheckDue);
+        assert!(
+            glue.handle_with(event, &mut state, &feed, &mut false)
+                .unwrap()
+        );
+        assert_eq!(feed.calls.get(), 3);
+        glue.shutdown();
     }
 }

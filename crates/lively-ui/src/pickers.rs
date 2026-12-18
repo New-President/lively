@@ -2,6 +2,40 @@
 use crate::UiError;
 use std::path::PathBuf;
 
+/// Event-driven serialization for native dialogs. Finishing or cancelling the active
+/// dialog hands its slot directly to the oldest waiting request.
+pub struct DialogQueue<T> {
+    active: bool,
+    waiting: std::collections::VecDeque<T>,
+}
+
+impl<T> Default for DialogQueue<T> {
+    fn default() -> Self {
+        Self {
+            active: false,
+            waiting: Default::default(),
+        }
+    }
+}
+
+impl<T> DialogQueue<T> {
+    pub fn request(&mut self, request: T) -> Option<T> {
+        if self.active {
+            self.waiting.push_back(request);
+            None
+        } else {
+            self.active = true;
+            Some(request)
+        }
+    }
+
+    pub fn complete(&mut self) -> Option<T> {
+        let next = self.waiting.pop_front();
+        self.active = next.is_some();
+        next
+    }
+}
+
 pub fn decode_file_selection(buffer: &[u16]) -> Vec<PathBuf> {
     let fields: Vec<_> = buffer
         .split(|unit| *unit == 0)

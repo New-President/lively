@@ -280,3 +280,76 @@ fn shutdown_closes_both_players_ui_and_private_rpc_pipe() {
         );
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// UI-19: closing the UI exits only the UI process; running wallpaper players stay alive in core.
+fn closing_ui_leaves_running_wallpapers_alive() {
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let ui = Ui::new(&data);
+    let fake = example("fake_media");
+    let window_marker = Path::new("1");
+    let mut environment = ui.environment().to_vec();
+    environment.push(("LIVELY_MEDIA_PLAYER", fake.as_path()));
+    environment.push(("LIVELY_UI_WINDOW", window_marker));
+    let (folder, file) = data.wallpaper("stay-alive", VIDEO, "clean.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+
+    let find_ui_window = || {
+        // SAFETY: read-only window lookup for the test fixture's own class name.
+        unsafe { FindWindowW(windows::core::w!("LivelyRust.Test.Ui"), None).ok() }
+    };
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "UiCloseKeepsPlayers", &environment).await;
+        core.set(&folder, 1).await.unwrap();
+        core.set(&folder, 2).await.unwrap();
+        core.wait_running(2).await;
+        let player_pids: std::collections::BTreeSet<u32> = core
+            .wait_players(PLAYER, 2)
+            .await
+            .into_iter()
+            .map(|p| {
+                let id = p.pid();
+                p.release();
+                id
+            })
+            .collect();
+
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        until("the UI window opened", || find_ui_window().is_some()).await;
+        let ui_procs = core.wait_players(UI, 1).await;
+
+        // Close the UI window directly (as clicking X does).
+        let ui_hwnd = find_ui_window().unwrap();
+        // SAFETY: posts WM_CLOSE to this test's own stand-in UI window only.
+        unsafe {
+            PostMessageW(Some(ui_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        for proc in ui_procs {
+            assert!(
+                proc.exited(10_000),
+                "UI process did not exit on window close"
+            );
+            proc.release();
+        }
+        assert!(find_ui_window().is_none());
+
+        // Wallpapers and their exact player processes must remain alive.
+        assert_eq!(core.running().await, ["virtual-1", "virtual-2"]);
+        let after_pids: std::collections::BTreeSet<u32> = core
+            .wait_players(PLAYER, 2)
+            .await
+            .into_iter()
+            .map(|p| {
+                let id = p.pid();
+                p.release();
+                id
+            })
+            .collect();
+        assert_eq!(after_pids, player_pids);
+        core.shut_down().await;
+    });
+}

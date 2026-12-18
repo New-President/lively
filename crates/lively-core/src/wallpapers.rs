@@ -138,6 +138,9 @@ pub struct Wallpapers {
     no_desktop: bool,
     /// The fresh browser profile of this engine, made when a web wallpaper first needs one.
     temp_profile: Option<PathBuf>,
+    /// Allow `CefDiskCache` to keep per-display/Span/Duplicate profiles even under `--no-desktop`.
+    /// Used only by the primary wallpaper engine under `--persistent-web-profile` in private tests.
+    pub allow_persistent_web_profile: bool,
     /// True for the primary wallpaper engine; secondary engines (screensaver/preview/viewers)
     /// skip logging host-wide console messages that have no wallpaper id to avoid duplicates.
     primary: bool,
@@ -166,9 +169,15 @@ impl Wallpapers {
             next: 0,
             no_desktop: true,
             temp_profile: None,
+            allow_persistent_web_profile: false,
             primary: true,
             ids: 0..crate::screensaver::FIRST_ID,
         }
+    }
+    /// Take the temporary web-profile folder created for this engine so shutdown can remove it
+    /// once the web player has exited.
+    pub(crate) fn take_temp_profile(&mut self) -> Option<PathBuf> {
+        self.temp_profile.take()
     }
     /// A second engine sharing the players needs ids of its own: `ids.start` upwards, below
     /// `ids.end` where the next engine's ids begin.
@@ -329,13 +338,18 @@ impl Wallpapers {
             options.wallpaper_display = display.device_id.clone();
             options.wallpaper_geometry = format!("{}x{}", bounds.width, bounds.height);
             if backend == Backend::Web {
-                let temporary = self
-                    .temp_profile
-                    .get_or_insert_with(|| temporary_profile(paths))
-                    .clone();
+                let keep =
+                    settings.cef_disk_cache && (!no_desktop || self.allow_persistent_web_profile);
+                let temporary = if keep {
+                    PathBuf::new()
+                } else {
+                    self.temp_profile
+                        .get_or_insert_with(|| temporary_profile(paths))
+                        .clone()
+                };
                 let profile = web_profile(
                     paths,
-                    settings.cef_disk_cache && !no_desktop,
+                    keep,
                     settings.wallpaper_arrangement,
                     display.index,
                     temporary,

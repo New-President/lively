@@ -107,6 +107,16 @@ pub fn modal(ui: &MainWindow) -> bool {
     )
 }
 
+pub fn is_downloading(state: &State) -> bool {
+    state.depth.download.is_some()
+}
+
+pub fn cancel_download(state: &mut State) {
+    if let Some(cancel) = state.depth.download.take() {
+        cancel.cancel();
+    }
+}
+
 pub fn cancel(app: &App, ui: &MainWindow) {
     let mut state = app.state();
     if let Some(cancel) = &state.depth.download {

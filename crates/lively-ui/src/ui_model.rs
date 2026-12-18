@@ -135,6 +135,12 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         delete_account_failed: get("delete_account_failed"),
         update_completed: get("update_completed"),
         whats_new: get("whats_new"),
+        convert_title: get("convert_title"),
+        convert_confirm: get("convert_confirm"),
+        download_in_progress: get("download_in_progress"),
+        confirm_cancel: get("confirm_cancel"),
+        yes: get("yes"),
+        wait: get("wait"),
     }
 }
 

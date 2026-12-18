@@ -67,10 +67,11 @@ export component MainWindow inherits Window {
     in-out property <int> theme: 0;
     changed theme => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
     init => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
-    preferred-width: 1000px;
-    preferred-height: 680px;
-    min-width: 760px;
-    min-height: 480px;
+    // UI-01: opens at 875x875 and cannot be made smaller than 700x700 (`MainWindow.xaml:18-24`).
+    preferred-width: 875px;
+    preferred-height: 875px;
+    min-width: 700px;
+    min-height: 700px;
     background: Palette.background;
 
     in-out property <string> page: "Library";
@@ -84,6 +85,7 @@ export component MainWindow inherits Window {
     in-out property <int> display-index;
     in property <string> notification;
     in property <bool> core-busy: false;
+    in property <bool> release-switching: false;
     in property <int> wallpaper-count;
     in property <bool> update-available;
     in property <string> details-description;
@@ -118,6 +120,8 @@ export component MainWindow inherits Window {
     in property <bool> pick-screen: false;
     in-out property <string> selected-wallpaper;
     in-out property <string> selected-title;
+    in-out property <string> customise-title;
+    in-out property <bool> convert-busy: false;
     in-out property <string> url-text;
     in property <bool> picture-selected;
     in property <bool> depth-installed;
@@ -171,7 +175,18 @@ export component MainWindow inherits Window {
     // Escape leaves a dialog page; a preview is cancelled.
     callback escape();
     public function dialog-open() -> bool {
-        return root.picture-dialog() || root.page == "Library preview" || root.page == "Choose display" || root.page == "Confirm delete" || root.page == "Choose application" || root.page == "Details" || root.page == "Launch options" || root.page == "Share";
+        return root.release-switching || root.picture-dialog() || root.page == "Convert wallpaper" || root.page == "Confirm close download" || root.page == "Library preview" || root.page == "Choose display" || root.page == "Confirm delete" || root.page == "Choose application" || root.page == "Details" || root.page == "Launch options" || root.page == "Share";
+    }
+    public function current-title() -> string {
+        return root.title-of(root.page);
+    }
+    public function window-limits() -> [int] {
+        return [
+            round(root.preferred-width / 1px),
+            round(root.preferred-height / 1px),
+            round(root.min-width / 1px),
+            round(root.min-height / 1px),
+        ];
     }
     callback preview-viewport(length, length, length, length);
     callback preview-decision(bool);
@@ -209,7 +224,7 @@ export component MainWindow inherits Window {
         root.navigate(page);
     }
     function title-of(page: string) -> string {
-        return page == "Create wallpaper" ? root.text.create-wallpaper : page == "Depth wallpaper" ? root.text.depth-title : page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? root.text.customise-title : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
+        return page == "Confirm close download" ? root.text.download-in-progress : page == "Convert wallpaper" ? root.text.convert-title : page == "Create wallpaper" ? root.text.create-wallpaper : page == "Depth wallpaper" ? root.text.depth-title : page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? (root.customise-title != "" ? root.customise-title : root.text.customise-title) : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
     }
 
     if root.has-background: Image {
@@ -222,6 +237,7 @@ export component MainWindow inherits Window {
     if root.has-background: Rectangle { background: Palette.background.with-alpha(0.82); }
 
     keys := FocusScope {
+        enabled: !root.release-switching;
         capture-key-pressed(event) => {
             if event.text == Key.Escape && root.dialog-open() {
                 root.escape();
@@ -332,6 +348,45 @@ export component MainWindow inherits Window {
                     size: root.details-size;
                     activate(key) => { root.activate(key); }
                     back() => { root.go("Library"); }
+                }
+                if root.page == "Confirm close download": VerticalBox {
+                    padding: 0;
+                    alignment: start;
+                    Text { text: root.text.confirm-cancel; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: root.text.yes;
+                            clicked => { root.action("close-download-cancel", ""); }
+                        }
+                        Button {
+                            text: root.text.wait;
+                            primary: true;
+                            clicked => { root.action("close-download-wait", ""); }
+                        }
+                    }
+                }
+                if root.page == "Convert wallpaper": VerticalBox {
+                    padding: 0;
+                    alignment: start;
+                    Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
+                    Text { text: root.text.convert-confirm; wrap: word-wrap; }
+                    if root.convert-busy: ProgressIndicator { indeterminate: true; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: root.text.depth-continue;
+                            primary: true;
+                            enabled: !root.convert-busy;
+                            clicked => { root.action("convert-confirm", ""); }
+                        }
+                        Button {
+                            text: root.text.cancel;
+                            clicked => { root.action("convert-cancel", ""); }
+                        }
+                    }
                 }
                 if root.page == "Launch options": VerticalBox {
                     padding: 0;
@@ -699,6 +754,25 @@ export component MainWindow inherits Window {
                     activate(key) => { root.activate(key); }
                 }
                 Text { text: root.notification; wrap: word-wrap; font-size: 12px; min-height: 20px; }
+            }
+        }
+    }
+    if root.release-switching: Rectangle {
+        background: #80000000;
+        TouchArea { }
+        Rectangle {
+            width: 320px;
+            height: 156px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: 8px;
+            VerticalBox {
+                padding: 20px;
+                spacing: 16px;
+                Text { text: root.text.please-wait; wrap: word-wrap; }
+                ProgressIndicator { indeterminate: true; }
+                Button { text: root.text.cancel; clicked => { root.activate("release:cancel"); } }
             }
         }
     }

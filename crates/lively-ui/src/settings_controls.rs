@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 /// Everything a page needs that is not a setting. Gathered by the worker.
 #[derive(Debug, Clone, Default)]
 pub struct Context {
+    /// `None` for an older core that cannot report its desktop-layer state.
+    pub core_initialized: Option<bool>,
+    pub packaged: bool,
+    pub beta_build: bool,
     pub displays: Vec<lively_ipc::display::ScreenData>,
     /// Endpoint id and friendly name.
     pub audio_devices: Vec<(String, String)>,
@@ -23,6 +27,8 @@ pub struct Context {
     pub themes: Vec<Theme>,
     /// The visualiser device changed; music wallpapers need a restart.
     pub music_restart_needed: bool,
+    /// A web player setting (`CefDiskCache` or `WebDebugPort`) changed; web wallpapers need a restart (UI-47).
+    pub web_restart_needed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -576,6 +582,14 @@ fn wallpaper(b: &mut Builder, s: &SettingsModel, context: &Context) {
         "BrowserDebuggingPort.Header",
         !s.web_debug_port.as_deref().unwrap_or_default().is_empty(),
     );
+    if context.web_restart_needed {
+        b.info(
+            "wallpapers:restart-web",
+            "WallpaperRestartRequiredNotify.Message",
+            "",
+            "RestartCommand.Content",
+        );
+    }
 
     b.header("WallpaperMusicGroup.Text");
     let mut default = b.text("TextDefault.Text");
@@ -686,6 +700,20 @@ fn system(b: &mut Builder, s: &SettingsModel, context: &Context) {
     b.header("DeveloperGroup.Text");
     b.action("debug:show", "Debug.Header", "TextOpen.Content");
     b.action("debug:export", "ExportLogs.Header", "TextSave.Content");
+    if !context.packaged {
+        let branch = if context.beta_build {
+            "SwitchReleaseBranchStable"
+        } else {
+            "SwitchReleaseBranchBeta"
+        };
+        b.action(
+            "release:switch",
+            &format!("{branch}.Header"),
+            "TextOpen.Content",
+        );
+        let description = b.text(&format!("{branch}.Description"));
+        b.rows.last_mut().expect("release row").description = description;
+    }
 }
 
 /// Rebuild a candidate from the settings read immediately before this edit.

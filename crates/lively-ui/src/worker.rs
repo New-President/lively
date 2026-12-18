@@ -45,6 +45,8 @@ pub enum Command {
     DeleteTheme,
     /// The restart button after a visualiser device change.
     RestartMusicWallpapers,
+    /// The restart button after a web player setting change (`CefDiskCache` / `WebDebugPort`, UI-47).
+    RestartWebWallpapers,
     ShowDebugger,
     ExportLogs {
         destination: PathBuf,
@@ -142,6 +144,10 @@ pub enum Command {
     UpdateStatus,
     CheckUpdate,
     StartUpdate,
+    SwitchReleaseChannel {
+        beta: bool,
+        cancelled: tokio::sync::oneshot::Receiver<()>,
+    },
     /// Install the WebView2 runtime from its bar (UI-12); the reply says whether it worked.
     InstallWebView2,
     /// Start the window again with these arguments.
@@ -161,10 +167,11 @@ impl Command {
             Self::EditSetting { .. }
             | Self::MoveWallpaperDir { .. }
             | Self::RestartMusicWallpapers
+            | Self::RestartWebWallpapers
             | Self::SetWallpaper { .. }
             | Self::Create { .. }
             | Self::AddUrl { .. } => LONG_TIMEOUT,
-            Self::InstallWebView2 => INSTALL_TIMEOUT,
+            Self::InstallWebView2 | Self::SwitchReleaseChannel { .. } => INSTALL_TIMEOUT,
             _ => TIMEOUT,
         }
     }
@@ -238,6 +245,7 @@ pub struct HostFacts {
     pub audio_devices: Vec<(String, String)>,
     pub default_audio_device: Option<String>,
     pub taskbar_supported: bool,
+    pub packaged: bool,
 }
 
 /// Everything the worker takes from the machine, so that tests can replace it.
@@ -619,6 +627,7 @@ struct Session {
     host: Option<HostFacts>,
     customisation: Option<crate::CustomiseViewModel>,
     music_restart_needed: bool,
+    web_restart_needed: bool,
     /// The texts in use. A language the setter ignores leaves them as they are (`L10N-06`).
     resources: Option<crate::Resources>,
 }
@@ -631,6 +640,7 @@ impl Session {
             previous: Default::default(),
             customisation: None,
             music_restart_needed: false,
+            web_restart_needed: false,
             resources: None,
         }
     }
@@ -718,17 +728,27 @@ impl Session {
                 audio_devices,
                 default_audio_device,
                 taskbar_supported: crate::settings_environment::taskbar_supported(),
+                packaged: crate::webview::is_packaged(),
             });
         }
         let host = self.host.clone().unwrap_or_default();
-        let (missing_video_players, missing_web_browsers) =
+        let (core_initialized, (missing_video_players, missing_web_browsers)) =
             match clients.desktop.get_core_stats(()).await {
-                Ok(stats) => missing_players(Path::new(&stats.into_inner().base_directory)),
+                Ok(stats) => {
+                    let stats = stats.into_inner();
+                    (
+                        Some(stats.is_core_initialized),
+                        missing_players(Path::new(&stats.base_directory)),
+                    )
+                }
                 // Without the core's folder nothing can be reported as missing.
                 Err(status) if status.code() == tonic::Code::Unimplemented => Default::default(),
                 Err(status) => return Err(status),
             };
         Ok(Context {
+            core_initialized,
+            packaged: host.packaged,
+            beta_build: cfg!(feature = "beta"),
             displays: clients.screens().await?,
             audio_devices: host.audio_devices,
             default_audio_device: host.default_audio_device,
@@ -738,6 +758,7 @@ impl Session {
             plugin_missing: None,
             themes: themes::list(&self.paths()?.theme_dir),
             music_restart_needed: self.music_restart_needed,
+            web_restart_needed: self.web_restart_needed,
         })
     }
 
@@ -903,6 +924,10 @@ impl Session {
                 self.music_restart_needed = true;
                 context.music_restart_needed = true;
             }
+            if matches!(key, "CefDiskCache" | "WebDebugPort") {
+                self.web_restart_needed = true;
+                context.web_restart_needed = true;
+            }
         }
         self.bundle(clients, context, warnings).await
     }
@@ -1030,6 +1055,19 @@ impl Session {
                 .await
                 .map_err(ui)?;
                 self.music_restart_needed = false;
+                let context = self.context(clients).await?;
+                self.bundle(clients, context, Vec::new()).await?
+            }
+            Command::RestartWebWallpapers => {
+                let value = self.read_settings(clients).await?;
+                settings_effects::restart(
+                    &mut RpcEffects(&mut clients.desktop),
+                    "WebBrowser",
+                    value.wallpaper_arrangement.0,
+                )
+                .await
+                .map_err(ui)?;
+                self.web_restart_needed = false;
                 let context = self.context(clients).await?;
                 self.bundle(clients, context, Vec::new()).await?
             }
@@ -1337,6 +1375,19 @@ impl Session {
                 .await
                 .map_err(internal)?;
                 Reply::WebView2Installed(installed)
+            }
+            Command::SwitchReleaseChannel { beta, cancelled } => {
+                let mut updater = ipc::AppUpdaterClient::new(clients.channel.clone());
+                tokio::select! {
+                    biased;
+                    _ = cancelled => Reply::Cancelled,
+                    result = updater.switch_release_channel(ipc::update::SwitchReleaseChannelRequest {
+                        channel: if beta { 1 } else { 0 },
+                    }) => {
+                        result?;
+                        Reply::Done
+                    }
+                }
             }
             Command::RestartUi { arguments } => {
                 ipc::CommandsClient::new(clients.channel.clone())

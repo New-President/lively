@@ -175,12 +175,16 @@ fn close_on_input_end(
     players: &mut HashMap<String, Player>,
     mirrors: &mut HashMap<String, Mirror>,
 ) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("LIVELY_WEB_TEST_SHUTDOWN").is_some() {
+        log(&None, "Closing input");
+    }
     use std::{
         collections::hash_map::Entry,
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         rc::Rc,
     };
-    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 
     let mut exits = HashMap::new();
     // SAFETY: environment event subscriptions, controller closure and the COM message pump
@@ -201,7 +205,17 @@ fn close_on_input_end(
                 };
                 let event = Rc::new(OwnedHandle::from_raw_handle(event.0));
                 let signal = event.clone();
+                #[cfg(debug_assertions)]
+                let started = std::time::Instant::now();
                 let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("LIVELY_WEB_TEST_SHUTDOWN").is_some() {
+                        emit(
+                            &None,
+                            json!({"Type":1,"Category":0,"Message":"BrowserProcessExited",
+                            "ElapsedMs":started.elapsed().as_millis()}),
+                        );
+                    }
                     SetEvent(HANDLE(signal.as_raw_handle()))
                 }));
                 let mut token = 0;
@@ -212,15 +226,38 @@ fn close_on_input_end(
         }
         mirrors.clear();
         players.clear();
-        let handles: Vec<_> = exits
+        let mut handles: Vec<_> = exits
             .values()
             .map(|(_, _, event)| HANDLE(event.as_raw_handle()))
             .collect();
         if !handles.is_empty() {
-            // Another process may share a profile. Give private environments time to
-            // release their processes without extending the core's shutdown deadline.
-            let flags = (COWAIT_WAITALL | COWAIT_DISPATCH_WINDOW_MESSAGES).0 as u32;
-            let _ = CoWaitForMultipleHandles(flags, 1_000, &handles);
+            // CoWaitForMultipleHandles returns CO_E_NOT_SUPPORTED on this STA,
+            // including with wait-any. Use the native window/event wait instead,
+            // so WebView2 can actually deliver BrowserProcessExited before exit.
+            // These environments reserve their profiles exclusively for this host.
+            // Await their actual teardown instead of abandoning browser children at
+            // an arbitrary cutoff (even two seconds expires under build load).
+            // The core's job and exit deadline still bound a hung runtime externally.
+            while !handles.is_empty() {
+                let result = MsgWaitForMultipleObjectsEx(
+                    Some(&handles),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                );
+                let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+                if index < handles.len() {
+                    handles.swap_remove(index);
+                } else if index == handles.len() {
+                    let mut message = MSG::default();
+                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                } else {
+                    break;
+                }
+            }
         }
         for (env, token, _) in exits.into_values() {
             let _ = env.remove_BrowserProcessExited(token);
@@ -377,7 +414,12 @@ fn environment(args: &StartArgs, browser_log: Option<&Path>) -> Result<ICoreWebV
         write!(flags, " --enable-logging --log-file=\"{}\"", path.display())?;
     }
     // SAFETY: options are not shared and remain on this STA.
-    unsafe { options.set_additional_browser_arguments(flags) };
+    unsafe {
+        options.set_additional_browser_arguments(flags);
+        // The shared host owns every controller in this profile, so shutdown can
+        // await its browser without waiting for another application's WebViews.
+        options.set_exclusive_user_data_folder_access(true);
+    }
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let root = args
         .wallpaper_user_data
@@ -582,6 +624,8 @@ impl Player {
                 &mut token,
             )?;
             let in_view = self.args.wallpaper_popups_in_view;
+            let superseded = std::rc::Rc::new(std::cell::Cell::new(false));
+            let popup_superseded = superseded.clone();
             #[cfg(debug_assertions)]
             let report = id.clone();
             self.web.add_NewWindowRequested(
@@ -595,6 +639,7 @@ impl Player {
                         e.IsUserInitiated(&mut initiated)?;
                         if in_view {
                             if let Some(web) = web {
+                                popup_superseded.set(true);
                                 web.Navigate(&wide(&uri))?;
                             }
                         } else if initiated.as_bool()
@@ -648,6 +693,7 @@ impl Player {
             let report = id.clone();
             let online = (self.args.wallpaper_type == "online")
                 .then(|| self.args.wallpaper_url.clone().unwrap_or_default());
+            let showing_error = std::rc::Rc::new(std::cell::Cell::new(false));
             self.web.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |web, args| {
                     c.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
@@ -663,7 +709,10 @@ impl Player {
                             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                             args.WebErrorStatus(&mut status)?;
                             // Another navigation replaced this one; its own result follows.
-                            if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                            if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                                || (status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                                    && superseded.replace(false))
+                            {
                                 return Ok(());
                             }
                             let mut http = 0;
@@ -673,7 +722,9 @@ impl Player {
                                 if http != 0 {
                                     // The server answered with its own error page: show it.
                                     success = true.into();
-                                } else if let Some(web) = web {
+                                } else if !showing_error.replace(true)
+                                    && let Some(web) = web
+                                {
                                     log(&report, format!("WebView navigation failed: {status:?}"));
                                     // Its completion reports the wallpaper as loaded, so
                                     // that the core keeps it on screen.
@@ -683,6 +734,9 @@ impl Player {
                             } else {
                                 error(&report, format!("WebView navigation failed: {status:?}"));
                             }
+                        } else {
+                            superseded.set(false);
+                            showing_error.set(false);
                         }
                     }
                     ready.set(Some(success.as_bool()));
@@ -1172,11 +1226,35 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 "mirror instance does not support devtools"
                             );
                             let p = players.get(&e.id).context("unknown instance")?;
-                            let result = devtools(&p.web, &method, &params.to_string())?;
-                            emit(
-                                &id,
-                                json!({"devtools":method,"result":serde_json::from_str::<Value>(&result)?}),
+                            let report = id.clone();
+                            let completed_method = method.clone();
+                            let handler = CallDevToolsProtocolMethodCompletedHandler::create(
+                                Box::new(move |hr, result| {
+                                    match hr.and_then(|_| {
+                                        serde_json::from_str::<Value>(&result)
+                                            .map_err(|_| windows::core::Error::from(E_INVALIDARG))
+                                    }) {
+                                        Ok(result) => emit(
+                                            &report,
+                                            json!({
+                                                "devtools":completed_method,"result":result
+                                            }),
+                                        ),
+                                        Err(err) => error(&report, err),
+                                    }
+                                    Ok(())
+                                }),
                             );
+                            // A method such as Page.crash may never complete. Keep
+                            // the main pump free to deliver ProcessFailed and EOF.
+                            // SAFETY: the WebView and callback are STA-local; input strings are copied.
+                            unsafe {
+                                p.web.CallDevToolsProtocolMethod(
+                                    &wide(&method),
+                                    &wide(&params.to_string()),
+                                    &handler,
+                                )?;
+                            }
                         }
                         Request::Mirror {
                             mirror,

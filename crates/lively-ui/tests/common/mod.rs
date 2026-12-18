@@ -23,6 +23,12 @@ use tonic::{Request, Response, Status};
 /// What the fake core holds, and what it was asked to do.
 #[derive(Default)]
 pub struct Core {
+    pub initialized: bool,
+    /// Metadata returned after a successful edit, for the preview RPC fake.
+    pub edit_title: Option<String>,
+    pub switch_pending: bool,
+    pub switch_fails: bool,
+    pub display_suffix: String,
     pub settings: settings::SettingsDataModel,
     pub rules: settings::AppRulesSettings,
     pub reject_rules: bool,
@@ -72,6 +78,11 @@ impl Core {
     }
     pub fn update_checked(&self) {
         for sender in &self.update_events {
+            let _ = sender.send(Ok(()));
+        }
+    }
+    pub fn displays_changed(&self) {
+        for sender in &self.display_events {
             let _ = sender.send(Ok(()));
         }
     }
@@ -179,7 +190,7 @@ impl display::display_service_server::DisplayService for Fake {
                 .map(|index| display::ScreenData {
                     device_id: format!("display-{index}"),
                     device_name: format!("DISPLAY{index}"),
-                    display_name: format!("Test display {index}"),
+                    display_name: format!("Test display {index}{}", self.core().display_suffix),
                     index,
                     is_primary: index == 1,
                     ..Default::default()
@@ -288,9 +299,20 @@ impl update::update_service_server::UpdateService for Fake {
     }
     async fn switch_release_channel(
         &self,
-        _: Request<update::SwitchReleaseChannelRequest>,
+        request: Request<update::SwitchReleaseChannelRequest>,
     ) -> Result<Response<()>, Status> {
-        unused()
+        self.record(format!("switch-channel {}", request.into_inner().channel));
+        let (pending, fails) = {
+            let core = self.core();
+            (core.switch_pending, core.switch_fails)
+        };
+        if pending {
+            return std::future::pending().await;
+        }
+        if fails {
+            return Err(Status::unavailable("fake update failure"));
+        }
+        ok(())
     }
 }
 
@@ -384,8 +406,10 @@ impl desktop::desktop_service_server::DesktopService for Fake {
         &self,
         _: Request<()>,
     ) -> Result<Response<desktop::GetCoreStatsResponse>, Status> {
+        let core = self.core();
         ok(desktop::GetCoreStatsResponse {
-            base_directory: self.core().base_directory.clone(),
+            base_directory: core.base_directory.clone(),
+            is_core_initialized: core.initialized,
             ..Default::default()
         })
     }
@@ -400,9 +424,22 @@ impl desktop::desktop_service_server::DesktopService for Fake {
     }
     async fn edit_wallpaper(
         &self,
-        _: Request<desktop::EditWallpaperRequest>,
+        request: Request<desktop::EditWallpaperRequest>,
     ) -> Result<Response<desktop::EditWallpaperResponse>, Status> {
-        unused()
+        let folder = PathBuf::from(request.into_inner().lively_info_path);
+        self.record(format!("edit {}", folder.display()));
+        let Some(title) = self.core().edit_title.clone() else {
+            return unused();
+        };
+        let path = folder.join("LivelyInfo.json");
+        let mut info: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        info["Title"] = title.into();
+        std::fs::write(path, serde_json::to_vec(&info).unwrap()).unwrap();
+        ok(desktop::EditWallpaperResponse {
+            is_success: true,
+            error: None,
+        })
     }
     async fn create_wallpaper(
         &self,
@@ -497,6 +534,7 @@ impl Rig {
         };
         edit(&mut model);
         let core = Arc::new(Mutex::new(Core {
+            initialized: true,
             settings: settings_wire::to_wire(&model, &Default::default()),
             library,
             ..Default::default()
@@ -532,6 +570,7 @@ impl Rig {
                     audio_devices: vec![("speakers".into(), "Test speakers".into())],
                     default_audio_device: Some("Test speakers".into()),
                     taskbar_supported: true,
+                    packaged: false,
                 }),
             },
         )

@@ -737,3 +737,37 @@ pub fn resource_directory() -> Result<std::path::PathBuf, UiError> {
         directory.display()
     )))
 }
+
+/// UI-26: customise dialog title cut to 35 characters with ellipsis (`DialogService.cs:149`).
+pub fn customise_title(title: &str) -> String {
+    if title.chars().count() > 35 {
+        let prefix: String = title.chars().take(35).collect();
+        format!("{prefix}...")
+    } else {
+        title.to_owned()
+    }
+}
+
+/// UI-23: record unhandled UI panics in the profile's `UI` log directory (`log_dir_ui`),
+/// which `lively_common::logging::extract_log_files` includes in exported diagnostics.
+pub fn install_panic_log(log_dir: std::path::PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::fs::create_dir_all(&log_dir).is_ok() {
+            let file = log_dir.join("lively_ui_panic.txt");
+            if let Ok(mut out) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+            {
+                use std::io::Write;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let _ = writeln!(out, "[unix:{now}] FATAL|Lively.UI|Unhandled panic: {info}");
+                let _ = out.flush();
+            }
+        }
+        previous(info);
+    }));
+}

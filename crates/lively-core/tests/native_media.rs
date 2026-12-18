@@ -52,25 +52,6 @@ fn private_mpv(temp: &Path) -> PathBuf {
     folder.join(source.file_name().unwrap())
 }
 
-/// Four seconds of solid green H.264, written by mpv's encoder.
-fn green_video(mpv: &Path, destination: &Path) {
-    let status = std::process::Command::new(mpv)
-        .args([
-            "--no-config",
-            "--really-quiet",
-            "av://lavfi:color=c=0x00FF00:s=320x240:r=30:d=4",
-            "--ovc=libx264",
-            "--vf=format=yuv420p",
-        ])
-        .arg(format!("--o={}", destination.display()))
-        .status()
-        .unwrap();
-    assert!(
-        status.success() && destination.is_file(),
-        "mpv encode: {status}"
-    );
-}
-
 /// Take screenshots until the middle of the picture is green.
 async fn expect_green(core: &mut Core, data: &Data, label: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -119,22 +100,115 @@ async fn lifecycle(core: &mut Core, data: &Data, folder: &str, executable: &str,
     core.wait_running(0).await;
 }
 
+/// Four seconds of solid green H.264 encoded via Windows Media Foundation (`media_convert`),
+/// requiring no external `mpv.exe` binary.
+fn green_video_wmf(destination: &Path) {
+    let solid_vp8l = |width: u32, height: u32, rgba: [u8; 4]| -> Vec<u8> {
+        let mut bits = Vec::<u8>::new();
+        let mut acc = 0u64;
+        let mut nbits = 0u32;
+        let mut push = |val: u32, count: u32| {
+            acc |= u64::from(val) << nbits;
+            nbits += count;
+            while nbits >= 8 {
+                bits.push((acc & 0xff) as u8);
+                acc >>= 8;
+                nbits -= 8;
+            }
+        };
+        push(0, 1);
+        push(0, 1);
+        push(0, 1);
+        for ch in [rgba[1], rgba[0], rgba[2], rgba[3]] {
+            push(1, 1);
+            push(0, 1);
+            push(1, 1);
+            push(u32::from(ch), 8);
+        }
+        push(1, 1);
+        push(0, 1);
+        push(0, 1);
+        push(0, 1);
+        if nbits > 0 {
+            bits.push((acc & 0xff) as u8);
+        }
+        let mut out = Vec::with_capacity(5 + bits.len());
+        out.push(0x2f);
+        let header = (width - 1) | ((height - 1) << 14) | (1u32 << 28);
+        out.extend_from_slice(&header.to_le_bytes());
+        out.extend_from_slice(&bits);
+        out
+    };
+    let push_chunk = |buf: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]| {
+        buf.extend_from_slice(fourcc);
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(payload);
+        if payload.len() & 1 != 0 {
+            buf.push(0);
+        }
+    };
+    let (w, h) = (320u32, 240u32);
+    let mut body = Vec::new();
+    let (wm1, hm1) = (w - 1, h - 1);
+    push_chunk(
+        &mut body,
+        b"VP8X",
+        &[
+            0x12,
+            0,
+            0,
+            0,
+            wm1 as u8,
+            (wm1 >> 8) as u8,
+            (wm1 >> 16) as u8,
+            hm1 as u8,
+            (hm1 >> 8) as u8,
+            (hm1 >> 16) as u8,
+        ],
+    );
+    push_chunk(&mut body, b"ANIM", &[0, 0, 0, 255, 0, 0]);
+    let vp8l = solid_vp8l(w, h, [0, 255, 0, 255]);
+    for _ in 0..8 {
+        let mut anmf = Vec::new();
+        anmf.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        anmf.extend_from_slice(&[wm1 as u8, (wm1 >> 8) as u8, (wm1 >> 16) as u8]);
+        anmf.extend_from_slice(&[hm1 as u8, (hm1 >> 8) as u8, (hm1 >> 16) as u8]);
+        let dur_ms = 500u32;
+        anmf.extend_from_slice(&[dur_ms as u8, (dur_ms >> 8) as u8, (dur_ms >> 16) as u8]);
+        anmf.push(0x00);
+        push_chunk(&mut anmf, b"VP8L", &vp8l);
+        push_chunk(&mut body, b"ANMF", &anmf);
+    }
+    let mut webp = Vec::with_capacity(12 + body.len());
+    webp.extend_from_slice(b"RIFF");
+    webp.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+    webp.extend_from_slice(b"WEBP");
+    webp.extend_from_slice(&body);
+
+    let temp_webp = destination.with_extension("webp");
+    std::fs::write(&temp_webp, webp).unwrap();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    lively_common::media_convert::convert_animated_webp_to_mp4(&temp_webp, destination, &cancel)
+        .unwrap();
+    let _ = std::fs::remove_file(&temp_webp);
+    assert!(destination.is_file());
+}
+
 #[test]
 #[ignore = "requires the built media player; creates ordinary windows"]
-// RPC-12/13/19: Media Foundation picture and video, captured from the player window.
+// RPC-12/13/19, WMF-04: Media Foundation picture and video, captured from the player window.
 fn media_foundation_picture_and_video() {
     let data = Data::new(1, |s| {
         s.video_player = LivelyMediaPlayer::wmf;
         s.picture_player = LivelyPicturePlayer::wmf;
     });
     let player = media_player();
-    let mpv = private_mpv(data.temp.path());
     let (picture, file) = data.wallpaper("picture", PICTURE, "green.png");
     image::RgbImage::from_pixel(320, 240, image::Rgb([0, 255, 0]))
         .save(file)
         .unwrap();
     let (video, file) = data.wallpaper("video", VIDEO, "green.mp4");
-    green_video(&mpv, &file);
+    green_video_wmf(&file);
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start_configured(&data, "NativeWmf", &[], |command| {
             // mpv encodes the fixture, but detecting it would select the mpv picture player.
@@ -164,7 +238,7 @@ fn mpv_picture_video_and_crash_recovery() {
         .save(file)
         .unwrap();
     let (video, file) = data.wallpaper("video", VIDEO, "green.mp4");
-    green_video(&mpv, &file);
+    green_video_wmf(&file);
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(&data, "NativeMpv", &[("LIVELY_MPV", &mpv)]).await;
         lifecycle(&mut core, &data, &picture, "mpv.exe", "picture").await;
@@ -198,9 +272,8 @@ fn libvlc_video() {
     );
     let data = Data::new(1, |s| s.video_player = LivelyMediaPlayer::libvlcExt);
     let player = media_player();
-    let mpv = private_mpv(data.temp.path());
     let (video, file) = data.wallpaper("video", VIDEO, "green.mp4");
-    green_video(&mpv, &file);
+    green_video_wmf(&file);
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(
             &data,

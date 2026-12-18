@@ -9,6 +9,7 @@ pub mod identity;
 pub mod links;
 pub mod localization;
 pub mod logging;
+pub mod media_convert;
 pub mod network;
 #[cfg(windows)]
 pub mod platform;

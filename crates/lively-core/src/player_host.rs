@@ -65,6 +65,74 @@ impl Job {
         }
         Ok(())
     }
+    /// Terminate every process still in this job and wait until the OS finishes tearing them
+    /// down (up to `timeout`). Prevents a restarted WebView2 host from racing with dying
+    /// `msedgewebview2.exe` children that still hold the exclusive user-data profile lock.
+    pub(crate) async fn terminate_and_wait(&self, timeout: Duration) {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows::Win32::System::Threading::*;
+
+        let mut pids = Vec::new();
+        // SAFETY: self.0 is a live owned job handle; buffer is properly aligned for
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST and sized in bytes.
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+            let mut words = vec![0usize; 64];
+            loop {
+                let bytes = (words.len() * std::mem::size_of::<usize>()) as u32;
+                let ok = QueryInformationJobObject(
+                    Some(self.0),
+                    JobObjectBasicProcessIdList,
+                    words.as_mut_ptr().cast(),
+                    bytes,
+                    None,
+                );
+                let header = &*(words.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>());
+                let count = header.NumberOfProcessIdsInList as usize;
+                let assigned = header.NumberOfAssignedProcesses as usize;
+                if ok.is_err() && assigned > count && words.len() < 4096 {
+                    words.resize(assigned + 8, 0);
+                    continue;
+                }
+                if count > 0 {
+                    let list = std::slice::from_raw_parts(header.ProcessIdList.as_ptr(), count);
+                    pids.extend(list.iter().filter_map(|&pid| u32::try_from(pid).ok()));
+                }
+                break;
+            }
+        }
+        if pids.is_empty() {
+            return;
+        }
+        let handles: Vec<OwnedHandle> = pids
+            .into_iter()
+            .filter_map(|pid| {
+                // SAFETY: PID came from this job; SYNCHRONIZE-only wait handle is owned and closed on drop.
+                unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok() }
+                    .map(|h| unsafe { OwnedHandle::from_raw_handle(h.0) })
+            })
+            .collect();
+        if handles.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        let _ = tokio::task::spawn_blocking(move || {
+            // Win32 WaitForMultipleObjects accepts at most MAXIMUM_WAIT_OBJECTS (64) handles.
+            for chunk in handles.chunks(64) {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let raw: Vec<HANDLE> = chunk.iter().map(|h| HANDLE(h.as_raw_handle())).collect();
+                let ms = u32::try_from(remaining.as_millis()).unwrap_or(u32::MAX);
+                // SAFETY: all handles in `raw` are owned by `handles` for the full wait duration.
+                unsafe {
+                    let _ = WaitForMultipleObjects(&raw, true, ms);
+                }
+            }
+        })
+        .await;
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -227,6 +295,7 @@ impl WebHost {
             let _ = process.child.wait().await;
         };
         let _ = tokio::time::timeout(EXIT_TIMEOUT, drained).await;
+        process.job.terminate_and_wait(EXIT_TIMEOUT).await;
         drop(process.job);
         let _ = process.child.wait().await;
         if let Some(pid) = pid {
@@ -334,6 +403,7 @@ impl WebHost {
         };
         let pid = process.child.id();
         let status = tokio::time::timeout(EXIT_TIMEOUT, process.child.wait()).await;
+        process.job.terminate_and_wait(EXIT_TIMEOUT).await;
         drop(process.job);
         let _ = process.child.wait().await;
         if let Some(pid) = pid {

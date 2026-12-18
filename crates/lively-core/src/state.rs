@@ -35,6 +35,8 @@ pub struct State {
     /// Started only to show the screensaver: no wallpapers, commands are ignored and the
     /// core leaves with the screensaver.
     pub exclusive_screensaver: bool,
+    /// Whether the desktop layer initialized (`WinDesktopCore.DesktopWorkerW != IntPtr.Zero`).
+    pub core_initialized: bool,
 }
 /// `LoadOrInitialize`: a missing file is created, an unreadable one is replaced by the
 /// default. Unlike upstream its content is kept beside it.
@@ -147,6 +149,7 @@ impl State {
             #[cfg(windows)]
             screensaver: None,
             exclusive_screensaver: false,
+            core_initialized: true,
         })
     }
     #[cfg(windows)]

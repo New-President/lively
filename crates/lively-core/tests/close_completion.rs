@@ -1,4 +1,5 @@
 #![cfg(windows)]
+mod support;
 use lively_ipc::{CommandsClient, WinDesktopCoreClient, desktop::*};
 use lively_models::{DisplayMonitor, Rectangle};
 use std::{
@@ -56,11 +57,7 @@ fn close_is_completion_not_receipt() {
         let mut core = Core(
             Command::new(env!("CARGO_BIN_EXE_Lively"))
                 .env("LIVELY_WEB_PLAYER", fixture.clone())
-                .env(
-                    "LIVELY_WATCHDOG",
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../target-lively-cli/debug/lively-watchdog.exe"),
-                )
+                .env("LIVELY_WATCHDOG", support::harness::watchdog_executable())
                 .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
                 .arg(temp.path())
                 .arg("--virtual-displays")

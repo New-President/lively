@@ -32,6 +32,7 @@ pub struct GalleryState {
     pictures: HashMap<String, lively_ui::thumbnails::Thumbnail>,
     progress: HashMap<String, (String, u8)>,
     downloading: HashSet<String>,
+    selected_download: Option<String>,
     titles: HashMap<String, String>,
     last_library_refresh: Option<std::time::Instant>,
     /// Library folders that were deleted from the subscriptions page: those are not unsubscribed.
@@ -302,12 +303,21 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
         g::Update::Download { id, text, percent } => {
             state.gallery.progress.insert(id, (text, percent));
         }
-        g::Update::Installed { id, .. } => {
+        g::Update::Installed { id, folder } => {
             state.gallery.downloading.remove(&id);
             state.gallery.progress.remove(&id);
+            let selected = state.gallery.selected_download.as_deref() == Some(&id);
+            if selected {
+                state.gallery.selected_download = None;
+            }
             if let Some(root) = state.library_root() {
                 drop(state);
                 app.send(Command::Library { root });
+                state = app.state();
+            }
+            if selected {
+                drop(state);
+                perform(app, "set", &folder.to_string_lossy());
                 state = app.state();
             }
         }
@@ -318,6 +328,9 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
         } => {
             state.gallery.downloading.remove(&id);
             state.gallery.progress.remove(&id);
+            if state.gallery.selected_download.as_deref() == Some(&id) {
+                state.gallery.selected_download = None;
+            }
             if !cancelled {
                 state.gallery.error = error;
             }
@@ -359,6 +372,19 @@ fn refresh_placeholders(ui: &MainWindow, state: &mut State, force: bool) {
 
 /// The library tile's own actions.
 pub fn action(app: &App, action: &str, id: &str) -> bool {
+    if action == "set" {
+        let mut state = app.state();
+        state.gallery.selected_download = id
+            .strip_prefix("gallery:")
+            .filter(|id| state.gallery.downloading.contains(*id))
+            .map(str::to_owned);
+        if state.gallery.selected_download.is_some() {
+            if let Some(ui) = app.window.upgrade() {
+                refresh_library(&ui, &state);
+            }
+            return true;
+        }
+    }
     if action == "upload" {
         upload(app, id);
         return true;
@@ -370,6 +396,11 @@ pub fn action(app: &App, action: &str, id: &str) -> bool {
         send(&app.state(), g::Command::CancelDownload { id: id.into() });
     }
     true
+}
+
+pub fn selected(state: &State, tile_id: &str) -> bool {
+    tile_id.strip_prefix("gallery:") == state.gallery.selected_download.as_deref()
+        && state.gallery.selected_download.is_some()
 }
 
 fn row(state: &State, tile: &g::Tile, selected: bool) -> GalleryRow {
@@ -654,6 +685,20 @@ fn upload(app: &App, wallpaper: &str) {
             }
         },
     );
+}
+
+pub fn is_downloading(state: &State) -> bool {
+    !state.gallery.downloading.is_empty()
+}
+
+pub fn cancel_all(state: &mut State) {
+    if state.gallery.downloading.is_empty() {
+        return;
+    }
+    send(state, g::Command::CancelAllDownloads);
+    state.gallery.downloading.clear();
+    state.gallery.progress.clear();
+    state.gallery.selected_download = None;
 }
 
 fn download(state: &mut State, id: &str) {

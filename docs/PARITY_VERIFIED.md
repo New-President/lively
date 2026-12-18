@@ -346,3 +346,45 @@ upstream does not; the monitor uses upstream's logic directly. WEB-30 is not rea
 
 Test notes: the `web_e2e` and `close_completion` suites expect the watchdog in
 `target-lively-cli/debug` next to the source; `web_e2e` failed once in seven runs under load.
+
+## Core, web player, interface and installer pass, 2026-12-18 15:30
+
+The orchestrator read every diff and ran the checks on a clean export of the working tree
+(tree `c18cde65`): format and strict all-target Clippy for the workspace passed; `cargo test
+--workspace` passed (835 tests, 0 failed). The ignored `lively-core` suites ran one at a time
+with the real web player, media player and watchdog: 66 passed. `web_e2e` failed once only
+because `LIVELY_WEB_PLAYER` was given with forward slashes (the test compares paths as text);
+with a backslash path it passed three of three. `native_media::libvlc_video` and
+`mpv_picture_video_and_crash_recovery` need the real libVLC and mpv and were not run. The web
+player suite passed three runs in a row (the two tests listed as flaky on 2026-12-17 included).
+Installer tests passed 16 of 16, including a compile with Inno Setup 6.7.3; the UI resource
+tests passed 3 of 3. `Lively Wallpaper Rust` was not created under `%LOCALAPPDATA%`.
+
+| Row | Evidence |
+|---|---|
+| DESK-09 | Core `desktop_core_stats_reports_real_desktop_layer_initialization_state` (a failed WorkerW setup keeps the core running with `is_core_initialized` false); UI `an_uninitialized_core_shows_the_workerw_error`. |
+| DISP-20 | Core `every_close_variant_closes_only_what_it_names` (ignored suite): by display, type, library item and all, through the real RPC, with the watchdog record. |
+| SCR-14 | Core `screensaver_windows_cover_each_display_rectangle_exactly` (ignored suite). |
+| PKG-07 | Core `ui_path_follows_the_package_layout`. |
+| START-21 | Core `startup_run_value_is_lively_rust_and_quoted_for_default_identity`. The Rust identity's value is `LivelyRust`; the replacement identity uses upstream's `Lively`. |
+| UPD-02 | Core `update_schedule_repeats_after_30_minutes_on_error_and_12_hours_on_success`, through the shell's real timer with a fake clock and feed. |
+| RPC-08 | Core `set_settings_applies_all_side_effects_at_once_through_test_seam`: startup, language, tray, taskbar, theme with UI restart, idle timer and volume in one call, with in-memory Run key, tray and taskbar. |
+| PKG-04 | Common `validate_and_resolve_path_handles_packaged_junction_and_missing` (a directory junction stands in for package virtualisation; `\\?\` is stripped as in `PackageUtil.cs:111-113`). |
+| UI-19 | Core `closing_ui_leaves_running_wallpapers_alive` (ignored suite). |
+| FIRST-26 | Common `lively_info_json_round_trips_relative_absolute_and_url_with_bom_and_edits`, and `bundled_upstream_wallpaper_metadata_round_trips` run by the orchestrator on a temporary copy of the installed upstream `Bundle\wallpapers` (6 packages, read only; the copy was deleted). |
+| LIB-22, LIB-32 | UI `animated_webp_asks_confirmation_then_converts_to_mp4` and the bulk import tests in `tests/imports.rs`; common `media_convert` tests. Approved difference: H.264 `.mp4` through Media Foundation instead of ffmpeg `.webm`. Decoding uses the Windows WebP codec. |
+| TYPE-05, TYPE-06, TYPE-07, WEB-12, WEB-20, WEB-23, WEB-31, WEB-32, SET-46, SET-52 | Core `tests/web_real.rs` (6 tests, ignored suite) with the real web player and WebView2: local, webaudio and url types; audio spectrum with `--audio` (plays a quiet tone on the default output); per-display profiles with `CefDiskCache` (through the `--persistent-web-profile` test switch); the browser log; the debug port; pop-ups in the same view. WEB-31 also fixed a loop: an aborted navigation after a pop-up showed the error page again and again. |
+| UI-01, UI-26, UI-45, UI-47 | UI window-limits test (875x875, minimum 700x700), `customise_title`, the keyboard-input notice and the web restart bar, in one `command_integration` test; UI `tests/settings_rpc.rs` for UI-47. |
+| UI-23 | UI panic-log test: a panic is written to `UI\lively_ui_panic.txt`, which the log export includes. |
+| UI-63, UI-64 | Core `wallpaper_preview_locks_close_while_loading_and_formats_title_on_resize` (ignored suite). |
+| GAL-14, SCR-27, UI-53, LIB-33 | UI gallery placeholder and selected-download tests, screensaver display tests, `release_switch_progress_can_complete_fail_or_be_cancelled`, and the bulk import that continues after a broken package. |
+
+Fixed on the way: mpv wallpapers ignored pause, resume, volume and reload (they were sent as
+property messages); now they map to mpv's own commands, proven with the pure-Rust `fake_mpv`
+example in `native_fixtures`. The core now ends a closed web host's browser processes and
+waits for them before a restart, so a new host does not meet a locked profile.
+
+Left open: UI-17 and LIB-56 (the interface took update status 2, which means "invalid", for
+"downloading"; a fix is running), UI-20 (no test names it), PAUSE-07 and WMF-04 (a manual step
+remains). The Windows Sandbox scripts `scripts/run-sandbox-tests.ps1` and
+`scripts/sandbox-verify.ps1` have not run: Windows Sandbox is not enabled on this machine.

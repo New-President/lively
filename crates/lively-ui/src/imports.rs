@@ -142,8 +142,10 @@ pub struct Imported {
 }
 
 /// Import packages and media files one after the other; other files are left
-/// out. `report` gets the index, the count and the file about to be read.
-/// `cancel` is honoured between files.
+/// out. Animated `.webp` files are converted to `.mp4` before packaging (LIB-22, LIB-32).
+/// `report` gets the completed count, total count and the file just read,
+/// including failures, matching upstream's percentage after each file.
+/// `cancel` is honoured between files and during conversion.
 pub fn bulk(
     files: &[PathBuf],
     library_root: &Path,
@@ -152,26 +154,63 @@ pub fn bulk(
     cancel: &AtomicBool,
     mut report: impl FnMut(usize, usize, &Path),
 ) -> Imported {
-    let is_package = lively_common::file_util::is_package_extension;
-    let wanted: Vec<_> = files
-        .iter()
-        .filter(|file| is_package(file) || is_media(file))
-        .collect();
+    use lively_common::media_convert::{BulkImportKind, filter_bulk_import};
+
+    let wanted = filter_bulk_import(files.iter().cloned());
     let mut result = Imported::default();
-    for (index, file) in wanted.iter().enumerate() {
+    for (index, entry) in wanted.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        report(index, wanted.len(), file);
-        let imported = if is_package(file) {
-            import_package(file, library_root, paths, culture)
-        } else {
-            import_media(file, library_root, paths, culture)
+        let imported = match &entry.kind {
+            BulkImportKind::Package => import_package(&entry.path, library_root, paths, culture),
+            BulkImportKind::Media {
+                convert_to_extension: Some(ext),
+                ..
+            } => {
+                #[cfg(windows)]
+                {
+                    let converted = (|| -> Outcome<(tempfile::TempDir, PathBuf)> {
+                        std::fs::create_dir_all(&paths.temp_dir)?;
+                        let stage = tempfile::Builder::new()
+                            .prefix("lively-convert-")
+                            .tempdir_in(&paths.temp_dir)?;
+                        let stem = entry
+                            .path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "converted".into());
+                        let out = stage.path().join(format!("{stem}{ext}"));
+                        lively_common::media_convert::convert_animated_webp_to_mp4_scoped(
+                            &entry.path,
+                            &out,
+                            cancel,
+                        )?;
+                        Ok((stage, out))
+                    })();
+                    match converted {
+                        Ok((_stage, out)) => import_media(&out, library_root, paths, culture),
+                        Err(_) if cancel.load(Ordering::Relaxed) => break,
+                        Err(error) => Err(UiError(error.to_string())),
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = ext;
+                    Err(UiError("Animated WebP conversion requires Windows".into()))
+                }
+            }
+            BulkImportKind::Media {
+                convert_to_extension: None,
+                ..
+            } => import_media(&entry.path, library_root, paths, culture),
         };
         match imported {
-            Ok(entry) => result.entries.push(entry),
-            Err(error) => result.failed.push(((*file).clone(), error.0)),
+            Ok(item) => result.entries.push(item),
+            Err(error) => result.failed.push((entry.path.clone(), error.0)),
         }
+        report(index + 1, wanted.len(), &entry.path);
     }
     result
 }

@@ -65,7 +65,8 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 ; Remove the following line to run in administrative install mode (install for all users.)
 ; lowest - AppData folder, admin - Program Files (x86) 
@@ -185,7 +186,7 @@ const
 
 function GetCurrentProcessId(): DWORD;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
-function ProcessIdToSessionId(ProcessId: DWORD; var SessionId: DWORD): BOOL;
+function ProcessIdToSessionId(ProcessId: DWORD; var SessionId: DWORD): Integer;
   external 'ProcessIdToSessionId@kernel32.dll stdcall';
 
 function CorePipeExists(): Boolean;
@@ -196,7 +197,7 @@ var
 begin
   Pattern := '\\.\pipe\' + CorePipePrefix + '*';
   // A per-user install is only in use by this session; an all-users install by any.
-  if (not IsAdminInstallMode) and ProcessIdToSessionId(GetCurrentProcessId(), Session) then
+  if (not IsAdminInstallMode) and (ProcessIdToSessionId(GetCurrentProcessId(), Session) <> 0) then
     Pattern := Pattern + ':' + IntToStr(Session);
   Result := FindFirst(Pattern, Found);
   if Result then
@@ -280,14 +281,13 @@ var
 begin
   Result := '';
   Key := ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1');
-  if not RegQueryStringValue(HKLM, Key, 'UninstallString', Result) then
-    RegQueryStringValue(HKCU, Key, 'UninstallString', Result);
-  if Result = '' then
-  begin
-    Key := ExpandConstant('Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1');
-    if not RegQueryStringValue(HKLM, Key, 'UninstallString', Result) then
-      RegQueryStringValue(HKCU, Key, 'UninstallString', Result);
-  end;
+  if RegQueryStringValue(HKLM64, Key, 'UninstallString', Result) and (Result <> '') then
+    Exit;
+  if RegQueryStringValue(HKCU64, Key, 'UninstallString', Result) and (Result <> '') then
+    Exit;
+  if RegQueryStringValue(HKLM32, Key, 'UninstallString', Result) and (Result <> '') then
+    Exit;
+  RegQueryStringValue(HKCU32, Key, 'UninstallString', Result);
 end;
 
 // A non-empty result aborts setup before any file is written.

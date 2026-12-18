@@ -100,6 +100,11 @@ pub fn run() -> anyhow::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let no_desktop = args.iter().any(|s| s == "--no-desktop");
     args.retain(|s| s != "--no-desktop");
+    let persistent_web_profile = args.iter().any(|s| s == "--persistent-web-profile");
+    if persistent_web_profile {
+        anyhow::ensure!(no_desktop, "--persistent-web-profile requires --no-desktop");
+        args.retain(|s| s != "--persistent-web-profile");
+    }
     let mut root = None;
     let mut virtual_displays = None;
     let mut virtual_display_file = None;
@@ -239,6 +244,7 @@ pub fn run() -> anyhow::Result<()> {
     let _log = open_log(&profile.paths())?;
     let shutdown = std::rc::Rc::new(std::cell::RefCell::new(Some(shutdown)));
     let mut started = false;
+    let mut temp_profiles: Vec<PathBuf> = Vec::new();
     let result = (|| -> anyhow::Result<()> {
         if !no_desktop {
             anyhow::ensure!(
@@ -282,13 +288,14 @@ pub fn run() -> anyhow::Result<()> {
                 .map(|d| d.monitor)
                 .collect::<Vec<_>>()
         };
-        let real_layer = initialize_desktop_layer(no_desktop, exclusive, || {
+        let (real_layer, core_initialized) = setup_desktop_layer(no_desktop, exclusive, || {
             lively_desktop::layer::WinDesktopLayer::initialize(
                 displays.clone(),
                 state.settings.is_worker_w_parent,
             )
             .map(|layer| std::rc::Rc::new(std::cell::RefCell::new(layer)))
-        })?;
+        });
+        state.core_initialized = core_initialized;
         if let Some(layer) = real_layer.as_ref() {
             layer
                 .borrow_mut()
@@ -298,6 +305,8 @@ pub fn run() -> anyhow::Result<()> {
         let layer: Box<dyn lively_desktop::contract::DesktopLayer> =
             if let Some(layer) = real_layer.as_ref() {
                 Box::new(crate::wallpapers::SharedLayer(layer.clone()))
+            } else if !core_initialized {
+                Box::new(UninitializedLayer)
             } else {
                 Box::new(crate::wallpapers::WindowLayer)
             };
@@ -322,11 +331,11 @@ pub fn run() -> anyhow::Result<()> {
             layer,
             web_sender.clone(),
         ));
-        state
-            .wallpapers
-            .as_mut()
-            .expect("wallpapers initialized")
-            .native_sender = Some(native_sender.clone());
+        {
+            let wallpapers = state.wallpapers.as_mut().expect("wallpapers initialized");
+            wallpapers.native_sender = Some(native_sender.clone());
+            wallpapers.allow_persistent_web_profile = persistent_web_profile;
+        }
         state.screensaver = Some(crate::screensaver::Screensaver::new(
             window.handle(),
             web_sender.clone(),
@@ -1199,6 +1208,9 @@ pub fn run() -> anyhow::Result<()> {
         }
         let mut desktop_result = Ok(());
         if let Some(wallpapers) = state.wallpapers.as_mut() {
+            if let Some(dir) = wallpapers.take_temp_profile() {
+                temp_profiles.push(dir);
+            }
             desktop_result = wallpapers.dispose(|| {
                 if let Some(layer) = real_layer.as_ref() {
                     layer.borrow().refresh_desktop()?;
@@ -1215,6 +1227,11 @@ pub fn run() -> anyhow::Result<()> {
             glue.shutdown();
         }
         // The players' channels close with their last sender.
+        if let Some(screensaver) = state.screensaver.as_mut()
+            && let Some(dir) = screensaver.players.take_temp_profile()
+        {
+            temp_profiles.push(dir);
+        }
         state.screensaver = None;
         state.wallpapers = None;
         desktop_result
@@ -1230,6 +1247,24 @@ pub fn run() -> anyhow::Result<()> {
     }
     ipc.join()
         .map_err(|_| anyhow::anyhow!("IPC thread panicked"))??;
+    // Remove temporary WebView2 profiles created while `CefDiskCache` was off, now that the
+    // web host and its browser processes have exited.
+    for dir in temp_profiles {
+        if dir.exists() && lively_common::file_util::reject_link(&dir).is_ok() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(error) if std::time::Instant::now() >= deadline => {
+                        tracing::warn!(%error, dir = %dir.display(), "cannot remove temporary web profile");
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            }
+        }
+    }
     result
 }
 /// Upstream's per-run log file, the panic record and the system description.
@@ -1259,6 +1294,24 @@ fn prepare_directories(state: &mut State, root: &std::path::Path) -> anyhow::Res
     Ok(())
 }
 
+struct UninitializedLayer;
+impl lively_desktop::contract::DesktopLayer for UninitializedLayer {
+    fn attach(
+        &mut self,
+        _: lively_desktop::contract::WallpaperSurface,
+        _: lively_models::WallpaperArrangement,
+    ) -> Result<(), lively_desktop::contract::LayerError> {
+        Err(lively_desktop::contract::LayerError::NoDesktopLayer)
+    }
+    fn detach(&mut self, _: lively_desktop::contract::WallpaperId) {}
+    fn relayout(
+        &mut self,
+        _: lively_models::WallpaperArrangement,
+    ) -> Result<(), lively_desktop::contract::LayerError> {
+        Err(lively_desktop::contract::LayerError::NoDesktopLayer)
+    }
+}
+
 fn initialize_desktop_layer<T, E>(
     no_desktop: bool,
     exclusive_screensaver: bool,
@@ -1267,6 +1320,22 @@ fn initialize_desktop_layer<T, E>(
     (!no_desktop && !exclusive_screensaver)
         .then(initialize)
         .transpose()
+}
+
+/// DESK-09 (`WinDesktopCore.cs:119-135`): a failed WorkerW setup does not stop the core; it logs
+/// and leaves `core_initialized = false` so the UI shows the setup error via `GetCoreStats`.
+fn setup_desktop_layer<T, E: std::fmt::Display>(
+    no_desktop: bool,
+    exclusive_screensaver: bool,
+    initialize: impl FnOnce() -> Result<T, E>,
+) -> (Option<T>, bool) {
+    match initialize_desktop_layer(no_desktop, exclusive_screensaver, initialize) {
+        Ok(layer) => (layer, true),
+        Err(error) => {
+            tracing::error!(%error, "Failed to initialize Core, WorkerW setup failed");
+            (None, false)
+        }
+    }
 }
 
 fn reapply_startup(
@@ -1441,6 +1510,18 @@ fn notify_bytes(subscribers: &mut Vec<Subscriber>, method: &str, payload: Vec<u8
 }
 
 fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, Status> {
+    handle_with(state, call, quit, system::apply_windows_startup, |runner| {
+        runner.restart(&[])
+    })
+}
+
+fn handle_with(
+    state: &mut State,
+    call: &Call,
+    quit: &mut bool,
+    apply_startup: impl FnOnce(&str, bool, &std::path::Path) -> std::io::Result<()>,
+    restart_ui: impl FnOnce(&mut crate::runner::Runner) -> anyhow::Result<()>,
+) -> Result<Vec<u8>, Status> {
     match call.method {
         "commands.show_ui" => {
             state
@@ -1682,7 +1763,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
             }
             // A private profile records the choice and registers nothing.
             if next.startup != state.settings.startup && !state.private_profile {
-                system::apply_windows_startup(
+                apply_startup(
                     state.run_value(),
                     next.startup,
                     &std::env::current_exe().map_err(internal)?,
@@ -1717,7 +1798,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
             if state.settings.application_theme != old.application_theme
                 && let Some(runner) = state.runner.as_mut()
             {
-                runner.restart(&[]).map_err(internal)?;
+                restart_ui(runner).map_err(internal)?;
             }
             Ok(vec![])
         }
@@ -1734,13 +1815,38 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
         .encode_to_vec()),
         "settings.set_app_rules_settings" => {
             let request: settings::AppRulesSettings = decode(&call.payload)?;
+            // APPR-03: preserve unknown JSON fields on existing app rules during RPC save.
+            let mut existing: std::collections::HashMap<
+                String,
+                std::collections::VecDeque<serde_json::Map<String, serde_json::Value>>,
+            > = std::collections::HashMap::new();
+            for rule in &state.rules {
+                if !rule.extra.is_empty() {
+                    let key = rule
+                        .app_name
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    existing
+                        .entry(key)
+                        .or_default()
+                        .push_back(rule.extra.clone());
+                }
+            }
             let next: Vec<_> = request
                 .app_rules
                 .into_iter()
-                .map(|r| lively_models::ApplicationRulesModel {
-                    app_name: Some(r.app_name),
-                    rule: lively_models::AppRules(r.rule),
-                    ..Default::default()
+                .map(|r| {
+                    let key = r.app_name.to_ascii_lowercase();
+                    let extra = existing
+                        .get_mut(&key)
+                        .and_then(|queue| queue.pop_front())
+                        .unwrap_or_default();
+                    lively_models::ApplicationRulesModel {
+                        app_name: Some(r.app_name),
+                        rule: lively_models::AppRules(r.rule),
+                        extra,
+                    }
                 })
                 .collect();
             lively_common::JsonStorage::store(&state.paths.app_rules_path, &next)
@@ -1756,7 +1862,7 @@ fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, St
                 .to_string_lossy()
                 .into_owned(),
             assembly_version: lively_models::default_app_version(),
-            is_core_initialized: true,
+            is_core_initialized: state.core_initialized,
         }
         .encode_to_vec()),
         "desktop.get_wallpapers" => {
@@ -2578,5 +2684,403 @@ mod tests {
         let saved: Vec<lively_models::WallpaperLayoutModel> =
             lively_common::JsonStorage::load(&state.paths.wallpaper_layout_path).unwrap();
         assert!(saved.is_empty());
+    }
+
+    #[test]
+    // DESK-09: `desktop.get_core_stats` reports false after a failed WorkerW setup and true when
+    // desktop setup succeeds or is skipped (--no-desktop / exclusive).
+    fn desktop_core_stats_reports_real_desktop_layer_initialization_state() {
+        use lively_desktop::contract::LayerError;
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), false).unwrap();
+
+        let stats = |state: &mut State| {
+            let (reply, _) = tokio::sync::oneshot::channel();
+            let call = Call {
+                method: "desktop.get_core_stats",
+                payload: vec![],
+                reply,
+                events: None,
+            };
+            let bytes = handle(state, &call, &mut false).unwrap();
+            desktop::GetCoreStatsResponse::decode(bytes.as_slice()).unwrap()
+        };
+
+        let (layer, initialized) =
+            setup_desktop_layer(false, false, || -> Result<(), LayerError> {
+                Err(LayerError::NoDesktopLayer)
+            });
+        assert!(layer.is_none());
+        assert!(!initialized);
+        state.core_initialized = initialized;
+        assert!(!stats(&mut state).is_core_initialized);
+
+        let (layer, initialized) = setup_desktop_layer(false, false, || Ok::<_, LayerError>(()));
+        assert!(layer.is_some());
+        assert!(initialized);
+        state.core_initialized = initialized;
+        assert!(stats(&mut state).is_core_initialized);
+
+        let (layer, initialized) =
+            setup_desktop_layer(true, false, || -> Result<(), LayerError> {
+                panic!("--no-desktop skips WorkerW initialization")
+            });
+        assert!(layer.is_none());
+        assert!(initialized);
+        state.core_initialized = initialized;
+        assert!(stats(&mut state).is_core_initialized);
+    }
+
+    #[test]
+    // START-21: the Run value is named `LivelyRust` for the default Rust identity (and `Lively`
+    // for the replacement identity), holds the quoted exe path when enabled, and removes it when
+    // disabled — tested through `reapply_startup` + `register_startup` without touching HKCU Run.
+    fn startup_run_value_is_lively_rust_and_quoted_for_default_identity() {
+        use lively_common::identity::{Environment, Identity, Profile};
+        use lively_shell::startup::StartupRegistration;
+        use std::path::Path;
+
+        #[derive(Default)]
+        struct MemoryRun(Vec<(String, Option<String>)>);
+        impl StartupRegistration for MemoryRun {
+            fn set_run_value(&mut self, name: &str, value: Option<&str>) -> std::io::Result<()> {
+                self.0.push((name.into(), value.map(str::to_owned)));
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let env = Environment {
+            local_app_data: Some(root.path().into()),
+            temp: root.path().join("temp"),
+            data_dir: None,
+        };
+        let profile = Profile::resolve_with(None, Identity::Rust, &env).unwrap();
+        let mut state = State::open_profile(profile, false).unwrap();
+        assert!(!state.private_profile);
+        assert_eq!(state.run_value(), "LivelyRust");
+
+        let mut run = MemoryRun::default();
+        let exe = std::env::current_exe().unwrap();
+        state.settings.startup = true;
+        reapply_startup(&state, |name, enabled, path| {
+            startup::register_startup(&mut run, name, enabled, path)
+        })
+        .unwrap();
+        state.settings.startup = false;
+        reapply_startup(&state, |name, enabled, path| {
+            startup::register_startup(&mut run, name, enabled, path)
+        })
+        .unwrap();
+        // Path with spaces is also quoted properly.
+        let spaced = Path::new(r"C:\Program Files\Lively Rust\Lively.exe");
+        startup::register_startup(&mut run, state.run_value(), true, spaced).unwrap();
+
+        assert_eq!(
+            run.0,
+            [
+                ("LivelyRust".into(), Some(format!("\"{}\"", exe.display()))),
+                ("LivelyRust".into(), None),
+                (
+                    "LivelyRust".into(),
+                    Some(r#""C:\Program Files\Lively Rust\Lively.exe""#.into()),
+                ),
+            ]
+        );
+
+        // Replacement package identity uses `Lively`.
+        let upstream = Profile::resolve_with(None, Identity::Upstream, &env).unwrap();
+        let upstream_state = State::open_profile(upstream, false).unwrap();
+        assert_eq!(upstream_state.run_value(), "Lively");
+    }
+
+    #[test]
+    // RPC-08: SetSettings applies startup, language, tray visibility, taskbar theme, app theme
+    // (including UI restart), screensaver idle timer, and volume at once, using injected seams so
+    // the real HKCU Run key, tray, and taskbar are never touched.
+    fn set_settings_applies_all_side_effects_at_once_through_test_seam() {
+        use lively_models::{AppTheme, TaskbarTheme};
+        use lively_shell::{
+            Backends, ShellConfig,
+            startup::StartupRegistration,
+            taskbar::{Accent, TaskbarSystem},
+            tray::NotificationIcon,
+        };
+        use std::{cell::RefCell, rc::Rc, time::Duration};
+
+        #[derive(Default)]
+        struct Log(Rc<RefCell<Vec<String>>>);
+        impl NotificationIcon for Log {
+            fn set(&mut self, visible: bool, paused: bool) -> std::io::Result<()> {
+                self.0.borrow_mut().push(format!("tray:{visible}:{paused}"));
+                Ok(())
+            }
+            fn balloon(&mut self, title: &str, message: &str, _: u32) -> std::io::Result<()> {
+                self.0
+                    .borrow_mut()
+                    .push(format!("balloon:{title}:{message}"));
+                Ok(())
+            }
+        }
+        impl TaskbarSystem for Log {
+            fn apply_all(&mut self, accent: Accent) -> std::io::Result<()> {
+                self.0
+                    .borrow_mut()
+                    .push(format!("taskbar:apply:{:?}", accent.state));
+                Ok(())
+            }
+            fn reset_all(&mut self) -> std::io::Result<()> {
+                self.0.borrow_mut().push("taskbar:reset".into());
+                Ok(())
+            }
+        }
+        #[derive(Default)]
+        struct MemoryRun(Vec<(String, Option<String>)>);
+        impl StartupRegistration for MemoryRun {
+            fn set_run_value(&mut self, name: &str, value: Option<&str>) -> std::io::Result<()> {
+                self.0.push((name.into(), value.map(str::to_owned)));
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let window = crate::message_window::MessageWindow::create(false).unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        // Exercise the non-private startup branch through the injected in-memory seam.
+        state.private_profile = false;
+        state.settings.startup = false;
+        state.settings.sys_tray_icon = true;
+        state.settings.application_theme = AppTheme::Dark;
+        state.settings.system_taskbar_theme = TaskbarTheme::none;
+        state.settings.language = Some("en-US".into());
+        state.resources.set_culture("en-US").unwrap();
+
+        let (web_tx, mut web_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (native_tx, _native_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut engine = crate::wallpapers::Wallpapers::new(
+            vec![lively_models::DisplayMonitor {
+                device_id: Some("virtual-1".into()),
+                is_primary: true,
+                index: 1,
+                bounds: lively_models::Rectangle::new(0, 0, 320, 240),
+                ..Default::default()
+            }],
+            Box::new(crate::wallpapers::WindowLayer),
+            web_tx.clone(),
+        );
+        let wall = root.path().join("wall");
+        std::fs::create_dir(&wall).unwrap();
+        lively_common::JsonStorage::store(
+            wall.join("LivelyInfo.json"),
+            &serde_json::json!({"Type": 1, "FileName": "index.html"}),
+        )
+        .unwrap();
+        std::fs::write(wall.join("index.html"), "<html></html>").unwrap();
+        engine
+            .set(&state.paths, &state.settings, &wall, "virtual-1", true)
+            .unwrap();
+        assert!(web_rx.try_recv().unwrap().get("create").is_some());
+        state.wallpapers = Some(engine);
+        state.runner = Some(crate::runner::Runner::new("private-pipe".into(), None));
+        state.screensaver = Some(crate::screensaver::Screensaver::new(
+            window.handle(),
+            web_tx,
+            native_tx,
+            true,
+        ));
+
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let icon_log = log.clone();
+        let taskbar_log = log.clone();
+        let backends = Backends {
+            icon: Box::new(move |_, _| Ok(Box::new(Log(icon_log)))),
+            taskbar: Box::new(Log(taskbar_log)),
+            windows_version: (10, 0, 19045, 0),
+            taskbar_conflict: None,
+            windows_theme: Box::new(|| AppTheme::Dark),
+            register_restart: Box::new(|_| Ok(())),
+            clock: Box::new(|| Duration::from_secs(1_000)),
+        };
+        let mut glue = crate::shell::Glue::with_backends(
+            &state,
+            ShellConfig {
+                packaged: false,
+                debug_build: true,
+                tray_visible: state.settings.sys_tray_icon,
+                app_theme: state.settings.application_theme,
+                taskbar_theme: state.settings.system_taskbar_theme,
+            },
+            backends,
+            || {},
+            || {},
+        )
+        .unwrap();
+        log.borrow_mut().clear();
+
+        let mut wire = settings_to_wire(&state.settings);
+        wire.startup = true;
+        wire.language = "fr-FR".into();
+        wire.sys_tray_icon = false;
+        wire.system_taskbar_theme = TaskbarTheme::clear.0;
+        wire.application_theme = AppTheme::Light.0;
+        wire.screensaver_idle_wait = idle_to_wire(5);
+        wire.audio_volume_global = 33;
+
+        let mut run = MemoryRun::default();
+        let mut ui_restarts = 0usize;
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "settings.set_settings",
+            payload: wire.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        handle_with(
+            &mut state,
+            &call,
+            &mut false,
+            |name, enabled, exe| startup::register_startup(&mut run, name, enabled, exe),
+            |_| {
+                ui_restarts += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        glue.sync(&mut state).unwrap();
+
+        // 1. Startup registration
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            run.0,
+            [("LivelyRust".into(), Some(format!("\"{}\"", exe.display())))]
+        );
+        // 2. Language (core resources)
+        assert_eq!(state.resources.get("TextExit"), "Quitter");
+        // 3. Tray visibility + 4. Taskbar theme (start resets then arms TASKBAR_TIMER = 1).
+        // SAFETY: sends the shell window's own TASKBAR_TIMER synchronously on this thread.
+        unsafe {
+            SendMessageW(
+                glue.shell().window(),
+                WM_TIMER,
+                Some(WPARAM(1)),
+                Some(LPARAM(0)),
+            );
+        }
+        let entries = log.borrow().clone();
+        assert!(
+            entries.iter().any(|e| e == "tray:false:false"),
+            "tray hide missing: {entries:?}"
+        );
+        assert!(
+            entries.iter().any(|e| e == "taskbar:apply:2"),
+            "taskbar theme apply missing: {entries:?}"
+        );
+        // 5. App theme (shell theme + UI restart)
+        assert_eq!(glue.shell().theme(), Some(AppTheme::Light));
+        assert_eq!(ui_restarts, 1);
+        // 6. Screensaver idle timer armed
+        std::thread::sleep(Duration::from_millis(250));
+        let mut msg = MSG::default();
+        // SAFETY: reads this test window's queue into local storage.
+        let ticked = unsafe {
+            PeekMessageW(
+                &mut msg,
+                Some(window.handle()),
+                WM_TIMER,
+                WM_TIMER,
+                PM_REMOVE,
+            )
+        }
+        .as_bool();
+        assert!(ticked && msg.wParam.0 == crate::screensaver::IDLE_TIMER);
+        // 7. Global volume forwarded
+        let vol = web_rx.try_recv().unwrap();
+        assert_eq!(vol["msg"], serde_json::json!({"Type": 9, "Volume": 33}));
+
+        // Clear taskbar theme and disable startup & idle timer.
+        log.borrow_mut().clear();
+        let mut wire = settings_to_wire(&state.settings);
+        wire.startup = false;
+        wire.sys_tray_icon = true;
+        wire.system_taskbar_theme = TaskbarTheme::none.0;
+        wire.screensaver_idle_wait = idle_to_wire(0);
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "settings.set_settings",
+            payload: wire.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        handle_with(
+            &mut state,
+            &call,
+            &mut false,
+            |name, enabled, exe| startup::register_startup(&mut run, name, enabled, exe),
+            |_| {
+                ui_restarts += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        glue.sync(&mut state).unwrap();
+        assert_eq!(run.0.last(), Some(&("LivelyRust".into(), None)));
+        assert_eq!(ui_restarts, 1, "unchanged theme must not restart UI");
+        let entries = log.borrow().clone();
+        assert!(
+            entries.iter().any(|e| e == "tray:true:false"),
+            "{entries:?}"
+        );
+        assert!(entries.iter().any(|e| e == "taskbar:reset"), "{entries:?}");
+        // Verify shell's own text table was updated to fr-FR when language changed.
+        log.borrow_mut().clear();
+        glue.wallpaper_error(&state, "boom");
+        let entries = log.borrow().clone();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e == &format!("balloon:{}:boom", state.resources.get("TextError"))),
+            "shell texts did not re-localize: {entries:?}"
+        );
+        glue.shutdown();
+    }
+
+    #[test]
+    // APPR-03: saving app rules over RPC keeps unknown extra JSON fields on matching entries.
+    fn set_app_rules_preserves_unknown_extra_fields() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("AppRules.json"),
+            br#"[{"AppName":"Game","Rule":0,"FutureRuleField":{"keep":true}}]"#,
+        )
+        .unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        let wire = settings::AppRulesSettings {
+            app_rules: vec![
+                settings::AppRulesDataModel {
+                    app_name: "Game".into(),
+                    rule: lively_models::AppRules::pause.0,
+                },
+                settings::AppRulesDataModel {
+                    app_name: "Other".into(),
+                    rule: lively_models::AppRules::ignore.0,
+                },
+            ],
+        };
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "settings.set_app_rules_settings",
+            payload: wire.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        handle(&mut state, &call, &mut false).unwrap();
+
+        let saved: serde_json::Value =
+            lively_common::JsonStorage::load(&state.paths.app_rules_path).unwrap();
+        assert_eq!(saved[0]["AppName"], "Game");
+        assert_eq!(saved[0]["Rule"], lively_models::AppRules::pause.0);
+        assert_eq!(saved[0]["FutureRuleField"]["keep"], true);
+        assert_eq!(saved[1]["AppName"], "Other");
+        assert_eq!(saved[1]["Rule"], lively_models::AppRules::ignore.0);
     }
 }

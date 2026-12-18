@@ -101,11 +101,120 @@ pub fn import_files(app: &App, ui: &MainWindow, files: Vec<PathBuf>) {
 
 /// The "import" action for one file: the command to send, if one is due now.
 pub fn import_one(app: &App, ui: &MainWindow, path: &Path) -> Option<Command> {
+    if lively_common::media_convert::requires_conversion(path).is_some() {
+        // LIB-22: animated `.webp` asks for confirmation before converting to `.mp4`.
+        let mut state = app.state();
+        if state.converting.is_some() {
+            ui.set_notification(state.text("PleaseWait.Text").into());
+            return None;
+        }
+        state.pending_convert = Some(path.to_path_buf());
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        ui.set_settings(ModelRc::default());
+        ui.set_selected_title(name.into_owned().into());
+        ui.set_convert_busy(false);
+        ui.set_page("Convert wallpaper".into());
+        return None;
+    }
     if lively_common::file_util::file_type(path) == lively_models::WallpaperType::picture {
         window_depth::choose(app, ui, Some(path.to_path_buf()));
         return None;
     }
     import_original(app, ui, path)
+}
+
+/// Convert the confirmed animated `.webp` off the UI thread and pass the resulting `.mp4` to Core (LIB-22).
+pub fn confirm_convert(app: &App, ui: &MainWindow) {
+    let (source, data_root) = {
+        let mut state = app.state();
+        if state.converting.is_some() {
+            return;
+        }
+        let Some(source) = state.pending_convert.take() else {
+            ui.set_page("Library".into());
+            return;
+        };
+        (source, app.data_root.clone())
+    };
+    #[cfg(windows)]
+    {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        ui.set_convert_busy(true);
+        ui.set_notification(Default::default());
+        let handle = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lively-ui-webp-convert".into())
+            .spawn(move || {
+                let window = handle.window.clone();
+                let outcome = (|| -> Result<PathBuf, String> {
+                    let paths = lively_ui::profile_paths(data_root.as_deref()).map_err(|e| e.0)?;
+                    std::fs::create_dir_all(&paths.temp_dir).map_err(|e| e.to_string())?;
+                    let stem = source
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "converted".into());
+                    let out = lively_common::file_util::next_available_filename(
+                        &paths.temp_dir.join(format!(
+                            "{stem}{}",
+                            lively_common::media_convert::CONVERTED_EXTENSION
+                        )),
+                    );
+                    lively_common::media_convert::convert_animated_webp_to_mp4(
+                        &source, &out, &stop,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(out)
+                })();
+                let cancelled = stop.load(Ordering::Relaxed);
+                let _ = window.upgrade_in_event_loop(move |ui| {
+                    handle.state().converting = None;
+                    ui.set_convert_busy(false);
+                    if ui.get_page() == "Convert wallpaper" {
+                        ui.set_page("Library".into());
+                    }
+                    if cancelled {
+                        return;
+                    }
+                    match outcome {
+                        Ok(mp4) => {
+                            if let Some(command) = import_original(&handle, &ui, &mp4) {
+                                handle.send(command);
+                            }
+                        }
+                        Err(error) => ui.set_notification(error.into()),
+                    }
+                });
+            });
+        match spawned {
+            Ok(thread) => app.state().converting = Some((cancel, thread)),
+            Err(error) => {
+                ui.set_convert_busy(false);
+                ui.set_page("Library".into());
+                ui.set_notification(error.to_string().into());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, data_root);
+        ui.set_convert_busy(false);
+        ui.set_page("Library".into());
+        ui.set_notification("Animated WebP conversion requires Windows".into());
+    }
+}
+
+pub fn cancel_convert(app: &App, ui: &MainWindow) {
+    let mut state = app.state();
+    state.pending_convert = None;
+    if let Some((cancel, _)) = &state.converting {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    ui.set_convert_busy(false);
+    if ui.get_page() == "Convert wallpaper" {
+        ui.set_page("Library".into());
+    }
 }
 
 pub fn import_original(app: &App, ui: &MainWindow, path: &Path) -> Option<Command> {
@@ -153,10 +262,14 @@ pub fn start_import(app: &App, ui: &MainWindow, files: Vec<PathBuf>) {
     let culture = state.metadata_culture();
     let data_root = app.data_root.clone();
     let cancel = Arc::new(AtomicBool::new(false));
-    ui.set_import_active(files.len() > 1);
-    ui.set_import_cancellable(files.len() > 1);
+    let multiple = files.len() > 1;
+    ui.set_import_active(multiple);
+    ui.set_import_cancellable(multiple);
     ui.set_import_fraction(0.);
     ui.set_import_label(Default::default());
+    if multiple {
+        ui.set_import_label("0%".into());
+    }
     ui.set_notification(Default::default());
     let handle = app.clone();
     let stop = cancel.clone();
@@ -190,14 +303,14 @@ pub fn start_import(app: &App, ui: &MainWindow, files: Vec<PathBuf>) {
                 &paths,
                 &culture,
                 &stop,
-                |index, total, file| {
+                |completed, total, file| {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    let label = if total > 1 {
-                        format!("{name} ({}/{total})", index + 1)
+                    let label = if multiple {
+                        format!("{}%", 100 * completed / total)
                     } else {
                         name.into_owned()
                     };
-                    let fraction = index as f32 / total as f32;
+                    let fraction = (100 * completed / total) as f32 / 100.;
                     let _ = window.upgrade_in_event_loop(move |ui| {
                         ui.set_import_label(label.into());
                         ui.set_import_fraction(fraction);
@@ -257,10 +370,17 @@ pub fn cancel_import(app: &App) {
     }
 }
 
-/// Stop a running import after its current file, so no half item stays behind.
+/// Stop a running import or conversion so no half item stays behind.
 pub fn finish_before_exit(app: &App) {
-    let import = app.state().import.take();
+    let (import, converting) = {
+        let mut state = app.state();
+        (state.import.take(), state.converting.take())
+    };
     if let Some((cancel, thread)) = import {
+        cancel.store(true, Ordering::Relaxed);
+        let _ = thread.join();
+    }
+    if let Some((cancel, thread)) = converting {
         cancel.store(true, Ordering::Relaxed);
         let _ = thread.join();
     }

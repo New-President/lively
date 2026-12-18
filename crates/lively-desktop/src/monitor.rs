@@ -73,13 +73,12 @@ impl Coverage {
 }
 /// (on battery, battery saver on), as upstream's `PowerUtil` reads them
 /// (`GetACPowerStatus`, `GetBatterySaverStatus`). A failed query counts as AC
-/// power with battery saver off. `lively_common::platform::system::is_on_battery_status`
-/// is not used: it also requires `BatteryFlag != 128`, which upstream does not,
-/// so a machine reporting AC offline with no system battery would not pause.
+/// power with battery saver off.
 fn power_flags(status: Option<&SYSTEM_POWER_STATUS>) -> (bool, bool) {
-    status.map_or((false, false), |status| {
-        (status.ACLineStatus == 0, status.SystemStatusFlag == 1)
-    })
+    (
+        platform::system::is_on_battery_status(status.copied()),
+        status.is_some_and(|status| status.SystemStatusFlag == 1),
+    )
 }
 pub struct PlaybackMonitor {
     pub state: Snapshot,
@@ -351,8 +350,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(power_flags(Some(&no_battery)), (true, false));
-        // The shared helper disagrees here, which is why it is not used.
-        assert!(!platform::system::is_on_battery_status(Some(no_battery)));
+        assert!(platform::system::is_on_battery_status(Some(no_battery)));
         let settings = SettingsModel {
             battery_pause: AppRules::pause,
             ..Default::default()

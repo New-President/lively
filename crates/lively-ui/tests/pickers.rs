@@ -2,6 +2,25 @@ use lively_ui::pickers::decode_file_selection;
 use std::path::PathBuf;
 
 #[test]
+fn queued_picker_requests_start_in_order_after_completion_or_cancel() {
+    let mut queue = lively_ui::pickers::DialogQueue::default();
+    assert_eq!(queue.request("first"), Some("first"));
+    assert_eq!(queue.request("second"), None);
+    assert_eq!(queue.request("third"), None);
+    // Both a result and cancellation complete a request through the same path.
+    assert_eq!(queue.complete(), Some("second"));
+    assert_eq!(queue.request("fourth"), None);
+    assert_eq!(queue.complete(), Some("third"));
+    assert_eq!(queue.complete(), Some("fourth"));
+    assert_eq!(queue.complete(), None);
+    assert_eq!(
+        queue.request("after cancellation"),
+        Some("after cancellation")
+    );
+    assert_eq!(queue.complete(), None);
+}
+
+#[test]
 fn native_picker_decodes_single_multiple_and_cancelled_results() {
     let wide = |value: &str| value.encode_utf16().collect::<Vec<_>>();
     assert_eq!(

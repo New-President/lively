@@ -4,8 +4,9 @@
 Stages already built Rust executables with their runtime filenames.
 .DESCRIPTION
 Never builds. Takes a release build unless -Profile debug is given.
-Creates a new directory without replacing an older package. -Plan is read-only.
-The package manifest records file hashes; it does not certify feature parity.
+Creates a new directory without replacing an older package.
+-Plan shows the source paths without writing any files. The package manifest records
+input filenames and file hashes. It does not certify feature parity.
 -Identity Rust (default) is a separate product: the app uses its own "Lively Wallpaper Rust"
 data folder, temp cache and Run value. -Identity Upstream is a deliberate replacement of an
 installed upstream Lively: the package carries Lively.identity beside Lively.exe, which makes
@@ -102,7 +103,9 @@ $manifest = [ordered]@{
     profile = $Profile
     identity = $Identity
     prebuiltInputs = $true
-    binaryInputs = @($files | ForEach-Object { [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = $_.Source } })
+    binaryInputs = @($files | ForEach-Object {
+        [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = [IO.Path]::GetFileName($_.Source) }
+    })
     status = 'Development package; feature parity and the performance target remain under validation.'
     limitationsFile = 'REWRITE_STATUS.md'
     requirements = @('Windows x64', 'Microsoft Visual C++ x64 runtime and UCRT', 'Evergreen WebView2 Runtime for web wallpapers')

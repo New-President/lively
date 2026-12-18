@@ -1,5 +1,21 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-18 15:30
+
+545 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance is measured only after all
+parity work, automated and manual, is done (user decision).
+
+This batch: the interface and web player and installer runs (GPT 6.1 Sol) and a run by
+Gemini across core, common, desktop, web player and interface, checked together on a clean
+export. The two web player tests listed as flaky passed three suite runs in a row.
+
+Running when this was written: a Sonnet 5.5 agent on `lively-ui` for UI-17 and LIB-56 (update
+status 2 means "invalid", not "downloading"). Its files are not in this commit.
+
+Open problems: `docs/MANUAL_CHECKS.md` is still an unreviewed draft; the Windows Sandbox
+scripts have not run (Windows Sandbox is not enabled); the real mpv and libVLC tests need those
+players installed.
+
 ## Checkpoint 2026-12-18 04:30
 
 512 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance is measured only after all

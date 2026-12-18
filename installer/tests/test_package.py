@@ -1,4 +1,4 @@
-import ctypes,hashlib,json,os,re,subprocess,tempfile,tomllib,unittest
+import ctypes,hashlib,json,os,re,shutil,subprocess,tempfile,tomllib,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 SCRIPT=ROOT/'scripts/package.ps1'
@@ -30,6 +30,7 @@ class Packaging(unittest.TestCase):
    for n in names:(target/'debug'/n).write_bytes(n.encode())
    r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
    out=t/'out';m=json.loads((out/'package.json').read_text(encoding='utf-8-sig'))
+   self.assertCountEqual([item['source'] for item in m['binaryInputs']],names)
    expected={p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_file() and p.name!='package.json'}
    self.assertEqual({f['path'] for f in m['files']},expected)
    for f in m['files']:
@@ -128,6 +129,21 @@ class Installer(unittest.TestCase):
   self.assertIn('#if !FileExists(PackageDir + "\\Lively.identity")',s)
   self.assertIn('#if FileExists(PackageDir + "\\Lively.identity")',s)
   self.assertLess(s.index('#if !FileExists'),s.index('#ifndef AppVersion'))
+ def test_compile_release_code(self):
+  compiler=shutil.which('ISCC.exe')
+  if not compiler and os.environ.get('LOCALAPPDATA'):
+   candidate=Path(os.environ['LOCALAPPDATA'])/'Programs/Inno Setup 6/ISCC.exe'
+   if candidate.is_file():compiler=str(candidate)
+  if not compiler:self.skipTest('Inno Setup compiler is unavailable')
+  with tempfile.TemporaryDirectory(prefix='lively-inno-test-') as temp:
+   stage=Path(temp)
+   (stage/'Lively.identity').write_text('upstream',encoding='ascii')
+   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebView2RuntimeInstallerX64.exe']:
+    (stage/name).touch()
+   result=subprocess.run([compiler,'/Q','/O-','/O'+temp,'/DRelease',
+    '/DPackageDir='+temp,'/DPrerequisitesDir='+temp,str(ROOT/'installer/lively.iss')],
+    capture_output=True,text=True,timeout=60)
+   self.assertEqual(result.returncode,0,result.stdout+result.stderr)
  def test_installer_names_match_the_apps_identity(self):
   """Data folder and Run value written by Setup are what the app itself uses."""
   src=identity_source()

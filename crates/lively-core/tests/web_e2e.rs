@@ -57,11 +57,7 @@ function livelyWallpaperPlaybackChanged(data){document.body.dataset.paused=JSON.
     let pipe = format!(r"\\.\pipe\LivelyRust.WebE2E.{}", std::process::id());
     let mut core = Core(
         Command::new(env!("CARGO_BIN_EXE_Lively"))
-            .env(
-                "LIVELY_WATCHDOG",
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target-lively-cli/debug/lively-watchdog.exe"),
-            )
+            .env("LIVELY_WATCHDOG", support::harness::watchdog_executable())
             .env("LIVELY_WEB_PLAYER", &player)
             .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
             .arg(temp.path())
@@ -160,20 +156,24 @@ function livelyWallpaperPlaybackChanged(data){document.body.dataset.paused=JSON.
         for process in children {
             process.release();
         }
-        let retry = temp.path().join("restored.png");
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut attempt = 0;
         loop {
-            desktop
+            attempt += 1;
+            let retry = temp.path().join(format!("restored-{attempt}.png"));
+            if desktop
                 .take_screenshot(WallpaperScreenshotRequest {
                     monitor_id: "virtual-2".into(),
                     save_path: retry.to_string_lossy().into_owned(),
                 })
                 .await
-                .unwrap();
-            let image = image::open(&retry).unwrap().to_rgb8();
-            let pixel = image.get_pixel(160, 120).0;
-            if pixel[1] > 220 && pixel[0] < 30 {
-                break;
+                .is_ok()
+                && let Ok(image) = image::open(&retry)
+            {
+                let pixel = image.to_rgb8().get_pixel(160, 120).0;
+                if pixel[1] > 220 && pixel[0] < 30 {
+                    break;
+                }
             }
             assert!(
                 Instant::now() < deadline,

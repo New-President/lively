@@ -34,6 +34,20 @@ fn row(settings: &SettingsModel, context: &Context, key: &str) -> Option<Control
         .find(|row| row.key == key)
 }
 
+#[test]
+fn release_channel_row_targets_the_other_branch_and_is_hidden_in_store() {
+    let settings = SettingsModel::default();
+    let mut machine = context();
+    let beta = row(&settings, &machine, "release:switch").unwrap();
+    assert_eq!(beta.label, "Join the Beta release");
+    assert!(!beta.description.is_empty());
+    machine.beta_build = true;
+    let stable = row(&settings, &machine, "release:switch").unwrap();
+    assert_eq!(stable.label, "Switch to Stable release");
+    machine.packaged = true;
+    assert!(row(&settings, &machine, "release:switch").is_none());
+}
+
 // L10N-01: every label, description and button resolves to upstream text.
 #[test]
 fn every_text_comes_from_the_language_files() {

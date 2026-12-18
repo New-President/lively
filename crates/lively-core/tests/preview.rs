@@ -41,10 +41,19 @@ fn actual_wmf_picture_acceptance_preserves_rendered_pixels() {
         .save(&source)
         .unwrap();
     let player = std::env::var_os("LIVELY_PREVIEW_MEDIA")
+        .or_else(|| std::env::var_os("LIVELY_MEDIA_PLAYER"))
+        .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target-lively-player-media/debug/Lively_Player_Media.exe")
+            let core = std::path::Path::new(env!("CARGO_BIN_EXE_Lively"));
+            ["Lively_Player_Media.exe", "Lively.Player.Media.exe"]
+                .into_iter()
+                .map(|name| core.with_file_name(name))
+                .find(|path| path.is_file())
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../target-lively-player-media/debug/Lively_Player_Media.exe")
+                })
         });
     assert!(player.is_file(), "build lively-player-media first");
     let ui = example("preview_ui");

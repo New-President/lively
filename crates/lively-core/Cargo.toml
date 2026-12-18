@@ -38,6 +38,9 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsA
 tempfile.workspace = true
 lively-desktop = { workspace = true, features = ["test-windows"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+
 [[bin]]
 name = "Lively"
 path = "src/main.rs"

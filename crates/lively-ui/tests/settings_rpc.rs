@@ -636,3 +636,43 @@ fn dynamic_theme_follows_the_primary_wallpaper() {
     rig.core().running = vec![running(&text(&themed), 1, "display-2")];
     assert!(rig.bundle(Command::SettingsUi).background.is_none());
 }
+
+// UI-47: changing `CefDiskCache` or `WebDebugPort` surfaces the restart-required action,
+// and pressing it restarts running web wallpapers and clears the flag.
+#[test]
+fn web_setting_change_requires_and_performs_web_wallpaper_restart() {
+    let rig = Rig::new(|_| {});
+    rig.core().running = vec![
+        running("web-one", 1, "display-1"),
+        running("video-two", 7, "display-2"),
+    ];
+    let initial = rig.bundle(Command::SettingsUi);
+    assert!(!initial.context.web_restart_needed);
+
+    let after_cache = rig.edit("CefDiskCache", "true");
+    assert!(after_cache.context.web_restart_needed);
+    let rows = settings_controls::controls(
+        &after_cache.settings,
+        "Wallpaper",
+        &after_cache.resources,
+        &after_cache.context,
+    );
+    assert!(rows.iter().any(|row| row.key == "wallpapers:restart-web"));
+    rig.take_log();
+
+    let restarted = rig.bundle(Command::RestartWebWallpapers);
+    assert!(!restarted.context.web_restart_needed);
+    assert_eq!(
+        rig.take_log(),
+        [
+            "close category 1",
+            "close category 2",
+            "close category 3",
+            "close category 10",
+            "set web-one on display-1",
+        ]
+    );
+
+    let after_debug = rig.edit("WebDebugPort", "true");
+    assert!(after_debug.context.web_restart_needed);
+}

@@ -55,7 +55,8 @@ struct State {
     animation: Option<Animation>,
     /// Wallpaper waiting for the user to choose a display.
     pending: Option<String>,
-    picker_open: bool,
+    pickers: lively_ui::pickers::DialogQueue<PickerJob>,
+    release_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     /// The tip that points at the control panel was shown by this window (UI-10). A settings
     /// read that was under way when the flag was stored can bring the old value back, so the
     /// window also remembers by itself.
@@ -75,11 +76,21 @@ struct State {
     stale_displays: bool,
     /// A program waiting for its command line.
     pending_program: Option<PathBuf>,
+    /// An animated `.webp` waiting for conversion confirmation (LIB-22).
+    pending_convert: Option<PathBuf>,
+    converting: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
     dropped: Vec<PathBuf>,
     import: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
     )>,
+    /// True while an app update download is active (UI-17).
+    update_downloading: bool,
+    /// Page to return to if the user chooses "Wait" on the close-during-download dialog.
+    close_return_page: String,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +138,12 @@ impl State {
     }
     fn selected_screen(&self) -> Option<lively_ipc::display::ScreenData> {
         self.displays.get(self.selected_display).cloned()
+    }
+    /// Whether any wallpaper, depth-model, or app-update download is currently active (UI-17, LIB-56).
+    fn active_downloads(&self) -> bool {
+        window_gallery::is_downloading(self)
+            || window_depth::is_downloading(self)
+            || self.update_downloading
     }
 }
 
@@ -232,6 +249,9 @@ impl App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(paths) = lively_ui::profile_paths(None) {
+        lively_ui::install_panic_log(paths.log_dir_ui);
+    }
     let args = lively_ui::StartArgs::parse(std::env::args().skip(1)).map_err(|e| e.0)?;
     let window = MainWindow::new()?;
     if let Some(page) = args.start_page() {
@@ -278,6 +298,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     window.run()?;
+    cancel_release(&app);
     window_library::finish_before_exit(&app);
     drop(events);
     drop(worker);
@@ -489,6 +510,17 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
                 ui.set_display_index(index as i32);
             }
             refresh_controls(ui, &vm);
+            let target = Path::new(&vm.wallpaper);
+            let title = state
+                .library
+                .entries
+                .iter()
+                .find(|entry| {
+                    Path::new(&entry.id) == target || entry.id.eq_ignore_ascii_case(&vm.wallpaper)
+                })
+                .map(|entry| lively_ui::customise_title(&entry.title))
+                .unwrap_or_default();
+            ui.set_customise_title(title.into());
             state.customise = Some(*vm);
             ui.set_settings(ModelRc::default());
             ui.set_page("Customise".into());
@@ -497,6 +529,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             let mut state = app.state();
             state.opening_customise = false;
             state.customise = None;
+            ui.set_customise_title(Default::default());
             ui.set_controls(ModelRc::default());
             ui.set_property_empty(false);
             ui.set_property_error(error.into());
@@ -539,6 +572,8 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         Reply::Done => ui.set_notification(app.state().text("TextCompleted").into()),
         Reply::Settings(settings) => app.state().settings = *settings,
         Reply::Update(update) => {
+            // `AppUpdateStatus`: downloading = 2.
+            app.state().update_downloading = update.status == 2;
             ui.set_update_available(lively_ui::events::update_badge(update.status));
             if ui.get_page() == "Updates" {
                 let title = app.state().text("TitleUpdates");
@@ -619,6 +654,11 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
     ui.set_text(ui_model::ui_text(&bundle.resources));
     ui.set_nav_labels(ui_model::nav_labels(&bundle.resources));
     state.resources = Some(bundle.resources);
+    if state.context.core_initialized == Some(false) {
+        ui.set_error_message(
+            lively_ui::events::error_text(0, &state.text("LivelyExceptionWorkerWSetupFail")).into(),
+        );
+    }
     ui.set_has_background(bundle.background.is_some());
     ui.set_background_picture(
         bundle
@@ -875,6 +915,14 @@ fn activate(app: &App, key: &str) {
         return;
     };
     let opened = match key {
+        "release:switch" => {
+            switch_release(app, &ui);
+            Ok(())
+        }
+        "release:cancel" => {
+            cancel_release(app);
+            Ok(())
+        }
         "rules:open" | "rules:refresh" => {
             ui.set_page("App rules".into());
             ui.set_settings(ModelRc::default());
@@ -956,6 +1004,10 @@ fn activate(app: &App, key: &str) {
             app.save(Command::RestartMusicWallpapers);
             Ok(())
         }
+        "wallpapers:restart-web" => {
+            app.save(Command::RestartWebWallpapers);
+            Ok(())
+        }
         "WallpaperDir:change" => {
             launch_picker(app, PickerRequest::WallpaperDir);
             Ok(())
@@ -972,6 +1024,43 @@ fn activate(app: &App, key: &str) {
         }
     };
     if let Err(error) = opened {
+        ui.set_notification(error.0.into());
+    }
+}
+
+fn cancel_release(app: &App) {
+    if let Some(cancel) = app.state().release_cancel.take() {
+        let _ = cancel.send(());
+    }
+}
+
+fn switch_release(app: &App, ui: &MainWindow) {
+    let mut state = app.state();
+    if !state.ready || state.closing || state.context.packaged || ui.get_release_switching() {
+        return;
+    }
+    let beta = !state.context.beta_build;
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    state.release_cancel = Some(cancel);
+    drop(state);
+    ui.set_release_switching(true);
+    let handle = app.clone();
+    let sent = app.queue.send(
+        Command::SwitchReleaseChannel { beta, cancelled },
+        move |result| {
+            let window = handle.window.clone();
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                handle.state().release_cancel = None;
+                ui.set_release_switching(false);
+                if let Err(error) = result {
+                    ui.set_notification(error.0.into());
+                }
+            });
+        },
+    );
+    if let Err(error) = sent {
+        app.state().release_cancel = None;
+        ui.set_release_switching(false);
         ui.set_notification(error.0.into());
     }
 }
@@ -1061,7 +1150,7 @@ fn perform(app: &App, action: &str, id: &str) {
     if window_depth::action(app, &ui, action) || window_depth::modal(&ui) {
         return;
     }
-    if window_screensaver::action(app, &ui, action, id) || window_gallery::action(app, action, id) {
+    if window_gallery::action(app, action, id) || window_screensaver::action(app, &ui, action, id) {
         return;
     }
     if window_library::item_action(app, &ui, action, id) {
@@ -1146,6 +1235,36 @@ fn perform(app: &App, action: &str, id: &str) {
             if let Some(command) = window_library::import_one(app, &ui, Path::new(id)) {
                 app.send(command);
             }
+            return;
+        }
+        "convert-confirm" => {
+            drop(state);
+            window_library::confirm_convert(app, &ui);
+            return;
+        }
+        "convert-cancel" => {
+            drop(state);
+            window_library::cancel_convert(app, &ui);
+            return;
+        }
+        "close-download-wait" => {
+            let previous = std::mem::take(&mut state.close_return_page);
+            let target = if previous.is_empty() {
+                "Library"
+            } else {
+                previous.as_str()
+            };
+            ui.set_page(target.into());
+            return;
+        }
+        "close-download-cancel" => {
+            state.close_return_page.clear();
+            state.update_downloading = false;
+            window_gallery::cancel_all(&mut state);
+            window_depth::cancel_download(&mut state);
+            state.closing = true;
+            drop(state);
+            let _ = ui.hide();
             return;
         }
         "add-program" => {
@@ -1317,6 +1436,13 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
         drop(state);
         // The worker finishes queued commands before the process exits.
         app.edit("IsUpdatedNotify", "false");
+    } else if state.active_downloads() {
+        // UI-17, LIB-56: prompt before closing during an active wallpaper or update download.
+        if let Some(ui) = app.window.upgrade() {
+            state.close_return_page = ui.get_page().into();
+            ui.set_page("Confirm close download".into());
+        }
+        return slint::CloseRequestResponse::KeepWindowShown;
     }
     slint::CloseRequestResponse::HideWindow
 }
@@ -1505,6 +1631,14 @@ fn escape(app: &App) {
         window_depth::cancel(app, &ui);
         return;
     }
+    if ui.get_page() == "Convert wallpaper" {
+        window_library::cancel_convert(app, &ui);
+        return;
+    }
+    if ui.get_page() == "Confirm close download" {
+        ui.invoke_action("close-download-wait".into(), "".into());
+        return;
+    }
     if !ui.get_preview_session().is_empty() {
         preview_decision(app, false);
     } else if ui.get_page() == "Choose application" {
@@ -1673,6 +1807,13 @@ enum Picked {
     Cancelled,
 }
 
+struct PickerJob {
+    request: PickerRequest,
+    initial: String,
+    filter: String,
+    identity: Option<(String, String)>,
+}
+
 fn file_name_from(title: &str) -> String {
     let name: String = title
         .chars()
@@ -1698,10 +1839,7 @@ fn launch_picker(app: &App, request: PickerRequest) {
         return;
     };
     let (initial, filter, identity) = {
-        let mut state = app.state();
-        if state.picker_open {
-            return;
-        }
+        let state = app.state();
         let (initial, filter, identity) = match &request {
             PickerRequest::Property { name, .. } => {
                 let Some(vm) = &state.customise else {
@@ -1718,10 +1856,34 @@ fn launch_picker(app: &App, request: PickerRequest) {
             PickerRequest::Theme => (String::new(), "*.jpg|*.jpeg|*.png|*.gif".into(), None),
             _ => Default::default(),
         };
-        state.picker_open = true;
         (initial, filter, identity)
     };
-    let owner = native_owner(&ui);
+    let job = app.state().pickers.request(PickerJob {
+        request,
+        initial,
+        filter,
+        identity,
+    });
+    if let Some(job) = job {
+        start_picker(app, &ui, job);
+    }
+}
+
+fn next_picker(app: &App, ui: &MainWindow) {
+    let next = app.state().pickers.complete();
+    if let Some(job) = next {
+        start_picker(app, ui, job);
+    }
+}
+
+fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
+    let PickerJob {
+        request,
+        initial,
+        filter,
+        identity,
+    } = job;
+    let owner = native_owner(ui);
     let dark = ui.get_theme() == 2;
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
@@ -1807,8 +1969,7 @@ fn launch_picker(app: &App, request: PickerRequest) {
             };
             let window = handle.window.clone();
             let _ = window.upgrade_in_event_loop(move |ui| {
-                let mut state = handle.state();
-                state.picker_open = false;
+                let state = handle.state();
                 if let Some((wallpaper, display)) = identity
                     && !state
                         .customise
@@ -1817,6 +1978,8 @@ fn launch_picker(app: &App, request: PickerRequest) {
                 {
                     // The customisation changed while the dialog was open.
                     ui.set_notification(state.text("TextError").into());
+                    drop(state);
+                    next_picker(&handle, &ui);
                     return;
                 }
                 drop(state);
@@ -1841,11 +2004,12 @@ fn launch_picker(app: &App, request: PickerRequest) {
                     Ok(_) => {}
                     Err(error) => ui.set_notification(error.0.into()),
                 }
+                next_picker(&handle, &ui);
             });
         });
     if let Err(error) = spawned {
-        app.state().picker_open = false;
         ui.set_notification(error.to_string().into());
+        next_picker(app, ui);
     }
 }
 
@@ -2203,6 +2367,34 @@ mod command_integration {
             pixels[3 * width as usize + 3]
         }
 
+        /// Drive a real tile hit-test and Slint callback on the software window.
+        fn click(&self, x: f32, y: f32) {
+            self.software.set_size(slint::PhysicalSize::new(875, 875));
+            self.window.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            self.window.window().request_redraw();
+            self.software.draw_if_needed(|renderer| {
+                let mut pixels = vec![slint::Rgb8Pixel::default(); 875 * 875];
+                renderer.render(&mut pixels, 875);
+            });
+            let position = slint::LogicalPosition::new(x, y);
+            self.window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+            self.window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                    position,
+                    button: slint::platform::PointerEventButton::Left,
+                });
+            self.window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position,
+                    button: slint::platform::PointerEventButton::Left,
+                });
+        }
+
         /// Run the event loop until `done`.
         fn until(&self, what: &str, done: impl Fn() -> bool) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -2388,8 +2580,27 @@ mod command_integration {
             "{:?}",
             placeholder()
         );
+        apply_core_command(window, CoreCommand::Busy(true));
+        harness.click(320., 240.);
+        assert!(
+            !window_gallery::selected(&app.state(), "gallery:w1"),
+            "the busy overlay blocks tile clicks"
+        );
+        apply_core_command(window, CoreCommand::Busy(false));
+        harness.click(320., 240.);
+        assert!(
+            window_gallery::selected(&app.state(), "gallery:w1"),
+            "clicking the downloading tile selects it"
+        );
+        assert!(window.get_tiles().iter().any(|row| {
+            row.ids
+                .iter()
+                .enumerate()
+                .any(|(index, id)| id == "gallery:w1" && row.active.row_data(index).unwrap())
+        }));
         window.invoke_action("gallery-cancel".into(), "gallery:w1".into());
         harness.until("placeholder removed", || placeholder().is_none());
+        assert!(!window_gallery::selected(&app.state(), "gallery:w1"));
         let wallpapers = rig.data.path().join("Library").join("wallpapers");
         assert_eq!(std::fs::read_dir(&wallpapers).map_or(0, Iterator::count), 0);
         assert!(
@@ -2489,6 +2700,14 @@ mod command_integration {
         // Restore downloads the chosen one into the library (GAL-14).
         window.invoke_activate("gallery:restore-confirm".into());
         assert!(!window.get_gallery_restore_open());
+        window.invoke_action("set".into(), "gallery:w2".into());
+        assert!(window_gallery::selected(&app.state(), "gallery:w2"));
+        assert!(
+            rig.core()
+                .log
+                .iter()
+                .all(|line| !line.starts_with("set gallery:"))
+        );
         harness.until("installed", || {
             app.state()
                 .library
@@ -2506,6 +2725,13 @@ mod command_integration {
             .id
             .clone();
         assert!(std::path::Path::new(&folder).starts_with(&library));
+        harness.until("selected download applied", || {
+            rig.core()
+                .log
+                .iter()
+                .any(|line| line == &format!("set {folder} on display-1"))
+        });
+        assert!(!window_gallery::selected(&app.state(), "gallery:w2"));
         // The subscriptions page lists it as installed, the others first (GAL-17).
         window.invoke_activate("gallery:view:manage".into());
         harness.until("subscriptions", || {
@@ -2540,6 +2766,9 @@ mod command_integration {
         assert_eq!(deletes(), 0);
         // Deleting from the library unsubscribes.
         window.invoke_activate("gallery:download:w2".into());
+        window.invoke_action("set".into(), "gallery:w2".into());
+        window.invoke_action("set".into(), "another-choice".into());
+        assert!(!window_gallery::selected(&app.state(), "gallery:w2"));
         harness.until("installed again", || {
             app.state()
                 .library
@@ -2547,6 +2776,15 @@ mod command_integration {
                 .iter()
                 .any(|entry| entry.gallery_id == "w2")
         });
+        assert_eq!(
+            rig.core()
+                .log
+                .iter()
+                .filter(|line| line.starts_with("set ") && line.contains("wallpapers"))
+                .count(),
+            1,
+            "a download selected earlier must not replace the user's later choice"
+        );
         let folder = app
             .state()
             .library
@@ -2922,6 +3160,145 @@ mod command_integration {
 
     #[cfg(windows)]
     #[test]
+    // LIB-22: animated `.webp` prompts for confirmation; cancelling skips conversion and create,
+    // confirming converts off-thread to `.mp4` and creates a video wallpaper.
+    fn animated_webp_asks_confirmation_then_converts_to_mp4() {
+        if !in_own_process("animated_webp_asks_confirmation_then_converts_to_mp4") {
+            return;
+        }
+        let make_animated_webp = |width: u32, height: u32| -> Vec<u8> {
+            let solid_vp8l = |rgba: [u8; 4]| -> Vec<u8> {
+                let mut bits = Vec::<u8>::new();
+                let mut acc = 0u64;
+                let mut nbits = 0u32;
+                let mut push = |val: u32, count: u32| {
+                    acc |= u64::from(val) << nbits;
+                    nbits += count;
+                    while nbits >= 8 {
+                        bits.push((acc & 0xff) as u8);
+                        acc >>= 8;
+                        nbits -= 8;
+                    }
+                };
+                push(0, 1);
+                push(0, 1);
+                push(0, 1);
+                for ch in [rgba[1], rgba[0], rgba[2], rgba[3]] {
+                    push(1, 1);
+                    push(0, 1);
+                    push(1, 1);
+                    push(u32::from(ch), 8);
+                }
+                push(1, 1);
+                push(0, 1);
+                push(0, 1);
+                push(0, 1);
+                if nbits > 0 {
+                    bits.push((acc & 0xff) as u8);
+                }
+                let mut out = Vec::with_capacity(5 + bits.len());
+                out.push(0x2f);
+                let header = (width - 1) | ((height - 1) << 14) | (1u32 << 28);
+                out.extend_from_slice(&header.to_le_bytes());
+                out.extend_from_slice(&bits);
+                out
+            };
+            let push_chunk = |buf: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]| {
+                buf.extend_from_slice(fourcc);
+                buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                buf.extend_from_slice(payload);
+                if payload.len() & 1 != 0 {
+                    buf.push(0);
+                }
+            };
+            let mut body = Vec::new();
+            let (wm1, hm1) = (width - 1, height - 1);
+            push_chunk(
+                &mut body,
+                b"VP8X",
+                &[
+                    0x12,
+                    0,
+                    0,
+                    0,
+                    wm1 as u8,
+                    (wm1 >> 8) as u8,
+                    (wm1 >> 16) as u8,
+                    hm1 as u8,
+                    (hm1 >> 8) as u8,
+                    (hm1 >> 16) as u8,
+                ],
+            );
+            push_chunk(&mut body, b"ANIM", &[0, 0, 0, 255, 0, 0]);
+            for rgba in [[220, 30, 30, 255], [30, 220, 40, 255]] {
+                let mut anmf = Vec::new();
+                anmf.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+                anmf.extend_from_slice(&[wm1 as u8, (wm1 >> 8) as u8, (wm1 >> 16) as u8]);
+                anmf.extend_from_slice(&[hm1 as u8, (hm1 >> 8) as u8, (hm1 >> 16) as u8]);
+                anmf.extend_from_slice(&[120, 0, 0]);
+                anmf.push(0);
+                push_chunk(&mut anmf, b"VP8L", &solid_vp8l(rgba));
+                push_chunk(&mut body, b"ANMF", &anmf);
+            }
+            let mut out = Vec::with_capacity(12 + body.len());
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(b"WEBP");
+            out.extend_from_slice(&body);
+            out
+        };
+
+        let h = Harness::new(|_| {});
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let animated = h.rig.data.path().join("motion.webp");
+        std::fs::write(&animated, make_animated_webp(64, 48)).unwrap();
+
+        // 1. Cancel declines conversion and sends no create RPC.
+        h.window
+            .invoke_action("import".into(), animated.to_str().unwrap().into());
+        assert_eq!(h.window.get_page(), "Convert wallpaper");
+        assert!(h.window.invoke_dialog_open());
+        h.window.invoke_action("convert-cancel".into(), "".into());
+        assert_eq!(h.window.get_page(), "Library");
+        assert!(
+            !h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.starts_with("create "))
+        );
+
+        // 2. Confirm converts to `.mp4` off-thread and submits a `video` create RPC.
+        h.window
+            .invoke_action("import".into(), animated.to_str().unwrap().into());
+        assert_eq!(h.window.get_page(), "Convert wallpaper");
+        h.window.invoke_action("convert-confirm".into(), "".into());
+        h.until("converted mp4 create requested", || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.starts_with("create "))
+        });
+        let log = h.rig.take_log();
+        let create_line = log
+            .iter()
+            .find(|line| line.starts_with("create "))
+            .expect("create line");
+        let prefix = format!("create {} ", lively_models::WallpaperType::video.0);
+        let mp4_path = create_line
+            .strip_prefix(&prefix)
+            .expect("animated webp must create a video wallpaper");
+        assert!(
+            mp4_path.ends_with(".mp4") && Path::new(mp4_path).is_file(),
+            "converted mp4 missing: {create_line}"
+        );
+        assert_eq!(h.window.get_page(), "Library");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn single_picture_offers_depth_or_normal_import() {
         if !in_own_process("single_picture_offers_depth_or_normal_import") {
             return;
@@ -3278,6 +3655,183 @@ mod command_integration {
         assert_eq!(h.corner(), light);
     }
 
+    // DESK-09: the actual settings read carries the core's desktop-layer state to the banner.
+    #[cfg(windows)]
+    #[test]
+    fn an_uninitialized_core_shows_the_workerw_error() {
+        if !in_own_process("an_uninitialized_core_shows_the_workerw_error") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        h.rig.core().initialized = false;
+        h.app.send(Command::SettingsUi);
+        h.until("WorkerW error", || !h.window.get_error_message().is_empty());
+        assert_eq!(h.app.state().context.core_initialized, Some(false));
+        assert_eq!(
+            h.window.get_error_message(),
+            lively_ui::events::error_text(
+                0,
+                &h.app.state().text("LivelyExceptionWorkerWSetupFail")
+            )
+        );
+        assert!(h.window.get_error_message().ends_with("WorkerWException"));
+    }
+
+    // UI-53: UI action -> real pipe RPC with a fake updater; cancellation releases
+    // the worker queue and hides the modal, and Store mode refuses the action.
+    #[cfg(windows)]
+    #[test]
+    fn release_switch_progress_can_complete_fail_or_be_cancelled() {
+        if !in_own_process("release_switch_progress_can_complete_fail_or_be_cancelled") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h.window.set_page("System".into());
+        let requests = || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .filter(|line| line.starts_with("switch-channel"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        h.app.state().context.beta_build = false;
+        h.window.invoke_activate("release:switch".into());
+        assert!(h.window.get_release_switching());
+        assert!(h.window.invoke_dialog_open());
+        h.window.invoke_activate("release:switch".into());
+        h.until("beta switch", || !h.window.get_release_switching());
+        assert_eq!(requests(), ["switch-channel 1"]);
+
+        h.app.state().context.beta_build = true;
+        h.rig.core().switch_pending = true;
+        h.window.invoke_activate("release:switch".into());
+        h.until("pending stable switch", || requests().len() == 2);
+        h.window.invoke_activate("release:cancel".into());
+        h.until("switch cancelled", || !h.window.get_release_switching());
+        assert_eq!(requests(), ["switch-channel 1", "switch-channel 0"]);
+        h.app.send_then(Command::Displays, |_, ui, succeeded| {
+            assert!(succeeded);
+            ui.set_notification("queue released".into());
+        });
+        h.until("worker responsive", || {
+            h.window.get_notification() == "queue released"
+        });
+
+        h.rig.core().switch_pending = false;
+        h.rig.core().switch_fails = true;
+        h.window.invoke_activate("release:switch".into());
+        h.until("switch failure", || !h.window.get_release_switching());
+        assert!(h.window.get_notification().contains("fake update failure"));
+
+        h.app.state().context.packaged = true;
+        h.window.invoke_activate("release:switch".into());
+        assert!(!h.window.get_release_switching());
+        assert_eq!(requests().len(), 3);
+        h.app.state().context.packaged = false;
+        h.app.state().closing = true;
+        h.window.invoke_activate("release:switch".into());
+        assert!(!h.window.get_release_switching());
+        assert_eq!(requests().len(), 3);
+    }
+
+    // LIB-40: production action -> edit RPC -> metadata read -> updated library tile.
+    #[cfg(windows)]
+    #[test]
+    fn an_edit_reply_refreshes_the_library_title() {
+        if !in_own_process("an_edit_reply_refreshes_the_library_title") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        let folder = h.rig.data.path().join("Library/wallpapers/editable");
+        crate::common::wallpaper(&folder, "Before edit");
+        h.app.send(Command::SettingsUi);
+        h.until("original tile", || {
+            h.window
+                .get_tiles()
+                .iter()
+                .any(|row| row.titles.iter().any(|title| title == "Before edit"))
+        });
+        h.rig.core().edit_title = Some("After edit".into());
+        h.window
+            .invoke_action("Edit".into(), folder.to_string_lossy().into_owned().into());
+        h.until("edited tile", || {
+            h.window
+                .get_tiles()
+                .iter()
+                .any(|row| row.titles.iter().any(|title| title == "After edit"))
+        });
+        assert_eq!(h.window.get_page(), "Library");
+        assert!(h.window.get_notification().ends_with("After edit"));
+        assert_eq!(
+            h.app
+                .state()
+                .library
+                .entries
+                .iter()
+                .filter(|entry| entry.id == folder.to_string_lossy())
+                .count(),
+            1
+        );
+        assert!(
+            h.rig
+                .core()
+                .log
+                .contains(&format!("edit {}", folder.display()))
+        );
+    }
+
+    // RPC-21: production stream listener -> event-loop dispatch -> real RPC refreshes.
+    #[cfg(windows)]
+    #[test]
+    fn change_streams_refresh_wallpapers_displays_and_updates() {
+        if !in_own_process("change_streams_refresh_wallpapers_displays_and_updates") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("initial state", || h.app.state().ready);
+        let _events = window_events::listen(&h.app).unwrap();
+        h.until("all subscriptions", || {
+            !h.rig.core().update_events.is_empty()
+        });
+        assert_eq!(h.window.get_wallpaper_count(), 0);
+        assert!(!h.window.get_update_available());
+        {
+            let mut core = h.rig.core();
+            core.running = vec![crate::common::running("new-wallpaper", 0, "display-1")];
+            core.display_suffix = " (changed)".into();
+            core.update_status = Some(lively_ui::events::UPDATE_AVAILABLE);
+            core.wallpapers_changed();
+            core.displays_changed();
+            core.update_checked();
+        }
+        h.until("all three changed states", || {
+            h.window.get_wallpaper_count() == 1
+                && h.window.get_displays().row_data(0).as_deref()
+                    == Some("Test display 1 (changed)")
+                && h.window.get_update_available()
+        });
+        {
+            let mut core = h.rig.core();
+            core.running.clear();
+            core.display_suffix = " (again)".into();
+            core.update_status = Some(0);
+            core.wallpapers_changed();
+            core.displays_changed();
+            core.update_checked();
+        }
+        h.until("later stream records", || {
+            h.window.get_wallpaper_count() == 0
+                && h.window.get_displays().row_data(0).as_deref() == Some("Test display 1 (again)")
+                && !h.window.get_update_available()
+        });
+    }
+
     // PROP-02, 06, 08, 09, 10, 12, 13: what the customise panel shows for each kind of control, for
     // an unsupported control type, and for a file without controls.
     #[cfg(windows)]
@@ -3429,11 +3983,7 @@ mod command_integration {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            [
-                "full-00.zip (1/3)",
-                "full-01.zip (2/3)",
-                "full-02.zip (3/3)"
-            ]
+            ["0%", "100%", "33%", "66%"]
         );
         assert_eq!(folders().len(), 3);
 
@@ -4371,5 +4921,157 @@ mod command_integration {
         refresh_controls(&window, &property("ab"));
         assert!(shown == window.get_controls());
         assert_eq!(shown.row_data(0).unwrap().value, "ab");
+    }
+
+    // UI-01, UI-17, LIB-56, UI-26, UI-45, UI-47: window size limits (875x875 / min 700x700),
+    // 35-char customise title truncation, close confirmation during active downloads (Wait vs Yes),
+    // keyboard hidden-icons notice, and web-settings restart-required bar.
+    #[cfg(windows)]
+    #[test]
+    fn window_limits_customise_title_download_close_and_web_restart() {
+        if !in_own_process("window_limits_customise_title_download_close_and_web_restart") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.is_first_run = false;
+            settings.control_panel_opened = true;
+        });
+        let long_title = "1234567890123456789012345678901234567890-overflow";
+        let folder = h.rig.data.path().join("Library/wallpapers/long-item");
+        crate::common::wallpaper(&folder, long_title);
+        std::fs::write(
+            folder.join("LivelyProperties.json"),
+            json!({"on": {"type": "checkbox", "text": "On", "value": true}}).to_string(),
+        )
+        .unwrap();
+
+        h.app.send(Command::SettingsUi);
+        h.until("library loaded", || {
+            h.app.state().ready && h.app.state().library.entries.len() == 1
+        });
+
+        // UI-01: 875x875 default, 700x700 minimum.
+        let limits: Vec<i32> = h.window.invoke_window_limits().iter().collect();
+        assert_eq!(limits, [875, 875, 700, 700]);
+
+        // UI-26: Customise dialog title is truncated to 35 chars + "...".
+        h.window
+            .invoke_action("Customise".into(), folder.to_string_lossy().as_ref().into());
+        h.until("customise open", || {
+            h.window.get_page() == "Customise" && !h.app.state().opening_customise
+        });
+        assert_eq!(
+            h.window.invoke_current_title(),
+            "12345678901234567890123456789012345..."
+        );
+        assert_eq!(lively_ui::customise_title("Short title"), "Short title");
+
+        // UI-45 & UI-47: Wallpaper page notices and web restart-required card.
+        h.rig.core().running = vec![crate::common::running(
+            &folder.to_string_lossy(),
+            1,
+            "display-1",
+        )];
+        h.window.set_page("Wallpaper".into());
+        h.window.invoke_navigate("Wallpaper".into());
+        let has_key = |key: &str| h.window.get_settings().iter().any(|row| row.key == key);
+        let icons_notice = h.app.state().text("IconsHidden.Message");
+        let has_icons_notice = || {
+            h.window
+                .get_settings()
+                .iter()
+                .any(|row| row.description == icons_notice)
+        };
+        assert!(!has_icons_notice());
+        assert!(!has_key("wallpapers:restart-web"));
+
+        h.window.invoke_edit("InputForward".into(), "2".into());
+        h.until("keyboard input saved", || !h.window.get_settings_busy());
+        assert!(has_icons_notice());
+        h.window.invoke_edit("InputForward".into(), "0".into());
+        h.until("off input saved", || !h.window.get_settings_busy());
+        assert!(!has_icons_notice());
+
+        h.rig.take_log();
+        h.window.invoke_edit("CefDiskCache".into(), "true".into());
+        h.until("disk cache saved", || !h.window.get_settings_busy());
+        assert!(has_key("wallpapers:restart-web"));
+        h.window.invoke_activate("wallpapers:restart-web".into());
+        h.until("web restarted", || !h.window.get_settings_busy());
+        assert!(!has_key("wallpapers:restart-web"));
+        let log = h.rig.take_log();
+        assert!(log.contains(&"close category 1".to_owned()), "{log:?}");
+        assert!(
+            log.iter().any(|l| l.starts_with("set ")),
+            "expected restarted web wallpaper: {log:?}"
+        );
+
+        // UI-17 & LIB-56: closing during an active download asks to Wait or Cancel.
+        h.window.set_page("Library".into());
+        h.window.show().unwrap();
+        h.app.state().update_downloading = true;
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(h.window.window().is_visible());
+        assert_eq!(h.window.get_page(), "Confirm close download");
+        assert!(h.window.invoke_dialog_open());
+        // Wait keeps the window open and download running.
+        h.window
+            .invoke_action("close-download-wait".into(), "".into());
+        assert_eq!(h.window.get_page(), "Library");
+        assert!(h.app.state().update_downloading);
+        assert!(h.window.window().is_visible());
+        // Close again and confirm cancellation -> cancels downloads and hides window.
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert_eq!(h.window.get_page(), "Confirm close download");
+        h.window
+            .invoke_action("close-download-cancel".into(), "".into());
+        assert!(!h.app.state().update_downloading);
+        assert!(!h.window.window().is_visible());
+    }
+
+    // UI-23: unhandled UI panics are recorded in the profile's UI log folder and included in log export.
+    #[test]
+    fn unhandled_ui_panic_writes_to_ui_log_and_is_exported() {
+        const ENV_DIR: &str = "LIVELY_UI_PANIC_TEST_DIR";
+        if let Some(dir) = std::env::var_os(ENV_DIR) {
+            let paths = lively_ui::profile_paths(Some(Path::new(&dir))).unwrap();
+            lively_ui::install_panic_log(paths.log_dir_ui);
+            panic!("ui23-deliberate-test-panic");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "command_integration::unhandled_ui_panic_writes_to_ui_log_and_is_exported",
+            ])
+            .env(ENV_DIR, temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "child must exit non-zero on panic"
+        );
+
+        let paths = lively_ui::profile_paths(Some(temp.path())).unwrap();
+        let panic_log = paths.log_dir_ui.join("lively_ui_panic.txt");
+        assert!(
+            panic_log.is_file(),
+            "UI panic log missing: {}",
+            panic_log.display()
+        );
+        let text = std::fs::read_to_string(&panic_log).unwrap();
+        assert!(text.contains("ui23-deliberate-test-panic"), "{text}");
+
+        let archive = temp.path().join("ui-logs.zip");
+        lively_common::logging::extract_log_files(&paths, &archive).unwrap();
+        let extracted = temp.path().join("extracted");
+        lively_common::archive::extract(&archive, &extracted, false).unwrap();
+        let archived = std::fs::read_to_string(extracted.join("UI/lively_ui_panic.txt"))
+            .expect("exported archive missing UI/lively_ui_panic.txt");
+        assert_eq!(archived, text);
     }
 }

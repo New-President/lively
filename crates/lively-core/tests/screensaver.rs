@@ -429,3 +429,125 @@ fn preview_in_the_screensaver_dialog() {
     });
     assert!(!dialog.has_preview());
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// SCR-14: screensaver cover and player windows are borderless, hidden from the taskbar, and cover
+// each display's exact rectangle — including offset/negative-origin and differently sized monitors.
+fn screensaver_windows_cover_each_display_rectangle_exactly() {
+    use lively_models::{DisplayMonitor, Rectangle};
+
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+        settings.wallpaper_arrangement = WallpaperArrangement::per;
+    });
+    let displays = vec![
+        DisplayMonitor {
+            device_id: Some("virtual-1".into()),
+            index: 1,
+            is_primary: true,
+            bounds: Rectangle::new(0, 0, 400, 300),
+            ..Default::default()
+        },
+        DisplayMonitor {
+            device_id: Some("virtual-2".into()),
+            index: 2,
+            is_primary: false,
+            bounds: Rectangle::new(-320, 40, 320, 240),
+            ..Default::default()
+        },
+    ];
+    lively_common::JsonStorage::store(data.temp.path().join("displays.json"), &displays).unwrap();
+    let (folder, file) = data.wallpaper("saver", VIDEO, "saver.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let fake = example("fake_media");
+
+    let player_window =
+        |pid: u32| -> Option<HWND> { lively_common::platform::process_window(pid).ok().flatten() };
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "SaverRects", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        // Set on both displays so the screensaver spawns a player window on each display.
+        core.set(&folder, 1).await.unwrap();
+        core.set(&folder, 2).await.unwrap();
+        core.wait_running(2).await;
+        let desktop_pids: std::collections::BTreeSet<u32> = core
+            .wait_players(PLAYER, 2)
+            .await
+            .into_iter()
+            .map(|p| {
+                let id = p.pid();
+                p.release();
+                id
+            })
+            .collect();
+
+        core.command(&["screensaver", "--show", "true"])
+            .await
+            .unwrap();
+        // Cover windows: one per display, covering each display rectangle exactly.
+        assert_eq!(core.windows(COVER).len(), 2);
+        let mut covers: Vec<_> = core.windows(COVER).into_iter().map(frame).collect();
+        covers.sort_by_key(|c| c.0.left);
+        let expected = [(-320, 40, 0, 280), (0, 0, 400, 300)];
+        for ((rect, style, extended), want) in covers.iter().zip(expected) {
+            assert_eq!((rect.left, rect.top, rect.right, rect.bottom), want);
+            assert_eq!(style & (WS_CAPTION.0 | WS_THICKFRAME.0), 0);
+            assert_ne!(style & WS_POPUP.0, 0);
+            assert_ne!(extended & WS_EX_TOOLWINDOW.0, 0);
+            assert_ne!(extended & WS_EX_NOACTIVATE.0, 0);
+        }
+
+        // Screensaver player windows (placed by TopLayer::attach): both cover their exact displays.
+        let saver_pids: Vec<u32> = core
+            .wait_players(PLAYER, 4)
+            .await
+            .into_iter()
+            .filter_map(|p| {
+                let id = p.pid();
+                p.release();
+                (!desktop_pids.contains(&id)).then_some(id)
+            })
+            .collect();
+        assert_eq!(saver_pids.len(), 2);
+        until("screensaver players placed on their displays", || {
+            let mut rects: Vec<_> = saver_pids
+                .iter()
+                .filter_map(|&pid| player_window(pid))
+                .map(|hwnd| {
+                    let (r, _, _) = frame(hwnd);
+                    (r.left, r.top, r.right, r.bottom)
+                })
+                .collect();
+            rects.sort_unstable();
+            rects == expected
+        })
+        .await;
+        for &pid in &saver_pids {
+            let hwnd = player_window(pid).expect("screensaver player window");
+            let (_, style, extended) = frame(hwnd);
+            assert_eq!(style & (WS_CAPTION.0 | WS_THICKFRAME.0), 0);
+            assert_ne!(extended & WS_EX_TOOLWINDOW.0, 0);
+        }
+
+        core.command(&["screensaver", "--show", "false"])
+            .await
+            .unwrap();
+        assert!(core.windows(COVER).is_empty());
+
+        // Fade-in cover covers the full virtual bounding box of both offset displays.
+        core.command(&["screensaver", "--show", "true", "--fadeIn", "true"])
+            .await
+            .unwrap();
+        let fade = core.windows(COVER);
+        assert_eq!(fade.len(), 1);
+        let (rect, style, extended) = frame(fade[0]);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (-320, 0, 400, 300)
+        );
+        assert_eq!(style & (WS_CAPTION.0 | WS_THICKFRAME.0), 0);
+        assert_ne!(extended & WS_EX_LAYERED.0, 0);
+        core.shut_down().await;
+    });
+}

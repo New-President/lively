@@ -121,6 +121,9 @@ pub fn show_running(ui: &MainWindow, state: &State) {
 /// Whether the grid marks `id`: it runs on the display library clicks go to.
 pub fn is_active(state: &State, id: &str) -> bool {
     use lively_models::WallpaperArrangement as Arrangement;
+    if id.starts_with("gallery:") {
+        return window_gallery::selected(state, id);
+    }
     if !state.settings.remember_selected_screen {
         return false;
     }

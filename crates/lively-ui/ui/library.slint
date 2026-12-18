@@ -1,5 +1,5 @@
 // The library grid with its context menu, and the pages of one wallpaper.
-import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, Palette, ProgressIndicator } from "std-widgets.slint";
 import { Card } from "settings.slint";
 import { UiText } from "text.slint";
 
@@ -15,7 +15,7 @@ export struct TileRow {
     active: [bool],
 }
 
-export component LibraryPage inherits VerticalBox {
+export component LibraryPage inherits Rectangle {
     in property <UiText> text;
     in property <[TileRow]> tiles;
     in property <int> columns: 3;
@@ -26,74 +26,97 @@ export component LibraryPage inherits VerticalBox {
     callback search(string);
     callback thumbnail-range(int, int);
     callback tile-hover(string, bool);
-    padding: 0;
-
-    if root.core-busy: Text { text: root.text.restoring; wrap: word-wrap; }
-    LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
-    HorizontalBox {
-        padding: 0;
-        Button { text: root.text.add-wallpaper; clicked => { root.open-page("Add wallpaper"); } }
-        Button {
-            text: root.wallpaper-count > 0 ? root.text.control-panel + " (" + root.wallpaper-count + ")" : root.text.control-panel;
-            clicked => { root.open-page("Control panel"); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    ListView {
-        changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / 244px)) * root.columns, (ceil(self.height / 244px) + 1) * root.columns); }
-        for row in root.tiles: HorizontalBox {
-            height: 244px;
-            padding: 4px;
-            // Clear of the scroll bar.
-            padding-right: 16px;
-            spacing: 12px;
-            for title[index] in row.titles: Card {
-                horizontal-stretch: 1;
-                border-width: row.active[index] ? 2px : 1px;
-                border-color: row.active[index] ? Palette.accent-background : Palette.border;
-                menu := ContextMenuArea {
-                    enabled: row.progress[index] == "";
-                    Menu {
-                        MenuItem { title: root.text.about-wallpaper; activated => { root.action("Details", row.ids[index]); } }
-                        MenuItem { title: root.text.set; activated => { root.action("set", row.ids[index]); } }
-                        MenuItem { title: root.text.preview; activated => { root.action("Preview", row.ids[index]); } }
-                        MenuItem { title: root.text.customise; enabled: row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
-                        MenuItem { title: root.text.show-on-disk; activated => { root.action("Show", row.ids[index]); } }
-                        MenuItem { title: root.text.share; activated => { root.action("Share", row.ids[index]); } }
-                        MenuItem { title: root.text.delete; activated => { root.action("Delete", row.ids[index]); } }
-                        MenuItem { title: root.text.edit-metadata; activated => { root.action("Edit", row.ids[index]); } }
-                    }
-                    hover := TouchArea {
-                        changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
-                        clicked => { if row.progress[index] == "" { root.action("set", row.ids[index]); } }
-                        VerticalBox {
-                            padding: 10px;
-                            spacing: 8px;
-                            Image { source: row.images[index]; image-fit: cover; height: 135px; min-width: 0; }
-                            Text { text: row.subscribed[index] ? "☁ " + title : title; font-size: 15px; overflow: elide; vertical-stretch: 1; }
-                            if row.progress[index] != "": HorizontalBox {
-                                padding: 0;
-                                spacing: 6px;
-                                Text { text: row.progress[index]; horizontal-stretch: 1; vertical-alignment: center; }
-                                Button { text: root.text.cancel; accessible-label: root.text.cancel + ": " + title; clicked => { root.action("gallery-cancel", row.ids[index]); } }
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    FocusScope {
+        enabled: !root.core-busy;
+        VerticalBox {
+            padding: 0;
+            LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
+            HorizontalBox {
+                padding: 0;
+                Button { text: root.text.add-wallpaper; clicked => { root.open-page("Add wallpaper"); } }
+                Button {
+                    text: root.wallpaper-count > 0 ? root.text.control-panel + " (" + root.wallpaper-count + ")" : root.text.control-panel;
+                    clicked => { root.open-page("Control panel"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            ListView {
+                changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / 244px)) * root.columns, (ceil(self.height / 244px) + 1) * root.columns); }
+                for row in root.tiles: HorizontalBox {
+                    height: 244px;
+                    padding: 4px;
+                    // Clear of the scroll bar.
+                    padding-right: 16px;
+                    spacing: 12px;
+                    for title[index] in row.titles: Card {
+                        horizontal-stretch: 1;
+                        border-width: row.active[index] ? 2px : 1px;
+                        border-color: row.active[index] ? Palette.accent-background : Palette.border;
+                        menu := ContextMenuArea {
+                            Menu {
+                                MenuItem { title: root.text.about-wallpaper; enabled: row.progress[index] == ""; activated => { root.action("Details", row.ids[index]); } }
+                                MenuItem { title: root.text.set; activated => { root.action("set", row.ids[index]); } }
+                                MenuItem { title: root.text.preview; enabled: row.progress[index] == ""; activated => { root.action("Preview", row.ids[index]); } }
+                                MenuItem { title: root.text.customise; enabled: row.progress[index] == "" && row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
+                                MenuItem { title: root.text.show-on-disk; enabled: row.progress[index] == ""; activated => { root.action("Show", row.ids[index]); } }
+                                MenuItem { title: root.text.share; enabled: row.progress[index] == ""; activated => { root.action("Share", row.ids[index]); } }
+                                MenuItem { title: root.text.delete; enabled: row.progress[index] == ""; activated => { root.action("Delete", row.ids[index]); } }
+                                MenuItem { title: root.text.edit-metadata; enabled: row.progress[index] == ""; activated => { root.action("Edit", row.ids[index]); } }
                             }
-                            if row.progress[index] == "": HorizontalBox {
-                                padding: 0;
-                                spacing: 6px;
-                                Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }
-                                more := Button {
-                                    text: "…";
-                                    width: 40px;
-                                    accessible-label: title;
-                                    clicked => { menu.show({ x: more.absolute-position.x - menu.absolute-position.x, y: more.absolute-position.y - menu.absolute-position.y }); }
+                            hover := TouchArea {
+                                changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
+                                clicked => { root.action("set", row.ids[index]); }
+                                VerticalBox {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    Image { source: row.images[index]; image-fit: cover; height: 135px; min-width: 0; }
+                                    Text { text: row.subscribed[index] ? "☁ " + title : title; font-size: 15px; overflow: elide; vertical-stretch: 1; }
+                                    if row.progress[index] != "": HorizontalBox {
+                                        padding: 0;
+                                        spacing: 6px;
+                                        Text { text: row.progress[index]; horizontal-stretch: 1; vertical-alignment: center; }
+                                        Button { text: root.text.cancel; accessible-label: root.text.cancel + ": " + title; clicked => { root.action("gallery-cancel", row.ids[index]); } }
+                                    }
+                                    if row.progress[index] == "": HorizontalBox {
+                                        padding: 0;
+                                        spacing: 6px;
+                                        Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }
+                                        more := Button {
+                                            text: "…";
+                                            width: 40px;
+                                            accessible-label: title;
+                                            clicked => { menu.show({ x: more.absolute-position.x - menu.absolute-position.x, y: more.absolute-position.y - menu.absolute-position.y }); }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    // Keeps the last row's cards as wide as the others.
+                    for spare in max(0, root.columns - row.titles.length): Rectangle { horizontal-stretch: 1; }
                 }
             }
-            // Keeps the last row's cards as wide as the others.
-            for spare in max(0, root.columns - row.titles.length): Rectangle { horizontal-stretch: 1; }
+        }
+    }
+    // Upstream's BusyPanel covers the library while Create/Edit is preparing a preview.
+    if root.core-busy: Rectangle {
+        background: Palette.background.with-alpha(0.7);
+        TouchArea { }
+        ProgressIndicator {
+            indeterminate: true;
+            width: 140px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.text.restoring;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            x: 16px;
+            width: parent.width - 32px;
+            y: parent.height / 2 + 24px;
         }
     }
 }

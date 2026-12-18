@@ -1,4 +1,5 @@
 #![cfg(windows)]
+mod support;
 use lively_ipc::{
     AppUpdaterClient, CommandsClient, DisplayManagerClient, UserSettingsClient,
     WinDesktopCoreClient,
@@ -26,13 +27,12 @@ fn all_services_over_real_pipe_and_clean_shutdown() {
         .insert("FutureSetting".into(), serde_json::json!({"keep":true}));
     lively_common::JsonStorage::store(temp.path().join("Settings.json"), &seed).unwrap();
     let pipe = format!(r"\\.\pipe\LivelyRust.Core.Test.{}", std::process::id());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_Lively"));
+    if let Some(watchdog) = support::harness::find_watchdog() {
+        command.env("LIVELY_WATCHDOG", watchdog);
+    }
     let mut core = Core(
-        Command::new(env!("CARGO_BIN_EXE_Lively"))
-            .env(
-                "LIVELY_WATCHDOG",
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target-lively-cli/debug/lively-watchdog.exe"),
-            )
+        command
             .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
             .arg(temp.path())
             .spawn()

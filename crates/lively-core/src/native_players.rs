@@ -680,25 +680,28 @@ async fn cancel_mpv(player: &Arc<MpvPlayer>) -> anyhow::Result<End> {
 
 async fn mpv_command(player: &Arc<MpvPlayer>, input: Input, emit: &Emit, id: &str) {
     let result = match input {
-        Input::Message(command) if matches!(*command, IpcMessage::LivelyScreenshotCmd(_)) => {
-            let IpcMessage::LivelyScreenshotCmd(command) = *command else {
+        Input::Message(command) => match *command {
+            IpcMessage::LivelyScreenshotCmd(command) => {
+                let Some(path) = command.file_path else {
+                    return;
+                };
+                let capture = player.clone();
+                let target = PathBuf::from(&path);
+                let result = blocking(move || Ok(capture.screenshot(&target)?)).await;
+                screenshot_result(
+                    emit,
+                    id,
+                    &file_name(&path),
+                    result.err().map(|e| e.to_string()).as_deref(),
+                );
                 return;
-            };
-            let Some(path) = command.file_path else {
-                return;
-            };
-            let capture = player.clone();
-            let target = PathBuf::from(&path);
-            let result = blocking(move || Ok(capture.screenshot(&target)?)).await;
-            screenshot_result(
-                emit,
-                id,
-                &file_name(&path),
-                result.err().map(|e| e.to_string()).as_deref(),
-            );
-            return;
-        }
-        Input::Message(command) => player.send_message(&command),
+            }
+            IpcMessage::LivelySuspendCmd(_) => player.pause(),
+            IpcMessage::LivelyResumeCmd(_) => player.play(),
+            IpcMessage::LivelyVolumeCmd(volume) => player.set_volume(volume.volume),
+            IpcMessage::LivelyReloadCmd(_) => player.seek(0.0, PlaybackPosType::AbsolutePercent),
+            other => player.send_message(&other),
+        },
         Input::Seek { position, relative } => player.seek(
             position,
             if relative {

@@ -47,13 +47,11 @@ impl Drop for Pinned {
 #[ignore = "requires cargo build -p lively-core --example watchdog_fixture and built LIVELY_WATCHDOG helper"]
 // WDOG-04: real helper survives abrupt parent death and kills an explicitly tracked non-job parked child.
 fn helper_survives_parent_job_lifetime_and_cleans_tracked_fixture() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fixture = std::env::var_os("LIVELY_WATCHDOG_FIXTURE")
+        .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or(root.join("target-lively-core/debug/examples/watchdog_fixture.exe"));
-    let helper = std::env::var_os("LIVELY_WATCHDOG")
-        .map(std::path::PathBuf::from)
-        .unwrap_or(root.join("target-lively-cli/debug/lively-watchdog.exe"));
+        .unwrap_or_else(|| support::harness::example("watchdog_fixture"));
+    let helper = support::harness::watchdog_executable();
     let mut parent = Parent(
         Command::new(fixture)
             .env("LIVELY_WATCHDOG", helper)

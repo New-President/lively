@@ -4,7 +4,7 @@ use crate::{state::State, wallpapers::Wallpapers};
 use lively_desktop::contract::*;
 use lively_models::*;
 use serde_json::Value;
-use std::path::Path;
+use std::{cell::RefCell, collections::HashMap, path::Path};
 use windows::{
     Win32::{
         Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
@@ -19,6 +19,21 @@ pub const FIRST_ID: u64 = 1 << 41;
 const IDS_PER_WINDOW: u64 = 1 << 16;
 /// Upstream's window size in device independent units.
 const SIZE: (i32, i32) = (1281, 762);
+
+struct ViewerMeta {
+    title: String,
+    please_wait: String,
+    initialized: bool,
+}
+
+thread_local! {
+    static VIEWERS: RefCell<HashMap<isize, ViewerMeta>> = RefCell::new(HashMap::new());
+}
+
+/// UI-64: upstream's resize title (`WallpaperPreview.xaml.cs:100`).
+pub fn format_preview_title(width: i32, height: i32, title: &str) -> String {
+    format!("{width}x{height} - {title}")
+}
 
 /// Puts the player window inside the preview window and keeps it filling it.
 struct Inside(isize);
@@ -79,8 +94,17 @@ unsafe extern "system" fn procedure(
     // SAFETY: parameters are passed on unchanged; the child is queried from this window.
     unsafe {
         match message {
-            // The player is asked to leave first; the core destroys the window after that.
+            // UI-63: cannot close until the wallpaper finishes loading (or fails).
+            // Once loaded, the player is asked to leave first; the core destroys the window after.
             WM_CLOSE => {
+                let ready = VIEWERS.with(|map| {
+                    map.borrow()
+                        .get(&(window.0 as isize))
+                        .is_none_or(|meta| meta.initialized)
+                });
+                if !ready {
+                    return LRESULT(0);
+                }
                 let _ = ShowWindow(window, SW_HIDE);
                 let _ = PostThreadMessageW(
                     windows::Win32::System::Threading::GetCurrentThreadId(),
@@ -90,11 +114,60 @@ unsafe extern "system" fn procedure(
                 );
                 LRESULT(0)
             }
+            // UI-63: show "Please wait" while loading, before the player covers the client area.
+            WM_PAINT => {
+                let loading_text = VIEWERS.with(|map| {
+                    map.borrow()
+                        .get(&(window.0 as isize))
+                        .filter(|meta| !meta.initialized)
+                        .map(|meta| meta.please_wait.clone())
+                });
+                if let Some(text) = loading_text {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(window, &mut ps);
+                    let mut area = RECT::default();
+                    if GetClientRect(window, &mut area).is_ok() {
+                        FillRect(hdc, &area, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                        SetBkMode(hdc, TRANSPARENT);
+                        SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+                        let old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+                        let mut wide: Vec<u16> = text.encode_utf16().collect();
+                        let _ = DrawTextW(
+                            hdc,
+                            &mut wide,
+                            &mut area,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        SelectObject(hdc, old_font);
+                    }
+                    let _ = EndPaint(window, &ps);
+                    return LRESULT(0);
+                }
+                DefWindowProcW(window, message, wparam, lparam)
+            }
+            // UI-64: resize the embedded player and show "WxH - title".
             WM_SIZE => {
                 if let Ok(child) = GetWindow(window, GW_CHILD) {
                     let _ = fill(window, child);
+                    let mut area = RECT::default();
+                    if GetClientRect(window, &mut area).is_ok() {
+                        let formatted = VIEWERS.with(|map| {
+                            map.borrow().get(&(window.0 as isize)).map(|meta| {
+                                format_preview_title(area.right, area.bottom, &meta.title)
+                            })
+                        });
+                        if let Some(text) = formatted {
+                            let _ = SetWindowTextW(window, &HSTRING::from(text));
+                        }
+                    }
                 }
                 LRESULT(0)
+            }
+            WM_DESTROY => {
+                VIEWERS.with(|map| {
+                    map.borrow_mut().remove(&(window.0 as isize));
+                });
+                DefWindowProcW(window, message, wparam, lparam)
             }
             _ => DefWindowProcW(window, message, wparam, lparam),
         }
@@ -106,9 +179,37 @@ struct Window {
     players: Wallpapers,
 }
 
+impl Window {
+    fn sync_initialized(&self) {
+        let done = self.players.running.is_empty()
+            || self.players.running.values().any(|running| running.ready);
+        if !done {
+            return;
+        }
+        let changed = VIEWERS.with(|map| {
+            if let Some(meta) = map.borrow_mut().get_mut(&(self.handle.0 as isize))
+                && !meta.initialized
+            {
+                meta.initialized = true;
+                return true;
+            }
+            false
+        });
+        if changed {
+            // SAFETY: invalidates this thread's own live preview window so loading text clears.
+            unsafe {
+                let _ = InvalidateRect(Some(self.handle), None, true);
+            }
+        }
+    }
+}
+
 impl Drop for Window {
     fn drop(&mut self) {
         let _ = self.players.close_all();
+        VIEWERS.with(|map| {
+            map.borrow_mut().remove(&(self.handle.0 as isize));
+        });
         // SAFETY: created on this thread.
         unsafe {
             if IsWindow(Some(self.handle)).as_bool() {
@@ -178,7 +279,9 @@ impl Viewers {
             .and_then(|window| lively_common::platform::window_rect(window).ok());
         let work = display.working_area;
         let place = placement(ui.unwrap_or(work), work, SIZE);
-        let title = HSTRING::from(model.title.clone().unwrap_or_default());
+        let title_text = model.title.clone().unwrap_or_default();
+        let please_wait = state.resources.get("PleaseWait.Text").to_owned();
+        let title = HSTRING::from(title_text.as_str());
         let class = HSTRING::from(CLASS);
         // SAFETY: static procedure and terminated strings that outlive the calls; a second
         // registration fails harmlessly.
@@ -207,6 +310,16 @@ impl Viewers {
                 None,
             )?
         };
+        VIEWERS.with(|map| {
+            map.borrow_mut().insert(
+                handle.0 as isize,
+                ViewerMeta {
+                    title: title_text,
+                    please_wait,
+                    initialized: false,
+                },
+            );
+        });
         let mut players = Wallpapers::new(
             Vec::new(),
             Box::new(Inside(handle.0 as isize)),
@@ -233,6 +346,7 @@ impl Viewers {
             // Ordinary windows even for a picture: the system wallpaper is left alone.
             true,
         )?;
+        window.sync_initialized();
         // SAFETY: the window just created.
         unsafe {
             let _ = SetForegroundWindow(handle);
@@ -250,12 +364,14 @@ impl Viewers {
             {
                 tracing::warn!(%error, "wallpaper preview");
             }
+            window.sync_initialized();
         }
     }
 
     /// Destroy windows the user closed once their players are gone.
     pub fn tick(&mut self) {
         self.windows.retain_mut(|window| {
+            window.sync_initialized();
             // SAFETY: a query on this thread's window.
             if unsafe { IsWindowVisible(window.handle) }.as_bool() {
                 return true;
