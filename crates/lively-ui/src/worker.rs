@@ -10,7 +10,7 @@ use lively_ipc::{self as ipc, desktop, settings};
 use lively_models::{AppThemeBackground, SettingsModel, WallpaperType};
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     time::Duration,
 };
 #[path = "settings_wire.rs"]
@@ -256,6 +256,9 @@ pub struct WorkerOptions {
     pub data_root: Option<PathBuf>,
     /// `None`: ask Windows.
     pub host: Option<HostFacts>,
+    /// What installing the WebView2 runtime does to the PC (UI-12). `None`: the real download
+    /// and setup.
+    pub webview: Option<std::sync::Arc<Mutex<dyn crate::webview::Steps + Send>>>,
 }
 
 impl Default for WorkerOptions {
@@ -264,6 +267,7 @@ impl Default for WorkerOptions {
             icons: Box::new(settings_effects::WindowsDesktopIcons),
             data_root: None,
             host: None,
+            webview: None,
         }
     }
 }
@@ -1368,9 +1372,17 @@ impl Session {
             }
             Command::InstallWebView2 => {
                 let temp = self.paths()?.temp_dir;
-                let packaged = crate::webview::is_packaged();
-                let installed = tokio::task::spawn_blocking(move || {
-                    crate::webview::install(packaged, &temp, &mut crate::webview::System)
+                let packaged = self
+                    .host
+                    .as_ref()
+                    .map_or_else(crate::webview::is_packaged, |host| host.packaged);
+                let steps = self.options.webview.clone();
+                let installed = tokio::task::spawn_blocking(move || match steps {
+                    Some(steps) => {
+                        let mut steps = steps.lock().unwrap_or_else(|e| e.into_inner());
+                        crate::webview::install(packaged, &temp, &mut *steps)
+                    }
+                    None => crate::webview::install(packaged, &temp, &mut crate::webview::System),
                 })
                 .await
                 .map_err(internal)?;

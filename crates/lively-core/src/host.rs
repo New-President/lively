@@ -921,6 +921,7 @@ pub fn run() -> anyhow::Result<()> {
                     let _ = call.reply.send(Ok(vec![]));
                     continue;
                 }
+                let running_before = state.wallpapers.as_ref().map_or(0, |w| w.running.len());
                 let response = handle(&mut state, &call, &mut quit);
                 let screenshot = screenshot.or_else(|| state.pending_screenshot.take());
                 let (requested, results) = match state.wallpapers.as_mut() {
@@ -1108,22 +1109,25 @@ pub fn run() -> anyhow::Result<()> {
                         glue.update_checked(&state);
                     }
                 }
-                if call.method == "__player.event" {
-                    match &response {
-                        Ok(value) if value == &[1] => {
-                            notify(&mut subscribers, "desktop.subscribe_wallpaper_changed")
+                let player_changed = call.method == "__player.event"
+                    && matches!(&response, Ok(value) if value == &[1]);
+                let removed =
+                    state.wallpapers.as_ref().map_or(0, |w| w.running.len()) < running_before;
+                if player_changed || removed {
+                    notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
+                }
+                if call.method == "__player.event"
+                    && let Err(error) = &response
+                {
+                    notify_bytes(
+                        &mut subscribers,
+                        "desktop.subscribe_wallpaper_error",
+                        desktop::WallpaperErrorResponse {
+                            error: crate::plugins::error_category(&error.to_string()),
+                            error_msg: error.to_string(),
                         }
-                        Err(error) => notify_bytes(
-                            &mut subscribers,
-                            "desktop.subscribe_wallpaper_error",
-                            desktop::WallpaperErrorResponse {
-                                error: crate::plugins::error_category(&error.to_string()),
-                                error_msg: error.to_string(),
-                            }
-                            .encode_to_vec(),
-                        ),
-                        _ => {}
-                    }
+                        .encode_to_vec(),
+                    );
                 }
                 if call.method == "update.check_update"
                     || call.method == "update.switch_release_channel"
@@ -1189,7 +1193,7 @@ pub fn run() -> anyhow::Result<()> {
             {
                 playback.tick(&state.settings, wallpapers)?;
             }
-            subscribers.retain(|(_, s)| !s.is_closed());
+            subscribers.retain(subscriber_connected);
             preview.tick(&mut state);
             viewers.tick();
             telemetry.refresh_many(
@@ -1504,13 +1508,24 @@ type Subscriber = (
     &'static str,
     tokio::sync::mpsc::Sender<Result<Vec<u8>, Status>>,
 );
+fn subscriber_connected((method, sender): &Subscriber) -> bool {
+    let connected = !sender.is_closed();
+    if !connected {
+        tracing::debug!(method, "RPC subscriber disconnected");
+    }
+    connected
+}
 fn notify(subscribers: &mut Vec<Subscriber>, method: &str) {
     // Empty notifications are invalidations; a slow consumer is disconnected, never an idle poll.
-    subscribers.retain(|(name, sender)| *name != method || sender.try_send(Ok(vec![])).is_ok());
+    subscribers.retain(|subscriber @ (name, sender)| {
+        subscriber_connected(subscriber) && (*name != method || sender.try_send(Ok(vec![])).is_ok())
+    });
 }
 fn notify_bytes(subscribers: &mut Vec<Subscriber>, method: &str, payload: Vec<u8>) {
-    subscribers
-        .retain(|(name, sender)| *name != method || sender.try_send(Ok(payload.clone())).is_ok());
+    subscribers.retain(|subscriber @ (name, sender)| {
+        subscriber_connected(subscriber)
+            && (*name != method || sender.try_send(Ok(payload.clone())).is_ok())
+    });
 }
 
 fn handle(state: &mut State, call: &Call, quit: &mut bool) -> Result<Vec<u8>, Status> {
@@ -1903,7 +1918,8 @@ fn handle_with(
             }
             Ok(vec![])
         }
-        "desktop.subscribe_wallpaper_changed"
+        "__rpc.prune_subscribers"
+        | "desktop.subscribe_wallpaper_changed"
         | "desktop.subscribe_wallpaper_error"
         | "desktop.subscribe_update_wallpaper"
         | "display.subscribe_display_changed" => Ok(vec![]),

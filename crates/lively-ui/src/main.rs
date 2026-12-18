@@ -56,6 +56,9 @@ struct State {
     /// Wallpaper waiting for the user to choose a display.
     pending: Option<String>,
     pickers: lively_ui::pickers::DialogQueue<PickerJob>,
+    /// Tests answer the native dialogs themselves (UI-24).
+    #[cfg(test)]
+    picker_fake: Option<PickerFake>,
     release_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     /// The tip that points at the control panel was shown by this window (UI-10). A settings
     /// read that was under way when the flag was stored can bring the old value back, so the
@@ -93,6 +96,10 @@ struct State {
     /// Page to return to if the user chooses "Wait" on the close-during-download dialog.
     close_return_page: String,
 }
+
+/// What a test answers a native dialog with.
+#[cfg(test)]
+type PickerFake = Arc<dyn Fn(&PickerRequest) -> Result<Picked, lively_ui::UiError> + Send + Sync>;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum AppTarget {
@@ -254,15 +261,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lively_ui::install_panic_log(paths.log_dir_ui);
     }
     let args = lively_ui::StartArgs::parse(std::env::args().skip(1)).map_err(|e| e.0)?;
+    let test_pipe = std::env::var("LIVELY_UI_TEST_PIPE");
+    let pipe = test_pipe
+        .clone()
+        .unwrap_or(lively_ipc::default_pipe_name()?);
+    // UI-21: without a core there is nothing to show, so no window is built either.
+    if let Err(error) = require_core(&pipe) {
+        eprintln!("{error}");
+        // A test pipe is the test's own: a modal box would hold its process.
+        if test_pipe.is_err() {
+            lively_ui::shell::message_box("Lively Wallpaper", window_events::NO_CORE);
+        } else {
+            eprintln!("{}", window_events::NO_CORE);
+        }
+        std::process::exit(1);
+    }
     let window = MainWindow::new()?;
     if let Some(page) = args.start_page() {
         window.set_page(page.into());
-    }
-    let pipe = std::env::var("LIVELY_UI_TEST_PIPE").unwrap_or(lively_ipc::default_pipe_name()?);
-    if let Err(error) = require_core(&pipe) {
-        eprintln!("{error}");
-        lively_ui::shell::message_box("Lively Wallpaper", window_events::NO_CORE);
-        std::process::exit(1);
     }
     let worker = Worker::spawn(pipe.clone()).map_err(|e| e.0)?;
     let app = App {
@@ -291,10 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .spawn(move || {
             // Deliberately detached: stdin can remain blocked while the user
             // closes the window. Process teardown releases the OS read handle.
-            if let Err(error) = read_commands(std::io::stdin().lock(), |command| {
-                weak.upgrade_in_event_loop(move |ui| apply_core_command(&ui, command))
-                    .is_ok()
-            }) {
+            if let Err(error) = follow_core_commands(&weak, std::io::stdin().lock()) {
                 eprintln!("UI command input: {error}");
             }
         })?;
@@ -304,6 +317,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(events);
     drop(worker);
     Ok(())
+}
+
+/// UI-20: apply the core's lines (`WM SHOW`, `LM SHOWBUSY` and the others) on the event loop,
+/// in order, until the stream ends or the event loop has closed.
+fn follow_core_commands(
+    window: &slint::Weak<MainWindow>,
+    input: impl std::io::BufRead,
+) -> std::io::Result<()> {
+    read_commands(input, |command| {
+        window
+            .upgrade_in_event_loop(move |ui| apply_core_command(&ui, command))
+            .is_ok()
+    })
 }
 
 /// The UI is only a window onto a running core (UI-21).
@@ -645,6 +671,9 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
         );
     }
     state.settings = *bundle.settings;
+    // UI-36: turning animations off puts the card that is playing back to its still picture.
+    let stop_clip = state.settings.ui_mode.0 != UI_MODE_NORMAL
+        && (state.hover.is_some() || state.animation.is_some());
     state.context = bundle.context;
     state.ready = true;
     ui.set_music_restart_needed(state.context.music_restart_needed);
@@ -697,6 +726,9 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
     }
     window_events::show_running(ui, &state);
     drop(state);
+    if stop_clip {
+        stop_animation(app, ui);
+    }
     window_screensaver::refresh(app);
     window_gallery::start(app);
     if let (true, Some(root)) = (rescan, root) {
@@ -1894,11 +1926,15 @@ fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
     let owner = native_owner(ui);
     let dark = ui.get_theme() == 2;
     let handle = app.clone();
+    #[cfg(test)]
+    let fake = app.state().picker_fake.clone();
     let spawned = std::thread::Builder::new()
         .name("lively-ui-picker".into())
         .spawn(move || {
             use lively_ui::pickers;
             let picked = match request {
+                #[cfg(test)]
+                _ if fake.is_some() => (fake.as_ref().unwrap())(&request),
                 PickerRequest::Application => {
                     pickers::files(owner, false, &filter).and_then(|paths| {
                         let Some(path) = paths.into_iter().next() else {
@@ -3765,8 +3801,9 @@ mod command_integration {
                 .any(|row| row.titles.iter().any(|title| title == "Before edit"))
         });
         h.rig.core().edit_title = Some("After edit".into());
-        h.window
-            .invoke_action("Edit".into(), folder.to_string_lossy().into_owned().into());
+        // The id the tile carries is what the menu's Edit sends.
+        let id = h.app.state().library.entries[0].id.clone();
+        h.window.invoke_action("Edit".into(), id.clone().into());
         h.until("edited tile", || {
             h.window
                 .get_tiles()
@@ -3775,22 +3812,12 @@ mod command_integration {
         });
         assert_eq!(h.window.get_page(), "Library");
         assert!(h.window.get_notification().ends_with("After edit"));
-        assert_eq!(
-            h.app
-                .state()
-                .library
-                .entries
-                .iter()
-                .filter(|entry| entry.id == folder.to_string_lossy())
-                .count(),
-            1
-        );
-        assert!(
-            h.rig
-                .core()
-                .log
-                .contains(&format!("edit {}", folder.display()))
-        );
+        // The old tile is replaced, not kept beside the new one.
+        assert_eq!(h.tile_titles(), ["After edit"]);
+        assert_eq!(h.app.state().library.entries.len(), 1);
+        assert_eq!(h.app.state().library.entries[0].id, id);
+        assert!(h.rig.core().log.contains(&format!("edit {id}")));
+        assert!(Path::new(&id).ends_with(Path::new("wallpapers/editable")));
     }
 
     // RPC-21: production stream listener -> event-loop dispatch -> real RPC refreshes.
@@ -5100,6 +5127,661 @@ mod command_integration {
         close();
         assert_ne!(h.window.get_page(), "Confirm close download");
         assert!(!h.window.window().is_visible());
+    }
+
+    // ---- Interface rows proven through the window on the fake core -------------------------
+
+    /// Bytes the test hands to the listener one chunk at a time, like the core writing to a pipe.
+    struct Feed {
+        chunks: mpsc::Receiver<Vec<u8>>,
+        pending: std::collections::VecDeque<u8>,
+    }
+
+    impl std::io::Read for Feed {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.pending.is_empty() {
+                match self.chunks.recv() {
+                    Ok(chunk) => self.pending.extend(chunk),
+                    Err(_) => return Ok(0),
+                }
+            }
+            let count = out.len().min(self.pending.len());
+            for (slot, byte) in out.iter_mut().zip(self.pending.drain(..count)) {
+                *slot = byte;
+            }
+            Ok(count)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Harness {
+        /// Run the event loop for `wait`, to see that something does not happen.
+        fn pump(&self, wait: std::time::Duration) {
+            let end = std::time::Instant::now() + wait;
+            while std::time::Instant::now() < end {
+                if let Ok(Event::Invoke(event)) = self
+                    .events
+                    .recv_timeout(std::time::Duration::from_millis(10))
+                {
+                    event();
+                }
+                slint::platform::update_timers_and_animations();
+            }
+        }
+
+        fn tile_titles(&self) -> Vec<String> {
+            self.window
+                .get_tiles()
+                .iter()
+                .flat_map(|row| {
+                    row.titles
+                        .iter()
+                        .map(|title| title.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        }
+    }
+
+    // UI-20: each line the core writes to the window's input (`WM SHOW`, `LM SHOWBUSY`,
+    // `LM HIDEBUSY`, `LM SHOWCUSTOMISEPANEL`, `LM SHOWAPPUPDATEPAGE`, and the saved rectangle)
+    // reaches the window in order through the listener `main` starts; a line it does not know is
+    // skipped; the end of the input only ends the listener, not the window.
+    #[cfg(windows)]
+    #[test]
+    fn core_lines_drive_the_window_one_by_one() {
+        if !in_own_process("core_lines_drive_the_window_one_by_one") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let (feed, chunks) = mpsc::channel::<Vec<u8>>();
+        let weak = h.window.as_weak();
+        let reader = std::thread::spawn(move || {
+            let input = Feed {
+                chunks,
+                pending: Default::default(),
+            };
+            follow_core_commands(&weak, std::io::BufReader::new(input))
+        });
+        let send = |line: &str| feed.send(line.as_bytes().to_vec()).unwrap();
+
+        assert!(!h.window.get_core_busy());
+        send("LM SHOWBUSY\n");
+        h.until("busy shown", || h.window.get_core_busy());
+        send("lm hidebusy\r\n");
+        h.until("busy hidden", || !h.window.get_core_busy());
+
+        h.window.set_page("Library".into());
+        send("LM SHOWCUSTOMISEPANEL\n");
+        h.until("control panel", || h.window.get_page() == "Control panel");
+        send("LM UNKNOWN\nWM SHOW extra\n");
+        send("LM SHOWAPPUPDATEPAGE\n");
+        h.until("update page", || h.window.get_page() == "Updates");
+
+        h.window.show().unwrap();
+        h.window.hide().unwrap();
+        assert!(!h.window.window().is_visible());
+        send("WM SHOW\n");
+        h.until("shown", || h.window.window().is_visible());
+
+        send("WM RECT 5 6 900 700\n");
+        h.until("rectangle", || {
+            h.window.window().size() == slint::PhysicalSize::new(900, 700)
+        });
+
+        // The window stays when the input ends.
+        drop(feed);
+        reader.join().unwrap().unwrap();
+        assert!(h.window.window().is_visible());
+    }
+
+    // UI-24: of several native dialogs asked for at once only one is open; the others wait and
+    // open in the order they were asked, whether the one before was answered, cancelled or failed.
+    #[cfg(windows)]
+    #[test]
+    fn native_dialog_requests_wait_in_order() {
+        if !in_own_process("native_dialog_requests_wait_in_order") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let started = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let log = started.clone();
+        h.app.state().picker_fake = Some(Arc::new(move |request| {
+            let name = match request {
+                PickerRequest::Application => "application",
+                PickerRequest::Theme => "theme",
+                PickerRequest::Logs => "logs",
+                PickerRequest::WallpaperDir => "folder",
+                _ => "other",
+            };
+            // Noted before waiting: a second dialog opened at the same time would show here.
+            log.lock().unwrap().push(name);
+            let opened = gate.lock().unwrap();
+            opened
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap();
+            match name {
+                "theme" => Err(lively_ui::UiError("theme dialog failed".into())),
+                _ => Ok(Picked::Cancelled),
+            }
+        }));
+        let seen = || started.lock().unwrap().clone();
+
+        launch_picker(&h.app, PickerRequest::Application);
+        launch_picker(&h.app, PickerRequest::Theme);
+        launch_picker(&h.app, PickerRequest::Logs);
+        launch_picker(&h.app, PickerRequest::WallpaperDir);
+        h.until("first dialog", || !seen().is_empty());
+        h.pump(std::time::Duration::from_millis(300));
+        assert_eq!(seen(), ["application"], "only one dialog is open");
+
+        release.send(()).unwrap();
+        h.until("second dialog", || seen().len() == 2);
+        h.pump(std::time::Duration::from_millis(200));
+        assert_eq!(seen(), ["application", "theme"]);
+
+        // A dialog that fails reports it and still hands over.
+        release.send(()).unwrap();
+        h.until("third dialog", || seen().len() == 3);
+        assert_eq!(h.window.get_notification(), "theme dialog failed");
+        h.pump(std::time::Duration::from_millis(200));
+        assert_eq!(seen(), ["application", "theme", "logs"]);
+
+        release.send(()).unwrap();
+        h.until("fourth dialog", || seen().len() == 4);
+        assert_eq!(seen(), ["application", "theme", "logs", "folder"]);
+
+        // With nothing waiting, the next request opens at once.
+        release.send(()).unwrap();
+        h.until("queue idle", || {
+            h.pump(std::time::Duration::from_millis(50));
+            h.app
+                .state()
+                .pickers
+                .request(PickerJob {
+                    request: PickerRequest::Logs,
+                    initial: String::new(),
+                    filter: String::new(),
+                    identity: None,
+                })
+                .is_some()
+        });
+    }
+
+    // UI-36: turning UI animations off stores `UIMode` lite, puts the card that is playing back
+    // to its picture and keeps hovered cards still; turning them on plays them again.
+    #[cfg(windows)]
+    #[test]
+    fn ui_animations_off_means_lite_and_still_cards() {
+        if !in_own_process("ui_animations_off_means_lite_and_still_cards") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        let folder = h.rig.data.path().join("Library/wallpapers/moving");
+        crate::common::wallpaper(&folder, "Moving");
+        {
+            let mut info: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(folder.join("LivelyInfo.json")).unwrap())
+                    .unwrap();
+            info["Preview"] = "preview.gif".into();
+            std::fs::write(folder.join("LivelyInfo.json"), info.to_string()).unwrap();
+            let file = std::fs::File::create(folder.join("preview.gif")).unwrap();
+            let mut encoder = image::codecs::gif::GifEncoder::new(file);
+            for shade in [0u8, 255] {
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        image::RgbaImage::from_pixel(16, 16, image::Rgba([shade, 0, 0, 255])),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(50, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        h.app.send(Command::SettingsUi);
+        h.until("tile", || h.tile_titles() == ["Moving"]);
+        // The id a tile carries, which is how the window knows a card.
+        let id = h.app.state().library.entries[0].id.clone();
+        let playing = || h.app.state().animation.is_some();
+        let hover = |on: bool| h.window.invoke_tile_hover(id.clone().into(), on);
+
+        // Animations on (the default): the hovered card plays, and stops when the pointer leaves.
+        hover(true);
+        h.until("plays", playing);
+        hover(false);
+        assert!(!playing());
+        hover(true);
+        h.until("plays again", playing);
+
+        // Off while it plays: stored as lite, and the card is still again.
+        h.window.invoke_edit("UIMode".into(), "false".into());
+        h.until("lite saved", || {
+            !h.window.get_settings_busy() && h.rig.stored().ui_mode.0 == 1
+        });
+        assert!(!playing(), "the playing card stops");
+        assert!(h.app.state().hover.is_none());
+        hover(true);
+        h.pump(std::time::Duration::from_millis(300));
+        assert!(!playing(), "a hovered card stays still in lite mode");
+        assert!(h.app.state().hover.is_none());
+
+        // On again: stored as normal, and cards play.
+        h.window.invoke_edit("UIMode".into(), "true".into());
+        h.until("normal saved", || {
+            !h.window.get_settings_busy() && h.rig.stored().ui_mode.0 == 0
+        });
+        hover(true);
+        h.until("plays after turning on", playing);
+    }
+
+    // UI-39: on the Performance page the "other app focused" rule is greyed out, and refuses a
+    // change, while the fullscreen rule is set to ignore, and works again when it pauses.
+    #[cfg(windows)]
+    #[test]
+    fn the_focus_rule_is_disabled_while_fullscreen_is_ignored() {
+        if !in_own_process("the_focus_rule_is_disabled_while_fullscreen_is_ignored") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h.window.set_page("Performance".into());
+        let focus_enabled = || {
+            h.window
+                .get_settings()
+                .iter()
+                .find(|row| row.key == "AppFocusPause")
+                .map(|row| row.enabled)
+        };
+        let choose = |key: &str, index: &str| {
+            h.window.invoke_edit(key.into(), index.into());
+            h.until(key, || !h.window.get_settings_busy());
+        };
+        // Pause is the first choice, ignore the second.
+        choose("AppFullscreenPause", "0");
+        assert_eq!(focus_enabled(), Some(true));
+        choose("AppFullscreenPause", "1");
+        assert_eq!(
+            h.rig.stored().app_fullscreen_pause,
+            lively_models::AppRules::ignore
+        );
+        assert_eq!(focus_enabled(), Some(false));
+
+        let before = h.rig.stored().app_focus_pause;
+        choose("AppFocusPause", "1");
+        assert!(h.window.get_notification().contains("disabled"));
+        assert_eq!(h.rig.stored().app_focus_pause, before);
+
+        choose("AppFullscreenPause", "0");
+        assert_eq!(focus_enabled(), Some(true));
+        choose("AppFocusPause", "1");
+        assert_eq!(
+            h.rig.stored().app_focus_pause,
+            lively_models::AppRules::ignore
+        );
+    }
+
+    // THEME-09: choosing a theme in the list stores the background kind and, for a picture theme,
+    // its folder, and the window background changes at once.
+    #[cfg(windows)]
+    #[test]
+    fn choosing_a_theme_saves_it_and_changes_the_background_at_once() {
+        if !in_own_process("choosing_a_theme_saves_it_and_changes_the_background_at_once") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h.window.set_page("General".into());
+        let picture = |name: &str, rgb: [u8; 3]| {
+            let path = h.rig.data.path().join("source").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbImage::from_pixel(4, 4, image::Rgb(rgb))
+                .save(&path)
+                .unwrap();
+            path
+        };
+        let mut folders = Vec::new();
+        for (name, rgb) in [("red.png", [200, 30, 30]), ("blue.png", [30, 30, 200])] {
+            let before = h.rig.stored().application_theme_background_path;
+            h.app.send(Command::AddTheme {
+                picture: picture(name, rgb),
+            });
+            h.until(name, || {
+                h.window.get_has_background()
+                    && h.rig.stored().application_theme_background_path != before
+            });
+            h.until("saved", || !h.window.get_settings_busy());
+            folders.push(h.rig.stored().application_theme_background_path.unwrap());
+        }
+        let (red, blue) = (folders[0].clone(), folders[1].clone());
+        let combo = || {
+            h.window
+                .get_settings()
+                .iter()
+                .find(|row| row.key == "ApplicationThemeBackground")
+                .map(|row| row.index)
+                .unwrap()
+        };
+        // The list is "Default, Dynamic" and then the themes found.
+        let choose = |folder: &str| {
+            let index = 2 + h
+                .app
+                .state()
+                .context
+                .themes
+                .iter()
+                .position(|theme| theme.directory.to_string_lossy() == folder)
+                .unwrap();
+            h.window.invoke_edit(
+                "ApplicationThemeBackground".into(),
+                index.to_string().into(),
+            );
+            h.until("theme saved", || !h.window.get_settings_busy());
+            index as i32
+        };
+
+        let index = choose(&red);
+        let stored = h.rig.stored();
+        assert_eq!(
+            stored.application_theme_background,
+            lively_models::AppThemeBackground::custom
+        );
+        assert_eq!(
+            stored.application_theme_background_path.as_deref(),
+            Some(red.as_str())
+        );
+        assert!(h.window.get_has_background());
+        assert_eq!(combo(), index);
+        let shown = h.corner();
+        assert!(
+            shown.r > shown.b + 10,
+            "red picture behind the page: {shown:?}"
+        );
+
+        let index = choose(&blue);
+        assert_eq!(
+            h.rig.stored().application_theme_background_path.as_deref(),
+            Some(blue.as_str())
+        );
+        assert_eq!(combo(), index);
+        let shown = h.corner();
+        assert!(
+            shown.b > shown.r + 10,
+            "blue picture behind the page: {shown:?}"
+        );
+
+        // Dynamic and Default carry no folder.
+        h.window
+            .invoke_edit("ApplicationThemeBackground".into(), "1".into());
+        h.until("dynamic saved", || !h.window.get_settings_busy());
+        let stored = h.rig.stored();
+        assert_eq!(
+            stored.application_theme_background,
+            lively_models::AppThemeBackground::dynamic
+        );
+        assert_eq!(
+            stored.application_theme_background_path.as_deref(),
+            Some("")
+        );
+        h.window
+            .invoke_edit("ApplicationThemeBackground".into(), "0".into());
+        h.until("default saved", || !h.window.get_settings_busy());
+        let stored = h.rig.stored();
+        assert_eq!(
+            stored.application_theme_background,
+            lively_models::AppThemeBackground::default_mica
+        );
+        assert_eq!(
+            stored.application_theme_background_path.as_deref(),
+            Some("")
+        );
+        assert!(!h.window.get_has_background());
+
+        // A restart finds the choice again.
+        let index = choose(&red);
+        h.app.send(Command::SettingsUi);
+        h.until("read again", || !h.window.get_settings_busy());
+        assert_eq!(combo(), index);
+        assert!(h.window.get_has_background());
+    }
+
+    // UI-10: the first wallpaper set from the library points at the control panel and stores
+    // that it did; the second one only says it is done.
+    #[cfg(windows)]
+    #[test]
+    fn a_first_wallpaper_from_the_library_points_at_the_control_panel_once() {
+        if !in_own_process("a_first_wallpaper_from_the_library_points_at_the_control_panel_once") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        assert!(!h.rig.stored().control_panel_opened);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let hint = h.app.state().text("ControlPanel.Subtitle");
+        let done = h.app.state().text("TextCompleted");
+        assert!(!hint.is_empty() && hint != done);
+
+        set_wallpaper(&h.app, "wall".into(), "display-1".into());
+        h.until("flag stored", || h.rig.stored().control_panel_opened);
+        h.until("hint shown", || {
+            !h.window.get_settings_busy() && h.window.get_notification() == hint
+        });
+
+        h.window.set_notification("".into());
+        set_wallpaper(&h.app, "wall".into(), "display-1".into());
+        h.until("second set answered", || {
+            h.window.get_notification() == done
+        });
+        h.pump(std::time::Duration::from_millis(200));
+        assert_eq!(h.window.get_notification(), done);
+        assert_eq!(
+            h.rig
+                .core()
+                .log
+                .iter()
+                .filter(|line| line.starts_with("set wall"))
+                .count(),
+            2
+        );
+    }
+
+    // UI-10: once the flag is stored (an earlier day, another window) no tip comes, whether the
+    // wallpaper is set from the library or by the core's own hand.
+    #[cfg(windows)]
+    #[test]
+    fn a_stored_flag_keeps_the_control_panel_tip_away() {
+        if !in_own_process("a_stored_flag_keeps_the_control_panel_tip_away") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let done = h.app.state().text("TextCompleted");
+        set_wallpaper(&h.app, "wall".into(), "display-1".into());
+        h.until("set answered", || h.window.get_notification() == done);
+
+        h.window.set_notification("".into());
+        let _events = window_events::listen(&h.app).unwrap();
+        h.until("subscriptions", || !h.rig.core().update_events.is_empty());
+        h.rig.core().running = vec![crate::common::running("wall", 0, "display-1")];
+        h.rig.core().wallpapers_changed();
+        h.until("change read", || h.window.get_wallpaper_count() == 1);
+        h.pump(std::time::Duration::from_millis(200));
+        assert_eq!(h.window.get_notification(), "");
+    }
+
+    // UI-11, UI-12: a wallpaper error from the core fills the error bar with the message and the
+    // exception type of its category; a missing WebView2 runtime opens its own bar instead, and
+    // the bar's install button downloads and runs the setup, then restarts the window.
+    #[cfg(windows)]
+    #[test]
+    fn the_error_bar_and_the_runtime_bar_follow_the_core() {
+        if !in_own_process("the_error_bar_and_the_runtime_bar_follow_the_core") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let _events = window_events::listen(&h.app).unwrap();
+        h.until("subscriptions", || !h.rig.core().update_events.is_empty());
+        assert_eq!(h.window.get_error_message(), "");
+        assert!(!h.window.get_webview_missing());
+
+        // The exception types of upstream's `GetException`; any other category is plain.
+        let mut last = String::new();
+        for (category, name) in [
+            (0, "WorkerWException"),
+            (1, "WallpaperNotFoundException"),
+            (2, "WallpaperPluginException"),
+            (3, "WallpaperPluginNotFoundException"),
+            (4, "WallpaperPluginMediaCodecException"),
+            (5, "WallpaperNotAllowedException"),
+            (6, "ScreenNotFoundException"),
+            (7, "Exception"),
+            (9, "WallpaperFileException"),
+            (42, "Exception"),
+        ] {
+            let message = format!("failure {category}");
+            last = format!("{message}\n\nException:\n{name}");
+            h.rig.core().wallpaper_failed(category, &message);
+            h.until(name, || h.window.get_error_message() == last.as_str());
+            assert!(!h.window.get_webview_missing());
+        }
+
+        // A missing runtime is no error bar.
+        h.rig.core().wallpaper_failed(8, "no runtime");
+        h.until("runtime bar", || h.window.get_webview_missing());
+        assert_eq!(h.window.get_error_message(), last.as_str());
+        assert!(!h.window.get_webview_installing());
+
+        // Download: runs once however often it is pressed, then asks the core to restart the window.
+        h.window.invoke_activate("webview:install".into());
+        assert!(h.window.get_webview_installing());
+        h.window.invoke_activate("webview:install".into());
+        h.until("restarted", || {
+            h.rig
+                .core()
+                .log
+                .contains(&"restart-ui --appUpdate true".to_owned())
+        });
+        assert!(!h.window.get_webview_installing());
+        assert_eq!(
+            h.rig.setup.lock().unwrap().calls,
+            [
+                "download https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+                "run /silent /install"
+            ]
+        );
+    }
+
+    // LIB-40 (interface half): an edit the user closes, or that fails, leaves the tile as it was
+    // and does not block the next edit; a successful one shows the new title (and is covered by
+    // `an_edit_reply_refreshes_the_library_title` and the project-folder confirmation of the
+    // preview in `window_follows_the_core`).
+    #[cfg(windows)]
+    #[test]
+    fn a_cancelled_or_failed_edit_leaves_the_tile_as_it_was() {
+        if !in_own_process("a_cancelled_or_failed_edit_leaves_the_tile_as_it_was") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.control_panel_opened = true);
+        let folder = h.rig.data.path().join("Library/wallpapers/kept");
+        crate::common::wallpaper(&folder, "Kept");
+        h.app.send(Command::SettingsUi);
+        h.until("tile", || h.tile_titles() == ["Kept"]);
+        // The id a tile carries, which is what the menu's Edit sends.
+        let id = h.app.state().library.entries[0].id.clone();
+        let edits = || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .filter(|line| line.starts_with("edit "))
+                .count()
+        };
+
+        // The user closed the core's dialog: nothing changes, nothing is reported.
+        h.rig.core().edit_cancelled = true;
+        h.window.invoke_action("Edit".into(), id.clone().into());
+        h.until("cancelled edit answered", || edits() == 1);
+        h.pump(std::time::Duration::from_millis(300));
+        assert_eq!(h.tile_titles(), ["Kept"]);
+        assert_eq!(h.window.get_notification(), "");
+        assert_eq!(h.window.get_page(), "Library");
+
+        // The core failed: its message is shown, and the tile is as before.
+        h.rig.core().edit_cancelled = false;
+        h.rig.core().edit_error = Some("the folder is read-only".into());
+        h.window.invoke_action("Edit".into(), id.clone().into());
+        h.until("failure shown", || {
+            h.window
+                .get_notification()
+                .contains("the folder is read-only")
+        });
+        assert_eq!(h.tile_titles(), ["Kept"]);
+        assert_eq!(h.window.get_page(), "Library");
+
+        // The next edit still goes through.
+        h.rig.core().edit_error = None;
+        h.rig.core().edit_title = Some("Renamed".into());
+        h.window.invoke_action("Edit".into(), id.into());
+        h.until("renamed", || h.tile_titles() == ["Renamed"]);
+        assert_eq!(edits(), 3);
+    }
+
+    // SET-08 (interface half): on the first run the first close keeps the window open for four
+    // seconds with the tray-icon explanation, stores that the first run is over, and then hides;
+    // later closes hide at once.
+    #[cfg(windows)]
+    #[test]
+    fn the_first_close_explains_the_tray_icon_and_ends_the_first_run() {
+        if !in_own_process("the_first_close_explains_the_tray_icon_and_ends_the_first_run") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.is_first_run = true;
+            settings.control_panel_opened = true;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        assert!(h.rig.stored().is_first_run);
+        let hint = h.app.state().text("MinimizedTray.Text");
+        assert!(!hint.is_empty());
+        h.window.show().unwrap();
+        let close = || {
+            h.window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested)
+        };
+
+        let started = std::time::Instant::now();
+        close();
+        assert!(
+            h.window.window().is_visible(),
+            "the first close keeps the window"
+        );
+        assert_eq!(h.window.get_notification(), hint);
+        h.until("first run stored", || !h.rig.stored().is_first_run);
+        h.until("hidden", || !h.window.window().is_visible());
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(3500),
+            "the explanation stays for four seconds, not {:?}",
+            started.elapsed()
+        );
+
+        // The next close needs no explanation.
+        h.window.show().unwrap();
+        h.window.set_notification("".into());
+        close();
+        assert!(!h.window.window().is_visible());
+        assert_eq!(h.window.get_notification(), "");
     }
 
     // UI-23: unhandled UI panics are recorded in the profile's UI log folder and included in log export.

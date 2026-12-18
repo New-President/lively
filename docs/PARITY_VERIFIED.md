@@ -419,3 +419,22 @@ Installer size audit (uncompressed): the offline WebView2 runtime is 281.7 MiB a
 not ship it; standalone VLC (179.7 MiB) and a byte-identical libVLC copy (136.4 MiB) are both
 packed; mpv 63.5 MiB; VC++ runtime 18.0 MiB; ONNX 13.6 MiB; wallpapers 34.0 MiB; Rust programs
 37.4 MiB. The next step is the WebView2 bootstrapper and a single VLC copy.
+
+## Interface rows and RPC change events, 2026-12-18 17:10
+
+Checked on a clean export of tree `139c90dc`: format, strict Clippy, the workspace tests and the
+ignored core suites (without the two that need real libVLC and mpv).
+
+| Row | Evidence |
+|---|---|
+| RPC-21 | Core `tests/rpc.rs` `change_streams_deliver_and_release_disconnected_subscribers`: all four change streams deliver repeatedly through the real RPC server, a cancelled subscriber is removed even while the core is idle, and a closed wallpaper sends the wallpaper-changed event. |
+| UI-11 | UI `the_error_bar_and_the_runtime_bar_follow_the_core`: all 10 error categories from a fake core error event. |
+| UI-20 | UI `core_lines_drive_the_window_one_by_one` through `follow_core_commands`, which `main()` uses for stdin. |
+| UI-21 | UI `tests/start.rs` `starting_without_a_core_says_so_and_exits`; the core check now runs before the window is built. |
+| UI-24 | UI `native_dialog_requests_wait_in_order` through the real `DialogQueue`. |
+| UI-39 | UI `the_focus_rule_is_disabled_while_fullscreen_is_ignored`. |
+| SET-08 | Core `initializer::first_run_plan` tests and UI `the_first_close_explains_the_tray_icon_and_ends_the_first_run`. |
+
+Fixed on the way: turning animations off did not stop a card that was already playing (UI-36).
+Still open: THEME-09, UI-10 and UI-36 need a person to look; UI-12 has no test of the failure
+path; LIB-40 is proven only against the fake core.

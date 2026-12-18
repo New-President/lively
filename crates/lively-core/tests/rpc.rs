@@ -4,6 +4,7 @@ mod support;
 
 use lively_ipc::{
     AppUpdaterClient, CommandsClient, DisplayManagerClient, UserSettingsClient,
+    WinDesktopCoreClient,
     commands::RestartRequest,
     desktop::{
         CloseAllWallpapersRequest, CloseWallpaperLibraryRequest, CloseWallpaperMonitorRequest,
@@ -52,6 +53,271 @@ fn starts(record: &Path) -> Vec<String> {
         .into_iter()
         .filter(|line| line.starts_with("STARTED"))
         .collect()
+}
+
+const CHANGE_STREAMS: [&str; 4] = [
+    "desktop.subscribe_wallpaper_changed",
+    "desktop.subscribe_wallpaper_error",
+    "display.subscribe_display_changed",
+    "update.subscribe_update_checked",
+];
+
+struct ChangeStreams {
+    wallpapers: tonic::Streaming<()>,
+    errors: tonic::Streaming<lively_ipc::desktop::WallpaperErrorResponse>,
+    displays: tonic::Streaming<()>,
+    updates: tonic::Streaming<()>,
+}
+
+impl ChangeStreams {
+    async fn subscribe(core: &Core) -> Self {
+        let mut desktop = WinDesktopCoreClient::new(core.channel());
+        let mut displays = DisplayManagerClient::new(core.channel());
+        let mut updates = AppUpdaterClient::new(core.channel());
+        Self {
+            wallpapers: desktop
+                .subscribe_wallpaper_changed(())
+                .await
+                .unwrap()
+                .into_inner(),
+            errors: desktop
+                .subscribe_wallpaper_error(())
+                .await
+                .unwrap()
+                .into_inner(),
+            displays: displays
+                .subscribe_display_changed(())
+                .await
+                .unwrap()
+                .into_inner(),
+            updates: updates
+                .subscribe_update_checked(())
+                .await
+                .unwrap()
+                .into_inner(),
+        }
+    }
+
+    async fn quiet(&mut self) {
+        // A bounded absence check, not a state poll: subscriptions send no initial or idle records.
+        let record = tokio::time::timeout(Duration::from_millis(150), async {
+            tokio::select! {
+                item = self.wallpapers.message() => format!("wallpapers: {item:?}"),
+                item = self.errors.message() => format!("errors: {item:?}"),
+                item = self.displays.message() => format!("displays: {item:?}"),
+                item = self.updates.message() => format!("updates: {item:?}"),
+            }
+        })
+        .await;
+        assert!(record.is_err(), "unsolicited record: {record:?}");
+    }
+}
+
+/// Observe actual server-side sender removal, including when no state change wakes the core.
+/// The test blocks on Windows file notifications for the private core's normal debug log.
+async fn subscriptions_closed(data: &Data, expected: [usize; 4]) {
+    let directory = data.temp.path().join("logs");
+    tokio::task::spawn_blocking(move || {
+        use windows::{
+            Win32::{
+                Foundation::{HANDLE, WAIT_OBJECT_0},
+                Storage::FileSystem::{
+                    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+                    FindCloseChangeNotification, FindFirstChangeNotificationW,
+                    FindNextChangeNotification,
+                },
+                System::Threading::WaitForSingleObject,
+            },
+            core::HSTRING,
+        };
+
+        struct Changes(HANDLE);
+        impl Drop for Changes {
+            fn drop(&mut self) {
+                // SAFETY: this owns the notification handle, which is closed exactly once.
+                unsafe { FindCloseChangeNotification(self.0).unwrap() };
+            }
+        }
+        // SAFETY: watch only the existing temporary log directory; Windows copies its path.
+        let changes = Changes(unsafe {
+            FindFirstChangeNotificationW(
+                &HSTRING::from(directory.as_os_str()),
+                false,
+                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE,
+            )
+            .unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            // Rearm before reading so a concurrent log entry cannot be missed.
+            // SAFETY: this is the notification handle owned above.
+            unsafe { FindNextChangeNotification(changes.0).unwrap() };
+            let log = std::fs::read_dir(&directory)
+                .unwrap()
+                .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                .collect::<String>();
+            let closed = CHANGE_STREAMS.map(|method| {
+                log.lines()
+                    .filter(|line| {
+                        line.contains("RPC subscriber disconnected") && line.contains(method)
+                    })
+                    .count()
+            });
+            if closed == expected {
+                return;
+            }
+            assert!(
+                closed.iter().zip(expected).all(|(got, want)| *got <= want),
+                "unexpected subscriber removals: {closed:?}, wanted {expected:?}"
+            );
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "subscriber cleanup: {closed:?}, wanted {expected:?}"
+            );
+            // SAFETY: the owned change-notification handle stays live for this bounded wait.
+            let signaled = unsafe { WaitForSingleObject(changes.0, remaining.as_millis() as u32) };
+            assert_eq!(
+                signaled, WAIT_OBJECT_0,
+                "subscriber cleanup: {closed:?}, wanted {expected:?}"
+            );
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+#[ignore = "starts a private core and fixture players; build the examples and watchdog first"]
+// RPC-21: real core events -> production subscriptions -> private pipe; cancellation frees
+// each server-side subscription while idle, and later subscribers still receive changes.
+fn change_streams_deliver_and_release_disconnected_subscribers() {
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let (folder, file) = data.wallpaper("stream-video", VIDEO, "stream.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let (failing, file) = data.wallpaper("stream-failure", VIDEO, "load-fail.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let fake = example("fake_media");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "ChangeStreams", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        let mut streams = ChangeStreams::subscribe(&core).await;
+        let mut survivor = ChangeStreams::subscribe(&core).await;
+        let mut displays = DisplayManagerClient::new(core.channel());
+        let mut updates = AppUpdaterClient::new(core.channel());
+        streams.quiet().await;
+        survivor.quiet().await;
+
+        // Two changes per stream prove this is an ongoing stream, not a subscription greeting.
+        for remaining_displays in [1, 2] {
+            core.set(&folder, 1).await.unwrap();
+            next(&mut streams.wallpapers, "wallpaper loaded").await;
+            next(&mut survivor.wallpapers, "second wallpaper subscriber").await;
+            assert_eq!(core.running().await, ["virtual-1"]);
+            core.close(1).await.unwrap();
+            next(&mut streams.wallpapers, "wallpaper closed").await;
+            next(&mut survivor.wallpapers, "second close subscriber").await;
+            assert!(core.running().await.is_empty());
+
+            data.set_displays(remaining_displays);
+            core.displays_changed();
+            next(&mut streams.displays, "virtual display topology changed").await;
+            next(&mut survivor.displays, "second display subscriber").await;
+            assert_eq!(
+                displays
+                    .get_screens(())
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .screens
+                    .len(),
+                remaining_displays as usize
+            );
+
+            // Debug builds check no remote feed, but still publish completion through the real updater.
+            updates.check_update(()).await.unwrap();
+            next(&mut streams.updates, "update check completed").await;
+            next(&mut survivor.updates, "second update subscriber").await;
+            assert_eq!(
+                updates
+                    .get_update_status(())
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .status,
+                3
+            );
+
+            let failure = core.set(&failing, 1).await.unwrap_err();
+            let error = next(&mut streams.errors, "player load failed").await;
+            let other = next(&mut survivor.errors, "second error subscriber").await;
+            assert_eq!(error, other);
+            assert_eq!(error.error, 7);
+            assert_eq!(
+                error.error_msg,
+                tonic::Status::internal("PlayerLoadFailed: native player could not load wallpaper")
+                    .to_string()
+            );
+            assert_eq!(
+                failure,
+                "PlayerLoadFailed: native player could not load wallpaper"
+            );
+            next(&mut streams.wallpapers, "failed wallpaper removed").await;
+            next(
+                &mut survivor.wallpapers,
+                "second failed wallpaper removal subscriber",
+            )
+            .await;
+            assert!(core.running().await.is_empty());
+        }
+        streams.quiet().await;
+        survivor.quiet().await;
+
+        // No RPC, state change or timer wakes the core after these drops. Cancellation alone
+        // must release all four senders, while leaving the other subscriber connected.
+        drop(streams);
+        subscriptions_closed(&data, [1; 4]).await;
+        survivor.quiet().await;
+        let mut replacement = ChangeStreams::subscribe(&core).await;
+        replacement.quiet().await;
+
+        core.set(&folder, 1).await.unwrap();
+        next(&mut survivor.wallpapers, "surviving wallpaper subscriber").await;
+        next(
+            &mut replacement.wallpapers,
+            "replacement wallpaper subscriber",
+        )
+        .await;
+        core.close(1).await.unwrap();
+        next(&mut survivor.wallpapers, "surviving close subscriber").await;
+        next(&mut replacement.wallpapers, "replacement close subscriber").await;
+        data.set_displays(1);
+        core.displays_changed();
+        next(&mut survivor.displays, "surviving display subscriber").await;
+        next(&mut replacement.displays, "replacement display subscriber").await;
+        updates.check_update(()).await.unwrap();
+        next(&mut survivor.updates, "surviving update subscriber").await;
+        next(&mut replacement.updates, "replacement update subscriber").await;
+        core.set(&failing, 1).await.unwrap_err();
+        next(&mut survivor.errors, "surviving error subscriber").await;
+        next(&mut replacement.errors, "replacement error subscriber").await;
+        next(
+            &mut survivor.wallpapers,
+            "surviving failed wallpaper removal subscriber",
+        )
+        .await;
+        next(
+            &mut replacement.wallpapers,
+            "replacement failed wallpaper removal subscriber",
+        )
+        .await;
+
+        drop(survivor);
+        drop(replacement);
+        subscriptions_closed(&data, [3; 4]).await;
+        core.shut_down().await;
+    });
 }
 
 #[test]

@@ -1,5 +1,18 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-18 17:10
+
+568 of 789 rows are verified. This batch: RPC-21 change events in the core and seven interface
+rows, checked on a clean export.
+
+Not committed yet (review and checks pending): web player performance changes, the isolated
+benchmark `bench/isolated.py` and `measure.ps1` fixes, installer size work (WebView2
+bootstrapper, 154 MiB installer, `installer/SIZE_REPORT.md`), and core performance work
+(libVLC default folder, no console window for child processes, telemetry, skipped reload).
+
+Waiting for the user: whether to stop bundling VLC, as upstream 2.2.1.0 does (about 316 MiB
+uncompressed); the manual checks; the test-machine install, upgrade and uninstall.
+
 ## Checkpoint 2026-12-18 16:45
 
 561 of 789 rows are verified (`PARITY_VERIFIED.md`), including the approved differences

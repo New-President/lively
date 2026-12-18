@@ -15,6 +15,38 @@ pub struct Bridge {
     pub sender: Sender<Call>,
     pub thread: u32,
 }
+
+/// Wake the existing core loop when a client cancels, even if the core is idle.
+struct Subscription {
+    receiver: Option<mpsc::Receiver<Result<Vec<u8>, Status>>>,
+    bridge: Option<Bridge>,
+}
+impl tokio_stream::Stream for Subscription {
+    type Item = Result<Vec<u8>, Status>;
+
+    fn poll_next(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.get_mut().receiver.as_mut().unwrap().poll_recv(cx)
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        // Close before waking the core so it can release this subscription's sender.
+        drop(self.receiver.take());
+        let Some(bridge) = self.bridge.take() else {
+            return;
+        };
+        let (reply, _) = oneshot::channel();
+        let _ = bridge.dispatch(Call {
+            method: "__rpc.prune_subscribers",
+            payload: vec![],
+            reply,
+            events: None,
+        });
+    }
+}
 impl Bridge {
     pub fn player_event(&self, event: serde_json::Value) {
         let (reply, _) = oneshot::channel();
@@ -69,6 +101,11 @@ impl Bridge {
         use tokio_stream::StreamExt;
         let (reply, result) = oneshot::channel();
         let (events, receiver) = mpsc::channel(32);
+        let receiver = Subscription {
+            receiver: Some(receiver),
+            // Finite wallpaper enumerations are not registered as subscribers.
+            bridge: (method != "desktop.get_wallpapers").then(|| self.clone()),
+        };
         self.dispatch(Call {
             method,
             payload: payload.encode_to_vec(),
@@ -78,13 +115,9 @@ impl Bridge {
         result
             .await
             .map_err(|_| Status::unavailable("core stopped"))??;
-        Ok(Response::new(Box::pin(
-            tokio_stream::wrappers::ReceiverStream::new(receiver).map(|event| {
-                event.and_then(|v| {
-                    B::decode(v.as_slice()).map_err(|e| Status::internal(e.to_string()))
-                })
-            }),
-        )))
+        Ok(Response::new(Box::pin(receiver.map(|event| {
+            event.and_then(|v| B::decode(v.as_slice()).map_err(|e| Status::internal(e.to_string())))
+        }))))
     }
 }
 #[path = "rpc_generated.rs"]

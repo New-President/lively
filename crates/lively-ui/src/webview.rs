@@ -23,7 +23,7 @@ pub trait Steps {
 
 /// `true` when the runtime was installed. A packaged app does not try (`PKG-09`); any failure is
 /// `false`, and the caller then opens the download page instead.
-pub fn install(packaged: bool, temp_dir: &Path, steps: &mut impl Steps) -> bool {
+pub fn install(packaged: bool, temp_dir: &Path, steps: &mut (impl Steps + ?Sized)) -> bool {
     if packaged {
         return false;
     }

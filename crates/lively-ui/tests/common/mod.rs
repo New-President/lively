@@ -26,6 +26,10 @@ pub struct Core {
     pub initialized: bool,
     /// Metadata returned after a successful edit, for the preview RPC fake.
     pub edit_title: Option<String>,
+    /// Answer an edit like the core after the user closed its dialog (no success, no error).
+    pub edit_cancelled: bool,
+    /// Answer an edit with this error.
+    pub edit_error: Option<String>,
     pub switch_pending: bool,
     pub switch_fails: bool,
     pub display_suffix: String,
@@ -175,9 +179,10 @@ impl commands::commands_service_server::CommandsService for Fake {
     }
     async fn restart_ui_with_args(
         &self,
-        _: Request<commands::RestartRequest>,
+        request: Request<commands::RestartRequest>,
     ) -> Result<Response<()>, Status> {
-        unused()
+        self.record(format!("restart-ui {}", request.into_inner().start_args));
+        ok(())
     }
 }
 
@@ -434,6 +439,22 @@ impl desktop::desktop_service_server::DesktopService for Fake {
     ) -> Result<Response<desktop::EditWallpaperResponse>, Status> {
         let folder = PathBuf::from(request.into_inner().lively_info_path);
         self.record(format!("edit {}", folder.display()));
+        let (cancelled, error) = {
+            let core = self.core();
+            (core.edit_cancelled, core.edit_error.clone())
+        };
+        if cancelled {
+            return ok(Default::default());
+        }
+        if let Some(message) = error {
+            return ok(desktop::EditWallpaperResponse {
+                is_success: false,
+                error: Some(desktop::WallpaperErrorResponse {
+                    error: 9,
+                    error_msg: message,
+                }),
+            });
+        }
         let Some(title) = self.core().edit_title.clone() else {
             return unused();
         };
@@ -502,6 +523,29 @@ pub fn running(path: &str, category: i32, display: &str) -> desktop::GetWallpape
     response
 }
 
+/// The WebView2 installer in tests: it notes what it was asked and never touches the network
+/// or starts a setup.
+#[derive(Default)]
+pub struct FakeSetup {
+    pub calls: Vec<String>,
+    pub fail: bool,
+}
+
+impl lively_ui::webview::Steps for FakeSetup {
+    fn download(&mut self, url: &str, file: &Path) -> Result<(), UiError> {
+        self.calls.push(format!("download {url}"));
+        if self.fail {
+            return Err(UiError("offline".into()));
+        }
+        std::fs::write(file, "setup").map_err(|e| UiError(e.to_string()))
+    }
+    fn run(&mut self, file: &Path, arguments: &[&str]) -> Result<(), UiError> {
+        assert!(file.is_file(), "the setup runs only once it is saved");
+        self.calls.push(format!("run {}", arguments.join(" ")));
+        Ok(())
+    }
+}
+
 struct FakeIcons(Arc<Mutex<Vec<bool>>>);
 impl DesktopIcons for FakeIcons {
     fn visible(&mut self, visible: bool) -> Result<(), UiError> {
@@ -517,6 +561,9 @@ pub struct Rig {
     core: Arc<Mutex<Core>>,
     /// Every call to the desktop icons, newest last.
     pub icons: Arc<Mutex<Vec<bool>>>,
+    /// What the WebView2 installer was asked.
+    #[allow(dead_code)] // Used by the window tests.
+    pub setup: Arc<Mutex<FakeSetup>>,
     /// Lively's data folder for this test.
     pub data: tempfile::TempDir,
 }
@@ -567,6 +614,7 @@ impl Rig {
         });
         listening.recv_timeout(Duration::from_secs(10)).unwrap();
         let icons = Arc::new(Mutex::new(Vec::new()));
+        let setup = Arc::new(Mutex::new(FakeSetup::default()));
         let worker = Worker::spawn_with(
             name.clone(),
             WorkerOptions {
@@ -578,6 +626,7 @@ impl Rig {
                     taskbar_supported: true,
                     packaged: false,
                 }),
+                webview: Some(setup.clone()),
             },
         )
         .unwrap();
@@ -586,6 +635,7 @@ impl Rig {
             worker,
             core,
             icons,
+            setup,
             data,
         }
     }
