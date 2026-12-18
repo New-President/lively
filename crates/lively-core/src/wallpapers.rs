@@ -772,6 +772,17 @@ impl Wallpapers {
                     },
                     arrangement,
                 )?;
+                // DESK-20: the page may not handle the resize that attaching causes, so a web
+                // wallpaper reloads once it has its final window (`WinDesktopCore.cs:327`).
+                if running.backend == Backend::Web {
+                    dispatch(
+                        &sender,
+                        native.as_ref(),
+                        running.backend,
+                        id,
+                        json!({"Type":4}),
+                    )?;
+                }
                 Ok(false)
             }
             Some(2) => {
@@ -779,8 +790,14 @@ impl Wallpapers {
                     event.pointer("/msg/Success").and_then(Value::as_bool) != Some(false),
                     "PlayerLoadFailed: native player could not load wallpaper"
                 );
+                // Upstream raises `Loaded` once (`WebWebView2.cs:301`). A page that loads again
+                // after the reload that follows attaching (DESK-20) is not a new wallpaper.
+                let loaded_before = running.ready && running.backend == Backend::Web;
                 running.ready = true;
                 running.exited = false;
+                if loaded_before {
+                    return Ok(false);
+                }
                 // A restarted player starts from its launch options; bring it up to date.
                 dispatch(
                     &sender,
@@ -1401,6 +1418,143 @@ mod tests {
         fn detach(&mut self, _: WallpaperId) {}
         fn relayout(&mut self, _: WallpaperArrangement) -> Result<(), LayerError> {
             Ok(())
+        }
+    }
+    #[test]
+    // WEB-20, WEB-22, WEB-23, TYPE-05, TYPE-06: through `set`, the kept profile follows the disk
+    // cache and the arrangement, and the opt-ins of the metadata (or the type) become what the
+    // player is created with and what the core later feeds it.
+    fn web_set_builds_profile_and_opt_ins() {
+        let root = tempfile::tempdir().unwrap();
+        let paths =
+            lively_common::CommonPaths::new(root.path().join("data"), root.path().join("tmp"));
+        let cases = [
+            (1, "", (false, false, false, false)),
+            (
+                1,
+                "--system-information --system-nowplaying",
+                (true, true, false, false),
+            ),
+            (1, "--audio", (false, false, true, false)),
+            (2, "", (false, false, true, false)),
+            (1, "--pause-event", (false, false, false, true)),
+        ];
+        for (kind, arguments, (hardware, track, audio, pause)) in cases {
+            let folder = root.path().join(format!("w{kind}{}", arguments.len()));
+            std::fs::create_dir(&folder).unwrap();
+            lively_common::JsonStorage::store(
+                folder.join("LivelyInfo.json"),
+                &json!({"Type":kind,"FileName":"index.html","Arguments":arguments}),
+            )
+            .unwrap();
+            std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+            let settings = SettingsModel {
+                wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+                cef_disk_cache: true,
+                ..Default::default()
+            };
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers = Wallpapers::new(vec![display(2)], Box::new(WindowLayer), sender);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-2", false)
+                .unwrap();
+            let create = receiver.try_recv().unwrap()["create"].clone();
+            let flag = |key: &str| create[key].as_bool().unwrap_or(false);
+            assert_eq!(
+                flag("wallpaper_system_information"),
+                hardware,
+                "{arguments}"
+            );
+            assert_eq!(flag("wallpaper_system_nowplaying"), track, "{arguments}");
+            assert_eq!(flag("wallpaper_audio"), audio, "{arguments} {kind}");
+            assert_eq!(flag("wallpaper_pause_event"), pause, "{arguments}");
+            let running = &wallpapers.running["1"];
+            assert_eq!(
+                (running.hardware, running.now_playing, running.audio),
+                (hardware, track, audio)
+            );
+            // The disk cache keeps the profile of display 2 below the web view folder.
+            let profile = Path::new(create["wallpaper_user_data"].as_str().unwrap());
+            assert_eq!(
+                profile,
+                packaged_dir(&paths.temp_webview2_dir)
+                    .join("Lively.Player.WebView2")
+                    .join("PerScreen")
+                    .join("Monitor_2")
+            );
+            assert!(profile.is_dir());
+        }
+    }
+    #[test]
+    // DESK-20: a web wallpaper is told to reload once, right after it is attached; one that
+    // could not be attached is not.
+    fn web_wallpaper_reloads_after_it_is_attached() {
+        struct Refuses;
+        impl DesktopLayer for Refuses {
+            fn attach(
+                &mut self,
+                _: WallpaperSurface,
+                _: WallpaperArrangement,
+            ) -> Result<(), LayerError> {
+                Err(LayerError::WindowGone)
+            }
+            fn detach(&mut self, _: WallpaperId) {}
+            fn relayout(&mut self, _: WallpaperArrangement) -> Result<(), LayerError> {
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type":1,"FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        for attaches in [true, false] {
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let layer: Box<dyn DesktopLayer> = if attaches {
+                Box::<Placed>::default()
+            } else {
+                Box::new(Refuses)
+            };
+            let mut wallpapers = Wallpapers::new(vec![display(1)], layer, sender);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            assert!(receiver.try_recv().unwrap().get("create").is_some());
+            let arrangement = settings.wallpaper_arrangement;
+            let attached =
+                wallpapers.event(json!({"id":"1","msg":{"Type":0,"Hwnd":100}}), arrangement);
+            assert_eq!(attached.is_ok(), attaches);
+            if attaches {
+                let reload = receiver.try_recv().unwrap();
+                assert_eq!(reload, json!({"id":"1","msg":{"Type":4}}));
+            }
+            assert!(receiver.try_recv().is_err(), "attaches {attaches}");
+            // Becoming ready later asks for nothing but the volume.
+            if attaches {
+                wallpapers
+                    .event(json!({"id":"1","msg":{"Type":2}}), arrangement)
+                    .unwrap();
+                let next = receiver.try_recv().unwrap();
+                assert_eq!(next["msg"]["Type"], 9);
+                assert!(receiver.try_recv().is_err());
+                // The page loading again after the reload is not a second load: no change is
+                // announced and nothing is sent again.
+                assert!(
+                    !wallpapers
+                        .event(json!({"id":"1","msg":{"Type":2}}), arrangement)
+                        .unwrap()
+                );
+                assert!(receiver.try_recv().is_err());
+            }
         }
     }
     #[test]

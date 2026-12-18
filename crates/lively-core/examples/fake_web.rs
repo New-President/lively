@@ -64,6 +64,11 @@ fn main() -> anyhow::Result<()> {
         }));
         panic!("forced shared web host panic");
     }
+    // Tests that need to know how the core started the host set this to a file name.
+    if let Some(path) = std::env::var_os("LIVELY_FAKE_WEB_ARGS") {
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        std::fs::write(path, serde_json::to_string(&arguments)?)?;
+    }
     let mut modes = BTreeMap::<String, String>::new();
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {

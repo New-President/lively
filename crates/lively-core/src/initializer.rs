@@ -63,8 +63,11 @@ pub fn fall_back(settings: &mut SettingsModel, installed: Installed) {
     if installed.mpv || !works {
         settings.picture_player = LivelyPicturePlayer::mpv;
     }
-    // `cef` stays what the user chose: the Rust web host runs those pages too, with the
-    // pop-up handling CefSharp had (WEB-30, WEB-31).
+    // `GetAvailableWebPlayerOrDefault`: CefSharp is not shipped, so a saved `cef` is
+    // the default browser again (FIRST-19). The one web host is the WebView2 one.
+    if settings.web_browser != LivelyWebBrowser::webview2 {
+        settings.web_browser = LivelyWebBrowser::webview2;
+    }
 }
 
 pub(crate) fn version(text: &str) -> Option<[u32; 4]> {
@@ -398,7 +401,23 @@ mod tests {
                 all,
             );
             assert_eq!(got.2, LivelyPicturePlayer::mpv);
-            assert_eq!(got.3, LivelyWebBrowser::cef);
+            // FIRST-19: CefSharp is not shipped, so a saved `cef` is `webview2` again.
+            assert_eq!(got.3, LivelyWebBrowser::webview2);
+        }
+        for (saved, expected) in [
+            (LivelyWebBrowser::cef, LivelyWebBrowser::webview2),
+            (LivelyWebBrowser::webview2, LivelyWebBrowser::webview2),
+        ] {
+            for installed in [all, none] {
+                let got = apply(
+                    V::mpv,
+                    LivelyGifPlayer::mpv,
+                    LivelyPicturePlayer::mpv,
+                    saved,
+                    installed,
+                );
+                assert_eq!(got.3, expected, "{saved:?}");
+            }
         }
         // A gif player whose binary is missing is replaced; the media player carries libvlc.
         let gif_media_only = Installed {

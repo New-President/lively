@@ -98,6 +98,8 @@ struct Process {
 
 pub struct WebHost {
     executable: PathBuf,
+    /// The file the player writes its browser log to (`--browser-log`), if any.
+    browser_log: Option<PathBuf>,
     commands: mpsc::UnboundedReceiver<Value>,
     emit: Box<dyn Fn(Value)>,
     desired: BTreeMap<String, Value>,
@@ -122,6 +124,7 @@ impl WebHost {
     ) -> Self {
         Self {
             executable,
+            browser_log: None,
             commands,
             emit: Box::new(emit),
             desired: BTreeMap::new(),
@@ -134,6 +137,13 @@ impl WebHost {
             restarts: 0,
             timeout,
         }
+    }
+
+    /// Have the player keep its browser log in `path`, emptied at each start (WEB-32).
+    #[must_use]
+    pub fn with_browser_log(mut self, path: PathBuf) -> Self {
+        self.browser_log = Some(path);
+        self
     }
 
     fn error(&self, id: &str, error: impl std::fmt::Display) {
@@ -163,8 +173,12 @@ impl WebHost {
             self.executable.display()
         );
         let job = Job::new()?;
-        let mut child = tokio::process::Command::new(&self.executable)
-            .arg("--multi")
+        let mut command = tokio::process::Command::new(&self.executable);
+        command.arg("--multi");
+        if let Some(path) = &self.browser_log {
+            command.arg("--browser-log").arg(path);
+        }
+        let mut child = command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)

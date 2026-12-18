@@ -1,20 +1,18 @@
 # Rust rewrite checkpoint
 
-## Checkpoint 2026-12-18 03:00
+## Checkpoint 2026-12-18 04:30
 
-509 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance is measured only after all
+512 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance is measured only after all
 parity work, automated and manual, is done (user decision).
 
-Running when this was written: a Sonnet agent on `lively-core` and `lively-desktop`
-(DESK-15, DESK-02, PAUSE-07, FIRST-19, FIRST-26, WEB-32, DESK-20, core tests for the web rows).
-Its files are not in this commit. Codex runs for the remaining interface rows, the two flaky
-web player tests and the first installer build wait for the Codex limit; the installer edits
-in `installer/` and `scripts/` are not in this commit. Inno Setup 6.7.3 is installed for it.
+Running when this was written: GPT 6.1 Sol on `lively-ui` (GAL-14, DESK-09, UI, SET, THEME and
+RPC rows) and on `lively-player-web`, `installer/` and `scripts/` (two flaky web player tests,
+then the first installer build). Their files are not in this commit. Inno Setup 6.7.3 is installed for it.
 
 `docs/MANUAL_CHECKS.md` is a first draft of the manual checks (233 rows, 59 sessions), not
 reviewed yet.
 
-Open problems: two flaky web player tests (see `PARITY_VERIFIED.md`); LIB-22 and LIB-32
+Open problems: flaky tests (two web player tests, `web_e2e` once in seven) (see `PARITY_VERIFIED.md`); LIB-22 and LIB-32
 (animated WebP needs a WebM encoder); WEB-30 no longer reachable once FIRST-19 follows upstream.
 
 ## Checkpoint 2026-12-17 23:40

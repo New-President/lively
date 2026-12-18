@@ -92,11 +92,12 @@ pub(crate) fn find_worker(progman: HWND, host: HWND, raised: bool) -> Result<HWN
     unsafe {
         if raised {
             FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null())
+                .map_err(|_| LayerError::NoDesktopLayer)
         } else {
-            FindWindowExW(None, Some(host), w!("WorkerW"), PCWSTR::null())
+            lively_common::platform::desktop::classic_worker_w(host)
+                .map_err(|_| LayerError::NoDesktopLayer)
         }
     }
-    .map_err(|_| LayerError::NoDesktopLayer)
 }
 
 fn error(call: &'static str, e: windows::core::Error) -> LayerError {
@@ -119,8 +120,8 @@ pub struct WinDesktopLayer {
 impl WinDesktopLayer {
     /// A layer over windows the caller made, so tests can run the real window
     /// calls without touching Explorer or the user's desktop.
-    #[cfg(test)]
-    pub(crate) fn over_windows(
+    #[cfg(any(test, feature = "test-windows"))]
+    pub fn over_windows(
         windows: [HWND; 3],
         raised: bool,
         worker_parent: bool,
@@ -138,6 +139,13 @@ impl WinDesktopLayer {
             watch: Default::default(),
             watch_target: None,
         }
+    }
+
+    /// Whether the WorkerW is still a window. Explorer can destroy it while the
+    /// session is locked (`WinDesktopCore.cs:1141`); a null handle counts as valid, as there.
+    pub fn worker_is_valid(&self) -> bool {
+        // SAFETY: Read-only validation of a borrowed WorkerW handle.
+        self.worker.is_invalid() || unsafe { IsWindow(Some(self.worker)) }.as_bool()
     }
 
     pub fn refresh_desktop(&self) -> Result<(), LayerError> {

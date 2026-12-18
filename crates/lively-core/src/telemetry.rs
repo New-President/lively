@@ -153,6 +153,101 @@ mod tests {
         time::{Duration, Instant},
     };
     #[test]
+    // WEB-22, WEB-23, TYPE-06: wallpapers set through the core with each opt-in get that data
+    // and no other wallpaper does; `--audio` and the `webaudio` type both get samples.
+    fn opted_in_wallpapers_alone_receive_each_kind_of_data() {
+        let root = tempfile::tempdir().unwrap();
+        let paths =
+            lively_common::CommonPaths::new(root.path().join("data"), root.path().join("tmp"));
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(
+            (1..=5)
+                .map(|index| lively_models::DisplayMonitor {
+                    device_id: Some(format!("test-{index}")),
+                    index,
+                    is_primary: index == 1,
+                    bounds: lively_models::Rectangle::new(index * 100, 0, 100, 100),
+                    ..Default::default()
+                })
+                .collect(),
+            Box::new(WindowLayer),
+            sender.clone(),
+        );
+        let settings = lively_models::SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        // Display, type and arguments: nothing, information and track, `--audio`, `webaudio`, a
+        // pause listener, which takes nothing from these sources.
+        let cases = [
+            (1, "", ""),
+            (2, "--system-information --system-nowplaying", ""),
+            (3, "--audio", ""),
+            (4, "", "webaudio"),
+            (5, "--pause-event", ""),
+        ];
+        for (index, arguments, _) in cases {
+            let folder = root.path().join(format!("page{index}"));
+            std::fs::create_dir(&folder).unwrap();
+            let kind = if index == 4 { 2 } else { 1 };
+            lively_common::JsonStorage::store(
+                folder.join("LivelyInfo.json"),
+                &serde_json::json!({"Type":kind,"FileName":"index.html","Arguments":arguments}),
+            )
+            .unwrap();
+            std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+            wallpapers
+                .set(&paths, &settings, &folder, &format!("test-{index}"), true)
+                .unwrap();
+        }
+        for running in wallpapers.running.values_mut() {
+            running.ready = true;
+        }
+        while receiver.try_recv().is_ok() {}
+        let mut telemetry = Telemetry {
+            hardware: Source::new(Duration::from_millis(2), || {
+                Ok(Box::new(|| Ok(HardwareUsage::default())))
+            }),
+            audio: EventSource::new(|_, emit| emit(Ok([0.5; 128]))),
+            track: EventSource::new(|_, emit| emit(Ok(None))),
+            hardware_subscription: None,
+            audio_subscription: None,
+            track_subscription: None,
+            targets: Arc::new(RwLock::new(Targets::default())),
+            sender,
+        };
+        telemetry.refresh(&wallpapers);
+        let (mut hardware, mut audio, mut track) = (Vec::new(), Vec::new(), Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hardware.is_empty() || audio.len() < 2 || track.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "{hardware:?} {audio:?} {track:?}"
+            );
+            if let Ok(value) = receiver.try_recv() {
+                let id = value["id"].as_str().unwrap().to_owned();
+                if value.get("audio").is_some() {
+                    assert_eq!(value["audio"][0], 0.5);
+                    audio.push(id);
+                } else if value.pointer("/msg/Type").and_then(Value::as_i64) == Some(10) {
+                    hardware.push(id);
+                } else if value.pointer("/msg/Type").and_then(Value::as_i64) == Some(11) {
+                    track.push(id);
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        audio.sort();
+        audio.dedup();
+        hardware.dedup();
+        track.dedup();
+        assert_eq!(hardware, ["2"]);
+        assert_eq!(track, ["2"]);
+        assert_eq!(audio, ["3", "4"]);
+    }
+
+    #[test]
     // HW-01/HW-02, AV-01, NP-01: one subscription per source, only loaded unpaused demand.
     fn sources_have_shared_demand_and_stop_when_paused_or_closed() {
         let starts = Arc::new(AtomicUsize::new(0));

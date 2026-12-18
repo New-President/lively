@@ -320,3 +320,29 @@ with more path after the id are accepted as upstream does; the two web player te
 now and then (`real_webview_native_frame_scheduler_semantics`, `pause_stops_frames_and_media`)
 had timing causes, now removed. Still flaky under load: `closing_input_leaves_no_process` and
 `a_dead_render_process_is_reported`.
+
+## Core and desktop follow-ups, 2026-12-18 04:30
+
+3 rows: DESK-20, WEB-22, FIRST-19. Written by Sonnet 5.5. The manager read the diff and ran
+format, strict Clippy, the core and desktop tests and the ignored core suites `web_create`,
+`web_input`, `web_e2e`, `web_close`, `rpc`, `playback`, `preview`, `startup` and
+`close_completion` on an export of this commit, with the real web player.
+
+- DESK-20: core sends a reload to a web wallpaper right after attaching it, as upstream's
+  `SetPlaybackPos(0)` after `TrySetWallpaperPerScreen` does; a second `loaded` from the same
+  player is not a new event (upstream raises `Loaded` once). Cost: each web page loads twice at
+  start, as upstream; a candidate for the performance stage.
+- FIRST-19: a saved `cef` becomes `webview2` at load (user decision, follows upstream).
+- WEB-22: the real page gets only the callbacks its arguments ask for (player test), and core
+  passes each argument on its own (`metadata_opt_ins_reach_the_player_one_by_one`).
+
+Partly done, manual part open: DESK-15, PAUSE-07, DESK-02, DESK-12, DESK-21, WEB-20, 23, 32,
+TYPE-05, 06. FIRST-26 is done in code (Edit accepts a byte order mark); its check reads the
+bundled wallpapers, which only the installed upstream app has, and was not rerun by the manager.
+
+Known differences: `is_on_battery_status` in lively-common checks `BatteryFlag != 128`, which
+upstream does not; the monitor uses upstream's logic directly. WEB-30 is not reachable any more
+(a saved `cef` becomes `webview2`); waiting for the user's decision.
+
+Test notes: the `web_e2e` and `close_completion` suites expect the watchdog in
+`target-lively-cli/debug` next to the source; `web_e2e` failed once in seven runs under load.

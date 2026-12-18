@@ -119,22 +119,38 @@ addEventListener('keyup',e=>set('keyup',e.key));</script>"#,
             let mouse = |x, message, buttons| {
                 lively_common::platform::forward_mouse(target, x, 40, message, buttons).unwrap()
             };
-            mouse(50, WM_MOUSEMOVE, 0);
-            mouse(60, WM_MOUSEMOVE, 0);
-            mouse(60, WM_LBUTTONDOWN, 1);
-            mouse(60, WM_LBUTTONUP, 0);
-            lively_common::platform::forward_keyboard(target, WM_KEYDOWN, 0x41, 0x1e, true)
-                .unwrap();
-            lively_common::platform::forward_keyboard(target, WM_KEYUP, 0x41, 0x1e, false).unwrap();
+            // The core reloads a web wallpaper once it is attached (DESK-20), which can land after
+            // the first load reported ready and wipe what the page has seen. Post again until one
+            // pass is seen whole.
             let started = std::time::Instant::now();
-            while !title(surface.window).contains("keyup") {
-                pump(&mut wallpapers);
+            let complete = |text: &str| {
+                serde_json::from_str::<serde_json::Value>(text).is_ok_and(|page| {
+                    ["mousedown", "mouseup", "keydown", "keyup"]
+                        .iter()
+                        .all(|key| page.get(key).is_some())
+                })
+            };
+            while !complete(&title(surface.window)) {
+                mouse(50, WM_MOUSEMOVE, 0);
+                mouse(60, WM_MOUSEMOVE, 0);
+                mouse(60, WM_LBUTTONDOWN, 1);
+                mouse(60, WM_LBUTTONUP, 0);
+                lively_common::platform::forward_keyboard(target, WM_KEYDOWN, 0x41, 0x1e, true)
+                    .unwrap();
+                lively_common::platform::forward_keyboard(target, WM_KEYUP, 0x41, 0x1e, false)
+                    .unwrap();
+                let pass = std::time::Instant::now();
+                while pass.elapsed() < Duration::from_millis(600)
+                    && !complete(&title(surface.window))
+                {
+                    pump(&mut wallpapers);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
                 assert!(
                     started.elapsed() < Duration::from_secs(15),
                     "input did not arrive: {}",
                     title(surface.window)
                 );
-                tokio::time::sleep(Duration::from_millis(50)).await;
             }
             let page: serde_json::Value = serde_json::from_str(&title(surface.window)).unwrap();
             assert_eq!(page["mousedown"], serde_json::json!([60, 40, 0]));

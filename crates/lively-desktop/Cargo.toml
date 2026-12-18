@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets other crates' tests build a layer over windows they made themselves.
+test-windows = []
+
 [dependencies]
 lively-models.workspace = true
 lively-common.workspace = true

@@ -71,9 +71,15 @@ impl Coverage {
         self.grid_settings = grid_settings;
     }
 }
-/// (on battery, battery saver on), as upstream's `PowerUtil` reads them.
-fn power_flags(status: &SYSTEM_POWER_STATUS) -> (bool, bool) {
-    (status.ACLineStatus == 0, status.SystemStatusFlag == 1)
+/// (on battery, battery saver on), as upstream's `PowerUtil` reads them
+/// (`GetACPowerStatus`, `GetBatterySaverStatus`). A failed query counts as AC
+/// power with battery saver off. `lively_common::platform::system::is_on_battery_status`
+/// is not used: it also requires `BatteryFlag != 128`, which upstream does not,
+/// so a machine reporting AC offline with no system battery would not pause.
+fn power_flags(status: Option<&SYSTEM_POWER_STATUS>) -> (bool, bool) {
+    status.map_or((false, false), |status| {
+        (status.ACLineStatus == 0, status.SystemStatusFlag == 1)
+    })
 }
 pub struct PlaybackMonitor {
     pub state: Snapshot,
@@ -217,13 +223,10 @@ impl PlaybackMonitor {
                 }
             }
         }
-        let mut power = SYSTEM_POWER_STATUS::default();
-        // SAFETY: These queries are read-only and power points to valid writable storage.
-        unsafe {
-            GetSystemPowerStatus(&mut power)?;
-            self.state.remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
-        }
-        (self.state.battery, self.state.power_saver) = power_flags(&power);
+        let power = platform::system::power_status().ok();
+        // SAFETY: Read-only system metric query with no borrowed storage.
+        self.state.remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        (self.state.battery, self.state.power_saver) = power_flags(power.as_ref());
         self.state.game_fullscreen = algorithm == ProcessMonitorAlgorithm::gamemode
             // SAFETY: Read-only system query with no borrowed storage.
             && game_fullscreen(unsafe { SHQueryUserNotificationState() });
@@ -338,6 +341,34 @@ mod tests {
     }
 
     #[test]
+    // PAUSE-07: upstream `GetACPowerStatus` returns Online when the query fails, and
+    // does not look at `BatteryFlag`, so AC offline with no system battery is battery.
+    fn failed_power_query_is_ac_and_battery_flag_is_ignored() {
+        assert_eq!(power_flags(None), (false, false));
+        let no_battery = SYSTEM_POWER_STATUS {
+            ACLineStatus: 0,
+            BatteryFlag: 128,
+            ..Default::default()
+        };
+        assert_eq!(power_flags(Some(&no_battery)), (true, false));
+        // The shared helper disagrees here, which is why it is not used.
+        assert!(!platform::system::is_on_battery_status(Some(no_battery)));
+        let settings = SettingsModel {
+            battery_pause: AppRules::pause,
+            ..Default::default()
+        };
+        let (battery, power_saver) = power_flags(Some(&no_battery));
+        let state = Snapshot {
+            battery,
+            power_saver,
+            ..Default::default()
+        };
+        assert!(
+            playback::evaluate(&settings, &state).contains(&PlaybackCommand::Pause(Target::All))
+        );
+    }
+
+    #[test]
     // PAUSE-07, PAUSE-08: fake power status through to the playback decision.
     fn fake_power_status_pauses_as_configured() {
         for (line, saver, on_battery, on_saver) in [
@@ -351,7 +382,7 @@ mod tests {
                 SystemStatusFlag: saver,
                 ..Default::default()
             };
-            assert_eq!(power_flags(&status), (on_battery, on_saver));
+            assert_eq!(power_flags(Some(&status)), (on_battery, on_saver));
             for (battery_rule, saver_rule) in [
                 (AppRules::pause, AppRules::ignore),
                 (AppRules::ignore, AppRules::pause),
@@ -362,7 +393,7 @@ mod tests {
                     power_save_mode_pause: saver_rule,
                     ..Default::default()
                 };
-                let (battery, power_saver) = power_flags(&status);
+                let (battery, power_saver) = power_flags(Some(&status));
                 let state = Snapshot {
                     battery,
                     power_saver,

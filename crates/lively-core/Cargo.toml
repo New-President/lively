@@ -36,6 +36,7 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsA
 
 [dev-dependencies]
 tempfile.workspace = true
+lively-desktop = { workspace = true, features = ["test-windows"] }
 
 [[bin]]
 name = "Lively"

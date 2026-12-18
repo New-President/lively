@@ -589,6 +589,69 @@ fn classic_and_worker_parent_modes_parent_to_the_worker() {
 }
 
 #[test]
+// DESK-15: the layer reports whether its WorkerW is still a window; a null one is
+// valid, as upstream's `DesktopWorkerW == IntPtr.Zero ||` test has it.
+fn worker_validity_follows_the_window() {
+    use fake_desktop::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let progman = make(WS_POPUP, None, 0, 0);
+    let view = make(WS_CHILD, Some(progman.0), 0, 0);
+    let worker = make(WS_CHILD, Some(progman.0), 0, 0);
+    let layer = layer::WinDesktopLayer::over_windows(
+        [progman.0, worker.0, view.0],
+        false,
+        false,
+        Vec::new(),
+    );
+    assert!(layer.worker_is_valid());
+    drop(worker);
+    assert!(!layer.worker_is_valid());
+    let none = layer::WinDesktopLayer::over_windows(
+        [
+            progman.0,
+            windows::Win32::Foundation::HWND::default(),
+            view.0,
+        ],
+        false,
+        false,
+        Vec::new(),
+    );
+    assert!(none.worker_is_valid());
+}
+
+#[test]
+// DESK-21: on the classic desktop the WorkerW is a top-level window that starts at the
+// virtual desktop's negative origin; a monitor left of the primary is still covered exactly.
+fn classic_desktop_covers_a_monitor_left_of_the_primary() {
+    use fake_desktop::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let left = display("a", -1080, 0, 1080, 1920);
+    let main = display("b", 0, 0, 1920, 1080);
+    let right = display("c", 1920, 0, 1280, 1024);
+    let all = vec![left.clone(), main.clone(), right.clone()];
+    let progman = make(WS_POPUP, None, -1080, 0);
+    let view = make(WS_CHILD, Some(progman.0), 0, 0);
+    let worker = make(WS_POPUP, None, -1080, 0);
+    let wallpaper = make(WS_POPUP, None, 100, 100);
+    let mut layer =
+        layer::WinDesktopLayer::over_windows([progman.0, worker.0, view.0], false, false, all);
+    for (on, expected) in [
+        (&left, (-1080, 0, 1080, 1920)),
+        (&main, (0, 0, 1920, 1080)),
+        (&right, (1920, 0, 1280, 1024)),
+    ] {
+        for arrangement in [WallpaperArrangement::per, WallpaperArrangement::duplicate] {
+            layer.attach(surface(wallpaper.0, on), arrangement).unwrap();
+            assert_eq!(rect(wallpaper.0), expected);
+        }
+    }
+    layer
+        .attach(surface(wallpaper.0, &main), WallpaperArrangement::span)
+        .unwrap();
+    assert_eq!(rect(wallpaper.0), (-1080, 0, 4280, 1920));
+}
+
+#[test]
 // DESK-25: the Windows wallpaper position for each scaler and for span.
 fn windows_wallpaper_position_follows_scaler_and_span() {
     use windows::Win32::UI::Shell::*;

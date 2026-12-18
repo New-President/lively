@@ -728,7 +728,7 @@ fn prepare(
     let import = match original.as_deref() {
         None => !lively_common::factories::is_online(info.kind),
         Some(bytes) => {
-            let old: LivelyInfoModel = serde_json::from_slice(bytes)?;
+            let old: LivelyInfoModel = lively_models::from_slice(bytes)?;
             let outside = old.is_absolute_path
                 && !lively_common::factories::is_online(info.kind)
                 && !fs::canonicalize(&source)?.starts_with(fs::canonicalize(&destination)?);
@@ -887,7 +887,7 @@ fn finalize(
         }
         package.info.file_name = Some(name.to_string_lossy().into_owned());
     } else if let Some(bytes) = package.original.as_ref() {
-        let original: LivelyInfoModel = serde_json::from_slice(bytes)?;
+        let original: LivelyInfoModel = lively_models::from_slice(bytes)?;
         package.info.file_name = if !original.is_absolute_path
             || lively_common::factories::is_online(package.info.kind)
         {
@@ -976,7 +976,7 @@ fn publish(package: &Package) -> anyhow::Result<()> {
         fs::read(&metadata)? == *original,
         "metadata changed while the preview was open"
     );
-    let old: LivelyInfoModel = serde_json::from_slice(original)?;
+    let old: LivelyInfoModel = lively_models::from_slice(original)?;
     // The staged metadata is written last and atomically; everything else moves first.
     fs::remove_file(package.folder.join("LivelyInfo.json"))?;
     let mut installed = Installed::default();
@@ -1099,6 +1099,39 @@ mod tests {
         drop(package);
         assert!(!stage.exists());
         assert!(destination.join("LivelyInfo.json").is_file());
+    }
+    #[test]
+    // FIRST-26: upstream reads a LivelyInfo.json with a UTF-8 byte order mark; Edit does
+    // too, at the open, the file name merge and the publication, and the conflict check
+    // still compares the bytes as they were read.
+    fn edit_accepts_metadata_with_a_byte_order_mark() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Library/wallpapers/existing");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("media.mp4"), "original media").unwrap();
+        fs::write(folder.join("old.jpg"), "old capture").unwrap();
+        let mut bytes = vec![0xef, 0xbb, 0xbf];
+        bytes.extend_from_slice(br#"{"Type":7,"FileName":"media.mp4","Title":"Original","Thumbnail":"old.jpg","Future":{"keep":true}}"#);
+        fs::write(folder.join("LivelyInfo.json"), &bytes).unwrap();
+        let paths = CommonPaths::new(temp.path(), temp.path().join("temp"));
+        let mut package = prepare(
+            &paths,
+            &temp.path().join("Library"),
+            "edit",
+            None,
+            Some(folder),
+            &cancellation(),
+        )
+        .unwrap();
+        assert_eq!(package.original.as_deref(), Some(bytes.as_slice()));
+        jpeg(&package.stage.0.join("capture-0.jpg"));
+        package.info.title = Some("Changed".into());
+        let package = finalize(package, false, &[], &cancellation()).unwrap();
+        publish(&package).unwrap();
+        let saved: Value = JsonStorage::load(package.destination.join("LivelyInfo.json")).unwrap();
+        assert_eq!(saved["Future"]["keep"], true);
+        assert_eq!(saved["FileName"], "media.mp4");
+        assert_eq!(saved["Title"], "Changed");
     }
     #[test]
     fn cancellation_removes_only_owned_stage() {

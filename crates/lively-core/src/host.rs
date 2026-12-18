@@ -146,6 +146,7 @@ pub fn run() -> anyhow::Result<()> {
     let (native_sender, native_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (web_sender, web_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (watchdog_commands, watchdog_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let browser_log = profile.paths().temp_cef_dir.join("logfile.txt");
     let player = std::env::var_os("LIVELY_WEB_PLAYER")
         .map(PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name("Lively.Player.Web.exe"));
@@ -191,7 +192,8 @@ pub fn run() -> anyhow::Result<()> {
                             web_receiver,
                             std::time::Duration::from_secs(20),
                             move |event| events.player_event(event),
-                        );
+                        )
+                        .with_browser_log(browser_log);
                         let _ = ready.send(true);
                         let server = lively_ipc::ServerBuilder {
                             commands: bridge.clone(),
@@ -488,11 +490,14 @@ pub fn run() -> anyhow::Result<()> {
                 && msg.hwnd == window.handle()
                 && msg.wParam.0 == DESKTOP_RESET_TIMER
                 && retry_reset.is_some();
+            let mut unlock = UnlockAction::None;
             if let Some(layer) = real_layer.as_ref() {
                 let worker_destroyed = msg.message == WM_APP + 2 && retry_reset.is_none();
-                let unlock_reset = retry_reset.is_none()
-                    && broadcast == WM_WTSSESSION_CHANGE
-                    && restart_after_unlock(detail, &state.settings);
+                if broadcast == WM_WTSSESSION_CHANGE {
+                    unlock =
+                        unlock_action(detail, &state.settings, || layer.borrow().worker_is_valid());
+                }
+                let unlock_reset = retry_reset.is_none() && unlock == UnlockAction::ResetNow;
                 let check_exits = msg.message == WM_TIMER
                     && msg.hwnd == window.handle()
                     && msg.wParam.0 == DESKTOP_UNLOCK_TIMER;
@@ -612,7 +617,7 @@ pub fn run() -> anyhow::Result<()> {
                     unsafe {
                         if detail == 7 {
                             let _ = KillTimer(Some(window.handle()), DESKTOP_UNLOCK_TIMER);
-                        } else if detail == 8 && !restart_after_unlock(detail, &state.settings) {
+                        } else if unlock == UnlockAction::CheckExitsLater {
                             let timer =
                                 SetTimer(Some(window.handle()), DESKTOP_UNLOCK_TIMER, 1000, None);
                             if timer == 0 {
@@ -1318,6 +1323,33 @@ fn handle_explorer_actions(
 
 fn restart_after_unlock(reason: usize, settings: &lively_models::SettingsModel) -> bool {
     reason == 8 && settings.is_restart_after_lockscreen
+}
+
+/// What a session change asks of the desktop (`WinDesktopCore.cs:1127-1153`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnlockAction {
+    None,
+    /// Close and restore every wallpaper now.
+    ResetNow,
+    /// Look for exited players one second later, resetting only if one is found.
+    CheckExitsLater,
+}
+
+/// The setting resets on every unlock; otherwise a WorkerW that is no longer a window
+/// resets at once (upstream issue 802) and a valid one waits for the exit check.
+/// `worker_valid` is only asked when the answer can matter.
+fn unlock_action(
+    reason: usize,
+    settings: &lively_models::SettingsModel,
+    worker_valid: impl FnOnce() -> bool,
+) -> UnlockAction {
+    if reason != 8 {
+        UnlockAction::None
+    } else if restart_after_unlock(reason, settings) || !worker_valid() {
+        UnlockAction::ResetNow
+    } else {
+        UnlockAction::CheckExitsLater
+    }
 }
 
 fn raised_desktop() -> bool {
@@ -2249,6 +2281,88 @@ mod tests {
     }
 
     #[test]
+    // DESK-15: decision table of an unlock, with the WorkerW check asked only when it matters.
+    fn unlock_decision_follows_the_setting_then_the_worker_then_the_exit_check() {
+        for (reason, setting, valid, expected) in [
+            (8, true, true, UnlockAction::ResetNow),
+            (8, true, false, UnlockAction::ResetNow),
+            (8, false, false, UnlockAction::ResetNow),
+            (8, false, true, UnlockAction::CheckExitsLater),
+            (7, false, false, UnlockAction::None),
+            (7, true, false, UnlockAction::None),
+            (4, true, true, UnlockAction::None),
+        ] {
+            let settings = lively_models::SettingsModel {
+                is_restart_after_lockscreen: setting,
+                ..Default::default()
+            };
+            let mut asked = 0;
+            let action = unlock_action(reason, &settings, || {
+                asked += 1;
+                valid
+            });
+            assert_eq!(action, expected, "{reason} {setting} {valid}");
+            // The window is only looked at when the setting does not already decide.
+            assert_eq!(asked, usize::from(reason == 8 && !setting));
+        }
+    }
+
+    #[test]
+    // DESK-15: the real window check on the layer feeds the decision the main loop makes.
+    fn unlock_resets_at_once_when_the_worker_window_is_gone() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let make = || {
+            // SAFETY: a hidden system-class window owned by this test thread.
+            unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let (progman, worker, view) = (make(), make(), make());
+        let layer = lively_desktop::layer::WinDesktopLayer::over_windows(
+            [progman, worker, view],
+            false,
+            false,
+            Vec::new(),
+        );
+        let settings = lively_models::SettingsModel::default();
+        assert!(layer.worker_is_valid());
+        assert_eq!(
+            unlock_action(8, &settings, || layer.worker_is_valid()),
+            UnlockAction::CheckExitsLater
+        );
+        // SAFETY: destroys a window this test made on this thread.
+        unsafe { DestroyWindow(worker) }.unwrap();
+        assert!(!layer.worker_is_valid());
+        assert_eq!(
+            unlock_action(8, &settings, || layer.worker_is_valid()),
+            UnlockAction::ResetNow
+        );
+        // Locking never resets, whatever the window says.
+        assert_eq!(
+            unlock_action(7, &settings, || layer.worker_is_valid()),
+            UnlockAction::None
+        );
+        for window in [progman, view] {
+            // SAFETY: destroys a window this test made on this thread.
+            unsafe { DestroyWindow(window) }.unwrap();
+        }
+    }
+
+    #[test]
     fn missing_worker_preserves_layout_for_one_reset_retry() {
         use lively_desktop::contract::LayerError;
         let root = tempfile::tempdir().unwrap();
@@ -2424,7 +2538,7 @@ mod tests {
 
         let mut explorer = ExplorerEvents::default();
         let mut boxes = Vec::new();
-        let mut resets = Vec::new();
+        let resets = std::cell::RefCell::new(Vec::new());
         let mut closes = Vec::new();
         let mut event = |state: &mut State, pid, seconds| {
             let actions = explorer.taskbar_created(
@@ -2437,7 +2551,7 @@ mod tests {
                 actions,
                 |title, message| boxes.push((title, message)),
                 |_, reattach| {
-                    resets.push(reattach);
+                    resets.borrow_mut().push(reattach);
                     while let Ok(message) = messages.try_recv() {
                         assert_eq!(message["msg"]["Type"], 5);
                         closes.push(message["id"].as_str().unwrap().to_owned());
@@ -2449,10 +2563,13 @@ mod tests {
         };
         assert!(!event(&mut state, 100, 0));
         assert!(!event(&mut state, 101, 1));
+        assert_eq!(*resets.borrow(), [true]);
         assert!(!event(&mut state, 101, 2));
+        // DESK-12: the same Explorer pid (a DPI change) restarts nothing.
+        assert_eq!(*resets.borrow(), [true], "same pid must not rebuild");
         assert_eq!(state.wallpapers.as_ref().unwrap().running.len(), 2);
         assert!(event(&mut state, 102, 30));
-        assert_eq!(resets, [true, false]);
+        assert_eq!(*resets.borrow(), [true, false]);
         assert_eq!(closes, running);
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].0, "Lively Wallpaper - Error");
