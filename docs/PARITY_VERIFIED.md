@@ -285,3 +285,38 @@ differences of the fork), ML-04 (no comparison with the real model), and FIRST-2
 WEB-03, WEB-04 (manual part). The places to connect are in `crates/lively-common/PROGRESS.md`.
 
 Known difference: a Shadertoy link with more path after the id is refused; upstream accepts it.
+
+## Core, interface, web player and ML pass, 2026-12-18 03:00
+
+25 rows: ML-04, JS-09, DISP-11, TYPE-08, SET-85, APPR-03, TYPE-14, PLAY-12, LIB-28, UI-65,
+UI-05, UI-46, APPR-04, LIB-50, LIB-51, LIB-52, PKG-09, UI-15, UI-31, UI-37, UI-41, UI-49,
+LIB-54, SET-41, and FIRST-18 as an approved difference.
+
+Written by Sonnet 5.5 (core, interface) and GPT 6.2 Sol (web player, sysinfo, ML, common).
+The manager read every diff and ran format, strict Clippy and the tests of every changed crate
+on an export of this commit, with the ignored core suites `rpc`, `playback` and `preview`, the
+ignored audio suite and the MiDaS reference comparison.
+
+- ML-04: `midas_depth_matches_upstream` compiles upstream's `MiDaS.cs` against the same model,
+  ONNX Runtime 1.23.2 and Magick.NET 14.9.1 and compares the depth arrays: zero error on four
+  pictures. `crates/lively-ml/tests/fetch-midas-reference.ps1` downloads the reference files
+  with fixed hashes. The model input resize now matches Magick.NET's filter.
+- DISP-11: the display-change body runs inside `Playback::deferred`, which closes the deferral
+  on every path, errors included (`deferred_closes_on_every_path`).
+- LIB-50 to 52: the interface's export calls `WallpaperLibraryFactory::export`; APPR-04: the
+  add-rule path calls `ApplicationsRulesFactory::pause_rule`.
+- UI-46: player paths follow the Rust layout (wmf and libvlcExt are both `Lively.Player.Media.exe`).
+
+Approved differences (user decision): FIRST-18 keeps a saved wmf or winApi picture player when
+mpv is missing. FIRST-19 will follow upstream (a saved `cef` becomes `webview2`); not done yet.
+
+Partly done, the rest manual or in another crate: INP-03, INP-06, SCR-21, UI-10 (manual part),
+DISP-20, SCR-14, SCR-05, PKG-04, DESK-12, RPC-08, START-21, TASK-04 to 09, TRAY-04, PKG-06, 07,
+UPD-02, L10N-05, UI-11, PROP-26, UI-12, UI-21, UI-36, UI-39, WEB-03, 04, 20, 22, 23, 30, 32,
+TYPE-05, TYPE-06, DESK-20, FIRST-25, 26, GAL-14, INST-07.
+
+Fixed on the way: hidden web pages now get the current track when shown again; Shadertoy links
+with more path after the id are accepted as upstream does; the two web player tests that failed
+now and then (`real_webview_native_frame_scheduler_semantics`, `pause_stops_frames_and_media`)
+had timing causes, now removed. Still flaky under load: `closing_input_leaves_no_process` and
+`a_dead_render_process_is_reported`.

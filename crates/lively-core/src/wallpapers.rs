@@ -211,6 +211,20 @@ impl Wallpapers {
         monitor: &str,
         no_desktop: bool,
     ) -> anyhow::Result<()> {
+        let packaged = lively_common::platform::system::package_full_name()?.is_some();
+        self.set_packaged(paths, settings, folder, monitor, no_desktop, packaged)
+    }
+
+    /// `set` with the MSIX state supplied (`PackageUtil.IsRunningAsPackaged`).
+    fn set_packaged(
+        &mut self,
+        paths: &lively_common::CommonPaths,
+        settings: &SettingsModel,
+        folder: &Path,
+        monitor: &str,
+        no_desktop: bool,
+        packaged: bool,
+    ) -> anyhow::Result<()> {
         self.no_desktop = no_desktop;
         let factory = WallpaperLibraryFactory {
             paths: paths.clone(),
@@ -220,12 +234,7 @@ impl Wallpapers {
             .lively_info
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("missing wallpaper metadata"))?;
-        let backend = crate::plugins::select(
-            info.kind,
-            settings,
-            lively_common::platform::system::package_full_name()?.is_some(),
-            no_desktop,
-        )?;
+        let backend = crate::plugins::select(info.kind, settings, packaged, no_desktop)?;
         let mut base_options = if backend == Backend::Web {
             let mut options = web_options(info.arguments.as_deref().unwrap_or_default())?;
             options.wallpaper_url = model.file_path.clone();
@@ -1113,12 +1122,29 @@ fn is_online(kind: WallpaperType) -> bool {
 /// by this engine's web wallpapers so they use one browser. The startup cleanup empties the
 /// folder it lives in.
 fn temporary_profile(paths: &lively_common::CommonPaths) -> PathBuf {
+    let base = packaged_dir(&paths.cef_root_cache_dir);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    paths
-        .cef_root_cache_dir
-        .join(format!("{:x}{:x}", std::process::id(), nanos))
+    base.join(format!("{:x}{:x}", std::process::id(), nanos))
+}
+
+/// PKG-04, `WebView2UserDataFactory`: a packaged (MSIX) app hands WebView2 the real path
+/// behind the virtualised one, and keeps the plain path when it cannot be resolved. An
+/// unpackaged process uses the folder as it is.
+fn packaged_dir(dir: &Path) -> PathBuf {
+    match lively_common::platform::system::package_full_name() {
+        Ok(Some(_)) => lively_common::platform::system::validate_and_resolve_path(dir)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, folder = %dir.display(), "cannot resolve the packaged path");
+                dir.to_path_buf()
+            }),
+        Ok(None) => dir.to_path_buf(),
+        Err(error) => {
+            tracing::error!(%error, "cannot tell whether the app is packaged");
+            dir.to_path_buf()
+        }
+    }
 }
 
 /// `WallpaperPluginFactory.GetWebView2UserDataDir` and `WebView2UserDataFactory`: with the
@@ -1140,8 +1166,7 @@ fn web_profile(
         WallpaperArrangement::duplicate => PathBuf::from("Duplicate"),
         _ => Path::new("PerScreen").join(format!("Monitor_{display_index}")),
     };
-    paths
-        .temp_webview2_dir
+    packaged_dir(&paths.temp_webview2_dir)
         .join("Lively.Player.WebView2")
         .join(sub)
 }
@@ -1877,6 +1902,73 @@ mod tests {
         assert!(attached.borrow().is_empty());
     }
 
+    #[test]
+    // TYPE-14: in a packaged (MSIX) build a program wallpaper is refused as "not allowed" (error
+    // category 5) before anything starts; unpackaged it is accepted.
+    fn program_wallpapers_are_refused_when_packaged() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let folder = root.path().join("program");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("game.exe"), "stand-in").unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type": WallpaperType::app.0, "FileName": "game.exe"}),
+        )
+        .unwrap();
+        let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (native_tx, _native_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = Wallpapers::new(vec![display(1)], Box::new(Placed::default()), web_tx);
+        wallpapers.native_sender = Some(native_tx);
+        let error = wallpapers
+            .set_packaged(&paths, &settings, &folder, "test-1", true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not allowed"), "{error}");
+        assert_eq!(crate::plugins::error_category(&error), 5);
+        assert!(wallpapers.running.is_empty(), "nothing was started");
+    }
+
+    #[test]
+    // TYPE-08: a videostream wallpaper goes to mpv when the streams setting applies, else to the web player,
+    // decided by `Wallpapers::set`, the call every set-wallpaper command makes.
+    fn videostream_routes_on_the_streams_setting() {
+        let root = tempfile::tempdir().unwrap();
+        let mpv = root.path().join("mpv.exe");
+        std::fs::write(&mpv, "stand-in").unwrap();
+        let _env = crate::native_factory::TestEnvGuard::set(&[("LIVELY_MPV", &mpv)]);
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let folder = root.path().join("stream");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type": WallpaperType::videostream.0, "FileName": "https://example.com/stream"}),
+        )
+        .unwrap();
+        for (streams_in_mpv, expected) in [(true, Backend::Mpv), (false, Backend::Web)] {
+            let settings = SettingsModel {
+                wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+                is_video_player_for_streams: streams_in_mpv,
+                ..Default::default()
+            };
+            let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (native_tx, _native_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers =
+                Wallpapers::new(vec![display(1)], Box::new(Placed::default()), web_tx);
+            wallpapers.native_sender = Some(native_tx);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            assert_eq!(
+                wallpapers.running["1"].backend, expected,
+                "is_video_player_for_streams = {streams_in_mpv}"
+            );
+        }
+    }
     #[test]
     // MPV-21: mpv wallpapers expose no input handle and receive no forwarded mouse or keyboard input.
     fn mpv_wallpapers_receive_no_forwarded_input() {

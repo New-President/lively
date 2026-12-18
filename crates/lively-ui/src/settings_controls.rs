@@ -59,6 +59,17 @@ pub struct Control {
     pub choices: Vec<Choice>,
     pub index: i32,
     pub enabled: bool,
+    /// A Segoe Fluent Icons glyph shown before the row's control; empty for none (UI-37).
+    pub glyph: String,
+}
+
+/// UI-37: the speaker icon of the volume sliders for `volume` (0 to 100): off, then one to
+/// three waves (`AudioVolumeGlyphConverter`).
+pub fn volume_glyph(volume: i32) -> char {
+    const GLYPHS: [char; 5] = ['\u{E74F}', '\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
+    let volume = volume.clamp(0, 100) as usize;
+    // ceil((len - 1) * volume / 100)
+    GLYPHS[((GLYPHS.len() - 1) * volume).div_ceil(100)]
 }
 
 pub const PAGES: [&str; 5] = [
@@ -104,6 +115,7 @@ impl Builder<'_> {
             choices: Vec::new(),
             index: -1,
             enabled: true,
+            glyph: String::new(),
         });
         let index = self.rows.len() - 1;
         &mut self.rows[index]
@@ -136,6 +148,9 @@ impl Builder<'_> {
         let row = self.push(key, Kind::Slider, label);
         row.description = description;
         row.number = number;
+        if key.contains("Volume") {
+            row.glyph = volume_glyph(number).to_string();
+        }
     }
     /// A current value that no entry represents is shown as itself and kept
     /// until the user picks a supported one.

@@ -94,6 +94,56 @@ fn stored_selection(root: &Path) -> serde_json::Value {
 }
 
 #[test]
+// PROP-26: a changed value is in the property copy, indented, by the time the panel closes.
+// Upstream writes the copy once, when the dialog closes (`CustomiseWallpaperViewModel.OnClose`);
+// this panel writes it at each change, so closing has nothing left to write. That differs only
+// while the panel is open (a reader sees the change earlier, which is what the player reloads
+// from); what a reader finds after the close is the same: the changed value in two-space
+// indented JSON, and the wallpaper's own file untouched.
+fn a_changed_value_is_in_the_indented_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = wallpaper(root.path());
+    let rig = Rig::new(|_| {});
+    let vm = open(&rig, &folder, root.path());
+    let copy = root
+        .path()
+        .join("SaveData/wpdata/project/1/LivelyProperties.json");
+    assert_eq!(selected(&vm).as_deref(), Some("b.png"));
+    match rig
+        .send(Command::ChangeProperties {
+            wallpaper: vm.wallpaper.clone(),
+            display: vm.display.clone(),
+            name: "image".into(),
+            value: serde_json::json!("c.png"),
+        })
+        .unwrap()
+    {
+        Reply::Customise(changed) => assert_eq!(selected(&changed).as_deref(), Some("c.png")),
+        other => panic!("expected the panel, got {other:?}"),
+    }
+    // The panel is closed here: a new reader sees the file as it stands.
+    let text = std::fs::read_to_string(&copy).unwrap();
+    assert!(
+        text.starts_with("{\n  \"image\": {\n    \""),
+        "not indented: {text}"
+    );
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["image"]["value"], "c.png");
+    assert_eq!(value["image"]["type"], "folderDropdown");
+    // The wallpaper's own file keeps the default.
+    let original: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(folder.join("LivelyProperties.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(original["image"]["value"], "b.png");
+    // Closing and opening the panel again: what the wallpaper's next reader gets is the change,
+    // and the file keeps its indentation after nothing more was changed.
+    let reopened = open(&rig, &folder, root.path());
+    assert_eq!(selected(&reopened).as_deref(), Some("c.png"));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+}
+
+#[test]
 // PROP-35: deleting the selected file selects the next one (the previous one when it was the
 // last), a lone file leaves no selection; the file leaves the disk, the choice is stored, the
 // player is told before the file goes, and the preview is the new selection's, never the

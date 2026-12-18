@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 pub struct StartArgs {
     #[arg(long)]
     pub multi: bool,
+    /// Browser diagnostics file for this host process, supplied by the launcher.
+    #[arg(long)]
+    #[serde(skip)]
+    pub browser_log: Option<std::path::PathBuf>,
     #[arg(long)]
     pub wallpaper_url: Option<String>,
     #[arg(long, default_value="local", value_parser=["local","online"])]
@@ -384,9 +388,7 @@ pub enum Target {
     Page(String),
 }
 pub fn online_target(url: &str) -> Target {
-    // A share link can have both a trailing slash and a query or fragment.
-    let shader_path = url.split(['?', '#']).next().unwrap_or(url);
-    if let Some(shader) = lively_common::links::shadertoy_id(shader_path.trim_end_matches('/')) {
+    if let Some(shader) = lively_common::links::shadertoy_id(url) {
         Target::Shadertoy(format!(
             "https://www.shadertoy.com/embed/{shader}?gui=false&t=10&paused=false&muted=true"
         ))
@@ -480,6 +482,7 @@ mod tests {
             "https://www.shadertoy.com/view/XsXXDn",
             "shadertoy.com/view/XsXXDn/",
             "https://www.shadertoy.com/view/XsXXDn/?utm_source=share#shader",
+            "https://www.shadertoy.com/view/XsXXDn/details/more?utm_source=share#shader",
         ] {
             assert_eq!(
                 online_target(url),
@@ -501,6 +504,8 @@ mod tests {
         }
         for url in [
             "https://example.com/view/XsXXDn",
+            "https://example.com/shadertoy.com/view/XsXXDn/more",
+            "https://www.shadertoy.com/view///?id=XsXXDn",
             "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
             "https://www.youtube.com/watch?v=short",
         ] {

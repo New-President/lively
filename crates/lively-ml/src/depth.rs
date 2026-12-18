@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use image::imageops::{self, FilterType};
-use image::{GrayImage, RgbImage};
+use image::{GrayImage, Rgb, RgbImage};
 
 use crate::MlError;
 
@@ -104,10 +104,117 @@ where
     Cow::Owned(imageops::resize(image, width, height, filter))
 }
 
+fn mitchell(distance: f64) -> f64 {
+    // Mitchell–Netravali with B = C = 1/3.
+    let x = distance.abs();
+    if x < 1.0 {
+        ((21.0 * x - 36.0) * x * x + 16.0) / 18.0
+    } else if x < 2.0 {
+        (((-7.0 * x + 36.0) * x - 60.0) * x + 32.0) / 18.0
+    } else {
+        0.0
+    }
+}
+
+fn lanczos(distance: f64) -> f64 {
+    let sinc = |x: f64| {
+        let x = x * std::f64::consts::PI;
+        if x == 0.0 { 1.0 } else { x.sin() / x }
+    };
+    if distance.abs() < 3.0 {
+        sinc(distance) * sinc(distance / 3.0)
+    } else {
+        0.0
+    }
+}
+
+fn resample_axis(
+    image: &RgbImage,
+    size: u32,
+    horizontal: bool,
+    radius: f64,
+    kernel: fn(f64) -> f64,
+) -> RgbImage {
+    let input_size = if horizontal {
+        image.width()
+    } else {
+        image.height()
+    };
+    let ratio = f64::from(input_size) / f64::from(size);
+    let scale = ratio.max(1.0);
+    let support = radius * scale;
+    let weights: Vec<_> = (0..size)
+        .map(|position| {
+            let center = (f64::from(position) + 0.5) * ratio - 0.5;
+            let start = (center - support).ceil() as u32;
+            let end = ((center + support).floor() as u32).min(input_size - 1);
+            let mut weights: Vec<_> = (start..=end)
+                .map(|sample| kernel((f64::from(sample) - center) / scale))
+                .collect();
+            let density: f64 = weights.iter().sum();
+            for weight in &mut weights {
+                *weight /= density;
+            }
+            (start, weights)
+        })
+        .collect();
+    let (width, height) = if horizontal {
+        (size, image.height())
+    } else {
+        (image.width(), size)
+    };
+
+    RgbImage::from_fn(width, height, |x, y| {
+        let position = if horizontal { x } else { y };
+        let (start, weights) = &weights[position as usize];
+        let mut color = [0.0; 3];
+        for (offset, &weight) in (0..).zip(weights) {
+            let sample = start + offset;
+            let pixel = if horizontal {
+                image.get_pixel(sample, y)
+            } else {
+                image.get_pixel(x, sample)
+            };
+            for (channel, &value) in color.iter_mut().zip(&pixel.0) {
+                *channel += weight * f64::from(value);
+            }
+        }
+        // Magick.NET Q8 rounds and clips after each pass.
+        Rgb(color.map(|value| value.round() as u8))
+    })
+}
+
+fn resize_model_input(image: &RgbImage, width: u32, height: u32) -> Cow<'_, RgbImage> {
+    if image.dimensions() == (width, height) || image.is_empty() || width == 0 || height == 0 {
+        return resize_exact(image, width, height);
+    }
+    let x_factor = f64::from(width) / f64::from(image.width());
+    let y_factor = f64::from(height) / f64::from(image.height());
+    let (radius, kernel): (_, fn(f64) -> f64) = if x_factor * y_factor > 1.0 {
+        (2.0, mitchell)
+    } else {
+        (3.0, lanczos)
+    };
+    let horizontal_first = x_factor > y_factor;
+    let (first, second) = if horizontal_first {
+        (width, height)
+    } else {
+        (height, width)
+    };
+    let intermediate = resample_axis(image, first, horizontal_first, radius, kernel);
+    Cow::Owned(resample_axis(
+        &intermediate,
+        second,
+        !horizontal_first,
+        radius,
+        kernel,
+    ))
+}
+
 /// The model input: the image resized to `width` x `height`, as planes in
 /// R, G, B order (NCHW), each value divided by 255.
 pub fn preprocess(image: &RgbImage, width: u32, height: u32) -> Vec<f32> {
-    let resized = resize_exact(image, width, height);
+    let resized = resize_model_input(image, width, height);
     let plane = width as usize * height as usize;
     let mut tensor = vec![0.0; 3 * plane];
     for (i, pixel) in resized.pixels().enumerate() {
@@ -120,8 +227,6 @@ pub fn preprocess(image: &RgbImage, width: u32, height: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
-    use image::Rgb;
-
     use super::*;
 
     #[test]

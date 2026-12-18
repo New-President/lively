@@ -21,6 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 /// Starting wallpapers waits on their windows (`WallpaperWaitTime` each), and
 /// giving up half way through a restart would leave displays empty.
 const LONG_TIMEOUT: Duration = Duration::from_secs(180);
+/// A download and a silent setup, which can take a while on a slow line.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 
 pub enum Command {
     #[doc(hidden)]
@@ -140,6 +142,12 @@ pub enum Command {
     UpdateStatus,
     CheckUpdate,
     StartUpdate,
+    /// Install the WebView2 runtime from its bar (UI-12); the reply says whether it worked.
+    InstallWebView2,
+    /// Start the window again with these arguments.
+    RestartUi {
+        arguments: String,
+    },
     Screensaver {
         start: bool,
     },
@@ -156,6 +164,7 @@ impl Command {
             | Self::SetWallpaper { .. }
             | Self::Create { .. }
             | Self::AddUrl { .. } => LONG_TIMEOUT,
+            Self::InstallWebView2 => INSTALL_TIMEOUT,
             _ => TIMEOUT,
         }
     }
@@ -210,6 +219,8 @@ pub enum Reply {
     },
     Update(ipc::update::UpdateResponse),
     ScreensaverTab(Box<ScreensaverTab>),
+    /// Whether the WebView2 runtime was installed.
+    WebView2Installed(bool),
 }
 
 /// The screensaver tab: each display with the picture it shows.
@@ -1269,11 +1280,17 @@ impl Session {
                 wallpaper,
                 destination,
             } => {
-                lively_common::archive::create_from_folders(
-                    Path::new(&destination),
-                    &[PathBuf::from(wallpaper)],
-                )
-                .map_err(internal)?;
+                // LIB-50 to 52: an installed item is its folder; a link or stream is metadata
+                // and pictures; an item that points at files elsewhere carries them.
+                let factory = lively_common::factories::WallpaperLibraryFactory {
+                    paths: self.paths()?,
+                };
+                let item = factory
+                    .create_from_directory(Path::new(&wallpaper))
+                    .map_err(internal)?;
+                factory
+                    .export(&item, Path::new(&destination))
+                    .map_err(internal)?;
                 Reply::Done
             }
             Command::Rules => Reply::Rules(
@@ -1308,6 +1325,24 @@ impl Session {
             Command::StartUpdate => {
                 ipc::AppUpdaterClient::new(clients.channel.clone())
                     .start_update(())
+                    .await?;
+                Reply::Done
+            }
+            Command::InstallWebView2 => {
+                let temp = self.paths()?.temp_dir;
+                let packaged = crate::webview::is_packaged();
+                let installed = tokio::task::spawn_blocking(move || {
+                    crate::webview::install(packaged, &temp, &mut crate::webview::System)
+                })
+                .await
+                .map_err(internal)?;
+                Reply::WebView2Installed(installed)
+            }
+            Command::RestartUi { arguments } => {
+                ipc::CommandsClient::new(clients.channel.clone())
+                    .restart_ui_with_args(ipc::commands::RestartRequest {
+                        start_args: arguments,
+                    })
                     .await?;
                 Reply::Done
             }
@@ -1475,12 +1510,21 @@ async fn edit_wallpaper(
 /// Which players are absent next to the core. The `LIVELY_*` overrides are the
 /// ones the core itself honours.
 fn missing_players(base: &Path) -> (Vec<i32>, Vec<i32>) {
+    missing_players_with(base, |variable| {
+        std::env::var_os(variable).map(PathBuf::from)
+    })
+}
+
+/// UI-46: the availability filter, with the overrides given by `overrides`.
+fn missing_players_with(
+    base: &Path,
+    overrides: impl Fn(&str) -> Option<PathBuf>,
+) -> (Vec<i32>, Vec<i32>) {
     if base.as_os_str().is_empty() {
         return Default::default();
     }
     let present = |variable: &str, relative: &str| {
-        std::env::var_os(variable)
-            .map(PathBuf::from)
+        overrides(variable)
             .unwrap_or_else(|| base.join(relative))
             .is_file()
     };
@@ -1507,4 +1551,37 @@ fn missing_players(base: &Path) -> (Vec<i32>, Vec<i32>) {
             .collect()
     };
     (missing(&video), missing(&web))
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    #[test]
+    // UI-46: a video player is missing when its program is absent; deprecated values are never
+    // offered, so they are never reported either.
+    fn video_players_are_missing_until_their_program_exists() {
+        let core = tempfile::tempdir().unwrap();
+        let none = |_: &str| None;
+        let (video, web) = missing_players_with(core.path(), none);
+        assert_eq!(video, [0, 2, 5, 6]);
+        assert_eq!(web, [0, 1]);
+        std::fs::write(core.path().join("Lively.Player.Media.exe"), "").unwrap();
+        std::fs::create_dir_all(core.path().join("plugins/mpv")).unwrap();
+        std::fs::write(core.path().join("plugins/mpv/mpv.exe"), "").unwrap();
+        let (video, _) = missing_players_with(core.path(), none);
+        assert_eq!(video, [6]);
+        // An override names the program the core itself would run.
+        let vlc = core.path().join("elsewhere.exe");
+        std::fs::write(&vlc, "").unwrap();
+        let (video, _) = missing_players_with(core.path(), |name| {
+            (name == "LIVELY_VLC").then(|| vlc.clone())
+        });
+        assert!(video.is_empty());
+        // No core folder: nothing can be called missing.
+        assert_eq!(
+            missing_players_with(Path::new(""), none),
+            Default::default()
+        );
+    }
 }

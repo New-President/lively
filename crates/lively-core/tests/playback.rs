@@ -199,6 +199,46 @@ fn program_arguments() {
 
 #[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
+// PLAY-12: the metadata's arguments reach a web wallpaper's player (the frame cap and the
+// browser flags), as they reach the web player upstream.
+fn web_arguments() {
+    const WEB: i32 = 1;
+    let data = Data::new(1, |_| {});
+    let (folder, file) = data.wallpaper("page", WEB, "index.html");
+    std::fs::write(file, "<html></html>").unwrap();
+    std::fs::write(
+        Path::new(&folder).join("LivelyInfo.json"),
+        serde_json::json!({"Type":WEB,"FileName":"index.html","Arguments":"--fps 24 --browser-flags --mute-audio"})
+            .to_string(),
+    )
+    .unwrap();
+    let record = data.temp.path().join("create.log");
+    let fake = example("fake_web");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "WebArguments",
+            &[
+                ("LIVELY_WEB_PLAYER", &fake),
+                ("LIVELY_FAKE_WEB_RECORD", &record),
+            ],
+        )
+        .await;
+        core.set(&folder, 1).await.unwrap();
+        core.wait_running(1).await;
+        core.shut_down().await;
+    });
+    let line = std::fs::read_to_string(&record).unwrap();
+    let created: serde_json::Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+    assert_eq!(created["create"]["fps"], 24, "{created}");
+    assert_eq!(
+        created["create"]["browser_flags"], "--mute-audio",
+        "{created}"
+    );
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
 // PLAY-08: a player that ignores the screenshot command fails the request after five seconds.
 // (A player of the Media Foundation kind is captured from its window, so libVLC's kind is used.)
 fn native_screenshot_timeout() {

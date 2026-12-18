@@ -56,6 +56,10 @@ struct State {
     /// Wallpaper waiting for the user to choose a display.
     pending: Option<String>,
     picker_open: bool,
+    /// The tip that points at the control panel was shown by this window (UI-10). A settings
+    /// read that was under way when the flag was stored can bring the old value back, so the
+    /// window also remembers by itself.
+    control_panel_tip_shown: bool,
     rules: lively_ipc::settings::AppRulesSettings,
     rules_ready: bool,
     rules_busy: bool,
@@ -101,6 +105,10 @@ struct Animation {
 }
 
 impl State {
+    /// Whether the tip that points at the control panel was shown, now or on an earlier day.
+    fn tip_shown(&self) -> bool {
+        self.settings.control_panel_opened || self.control_panel_tip_shown
+    }
     fn text(&self, key: &str) -> String {
         self.resources
             .as_ref()
@@ -516,11 +524,22 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             }
         }
         Reply::ScreensaverTab(tab) => window_screensaver::show(app, ui, *tab),
+        Reply::WebView2Installed(installed) => {
+            ui.set_webview_installing(false);
+            if installed {
+                // `--appUpdate true`: the window starts again and finds the runtime.
+                app.send(Command::RestartUi {
+                    arguments: "--appUpdate true".into(),
+                });
+            } else if let Err(error) = lively_ui::shell::open(lively_ui::webview::DOWNLOAD_URL) {
+                ui.set_notification(error.0.into());
+            }
+        }
         Reply::Cancelled => finish_preview(ui),
         Reply::Done => ui.set_notification(app.state().text("TextCompleted").into()),
         Reply::Settings(settings) => app.state().settings = *settings,
         Reply::Update(update) => {
-            ui.set_update_available(update.status == window_events::UPDATE_AVAILABLE);
+            ui.set_update_available(lively_ui::events::update_badge(update.status));
             if ui.get_page() == "Updates" {
                 let title = app.state().text("TitleUpdates");
                 ui.set_notification(format!("{title} {}", update.version).into());
@@ -826,9 +845,9 @@ fn accept_application(app: &App, ui: &MainWindow) {
     };
     open_page(ui, target.page());
     match target {
-        AppTarget::PauseRule => {
-            change_rules(app, |rules| lively_ui::app_rules::add(rules, &picked.name))
-        }
+        AppTarget::PauseRule => change_rules(app, |rules| {
+            lively_ui::app_rules::add_app(rules, &picked.path)
+        }),
         AppTarget::MusicExclusion => app.send(Command::AddMusicRule(picked.path)),
     }
 }
@@ -921,6 +940,18 @@ fn activate(app: &App, key: &str) {
             launch_picker(app, PickerRequest::Logs);
             Ok(())
         }
+        "webview:install" => {
+            if !ui.get_webview_installing() {
+                ui.set_webview_installing(true);
+                app.send_then(Command::InstallWebView2, |_, ui, succeeded| {
+                    // A reply resets it itself; an error leaves the bar usable.
+                    if !succeeded {
+                        ui.set_webview_installing(false);
+                    }
+                });
+            }
+            Ok(())
+        }
         "wallpapers:restart-music" => {
             app.save(Command::RestartMusicWallpapers);
             Ok(())
@@ -931,7 +962,13 @@ fn activate(app: &App, key: &str) {
         }
         _ => {
             let target = lively_ui::shell::open_target(key, &app.state().settings);
-            target.map_or(Ok(()), |target| lively_ui::shell::open(&target))
+            target.map_or(Ok(()), |target| {
+                if lively_ui::shell::opens_folder(key) {
+                    lively_ui::shell::open_folder(std::path::Path::new(&target))
+                } else {
+                    lively_ui::shell::open(&target)
+                }
+            })
         }
     };
     if let Err(error) = opened {
@@ -969,9 +1006,12 @@ fn select_display(app: &App, index: i32) {
 }
 
 fn set_wallpaper(app: &App, wallpaper: String, display: String) {
+    // Asked now: the core's change event can show the tip before this reply arrives, and the
+    // reply's own "Completed" must not hide it.
+    let first = !app.state().tip_shown();
     app.send_then(
         Command::SetWallpaper { wallpaper, display },
-        |app, ui, succeeded| {
+        move |app, ui, succeeded| {
             if !succeeded {
                 return;
             }
@@ -979,17 +1019,39 @@ fn set_wallpaper(app: &App, wallpaper: String, display: String) {
             // The dynamic theme follows the wallpaper.
             let dynamic = state.settings.application_theme_background
                 == lively_models::AppThemeBackground::dynamic;
-            let first = !state.settings.control_panel_opened;
-            let hint = state.text("ControlPanel.Subtitle");
             drop(state);
             if first {
-                app.edit("ControlPanelOpened", "true");
-                ui.set_notification(hint.into());
-            } else if dynamic {
+                first_wallpaper_tip(app, ui, true);
+            }
+            if dynamic {
                 app.send(Command::SettingsUi);
             }
         },
     );
+}
+
+/// UI-10: the first time a wallpaper is set, point at the control panel, once for good. The flag
+/// is kept in memory at once, so that the reply of this window and the core's change event
+/// cannot both store it. `again`: show it although another path did, which is what the reply of
+/// a first wallpaper set here does after its "Completed".
+fn first_wallpaper_tip(app: &App, ui: &MainWindow, again: bool) {
+    let hint = {
+        let mut state = app.state();
+        let shown = state.tip_shown();
+        if shown && !again {
+            return;
+        }
+        if !shown {
+            state.control_panel_tip_shown = true;
+            state.settings.control_panel_opened = true;
+            drop(state);
+            app.edit("ControlPanelOpened", "true");
+            app.state().text("ControlPanel.Subtitle")
+        } else {
+            state.text("ControlPanel.Subtitle")
+        }
+    };
+    ui.set_notification(hint.into());
 }
 
 fn perform(app: &App, action: &str, id: &str) {
@@ -3395,6 +3457,160 @@ mod command_integration {
         assert_eq!(folders().len(), 3 + imported + 2);
     }
 
+    // LIB-54, SET-41: after the library folder is changed the open window rescans: the library
+    // shows the items of the new folder (the moved copies, or none when they were not moved).
+    #[cfg(windows)]
+    #[test]
+    fn changing_the_library_folder_rescans_the_open_window() {
+        if !in_own_process("changing_the_library_folder_rescans_the_open_window") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        let old = h.rig.data.path().join("Library");
+        crate::common::wallpaper(&old.join("wallpapers").join("one"), "One");
+        h.app.send(Command::SettingsUi);
+        let ids = || -> Vec<String> {
+            h.window
+                .get_tiles()
+                .iter()
+                .flat_map(|row| row.ids.iter().collect::<Vec<_>>())
+                .map(|id| id.to_string())
+                .collect()
+        };
+        h.until("library", || ids().len() == 1);
+        assert!(Path::new(&ids()[0]).starts_with(&old));
+
+        // With the move: the copy of the item is what the window lists.
+        let moved = h.rig.data.path().join("Moved");
+        h.app.save(Command::MoveWallpaperDir {
+            chosen: moved.clone(),
+        });
+        h.until("moved library", || {
+            ids()
+                .first()
+                .is_some_and(|id| Path::new(id).starts_with(&moved))
+        });
+        assert_eq!(ids().len(), 1);
+        assert!(!old.join("wallpapers").exists());
+
+        // Without it: the new folder holds nothing, and the window shows nothing.
+        let mut settings = h.rig.stored();
+        settings.wallpaper_dir_move_existing_wallpaper_new_dir = false;
+        h.app.send(Command::SaveSettings(Box::new(settings)));
+        h.until("setting stored", || {
+            !h.rig.stored().wallpaper_dir_move_existing_wallpaper_new_dir
+        });
+        let fresh = h.rig.data.path().join("Fresh");
+        h.app.save(Command::MoveWallpaperDir {
+            chosen: fresh.clone(),
+        });
+        h.until("empty library", || ids().is_empty());
+        assert!(fresh.join("wallpapers").is_dir());
+        assert!(moved.join("wallpapers/one/LivelyInfo.json").is_file());
+    }
+
+    // UI-10: the first wallpaper, set by the core's own hand (tray, command line), points at the
+    // control panel; the flag is stored, and the next one stays quiet.
+    #[cfg(windows)]
+    #[test]
+    fn the_first_wallpaper_points_at_the_control_panel_once() {
+        if !in_own_process("the_first_wallpaper_points_at_the_control_panel_once") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        assert!(!h.rig.stored().control_panel_opened);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        let _events = window_events::listen(&h.app).unwrap();
+        h.until("subscriptions", || !h.rig.core().update_events.is_empty());
+        // A change that leaves nothing running (a wallpaper closed) is no first wallpaper.
+        h.rig.core().wallpapers_changed();
+        h.until("empty change read", || {
+            false_after(std::time::Duration::from_millis(300))
+        });
+        assert!(!h.rig.stored().control_panel_opened);
+        assert_eq!(h.window.get_notification(), "");
+
+        h.rig.core().running = vec![crate::common::running("wall", 0, "display-1")];
+        h.rig.core().wallpapers_changed();
+        h.until("flag stored", || h.rig.stored().control_panel_opened);
+        h.until("hint", || !h.window.get_notification().is_empty());
+        assert_eq!(
+            h.window.get_notification(),
+            h.app.state().text("ControlPanel.Subtitle")
+        );
+
+        h.window.set_notification("".into());
+        h.rig.core().running = vec![
+            crate::common::running("wall", 0, "display-1"),
+            crate::common::running("wall", 0, "display-2"),
+        ];
+        h.rig.core().wallpapers_changed();
+        h.until("second change read", || h.window.get_wallpaper_count() == 2);
+        assert_eq!(h.window.get_notification(), "");
+    }
+
+    // UI-15: after an update the tip stays until the window is closed; its button opens the
+    // update page; closing clears the flag in the core, so the tip does not return.
+    #[cfg(windows)]
+    #[test]
+    fn the_update_tip_stays_until_the_window_closes() {
+        if !in_own_process("the_update_tip_stays_until_the_window_closes") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.is_updated_notify = true;
+            settings.is_first_run = false;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("tip", || h.window.get_update_banner());
+        h.window.set_page("Library".into());
+        h.window.invoke_action("whats-new".into(), "".into());
+        assert_eq!(h.window.get_page(), "Updates");
+        assert!(h.window.get_update_banner(), "the tip stays while open");
+        assert!(h.rig.stored().is_updated_notify);
+        h.window.show().unwrap();
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        h.until("flag cleared", || !h.rig.stored().is_updated_notify);
+        h.until("window hidden", || !h.window.window().is_visible());
+        // Opened again, the same window shows no tip.
+        h.app.send(Command::SettingsUi);
+        h.until("settings read again", || !h.window.get_settings_busy());
+        assert!(!h.window.get_update_banner());
+    }
+
+    // UI-31: the display picked in the control panel is stored, and a reload shows it again.
+    #[cfg(windows)]
+    #[test]
+    fn the_selected_display_survives_a_reload() {
+        if !in_own_process("the_selected_display_survives_a_reload") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        assert_eq!(h.window.get_display_index(), 0);
+        h.window.invoke_select_display(1);
+        h.until("stored", || {
+            h.rig
+                .stored()
+                .selected_display
+                .is_some_and(|display| display.device_id.as_deref() == Some("display-2"))
+        });
+        h.until("saved", || !h.window.get_settings_busy());
+        // Start over: nothing but the stored setting says which display was picked.
+        h.window.set_display_index(0);
+        h.app.state().selected_display = 0;
+        h.app.send(Command::SettingsUi);
+        h.until("reloaded", || h.window.get_display_index() == 1);
+        assert_eq!(
+            h.app.state().selected_screen().unwrap().device_id,
+            "display-2"
+        );
+    }
+
     // UI-21: without a running core the UI is refused with upstream's text and does not start.
     #[cfg(windows)]
     #[test]
@@ -3534,7 +3750,7 @@ mod command_integration {
         let wall = library.join("wallpapers").join("one");
         crate::common::wallpaper(&wall, "One");
         let id = wall.to_string_lossy().into_owned();
-        rig.core().update_status = Some(window_events::UPDATE_AVAILABLE);
+        rig.core().update_status = Some(lively_ui::events::UPDATE_AVAILABLE);
         app.send(Command::SettingsUi);
         let tiles = || window.get_tiles().iter().collect::<Vec<_>>();
         harness.until("library", || tiles().len() == 1);
@@ -3589,6 +3805,10 @@ mod command_integration {
         harness.until("first hint", || {
             rig.stored().control_panel_opened && !window.get_settings_busy()
         });
+        // The tip was shown when the earlier change of running wallpapers arrived; the reply of
+        // the set is what is left to wait for, and it ends in its own "Completed".
+        let completed = app.state().text("TextCompleted");
+        harness.until("the set reply", || window.get_notification() == completed);
         let log = rig.take_log();
         assert_eq!(
             log[0],

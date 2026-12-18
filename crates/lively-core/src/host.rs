@@ -628,77 +628,86 @@ pub fn run() -> anyhow::Result<()> {
                 broadcast,
                 WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED
             ) {
-                let displays = if let Some(path) = virtual_display_file.as_ref() {
-                    lively_common::JsonStorage::load(path)?
-                } else {
-                    lively_desktop::display::enumerate()?
-                        .into_iter()
-                        .map(|d| d.monitor)
-                        .collect::<Vec<_>>()
-                };
-                if let Some(layer) = real_layer.as_ref() {
-                    layer.borrow_mut().displays = displays.clone();
-                }
-                if let Some(runner) = state.runner.as_mut() {
-                    runner.displays.clone_from(&displays);
-                }
-                if state
-                    .wallpapers
-                    .as_ref()
-                    .is_some_and(|w| w.displays != displays)
-                {
-                    state.with_screensaver(|s, state| s.stop(state))?;
-                }
-                if let Some(wallpapers) = state.wallpapers.as_mut() {
-                    for error in wallpapers.update_displays(
-                        displays,
-                        &state.layouts,
-                        &state.paths,
-                        &state.settings,
-                    ) {
-                        notify_bytes(
-                            &mut subscribers,
-                            "desktop.subscribe_wallpaper_error",
-                            desktop::WallpaperErrorResponse {
-                                error: 6,
-                                error_msg: error,
-                            }
-                            .encode_to_vec(),
-                        );
-                    }
-                    telemetry.refresh_many(
-                        [&*wallpapers, preview.players()]
-                            .into_iter()
-                            .chain(viewers.players()),
-                    );
-                    playback.monitor.state.displays = wallpapers
-                        .displays
-                        .iter()
-                        .cloned()
-                        .map(|display| lively_desktop::playback::DisplayState {
-                            display,
-                            ..Default::default()
-                        })
-                        .collect();
-                }
-                // DISP-12: a selected display that is gone becomes the primary one.
-                if let Some(wallpapers) = state.wallpapers.as_ref() {
-                    let resolved = resolve_display(
-                        state.settings.selected_display.as_ref(),
-                        &wallpapers.displays,
-                    );
-                    if resolved != state.settings.selected_display {
-                        state.settings.selected_display = resolved;
-                        if let Err(error) = state.save_settings() {
-                            tracing::warn!(%error, "cannot save the selected display");
+                // DISP-11: wallpapers play and pause evaluation waits until the layout is
+                // settled; the deferral closes on every path out of the body, errors included.
+                playback.deferred(
+                    &mut state,
+                    |state| state.wallpapers.as_mut(),
+                    |playback, state| {
+                        let displays = if let Some(path) = virtual_display_file.as_ref() {
+                            lively_common::JsonStorage::load(path)?
+                        } else {
+                            lively_desktop::display::enumerate()?
+                                .into_iter()
+                                .map(|d| d.monitor)
+                                .collect::<Vec<_>>()
+                        };
+                        if let Some(layer) = real_layer.as_ref() {
+                            layer.borrow_mut().displays = displays.clone();
                         }
-                    }
-                }
-                playback.monitor.invalidate();
-                if !state.exclusive_screensaver {
-                    persist_running_layout(&mut state)
-                        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-                }
+                        if let Some(runner) = state.runner.as_mut() {
+                            runner.displays.clone_from(&displays);
+                        }
+                        if state
+                            .wallpapers
+                            .as_ref()
+                            .is_some_and(|w| w.displays != displays)
+                        {
+                            state.with_screensaver(|s, state| s.stop(state))?;
+                        }
+                        if let Some(wallpapers) = state.wallpapers.as_mut() {
+                            for error in wallpapers.update_displays(
+                                displays,
+                                &state.layouts,
+                                &state.paths,
+                                &state.settings,
+                            ) {
+                                notify_bytes(
+                                    &mut subscribers,
+                                    "desktop.subscribe_wallpaper_error",
+                                    desktop::WallpaperErrorResponse {
+                                        error: 6,
+                                        error_msg: error,
+                                    }
+                                    .encode_to_vec(),
+                                );
+                            }
+                            telemetry.refresh_many(
+                                [&*wallpapers, preview.players()]
+                                    .into_iter()
+                                    .chain(viewers.players()),
+                            );
+                            playback.monitor.state.displays = wallpapers
+                                .displays
+                                .iter()
+                                .cloned()
+                                .map(|display| lively_desktop::playback::DisplayState {
+                                    display,
+                                    ..Default::default()
+                                })
+                                .collect();
+                        }
+                        // DISP-12: a selected display that is gone becomes the primary one.
+                        if let Some(wallpapers) = state.wallpapers.as_ref() {
+                            let resolved = resolve_display(
+                                state.settings.selected_display.as_ref(),
+                                &wallpapers.displays,
+                            );
+                            if resolved != state.settings.selected_display {
+                                state.settings.selected_display = resolved;
+                                if let Err(error) = state.save_settings() {
+                                    tracing::warn!(%error, "cannot save the selected display");
+                                }
+                            }
+                        }
+                        playback.monitor.invalidate();
+                        if !state.exclusive_screensaver {
+                            persist_running_layout(state)
+                                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                        }
+                        Ok(())
+                    },
+                )?;
                 notify(&mut subscribers, "display.subscribe_display_changed");
             }
             let manual_pause = state.manual_pause;
@@ -2226,6 +2235,8 @@ mod tests {
     }
     #[test]
     fn only_unlock_with_the_setting_requests_an_immediate_reset() {
+        // SET-85: the default does not restart on unlock.
+        assert!(!lively_models::SettingsModel::default().is_restart_after_lockscreen);
         for enabled in [false, true] {
             let settings = lively_models::SettingsModel {
                 is_restart_after_lockscreen: enabled,

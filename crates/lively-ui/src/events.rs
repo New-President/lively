@@ -19,6 +19,19 @@ pub enum CoreEvent {
     Disconnected,
 }
 
+/// `AppUpdateStatus.available`.
+pub const UPDATE_AVAILABLE: i32 = 1;
+
+/// UI-05: whether the Updates item carries the badge for a core's update status.
+pub fn update_badge(status: i32) -> bool {
+    status == UPDATE_AVAILABLE
+}
+
+/// UI-11: the error bar's text, the message and under it the exception type.
+pub fn error_text(category: i32, message: &str) -> String {
+    format!("{message}\n\nException:\n{}", error_name(category))
+}
+
 /// The upstream exception type shown under an error's message.
 pub fn error_name(category: i32) -> &'static str {
     match category {
@@ -117,5 +130,29 @@ async fn subscribe(
         if !dispatch(event.ok_or_else(gone)?) {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    // UI-05: only `AppUpdateStatus.available` badges the Updates item.
+    fn only_an_available_update_badges() {
+        // uptodate, available, invalid, notchecked, fail
+        let badges: Vec<_> = (0..5).map(update_badge).collect();
+        assert_eq!(badges, [false, true, false, false, false]);
+        assert!(!update_badge(-1));
+    }
+
+    #[test]
+    // UI-11: message, a blank line, then the exception type.
+    fn error_text_names_the_exception_type() {
+        assert_eq!(
+            error_text(2, "player exited"),
+            "player exited\n\nException:\nWallpaperPluginException"
+        );
+        assert_eq!(error_text(7, "x"), "x\n\nException:\nException");
     }
 }

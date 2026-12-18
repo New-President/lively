@@ -56,7 +56,7 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
     };
     send(
         &mut input,
-        json!({"id":"test","create":{"wallpaper_url":html,"wallpaper_user_data":dir.path().join("profile"),"wallpaper_geometry":"320x240","wallpaper_pause_event":true,"show":true}}),
+        json!({"id":"test","create":{"wallpaper_url":html,"wallpaper_user_data":dir.path().join("profile"),"wallpaper_geometry":"320x240","wallpaper_pause_event":true,"wallpaper_system_information":true,"wallpaper_audio":true,"show":true,"window_x":-9999}}),
     );
     loop {
         let line = rx
@@ -555,45 +555,56 @@ fn discovers_real_display_monitors_and_dpi() {
 #[test]
 fn real_webview_native_frame_scheduler_semantics() {
     let dir = tempfile::tempdir().unwrap();
-    let scheduler = include_str!("../src/frames.js")
-        .replace("__FPS__", "10")
-        .replace("__MEASURE__", "true");
-    let html = format!(
-        r#"<!doctype html><script>
-let nativeRequests=0,nativeTimes=[];
-const actual=requestAnimationFrame.bind(window);
-window.requestAnimationFrame=cb=>{{++nativeRequests;return actual(t=>{{nativeTimes.push(t);cb(t)}})}};
-window.onerror=()=>true;
-</script><script>{scheduler}</script><script>
-window.result=null;
-(async()=>{{
- const check=(ok,msg)=>{{if(!ok)throw Error(msg)}};
+    let html = r#"<!doctype html><script>
+async function runSchedulerTest(){
+ const check=(ok,msg)=>{if(!ok)throw Error(msg)};
  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const requests=()=>window.__livelyBenchNativeRequests;
+ const errors=[];
+ addEventListener('error',e=>{errors.push(e.error.message);e.preventDefault()});
  const ids=new Set();let calls=[],firstTime;
  let cancelled=requestAnimationFrame(()=>calls.push('cancelled'));ids.add(cancelled);cancelAnimationFrame(cancelled);
- check(nativeRequests===0,'native request pending before timer');
- let later;
- const id=requestAnimationFrame(t=>{{firstTime=t;calls.push('first');cancelAnimationFrame(later);ids.add(requestAnimationFrame(u=>{{check(u>t,'queued during frame ran in same frame');calls.push('next')}}));}});ids.add(id);
- ids.add(requestAnimationFrame(t=>{{check(t===firstTime,'timestamps differ');calls.push('throw');throw Error('expected')}}));
- later=requestAnimationFrame(()=>calls.push('cancelled-during'));ids.add(later);
- ids.add(requestAnimationFrame(t=>{{check(t===firstTime,'timestamps differ after throw');calls.push('last')}}));
- await wait(600);
+ check(requests()===0,'native request pending before timer');
+ let nextTime;
+ // A cold compositor can deliver its first frame after JavaScript timers have begun.
+ // Advance on callback delivery, with the IPC timeout detecting a missing frame.
+ await new Promise(resolve=>{
+   let later;
+   ids.add(requestAnimationFrame(t=>{
+     firstTime=t;calls.push('first');cancelAnimationFrame(later);
+     ids.add(requestAnimationFrame(u=>{nextTime=u;calls.push('next');resolve()}));
+   }));
+   ids.add(requestAnimationFrame(t=>{check(t===firstTime,'timestamps differ');calls.push('throw');throw Error('expected')}));
+   later=requestAnimationFrame(()=>calls.push('cancelled-during'));ids.add(later);
+   ids.add(requestAnimationFrame(t=>{
+     check(t===firstTime,'timestamps differ after throw');
+     check(t===document.timeline.currentTime,'timestamp was not native');calls.push('last');
+   }));
+ });
  check(calls.join(',')==='first,throw,last,next',JSON.stringify(calls));
+ check(nextTime>firstTime,'queued during frame ran in same frame');
+ check(errors.join(',')==='expected',JSON.stringify(errors));
  check(ids.size===6,'ids reused');
- check(nativeRequests===2,'expected exactly two native frame requests, got '+nativeRequests);
- check(nativeTimes.includes(firstTime),'timestamp was not native');
- const idle=nativeRequests;await wait(250);check(nativeRequests===idle,'idle native frames');
- const times=[];let running=true;function loop(t){{times.push(t);if(running)requestAnimationFrame(loop)}}
- for(let i=0;i<4;++i)requestAnimationFrame(loop);
- const start=performance.now(),before=nativeRequests;await wait(2200);running=false;await wait(200);
- const count=nativeRequests-before;
+ check(requests()===2,'expected exactly two native frame requests, got '+requests());
+ const idle=requests();await wait(250);check(requests()===idle,'idle native frames');
+ const times=[];let start;
+ await new Promise(resolve=>{
+   let completed=0;
+   function loop(t){
+     start??=t;
+     times.push(t);
+     if(t-start<2200)requestAnimationFrame(loop);
+     else if(++completed===4)resolve();
+   }
+   for(let i=0;i<4;++i)requestAnimationFrame(loop);
+ });
+ const count=requests()-idle;
  check(count>=18&&count<=26,'native cadence '+count);
- check(new Set(times).size===count,'loops did not share native frame');
- check(nativeRequests===window.__livelyBenchNativeRequests,'instrumentation missed native requests');
- window.result={{ok:true,nativeRequests,count,calls}};
-}})().catch(e=>window.result={{ok:false,error:String(e)}});
-</script>"#
-    );
+ check(new Set(times).size===count&&times.length===4*count,'loops did not share native frame');
+ check(window.__livelyBenchFrames===requests(),'instrumentation disagrees with native requests');
+ return {ok:true,count,calls};
+}
+</script>"#;
     let path = dir.path().join("index.html");
     std::fs::write(&path, html).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
@@ -623,7 +634,7 @@ window.result=null;
         // Off every monitor, and without native occlusion tracking: a window at the bottom of the
         // real desktop is covered by the user's windows and Chromium then stops delivering frames,
         // which would measure the desktop and not the scheduler (same setup as tests/parity.rs).
-        "window_x":-9999,"browser_flags":"--disable-features=CalculateNativeWinOcclusion"}})).unwrap();
+        "window_x":-9999,"browser_flags":"--disable-features=CalculateNativeWinOcclusion","fps":10,"measure_frames":true}})).unwrap();
     loop {
         let v: Value =
             serde_json::from_str(&rx.recv_timeout(Duration::from_secs(45)).unwrap()).unwrap();
@@ -633,34 +644,21 @@ window.result=null;
             break;
         }
     }
-    // The page publishes `window.result` when its ~3.5 s script finishes; poll, bounded, rather
-    // than sleep a fixed time. A page that is not done yet reads as null.
+    writeln!(input,"{}",json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"runSchedulerTest()","returnByValue":true,"awaitPromise":true}})).unwrap();
+    input.flush().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     let result = loop {
-        assert!(Instant::now() < deadline, "scheduler page never finished");
-        writeln!(input,"{}",json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"window.result","returnByValue":true}})).unwrap();
-        input.flush().unwrap();
-        let v = loop {
-            let v: Value = serde_json::from_str(
-                &rx.recv_timeout(
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .max(Duration::from_millis(1)),
-                )
-                .expect("no reply to Runtime.evaluate"),
-            )
-            .unwrap();
-            if v["msg"]["devtools"] == "Runtime.evaluate" {
-                break v;
-            }
-        };
-        let value = v["msg"]["result"]["result"]["value"].clone();
-        if !value.is_null() {
-            break value;
+        let v: Value = serde_json::from_str(
+            &rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("scheduler did not deliver all callbacks"),
+        )
+        .unwrap();
+        assert_ne!(v["msg"]["Category"], 1, "{v}");
+        if v["msg"]["devtools"] == "Runtime.evaluate" {
+            break v["msg"]["result"].clone();
         }
-        std::thread::sleep(Duration::from_millis(250));
     };
-    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["value"]["ok"], true, "{result}");
     drop(input);
     assert!(child.0.wait().unwrap().success());
 }

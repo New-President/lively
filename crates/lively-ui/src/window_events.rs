@@ -1,6 +1,6 @@
 // What the core and Windows tell the window. Included by the window binary.
 use super::*;
-use lively_ui::events::{CoreEvent, error_name};
+use lively_ui::events::{CoreEvent, error_text, update_badge};
 use slint::winit_030::{EventResult, winit::event::WindowEvent};
 
 /// Shown when no core answers, as upstream words it.
@@ -29,8 +29,7 @@ pub fn apply(app: &App, ui: &MainWindow, event: CoreEvent) {
         CoreEvent::Update => update_status(app),
         CoreEvent::Error { category: 8, .. } => ui.set_webview_missing(true),
         CoreEvent::Error { category, message } => {
-            let name = error_name(category);
-            ui.set_error_message(format!("{message}\n\nException:\n{name}").into());
+            ui.set_error_message(error_text(category, &message).into());
         }
         CoreEvent::Disconnected => ui.set_notification(NO_CORE.into()),
     }
@@ -38,10 +37,18 @@ pub fn apply(app: &App, ui: &MainWindow, event: CoreEvent) {
 
 /// Read what runs now; a dynamic theme follows it (THEME-19).
 fn wallpapers_changed(app: &App) {
-    app.send_then(Command::Running, |app, _, succeeded| {
+    app.send_then(Command::Running, |app, ui, succeeded| {
+        if !succeeded {
+            return;
+        }
+        // A wallpaper set from the tray or the command line points at the control panel too.
+        let running = !app.state().running.is_empty();
+        if running {
+            first_wallpaper_tip(app, ui, false);
+        }
         let dynamic = app.state().settings.application_theme_background
             == lively_models::AppThemeBackground::dynamic;
-        if succeeded && dynamic {
+        if dynamic {
             app.send(Command::SettingsUi);
         }
     });
@@ -53,14 +60,11 @@ pub fn update_status(app: &App) {
     let _ = app.queue.send(Command::UpdateStatus, move |result| {
         if let Ok(Reply::Update(update)) = result {
             let _ = window.upgrade_in_event_loop(move |ui| {
-                ui.set_update_available(update.status == UPDATE_AVAILABLE);
+                ui.set_update_available(update_badge(update.status));
             });
         }
     });
 }
-
-/// `AppUpdateStatus.available`.
-pub const UPDATE_AVAILABLE: i32 = 1;
 
 fn restored(app: &App) {
     let (wallpapers, displays) = {

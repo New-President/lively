@@ -15,6 +15,7 @@ export struct SettingRow {
     items: [string],
     index: int,
     enabled: bool,
+    glyph: string,
 }
 
 export component Card inherits Rectangle {
@@ -105,6 +106,13 @@ export component SettingList inherits ScrollView {
                     if row.kind == 2: HorizontalLayout {
                         width: 270px;
                         spacing: 8px;
+                        if row.glyph != "": Text {
+                            text: slider.value == 0 ? "\u{E74F}" : slider.value <= 25 ? "\u{E992}" : slider.value <= 50 ? "\u{E993}" : slider.value <= 75 ? "\u{E994}" : "\u{E995}";
+                            font-family: "Segoe Fluent Icons";
+                            width: 24px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                         slider := Slider {
                             minimum: 0;
                             maximum: 100;

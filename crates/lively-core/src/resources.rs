@@ -15,6 +15,12 @@ pub fn is_valid_culture_tag(language: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+/// `SetCulture(null)` and `SetCulture("")` both ask for the preferred UI languages, so a
+/// missing `Language` is an empty one, not English.
+pub fn requested_language(language: Option<&str>) -> &str {
+    language.unwrap_or_default()
+}
+
 pub fn resolve_language<'a>(language: &'a str, preferred: &'a [String]) -> &'a str {
     if language.is_empty() {
         preferred.first().map_or("en-US", String::as_str)
@@ -156,6 +162,19 @@ pub fn preferred_ui_languages() -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    // L10N-05: no saved language, like an empty one, resolves from the preferred UI languages.
+    fn a_missing_language_asks_for_the_preferred_languages() {
+        assert_eq!(requested_language(None), "");
+        assert_eq!(requested_language(Some("")), "");
+        assert_eq!(requested_language(Some("fr-FR")), "fr-FR");
+        let preferred = ["fr-FR".to_owned()];
+        assert_eq!(
+            resolve_language(requested_language(None), &preferred),
+            "fr-FR"
+        );
+    }
 
     #[test]
     fn only_active_table_is_loaded() {

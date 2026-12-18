@@ -455,6 +455,8 @@ fn debugger_and_log_export() {
 /// A library with one wallpaper and its saved properties.
 fn fill_library(root: &Path) {
     wallpaper(&root.join("wallpapers/one"), "One");
+    std::fs::create_dir_all(root.join("SaveData/wptmp/temp")).unwrap();
+    std::fs::write(root.join("SaveData/wptmp/temp/t.txt"), "t").unwrap();
     std::fs::create_dir_all(root.join("SaveData/wpdata/one")).unwrap();
     std::fs::write(root.join("SaveData/wpdata/one/LivelyProperties.json"), "{}").unwrap();
     std::fs::write(root.join("unrelated.txt"), "keep").unwrap();
@@ -477,7 +479,12 @@ fn wallpaper_folder_moves_with_the_library() {
         new.join("SaveData/wpdata/one/LivelyProperties.json")
             .is_file()
     );
-    assert!(!old.join("wallpapers").exists());
+    // LIB-54: the temporary items travel too, and the old folders go; the root and the
+    // files in it stay.
+    assert!(new.join("SaveData/wptmp/temp/t.txt").is_file());
+    for part in ["wallpapers", "SaveData/wptmp", "SaveData/wpdata"] {
+        assert!(!old.join(part).exists(), "{part} of the old folder");
+    }
     assert!(old.join("unrelated.txt").is_file());
     assert_eq!(rig.take_log(), ["close all", "set_settings"]);
 }
@@ -497,6 +504,18 @@ fn wallpaper_folder_can_change_without_moving() {
     assert_eq!(rig.stored().wallpaper_dir, Some(text(&new)));
     assert!(old.join("wallpapers/one/LivelyInfo.json").is_file());
     assert!(!new.join("wallpapers/one").exists());
+    // LIB-54: the three folders exist and are empty, nothing of the old library is deleted.
+    for part in ["wallpapers", "SaveData/wptmp", "SaveData/wpdata"] {
+        assert!(new.join(part).is_dir(), "{part} was not created");
+        assert_eq!(
+            std::fs::read_dir(new.join(part)).unwrap().count(),
+            0,
+            "{part}"
+        );
+        assert!(old.join(part).is_dir(), "{part} of the old folder");
+    }
+    assert!(old.join("SaveData/wptmp/temp/t.txt").is_file());
+    assert_eq!(rig.take_log(), ["close all", "set_settings"]);
 }
 
 // SET-40: a move that fails leaves the old folder in use and intact.

@@ -241,6 +241,93 @@ fn only_pictures_become_themes() {
     assert!(source.is_file());
 }
 
+// UI-46: the video player list offers wmf, libVlc, mpv and vlc; the deprecated libmpv, libmpv
+// (external) and in-process libvlc values are not listed.
+#[test]
+fn deprecated_video_players_are_not_listed() {
+    let control = row(&SettingsModel::default(), &context(), "VideoPlayer").unwrap();
+    let values: Vec<_> = control.choices.iter().map(|c| c.value.clone()).collect();
+    assert_eq!(
+        values,
+        [0, 2, 5, 6].map(serde_json::Value::from),
+        "{:?}",
+        control.choices.iter().map(|c| &c.label).collect::<Vec<_>>()
+    );
+}
+
+// PKG-04: a folder to show goes through the path lookup first. Only the failing half can run
+// here: showing an existing folder would start Explorer.
+#[test]
+fn a_folder_to_show_must_exist() {
+    let temp = tempfile::tempdir().unwrap();
+    assert_eq!(
+        lively_ui::shell::resolve_path(temp.path()).unwrap(),
+        temp.path()
+    );
+    let file = temp.path().join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    assert_eq!(lively_ui::shell::resolve_path(&file).unwrap(), file);
+    let absent = temp.path().join("absent");
+    assert!(lively_ui::shell::resolve_path(&absent).is_err());
+    // Neither action starts Explorer for a path that is not there.
+    let error = lively_ui::shell::open_folder(&absent).unwrap_err();
+    assert!(error.0.contains("absent"), "{error:?}");
+    assert!(lively_ui::shell::reveal(&absent).is_err());
+    // The library folder and a theme's folder are shown this way; web pages are not.
+    for key in ["WallpaperDir:open", "theme:show"] {
+        assert!(lively_ui::shell::opens_folder(key), "{key}");
+    }
+    for key in ["theme:colors", "link:https://example.com", "debug:show"] {
+        assert!(!lively_ui::shell::opens_folder(key), "{key}");
+    }
+}
+
+// UI-37: the volume sliders run 0 to 100 and show a speaker that gains a wave per quarter.
+#[test]
+fn volume_glyph_follows_the_level() {
+    use lively_ui::settings_controls::volume_glyph;
+    let glyphs: Vec<_> = [0, 1, 25, 26, 50, 51, 75, 76, 100]
+        .map(|volume| volume_glyph(volume) as u32)
+        .into();
+    assert_eq!(
+        glyphs,
+        [
+            0xE74F, 0xE992, 0xE992, 0xE993, 0xE993, 0xE994, 0xE994, 0xE995, 0xE995
+        ]
+    );
+    // The slider cannot leave its range.
+    assert_eq!(volume_glyph(-5), volume_glyph(0));
+    assert_eq!(volume_glyph(500), volume_glyph(100));
+    // Both sliders carry the glyph of their stored level, and nothing else does.
+    let settings = SettingsModel {
+        audio_volume_global: 40,
+        screensaver_global_volume: 80,
+        ..Default::default()
+    };
+    let glyph = |key: &str| row(&settings, &context(), key).unwrap().glyph;
+    assert_eq!(glyph("AudioVolumeGlobal"), "\u{E993}");
+    assert_eq!(glyph("ScreensaverGlobalVolume"), "\u{E995}");
+    assert_eq!(glyph("Language"), "");
+    // While the slider is dragged the window follows with the same thresholds.
+    let slint = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/settings.slint"),
+    )
+    .unwrap();
+    let line = slint
+        .lines()
+        .find(|line| line.contains("slider.value == 0"))
+        .expect("the live glyph");
+    let marks = [
+        "== 0", "E74F", "<= 25", "E992", "<= 50", "E993", "<= 75", "E994", "E995",
+    ];
+    let mut at = 0;
+    for mark in marks {
+        at += line[at..]
+            .find(mark)
+            .unwrap_or_else(|| panic!("{mark} in {line}"));
+    }
+}
+
 #[test]
 fn missing_plugin_only_on_a_new_pick() {
     let before = SettingsModel::default();

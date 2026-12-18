@@ -4,7 +4,7 @@ use crate::player_host::Job;
 use lively_models::{DisplayMonitor, Rectangle};
 use std::{
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
 use windows::Win32::{
@@ -81,6 +81,14 @@ pub fn elevated() -> bool {
         read.is_ok() && elevation.TokenIsElevated != 0
     }
 }
+/// PKG-07, `RunnerService`: the UI sits beside the core, except in an MSIX package, where the
+/// core lives one folder below the package root and the UI is in the root.
+pub fn ui_executable(core: &Path, packaged: bool) -> PathBuf {
+    if packaged && let Some(root) = core.parent().and_then(Path::parent) {
+        return root.join("Lively.UI.exe");
+    }
+    core.with_file_name("Lively.UI.exe")
+}
 pub struct Runner {
     child: Option<Child>,
     job: Option<Job>,
@@ -128,9 +136,13 @@ impl Runner {
             self.send("WM SHOW")?;
             return Ok(());
         }
-        let path = std::env::var_os("LIVELY_UI")
-            .map(PathBuf::from)
-            .unwrap_or(std::env::current_exe()?.with_file_name("Lively.UI.exe"));
+        let path = match std::env::var_os("LIVELY_UI") {
+            Some(path) => PathBuf::from(path),
+            None => ui_executable(
+                &std::env::current_exe()?,
+                lively_shell::native::system::packaged(),
+            ),
+        };
         let job = Job::new()?;
         let mut command = Command::new(&path);
         command.args(args).env("LIVELY_UI_TEST_PIPE", &self.pipe);
@@ -269,6 +281,25 @@ impl Drop for Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    // PKG-07: beside the core when unpackaged, in the package root when packaged.
+    fn ui_path_follows_the_package_layout() {
+        let core = Path::new(r"C:\app\core\Lively.exe");
+        assert_eq!(
+            ui_executable(core, false),
+            Path::new(r"C:\app\core\Lively.UI.exe")
+        );
+        assert_eq!(
+            ui_executable(core, true),
+            Path::new(r"C:\app\Lively.UI.exe")
+        );
+        // Too shallow for a package root: fall back to the sibling.
+        assert_eq!(
+            ui_executable(Path::new("Lively.exe"), true),
+            Path::new("Lively.UI.exe")
+        );
+    }
+
     #[test]
     // RUN-04: a remembered position outside every display moves to the primary one.
     fn lost_window_returns_to_the_primary_display() {

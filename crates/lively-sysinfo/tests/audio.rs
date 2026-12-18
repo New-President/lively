@@ -2,7 +2,13 @@
 #![cfg(windows)]
 
 use lively_sysinfo::audio;
-use std::time::{Duration, Instant};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use windows::Win32::{
     Media::{Audio::*, Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT},
     System::Com::*,
@@ -161,4 +167,136 @@ fn wasapi_loopback_captures_tone_from_default_and_chosen_device() {
     assert_loopback_detects_tone(None);
     let id = default_render_device_id();
     assert_loopback_detects_tone(Some(id));
+}
+
+/// JS-09: production loopback samples sent over IPC reach the real page at about 20 Hz.
+#[test]
+#[ignore = "requires a built LIVELY_WEB_PLAYER executable and plays a quiet 1 kHz tone"]
+fn loopback_spectrum_reaches_the_wallpaper_at_capture_rate() {
+    let executable = std::env::var_os("LIVELY_WEB_PLAYER").expect("set LIVELY_WEB_PLAYER");
+    struct IsolatedRun {
+        root: PathBuf,
+        child: Option<Child>,
+    }
+    impl Drop for IsolatedRun {
+        fn drop(&mut self) {
+            if let Some(child) = self.child.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("lively-spectrum-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut run = IsolatedRun { root, child: None };
+    let page = run.root.join("index.html");
+    std::fs::write(
+        &page,
+        r#"<!doctype html><script>
+const received=[];
+function livelyAudioListener(a){
+  const peak=Math.max(...a);
+  received.push([Array.isArray(a),a.length,a.indexOf(peak),peak,performance.now()]);
+}
+</script>"#,
+    )
+    .unwrap();
+    let child = run.child.insert(
+        Command::new(executable)
+            .arg("--multi")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let until = |matches: fn(&Value) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let line = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            let value: Value = serde_json::from_str(&line).unwrap();
+            assert_ne!(value["msg"]["Category"], 1, "{value}");
+            if matches(&value) {
+                break value;
+            }
+        }
+    };
+    let mut send = |envelope: Value| {
+        writeln!(input, "{envelope}").unwrap();
+        input.flush().unwrap();
+    };
+    send(json!({"id":"tone","create":{
+        "wallpaper_url":page,"wallpaper_user_data":run.root.join("profile"),
+        "wallpaper_audio":true,"wallpaper_geometry":"320x240","wallpaper_volume":0,
+        "show":true,"window_x":-9999,"browser_flags":"--disable-features=CalculateNativeWinOcclusion"
+    }}));
+    assert_eq!(until(|v| v["msg"]["Type"] == 2)["msg"]["Success"], true);
+
+    let source = audio::source(None);
+    let samples = source.subscribe();
+    samples
+        .receiver
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    let tone = std::thread::spawn(|| play_quiet_tone(1000.0, 0.02, Duration::from_millis(1600)));
+    for _ in 0..28 {
+        let frame = samples
+            .receiver
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        send(json!({"id":"tone","audio":frame.as_slice()}));
+    }
+    drop(samples);
+    tone.join().unwrap();
+    send(json!({"id":"tone","devtools":"Runtime.evaluate","params":{
+        "expression":"received","returnByValue":true
+    }}));
+    let response = until(|v| v["msg"]["devtools"] == "Runtime.evaluate");
+    let received = response
+        .pointer("/msg/result/result/value")
+        .and_then(Value::as_array)
+        .expect("wallpaper listener should return its received samples");
+    assert_eq!(received.len(), 28, "{received:?}");
+    for sample in received {
+        assert_eq!(sample[0], true);
+        assert_eq!(sample[1], 128);
+    }
+    let tone_frames = received
+        .iter()
+        .filter(|s| (48..=52).contains(&s[2].as_u64().unwrap()) && s[3].as_f64().unwrap() > 0.01)
+        .count();
+    assert!(
+        tone_frames >= 12,
+        "only {tone_frames} 1 kHz frames: {received:?}"
+    );
+    let seconds = (received[27][4].as_f64().unwrap() - received[0][4].as_f64().unwrap()) / 1000.0;
+    let hz = 27.0 / seconds;
+    assert!(
+        (15.0..=25.0).contains(&hz),
+        "page received audio at {hz:.2} Hz"
+    );
+    eprintln!("{tone_frames} tone frames out of 28 at {hz:.2} Hz");
+
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    run.child = None;
 }

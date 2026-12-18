@@ -1,0 +1,151 @@
+//! The WebView2 runtime the web wallpapers need (`WebViewUtil.InstallWebView2`,
+//! `MainViewModel.InstallWebView2`): the bar's install button downloads Microsoft's bootstrapper and
+//! runs it silently. A packaged (Store) app does not install anything itself.
+use crate::UiError;
+use std::path::Path;
+
+/// Microsoft's evergreen bootstrapper, and the page that offers it to a person.
+pub const DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// Where the bootstrapper is saved, in the temporary folder.
+pub const INSTALLER: &str = "MicrosoftEdgeWebview2Setup.exe";
+
+/// The arguments upstream runs the bootstrapper with.
+pub const ARGUMENTS: [&str; 2] = ["/silent", "/install"];
+
+/// What an install does to the PC; a test replaces it.
+pub trait Steps {
+    /// Save the file at `url` to `file`.
+    fn download(&mut self, url: &str, file: &Path) -> Result<(), UiError>;
+    /// Run `file` and wait for it to end.
+    fn run(&mut self, file: &Path, arguments: &[&str]) -> Result<(), UiError>;
+}
+
+/// `true` when the runtime was installed. A packaged app does not try (`PKG-09`); any failure is
+/// `false`, and the caller then opens the download page instead.
+pub fn install(packaged: bool, temp_dir: &Path, steps: &mut impl Steps) -> bool {
+    if packaged {
+        return false;
+    }
+    let file = temp_dir.join(INSTALLER);
+    let installed = std::fs::create_dir_all(temp_dir)
+        .map_err(|e| UiError(e.to_string()))
+        .and_then(|()| steps.download(DOWNLOAD_URL, &file))
+        .and_then(|()| steps.run(&file, &ARGUMENTS));
+    installed.is_ok()
+}
+
+/// Whether this process runs with a package identity.
+pub fn is_packaged() -> bool {
+    lively_common::platform::system::package_full_name().is_ok_and(|name| name.is_some())
+}
+
+/// The real download and the real installer.
+pub struct System;
+
+impl Steps for System {
+    fn download(&mut self, url: &str, file: &Path) -> Result<(), UiError> {
+        let error = |e: &dyn std::fmt::Display| UiError(e.to_string());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| error(&e))?;
+        let bytes = runtime
+            .block_on(async {
+                reqwest::Client::builder()
+                    .https_only(true)
+                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .build()?
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes()
+                    .await
+            })
+            .map_err(|e| error(&e))?;
+        std::fs::write(file, bytes).map_err(|e| error(&e))
+    }
+
+    fn run(&mut self, file: &Path, arguments: &[&str]) -> Result<(), UiError> {
+        std::process::Command::new(file)
+            .args(arguments)
+            .status()
+            .map(drop)
+            .map_err(|e| UiError(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        calls: Vec<String>,
+        fail_download: bool,
+        fail_run: bool,
+    }
+
+    impl Steps for Fake {
+        fn download(&mut self, url: &str, file: &Path) -> Result<(), UiError> {
+            self.calls.push(format!(
+                "download {url} {}",
+                file.file_name().unwrap().to_string_lossy()
+            ));
+            if self.fail_download {
+                return Err(UiError("offline".into()));
+            }
+            std::fs::write(file, "setup").map_err(|e| UiError(e.to_string()))
+        }
+
+        fn run(&mut self, file: &Path, arguments: &[&str]) -> Result<(), UiError> {
+            assert!(file.is_file(), "the setup runs only once it is saved");
+            self.calls.push(format!("run {}", arguments.join(" ")));
+            if self.fail_run {
+                Err(UiError("refused".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    // PKG-09: a packaged app does not touch the network or start a setup; the call says no.
+    fn a_packaged_app_does_not_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut steps = Fake::default();
+        assert!(!install(true, temp.path(), &mut steps));
+        assert!(steps.calls.is_empty(), "{:?}", steps.calls);
+        assert!(!temp.path().join(INSTALLER).exists());
+    }
+
+    #[test]
+    // UI-12: the install button downloads the bootstrapper and runs it silently; any failure says
+    // no, so that the download page is opened instead.
+    fn the_install_button_downloads_and_runs_the_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("not yet there");
+        let mut steps = Fake::default();
+        assert!(install(false, &folder, &mut steps));
+        assert_eq!(
+            steps.calls,
+            [
+                "download https://go.microsoft.com/fwlink/p/?LinkId=2124703 \
+                 MicrosoftEdgeWebview2Setup.exe",
+                "run /silent /install"
+            ]
+        );
+        let mut offline = Fake {
+            fail_download: true,
+            ..Default::default()
+        };
+        assert!(!install(false, temp.path(), &mut offline));
+        assert_eq!(offline.calls.len(), 1, "nothing runs without a download");
+        let mut refused = Fake {
+            fail_run: true,
+            ..Default::default()
+        };
+        assert!(!install(false, temp.path(), &mut refused));
+    }
+}

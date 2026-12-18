@@ -67,7 +67,9 @@ fn settings_and_rules_round_trip_upstream_wire_values() {
         0x90, 0x01, 0xfa, 0x01, // process_timer_interval (18), 250 ms
         0xb8, 0x03, 0x03, // process_monitor_alogorithm (55), grid (3)
     ];
-    let rules_bytes = b"\x0a\x0a\x0a\x06Editor\x10\x01\x0a\x06\x0a\x04Play";
+    // APPR-03: Editor is `ignore`, Play is `pause`, Kill is `kill`.
+    let rules_bytes =
+        b"\x0a\x0a\x0a\x06Editor\x10\x01\x0a\x06\x0a\x04Play\x0a\x08\x0a\x04Kill\x10\x02";
     let data = Data::new(1, |_| {});
     lively_ipc::runtime().unwrap().block_on(async {
         let core = Core::start(&data, "SettingsGolden", &[]).await;
@@ -103,6 +105,90 @@ fn settings_and_rules_round_trip_upstream_wire_values() {
         assert_eq!(saved[0].rule, lively_models::AppRules::ignore);
         assert_eq!(saved[1].app_name.as_deref(), Some("Play"));
         assert_eq!(saved[1].rule, lively_models::AppRules::pause);
+        assert_eq!(saved[2].app_name.as_deref(), Some("Kill"));
+        assert_eq!(saved[2].rule, lively_models::AppRules::kill);
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// DISP-20: wallpapers close by display, by type, by library item and all at once. Each variant
+// is the real RPC call, and only what it names goes away.
+fn every_close_variant_closes_only_what_it_names() {
+    use lively_ipc::desktop::CloseWallpaperCategoryRequest;
+    const WEB: i32 = 1;
+    let data = Data::new(3, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let (video_a, file) = data.wallpaper("video-a", VIDEO, "a.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let (video_b, file) = data.wallpaper("video-b", VIDEO, "b.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let (page, file) = data.wallpaper("page", WEB, "page.html");
+    std::fs::write(file, "<html></html>").unwrap();
+    let fake_media = example("fake_media");
+    let fake_web = example("fake_web");
+    let environment: [(&str, &Path); 2] = [
+        ("LIVELY_MEDIA_PLAYER", &fake_media),
+        ("LIVELY_WEB_PLAYER", &fake_web),
+    ];
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "CloseVariants", &environment).await;
+        async fn fill(core: &mut Core, wallpapers: [(&str, i32); 3]) {
+            for (folder, display) in wallpapers {
+                core.set(folder, display).await.unwrap();
+            }
+            core.wait_running(3).await;
+        }
+        let layout = [(&video_a[..], 1), (&video_b[..], 2), (&page[..], 3)];
+        let both = ["virtual-1", "virtual-2", "virtual-3"];
+        fill(&mut core, layout).await;
+        assert_eq!(core.running().await, both);
+
+        // By display.
+        core.close(1).await.unwrap();
+        core.wait_running(2).await;
+        assert_eq!(core.running().await, ["virtual-2", "virtual-3"]);
+        core.wait_players("fake_media.exe", 1).await;
+
+        // By type: the web wallpaper goes, the video stays.
+        #[allow(deprecated)]
+        core.desktop
+            .close_wallpaper_category(CloseWallpaperCategoryRequest {
+                category: WEB,
+                terminate: false,
+            })
+            .await
+            .unwrap();
+        core.wait_running(1).await;
+        assert_eq!(core.running().await, ["virtual-2"]);
+        core.wait_players("fake_web.exe", 0).await;
+        core.wait_players("fake_media.exe", 1).await;
+
+        // By library item: the video on display 2 goes, the one on display 1 stays.
+        core.set(&video_a, 1).await.unwrap();
+        core.wait_running(2).await;
+        core.desktop
+            .close_wallpaper_library(CloseWallpaperLibraryRequest {
+                lively_info_path: video_b.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        core.wait_running(1).await;
+        assert_eq!(core.running().await, ["virtual-1"]);
+        core.wait_players("fake_media.exe", 1).await;
+
+        // All at once.
+        fill(&mut core, layout).await;
+        core.desktop
+            .close_all_wallpapers(CloseAllWallpapersRequest::default())
+            .await
+            .unwrap();
+        core.wait_running(0).await;
+        core.wait_players("fake_media.exe", 0).await;
+        core.wait_players("fake_web.exe", 0).await;
         core.shut_down().await;
     });
 }

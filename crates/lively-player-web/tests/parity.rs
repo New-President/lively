@@ -197,6 +197,72 @@ fn silent_wav() -> Vec<u8> {
     wav.extend(std::iter::repeat_n(128u8, samples as usize));
     wav
 }
+
+/// WEB-32: export the log written by the actual browser, replacing the previous run's log.
+#[test]
+fn exported_logs_include_the_current_browser_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = lively_common::CommonPaths::new(dir.path().join("app data"), dir.path());
+    let browser_log = paths.temp_cef_dir.join("logfile.txt");
+    std::fs::create_dir_all(&paths.temp_cef_dir).unwrap();
+    std::fs::write(&browser_log, "log from a previous launch\n").unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lively-player-web"));
+    command
+        .arg("--multi")
+        .arg("--browser-log")
+        .arg(&browser_log);
+    let mut player = Player::spawn(dir, command);
+    let page = player.file("index.html", "<!doctype html><p>Browser log test</p>");
+    for id in ["first-profile", "second-profile"] {
+        let profile = player.dir.path().join(id);
+        player.create(id, &page, json!({"wallpaper_user_data":profile}));
+        assert_eq!(
+            player.eval(id, &format!("console.warn('browser-log-{id}'); true")),
+            true
+        );
+    }
+    drop(player.input.take());
+    assert!(player.child.wait().unwrap().success());
+
+    let archive = player.dir.path().join("logs.zip");
+    let extracted = player.dir.path().join("exported");
+    lively_common::logging::extract_log_files(&paths, &archive).unwrap();
+    lively_common::archive::extract(&archive, &extracted, false).unwrap();
+    let log = std::fs::read_to_string(extracted.join("Cef/logfile.txt")).unwrap();
+    assert!(log.contains("browser-log-first-profile"), "{log}");
+    assert!(log.contains("browser-log-second-profile"), "{log}");
+    assert!(!log.contains("log from a previous launch"), "{log}");
+}
+
+/// WEB-20: the host really uses the profile path it gets from the core. The same
+/// wallpaper cannot read another display's storage or the previous temporary profile.
+#[test]
+fn supplied_profiles_keep_browser_storage_separate() {
+    let mut player = Player::new();
+    let page = player.file("index.html", "<!doctype html><p>Profile test</p>");
+    for (id, folder) in [
+        ("display", "WebView2/PerScreen/Monitor_1"),
+        ("span", "WebView2/Span"),
+        ("duplicate", "WebView2/Duplicate"),
+        ("fresh", "temp/CEF/new"),
+    ] {
+        let profile = player.dir.path().join(folder);
+        player.create(id, &page, json!({"wallpaper_user_data":profile}));
+        assert_eq!(player.eval(id, "localStorage.getItem('row')"), Value::Null);
+        player.eval(id, &format!("localStorage.setItem('row',{id:?})"));
+        assert!(profile.join("EBWebView").is_dir(), "{profile:?}");
+        player.message(id, json!({"Type":5}));
+        player.until(|v| v["id"] == id && v["closed"] == true);
+    }
+    let profile = player.dir.path().join("WebView2/PerScreen/Monitor_1");
+    player.create("reopened", &page, json!({"wallpaper_user_data":profile}));
+    assert_eq!(
+        player.eval("reopened", "localStorage.getItem('row')"),
+        "display"
+    );
+}
+
 /// Minimal HTTP server on the loopback: `/missing` answers 404, everything else a page.
 fn server() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -465,7 +531,11 @@ const livelyAudioListener=a=>{(got.audio??=[]).push([Array.isArray(a),a.length,a
 </script>"#,
     );
     let silent = player.file("plain/index.html", "<!doctype html><p>no callbacks</p>");
-    player.create("a", &page, json!({"wallpaper_audio":true}));
+    player.create(
+        "a",
+        &page,
+        json!({"wallpaper_audio":true,"wallpaper_system_information":true,"wallpaper_system_nowplaying":true}),
+    );
     player.create("b", &silent, json!({"wallpaper_pause_event":true}));
     let system = json!({"NameCpu":"c","NameGpu":"g","NameNetCard":"n","CurrentCpu":1.5,
         "CurrentGpu3D":2.5,"CurrentRamAvail":3.5,"CurrentNetDown":4.5,"CurrentNetUp":5.5,
@@ -527,7 +597,8 @@ function livelyPropertyListener(n,v){got.push(n+' '+v)}
     player.create(
         "asked",
         &asked,
-        json!({"wallpaper_pause_event":true,"wallpaper_system_nowplaying":true}),
+        json!({"wallpaper_pause_event":true,"wallpaper_system_nowplaying":true,
+            "wallpaper_system_information":true,"wallpaper_audio":true}),
     );
     player.create("plain", &plain, json!({}));
     for id in ["asked", "plain"] {
@@ -556,10 +627,58 @@ function livelyPropertyListener(n,v){got.push(n+' '+v)}
             "system 2"
         ])
     );
-    assert_eq!(
-        player.eval("plain", "got"),
-        json!(["changed while paused", "track latest", "system 2"])
+    assert_eq!(player.eval("plain", "got"), json!(["changed while paused"]));
+}
+
+/// WEB-22/23: each opt-in enables just its own callback, including when all pages
+/// define every listener and share the same browser environment.
+#[test]
+fn each_wallpaper_only_receives_subscribed_callbacks() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><script>
+const got=[];
+function livelySystemInformation(v){got.push(['system',JSON.parse(v).CurrentCpu])}
+function livelyCurrentTrack(v){got.push(['track',JSON.parse(v)?.Title])}
+function livelyWallpaperPlaybackChanged(v){got.push(['paused',JSON.parse(v).IsPaused])}
+function livelyAudioListener(v){got.push(['audio',v.length,v[0]])}
+</script>"#,
     );
+    let mut sample = vec![0.0; 128];
+    sample[0] = 0.5;
+    for (id, option, expected) in [
+        (
+            "system",
+            "wallpaper_system_information",
+            json!([["system", 27]]),
+        ),
+        (
+            "track",
+            "wallpaper_system_nowplaying",
+            json!([["track", "tone"], ["track", "tone"]]),
+        ),
+        (
+            "pause",
+            "wallpaper_pause_event",
+            json!([["paused", true], ["paused", false]]),
+        ),
+        ("audio", "wallpaper_audio", json!([["audio", 128, 0.5]])),
+        ("plain", "", json!([])),
+    ] {
+        let extra = if option.is_empty() {
+            json!({})
+        } else {
+            json!({option:true})
+        };
+        player.create(id, &page, extra);
+        player.message(id, json!({"Type":10,"Info":{"CurrentCpu":27}}));
+        player.message(id, json!({"Type":11,"Info":{"Title":"tone"}}));
+        player.send(json!({"id":id,"audio":sample}));
+        player.message(id, json!({"Type":7}));
+        player.message(id, json!({"Type":8}));
+        assert_eq!(player.eval(id, "got"), expected, "{id}");
+    }
 }
 
 /// JS-12: with now-playing on and no session, `null` is sent again on resume.
@@ -576,10 +695,56 @@ fn resume_reports_that_there_is_no_track() {
     assert_eq!(player.eval("a", "got"), json!(["null"]));
 }
 
+/// Showing a playing wallpaper refreshes now playing once per visibility transition.
+#[test]
+fn showing_a_hidden_page_replays_only_the_current_track() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><script>
+const got=[];
+function livelyCurrentTrack(v){got.push(['track',JSON.parse(v)?.Title??null])}
+function livelySystemInformation(v){got.push(['system',JSON.parse(v).CurrentCpu])}
+</script>"#,
+    );
+    player.create(
+        "a",
+        &page,
+        json!({"wallpaper_system_nowplaying":true,"wallpaper_system_information":true}),
+    );
+    player.message("a", json!({"Type":11,"Info":{"Title":"initial"}}));
+    assert_eq!(
+        player.eval("a", "got.splice(0)"),
+        json!([["track", "initial"]])
+    );
+    player.send(json!({"id":"a","visible":false}));
+    let state = player.state("a");
+    assert_eq!(state["paused"], false);
+    assert_eq!(state["visible"], false);
+    player.message("a", json!({"Type":11,"Info":{"Title":"intermediate"}}));
+    player.message("a", json!({"Type":11,"Info":{"Title":"latest"}}));
+    player.message("a", json!({"Type":10,"Info":{"CurrentCpu":17}}));
+    assert_eq!(player.eval("a", "got"), json!([]));
+
+    player.send(json!({"id":"a","visible":true}));
+    player.send(json!({"id":"a","visible":true}));
+    assert_eq!(player.state("a")["visible"], true);
+    assert_eq!(
+        player.eval("a", "got.splice(0)"),
+        json!([["track", "latest"]])
+    );
+
+    player.send(json!({"id":"a","visible":false}));
+    player.message("a", json!({"Type":11,"Info":null}));
+    assert_eq!(player.eval("a", "got"), json!([]));
+    player.send(json!({"id":"a","visible":true}));
+    assert_eq!(player.eval("a", "got"), json!([["track", null]]));
+}
+
 const MOTION: &str = r#"<!doctype html><audio id="sound" src="silent.wav" autoplay loop></audio><script>
 window.frames_=[];window.marks=[];
 (function loop(){frames_.push(performance.now());requestAnimationFrame(loop)})();
-function livelyWallpaperPlaybackChanged(v){marks.push([JSON.parse(v).IsPaused,performance.now(),sound.currentTime,sound.paused])}
+function livelyWallpaperPlaybackChanged(v){marks.push([JSON.parse(v).IsPaused,performance.now(),sound.currentTime,sound.paused,document.visibilityState])}
 </script>"#;
 /// Frames drawn strictly between the pause and the resume notification.
 const FRAMES_WHILE_PAUSED: &str = "frames_.filter(t=>t>marks[0][1]+100&&t<marks[1][1]).length";
@@ -600,11 +765,27 @@ fn pause_stops_frames_and_media() {
         "!sound.paused&&sound.currentTime>0.3&&frames_.length>10",
     );
     player.message("a", json!({"Type":7}));
+    let state = player.state("a");
+    assert_eq!(state["paused"], true);
+    assert_eq!(state["visible"], false);
     std::thread::sleep(Duration::from_secs(2));
     player.message("a", json!({"Type":8}));
     player.wait_page("a", "marks.length===2");
-    assert!(player.eval("a", FRAMES_WHILE_PAUSED).as_i64().unwrap() <= 2);
     let marks = player.eval("a", "marks");
+    assert_eq!(
+        marks[0][4], "hidden",
+        "pause began with frames still on: {marks}"
+    );
+    assert_eq!(
+        marks[1][4], "hidden",
+        "frames were enabled before resume: {marks}"
+    );
+    let frames = player.eval("a", "frames_.filter(t=>t>marks[0][1]&&t<marks[1][1])");
+    assert_eq!(
+        frames,
+        json!([]),
+        "frames ran between playback events: {marks}"
+    );
     assert_eq!(marks[0][3], true, "media not paused: {marks}");
     let advanced = marks[1][2].as_f64().unwrap() - marks[0][2].as_f64().unwrap();
     assert!(
@@ -662,7 +843,7 @@ fn shadertoy_embed_loads_and_hides_controls() {
     );
     player.create(
         "shader",
-        Path::new("https://www.shadertoy.com/view/XsXXDn/?utm_source=share#shader"),
+        Path::new("https://www.shadertoy.com/view/XsXXDn/details/more?utm_source=share#shader"),
         json!({"wallpaper_type":"online","browser_flags":OFFLINE_BROWSER_FLAGS}),
     );
     assert_eq!(
@@ -1017,6 +1198,8 @@ fn background_before_load_follows_the_theme() {
 
 /// WEB-31 and the blocked half of WEB-13. No user gesture is ever simulated, so the
 /// default browser is not started.
+/// WEB-30 / TYPE-05 player side: a local wallpaper still loads when the core selects
+/// CefSharp compatibility. Its pop-ups navigate the same WebView.
 #[test]
 fn pop_ups_load_in_view_only_when_asked_to() {
     let mut player = Player::new();
@@ -1030,6 +1213,7 @@ fn pop_ups_load_in_view_only_when_asked_to() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(player.eval("blocked", "document.title"), "first");
     player.create("view", &page, json!({"wallpaper_popups_in_view":true}));
+    assert_eq!(player.eval("view", "document.title"), "first");
     player.eval("view", "window.open('second.html');true");
     player.wait_type("view", 2);
     assert_eq!(player.eval("view", "document.title"), "second");
@@ -1265,7 +1449,7 @@ fn a_hung_page_does_not_stall_the_host() {
          function livelyPropertyListener(){for(;;);}</script>",
     );
     let other = player.file("other/index.html", RECORDER);
-    player.create("hang", &hang, json!({}));
+    player.create("hang", &hang, json!({"wallpaper_audio":true}));
     player.create("other", &other, json!({}));
     player.send(json!({"id":"hang","audio":[1.0]}));
     player.send(json!({"id":"hang","audio":[1.0]}));
@@ -1455,6 +1639,39 @@ fn reload_fetches_cached_resources_again() {
     assert_eq!(gate.count("/"), 2);
 }
 
+/// DESK-20: resize only the test's own player window, as the desktop layer does, and
+/// verify code that only runs when a document opens sees the new size after reload.
+#[test]
+fn reloaded_wallpaper_initializes_at_final_window_size() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        r#"<!doctype html><script>
+const boot=[innerWidth,innerHeight];
+sessionStorage.visits=1+Number(sessionStorage.visits||0);
+</script>"#,
+    );
+    let hwnd = player.create("a", &page, json!({"wallpaper_scale":1.0}));
+    let viewport = "[Number(sessionStorage.visits),...boot]";
+    assert_eq!(player.eval("a", viewport), json!([1, 320, 240]));
+    // SAFETY: resize this test's private off-monitor player window without moving or activating it.
+    unsafe {
+        SetWindowPos(
+            HWND(hwnd as _),
+            None,
+            0,
+            0,
+            480,
+            360,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
+    }
+    player.message("a", json!({"Type":4}));
+    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
+    assert_eq!(player.eval("a", viewport), json!([2, 480, 360]));
+}
+
 /// JS-13: nothing reaches the page's callbacks before the first navigation has completed.
 /// The page is held in loading by a script the server does not answer; messages sent meanwhile
 /// are delivered, in order, only after the load, and audio samples sent meanwhile are dropped.
@@ -1471,7 +1688,8 @@ function livelyPropertyListener(n){note(n)}
 function livelyAudioListener(){note('audio')}
 </script><script src=\"/slow.js\"></script>",
     );
-    let online = json!({"wallpaper_type":"online"});
+    let online = json!({"wallpaper_type":"online","wallpaper_system_information":true,
+        "wallpaper_system_nowplaying":true,"wallpaper_audio":true});
     let request = player.arguments("a", Path::new(&format!("{}/", gate.address)), online);
     player.send(request);
     player.wait_type("a", 0);

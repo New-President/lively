@@ -5,6 +5,44 @@ use std::{
     io::{self, BufRead, Write},
     time::Duration,
 };
+/// A never-shown window of a system class, kept alive and answering messages by a thread of its
+/// own, because the core moves it from another process.
+fn window() -> anyhow::Result<i64> {
+    use windows::{
+        Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*},
+        core::w,
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: creates a hidden STATIC window owned by this thread, which then pumps its
+        // messages until the process ends.
+        unsafe {
+            let created = GetModuleHandleW(None).and_then(|module| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    w!("Lively Rust test web player"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    64,
+                    64,
+                    None,
+                    None,
+                    Some(module.into()),
+                    None,
+                )
+            });
+            let _ = sender.send(created.map(|window| window.0 as i64));
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    });
+    Ok(receiver.recv()??)
+}
 fn main() -> anyhow::Result<()> {
     // The real player's way of saying that the WebView2 runtime is missing.
     if let Some(code) = std::env::var("LIVELY_FAKE_WEB_EXIT")
@@ -47,6 +85,14 @@ fn main() -> anyhow::Result<()> {
                 )?;
             }
             modes.insert(id.clone(), mode);
+            // A preview waits for the player's window, so a test can ask for one.
+            if std::env::var_os("LIVELY_FAKE_WEB_WINDOW").is_some() {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"id":id,"msg":{"Type":0,"Hwnd":window()?}})
+                )?;
+            }
             writeln!(out, "{}", json!({"id":id,"msg":{"Type":2,"Success":true}}))?;
         } else if value.pointer("/msg/Type").and_then(Value::as_i64) == Some(5) {
             let mode = modes.remove(&id).unwrap_or_default();

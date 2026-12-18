@@ -177,6 +177,7 @@ pub fn setting_rows(
                 items: strings(row.choices.into_iter().map(|choice| choice.label)),
                 index: row.index,
                 enabled: row.enabled,
+                glyph: row.glyph.into(),
             })
             .collect::<Vec<_>>(),
     ))

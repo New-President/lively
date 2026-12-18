@@ -494,3 +494,94 @@ fn unanswered_preview_times_out_and_cleans_up() {
 fn core_shutdown_removes_the_open_preview() {
     ends_without_publication(Ending::Shutdown);
 }
+
+#[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+// LIB-28: a wallpaper with customisable properties makes its own copy of them while the preview
+// plays; cancelling leaves neither the new folder nor that copy behind.
+fn cancelling_a_web_preview_removes_the_folder_and_its_property_copies() {
+    const WEB: i32 = 1;
+    let data = Data::new(1, |_| {});
+    let record = data.temp.path().join("dialog.jsonl");
+    let project = data.temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("index.html"), "<html></html>").unwrap();
+    std::fs::write(
+        project.join("LivelyProperties.json"),
+        r#"{"speed":{"type":"slider","text":"Speed","value":1,"min":0,"max":2,"step":1}}"#,
+    )
+    .unwrap();
+    let fake = example("fake_web");
+    let ui = example("preview_ui");
+    let wptmp = data.temp.path().join("Library/SaveData/wptmp");
+    let copies = |root: &Path| {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path
+                    .file_name()
+                    .is_some_and(|n| n == "LivelyProperties.json")
+                    && path.components().any(|c| c.as_os_str() == "wpdata")
+                {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    };
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "PreviewCopies",
+            &[
+                ("LIVELY_WEB_PLAYER", &fake),
+                ("LIVELY_FAKE_WEB_WINDOW", Path::new("1")),
+                ("LIVELY_UI", &ui),
+                ("LIVELY_PREVIEW_RECORD", &record),
+            ],
+        )
+        .await;
+        let mut desktop = core.desktop.clone();
+        let path = project.join("index.html").to_string_lossy().into_owned();
+        let mut create = tokio::spawn(async move {
+            desktop
+                .create_wallpaper(CreateWallpaperRequest {
+                    file_path: path,
+                    category: WEB,
+                    ..Default::default()
+                })
+                .await
+        });
+        let session = tokio::select! {
+            session = dialog(&record, 0) => session,
+            ended = &mut create => panic!("create ended before the dialog: {ended:?}"),
+        };
+        let destination = std::path::PathBuf::from(session["folder"].as_str().unwrap());
+        // The player has started, so its own copy of the properties exists in the staging area.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while copies(&wptmp).is_empty() {
+            assert!(Instant::now() < deadline, "no property copy was made");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        decision(&mut core, &session, "cancel").await;
+        let answer = tokio::time::timeout(Duration::from_secs(30), create)
+            .await
+            .expect("create was not answered")
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(!answer.is_success);
+        assert!(!destination.exists());
+        assert!(!wptmp.join(".lively-preview-work").exists());
+        assert!(
+            copies(&data.temp.path().join("Library")).is_empty(),
+            "a property copy was left"
+        );
+        core.wait_players("fake_web.exe", 0).await;
+        core.shut_down().await;
+    });
+}

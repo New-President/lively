@@ -104,6 +104,86 @@ fn runs_a_non_square_model() {
 }
 
 #[test]
+#[ignore = r#"Windows x64, pwsh 7.4+; with $midas set to a fresh folder, fetch with `pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination $midas`, then run `$env:LIVELY_MIDAS_MODEL = Join-Path $midas 'model.onnx'; $env:ORT_DYLIB_PATH = Join-Path $midas 'onnxruntime.dll'; cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1`"#]
+fn midas_depth_matches_upstream() {
+    let runtime = default_runtime_path().unwrap();
+    load_runtime(&runtime).unwrap();
+    let model_path = std::env::var_os("LIVELY_MIDAS_MODEL").unwrap();
+    let mut model = MiDaS::load(Path::new(&model_path)).unwrap();
+    assert_eq!(model.input_size(), (256, 256));
+
+    let reference = tempfile::tempdir().unwrap();
+    let fixtures = [(256, 256), (640, 432), (192, 120), (120, 192)];
+    for (width, height) in fixtures {
+        RgbImage::from_fn(width, height, |x, y| {
+            let u = (x * 256 / width) as i32;
+            let v = (y * 256 / height) as i32;
+            let color = if (u - 85).pow(2) + (v - 95).pow(2) < 40_i32.pow(2) {
+                [190 + v / 8, 48 + u / 3, 35 + v / 4]
+            } else if (125..218).contains(&u) && (65..168).contains(&v) {
+                let light = 32 * ((u / 12 + v / 12) % 2);
+                [22 + light, 140 + light, 181 + light]
+            } else if v > 148 + u / 7 {
+                [80 + v / 3, 30 + u / 3, 21 + v / 2]
+            } else {
+                [25 + u / 3, 82 + v / 2, 140 + u / 3]
+            };
+            Rgb(color.map(|value| value as u8))
+        })
+        .save(
+            reference
+                .path()
+                .join(format!("fixture-{width}x{height}.png")),
+        )
+        .unwrap();
+    }
+    let upstream = std::process::Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/midas-reference.ps1"
+        ))
+        .arg(&model_path)
+        .arg(runtime.parent().unwrap())
+        .arg(reference.path())
+        .output()
+        .unwrap();
+    assert!(
+        upstream.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upstream.stderr)
+    );
+
+    // The reference files are MiDaS.Run's normalised Depth arrays as little-endian floats.
+    for (width, height) in fixtures {
+        let fixture = format!("fixture-{width}x{height}");
+        let image = image::open(reference.path().join(format!("{fixture}.png")))
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(image.dimensions(), (width, height));
+        let map = model.estimate(&image).unwrap();
+        assert_eq!((map.width, map.height), (256, 256));
+        assert_eq!((map.original_width, map.original_height), (width, height));
+        let expected =
+            std::fs::read(reference.path().join(format!("{fixture}.upstream.f32"))).unwrap();
+        assert_eq!(expected.len(), map.depth.len() * 4);
+        let mut max_error = 0.0_f32;
+        let mut sum_error = 0.0_f64;
+        for (&bytes, actual) in expected.as_chunks::<4>().0.iter().zip(&map.depth) {
+            let expected = f32::from_le_bytes(bytes);
+            let error = (expected - actual).abs();
+            assert!(error.is_finite());
+            max_error = max_error.max(error);
+            sum_error += f64::from(error);
+        }
+        let mean_error = sum_error / map.depth.len() as f64;
+        println!("{fixture}: max error {max_error:e}, mean error {mean_error:e}");
+        assert!(max_error <= 0.00001, "{fixture}: max error {max_error}");
+        assert!(mean_error <= 0.000001, "{fixture}: mean error {mean_error}");
+    }
+}
+
+#[test]
 #[ignore = "needs ONNX Runtime 1.17+: set ORT_DYLIB_PATH to onnxruntime.dll and run with --ignored"]
 fn a_corrupt_onnx_model_returns_the_runtime_error_without_a_wallpaper() {
     load_runtime(&default_runtime_path().unwrap()).unwrap();

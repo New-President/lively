@@ -241,6 +241,154 @@ mod tests {
         }
     }
 
+    /// Two side by side displays and a web wallpaper per display; each wallpaper's input
+    /// window is its own message window, so the test can see where a key was delivered.
+    fn two_displays(
+        arrangement: WallpaperArrangement,
+    ) -> (tempfile::TempDir, [MessageWindow; 2], Wallpapers) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            wallpaper_arrangement: arrangement,
+            ..Default::default()
+        };
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &json!({"Type":1, "FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let receivers = [
+            MessageWindow::create(false).unwrap(),
+            MessageWindow::create(false).unwrap(),
+        ];
+        let (sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let display = |index: i32, x: i32| DisplayMonitor {
+            device_id: Some(format!("virtual-{index}")),
+            is_primary: index == 1,
+            index,
+            bounds: Rectangle::new(x, 0, 320, 240),
+            ..Default::default()
+        };
+        let mut wallpapers = Wallpapers::new(
+            vec![display(1, 0), display(2, 320)],
+            Box::new(HiddenLayer),
+            sender,
+        );
+        // Per display: one by one. Duplicate and span: one request fills every display or all.
+        let monitors: &[&str] = if arrangement == WallpaperArrangement::per {
+            &["virtual-1", "virtual-2"]
+        } else {
+            &["virtual-1"]
+        };
+        for monitor in monitors {
+            wallpapers
+                .set(&paths, &settings, root.path(), monitor, true)
+                .unwrap();
+        }
+        let running = wallpapers.running.len();
+        assert_eq!(
+            running,
+            if arrangement == WallpaperArrangement::span {
+                1
+            } else {
+                2
+            }
+        );
+        for (index, receiver) in receivers.iter().enumerate().take(running) {
+            let id = (index + 1).to_string();
+            for message in [
+                json!({"Type":0,"Hwnd":receiver.handle().0 as usize}),
+                json!({"Type":2}),
+            ] {
+                wallpapers
+                    .event(json!({"id":id,"msg":message}), arrangement)
+                    .unwrap();
+            }
+        }
+        (root, receivers, wallpapers)
+    }
+
+    /// The `wParam` and `lParam` of one posted message of `event`, if there is one.
+    fn received_with(window: HWND, event: u32) -> Option<(usize, isize)> {
+        let mut message = MSG::default();
+        // SAFETY: reads only this test's own window queue into writable storage.
+        unsafe { PeekMessageW(&mut message, Some(window), event, event, PM_REMOVE).as_bool() }
+            .then_some((message.wParam.0, message.lParam.0))
+    }
+
+    #[test]
+    // INP-06: a key goes, with its scan code and state in `lParam`, to the wallpaper on the
+    // cursor's display, to the spanning wallpaper wherever the cursor is, and to none off the
+    // desktop.
+    fn keys_reach_the_wallpaper_on_the_cursors_display_or_all_when_spanning() {
+        let progman = HWND(std::ptr::dangling_mut());
+        let settings = |arrangement| SettingsModel {
+            input_forward: InputForwardMode::mousekeyboard,
+            wallpaper_arrangement: arrangement,
+            ..Default::default()
+        };
+        let key = |message, flags| RawEvent::Keyboard {
+            message,
+            key: 65,
+            scan_code: 30,
+            flags,
+        };
+        for (arrangement, cursor_x, delivered) in [
+            (WallpaperArrangement::per, 400, [false, true]),
+            (WallpaperArrangement::per, 50, [true, false]),
+            (WallpaperArrangement::duplicate, 400, [false, true]),
+            // The one spanning wallpaper lives on the primary display, yet gets keys typed over the second.
+            (WallpaperArrangement::span, 400, [true, false]),
+            (WallpaperArrangement::span, 50, [true, false]),
+        ] {
+            let (_root, receivers, wallpapers) = two_displays(arrangement);
+            let mut input = Input::new(receivers[0].handle());
+            input.desktop_windows[0] = progman;
+            let point = POINT { x: cursor_x, y: 50 };
+            for (message, flags, bits) in
+                [(WM_KEYDOWN, 0, 0x011e0001_u32), (WM_KEYUP, 1, 0xc11e0001)]
+            {
+                input
+                    .route(
+                        key(message, flags),
+                        point,
+                        progman,
+                        &settings(arrangement),
+                        &wallpapers,
+                    )
+                    .unwrap();
+                for (receiver, delivered) in receivers.iter().zip(delivered) {
+                    let got = received_with(receiver.handle(), message);
+                    assert_eq!(
+                        got.is_some(),
+                        delivered,
+                        "{arrangement:?}, cursor {cursor_x}, message {message:#x}"
+                    );
+                    if let Some((key, lparam)) = got {
+                        assert_eq!((key, lparam as u32), (65, bits));
+                    }
+                }
+            }
+            // Away from the desktop nothing is delivered, whatever the arrangement.
+            input
+                .route(
+                    key(WM_KEYDOWN, 0),
+                    point,
+                    HWND(3 as *mut _),
+                    &settings(arrangement),
+                    &wallpapers,
+                )
+                .unwrap();
+            assert!(
+                receivers
+                    .iter()
+                    .all(|r| received_with(r.handle(), WM_KEYDOWN).is_none())
+            );
+        }
+    }
+
     #[test]
     fn clicks_and_keys_only_reach_wallpapers_from_the_desktop() {
         let (_root, target, wallpapers) = input_target();

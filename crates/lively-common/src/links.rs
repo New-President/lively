@@ -165,15 +165,14 @@ pub fn shadertoy_id(address: &str) -> Option<String> {
     if !matches!(u.host_str()?, "shadertoy.com" | "www.shadertoy.com") {
         return None;
     }
-    let mut p = u.path_segments()?;
-    match (p.next(), p.next(), p.next()) {
-        (Some("view"), Some(id), None) | (Some("view"), Some(id), Some(""))
-            if !id.is_empty() && p.next().is_none() =>
-        {
-            Some(id.into())
-        }
-        _ => None,
+    let mut segments = u.path_segments()?;
+    if segments.next()? != "view" {
+        return None;
     }
+    // Upstream skips empty segments and uses the first segment after `view`.
+    segments
+        .find(|segment| !segment.is_empty())
+        .map(str::to_owned)
 }
 /// Identify an embedded shader, YouTube video, generic URL, or empty input.
 pub fn content_type(address: &str) -> (WebContentType, Option<String>) {

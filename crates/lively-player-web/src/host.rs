@@ -369,9 +369,13 @@ fn suspend(web: &ICoreWebView2) -> Result<()> {
     }
     Ok(())
 }
-fn environment(args: &StartArgs) -> Result<ICoreWebView2Environment> {
+fn environment(args: &StartArgs, browser_log: Option<&Path>) -> Result<ICoreWebView2Environment> {
     let options = CoreWebView2EnvironmentOptions::default();
-    let flags = browser_arguments(&args.browser_flags);
+    let mut flags = browser_arguments(&args.browser_flags);
+    if let Some(path) = browser_log {
+        use std::fmt::Write as _;
+        write!(flags, " --enable-logging --log-file=\"{}\"", path.display())?;
+    }
     // SAFETY: options are not shared and remain on this STA.
     unsafe { options.set_additional_browser_arguments(flags) };
     let options: ICoreWebView2EnvironmentOptions = options.into();
@@ -782,16 +786,28 @@ impl Player {
     /// `visible:false` and pause both hide the page; only when neither holds is it shown.
     /// Showing a suspended page would resume it, so a paused page stays hidden.
     fn set_visible(&mut self, visible: bool) -> Result<()> {
-        self.hidden = !visible;
-        if !self.paused.get() {
+        let became_visible = self.hidden && visible;
+        let paused = self.paused.get();
+        if !paused {
             self.show_controller(visible)?;
         }
+        self.hidden = !visible;
+        if became_visible && !paused && self.loaded && self.args.wallpaper_system_nowplaying {
+            post(&self.web, &self.current_track_script())?;
+        }
         Ok(())
+    }
+    fn current_track_script(&self) -> String {
+        let track = self.track.as_ref().unwrap_or(&Value::Null);
+        script("livelyCurrentTrack", &[json!(track.to_string())])
     }
     fn pause(&mut self, id: &Option<String>) -> Result<()> {
         if self.paused.get() {
             return Ok(());
         }
+        // Close the frame boundary before the page is told it is paused.
+        self.show_controller(false)?;
+        self.mute(true)?;
         if self.args.pauses_media() {
             eval(
                 &self.web,
@@ -802,9 +818,6 @@ impl Player {
             eval(&self.web, &playback_script(true))?;
         }
         self.paused.set(true);
-        self.show_controller(false)?;
-        // Upstream freezes the render process, which also silences it.
-        self.mute(true)?;
         if let Err(e) = suspend(&self.web) {
             // WebView2 refuses while, for one, the page produces audio. Hidden and muted it
             // draws nothing and is not heard, so it stays paused.
@@ -819,13 +832,13 @@ impl Player {
         // SAFETY: resume this WebView on its STA before making it visible.
         unsafe { self.web.cast::<ICoreWebView2_3>()?.Resume()? };
         self.paused.set(false);
-        self.show_controller(!self.hidden)?;
         self.mute(self.muted)?;
         if std::mem::take(&mut self.reload_pending) {
             // The new page loads its properties and reports itself loaded again.
             self.deferred.clear();
             self.restore_pending = false;
-            return self.reload();
+            self.reload()?;
+            return self.show_controller(!self.hidden);
         }
         if std::mem::take(&mut self.restore_pending) {
             self.restore()?;
@@ -843,14 +856,11 @@ impl Player {
             eval(&self.web, &playback_script(false))?;
         }
         // Upstream sends the current track again, `null` when there is none.
-        if self.track.is_some() || self.args.wallpaper_system_nowplaying {
-            let track = self.track.clone().unwrap_or(Value::Null);
-            eval(
-                &self.web,
-                &script("livelyCurrentTrack", &[json!(track.to_string())]),
-            )?;
+        if self.args.wallpaper_system_nowplaying && !self.hidden {
+            eval(&self.web, &self.current_track_script())?;
         }
-        Ok(())
+        // Let the page finish restoring state and handling the resume before it can draw.
+        self.show_controller(!self.hidden)
     }
     /// Reload without the cache, as upstream's CefSharp player does.
     fn reload(&self) -> Result<()> {
@@ -886,6 +896,14 @@ impl Player {
         }
     }
     fn message(&mut self, msg: IpcMessage, id: &Option<String>) -> Result<()> {
+        let telemetry = match &msg {
+            IpcMessage::LivelySystemInformation(_) => Some(self.args.wallpaper_system_information),
+            IpcMessage::LivelySystemNowPlaying(_) => Some(self.args.wallpaper_system_nowplaying),
+            _ => None,
+        };
+        if telemetry == Some(false) {
+            return Ok(());
+        }
         if !self.loaded {
             self.pending.push(msg);
             return Ok(());
@@ -894,12 +912,9 @@ impl Player {
             self.track = Some(serde_json::to_value(&msg)?["Info"].clone());
         }
         if let Some(code) = message_script(&msg, self.root())? {
-            if !self.paused.get() {
+            if !self.paused.get() && (telemetry.is_none() || !self.hidden) {
                 post(&self.web, &code)?;
-            } else if !matches!(
-                msg,
-                IpcMessage::LivelySystemInformation(_) | IpcMessage::LivelySystemNowPlaying(_)
-            ) {
+            } else if telemetry.is_none() {
                 self.deferred.push(code);
             }
             return Ok(());
@@ -995,6 +1010,18 @@ impl Player {
     }
 }
 pub fn run(args: StartArgs) -> Result<()> {
+    let browser_log = args
+        .browser_log
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()?;
+    if let Some(path) = &browser_log {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::File::create(path)
+            .with_context(|| format!("creating browser log {}", path.display()))?;
+    }
     enable_dpi_awareness();
     // SAFETY: main thread initializes and owns the COM STA until all players drop.
     unsafe {
@@ -1012,7 +1039,7 @@ pub fn run(args: StartArgs) -> Result<()> {
     let mut players = HashMap::new();
     let mut mirrors: HashMap<String, Mirror> = HashMap::new();
     if !args.multi {
-        let env = environment(&args)?;
+        let env = environment(&args, browser_log.as_deref())?;
         players.insert(String::new(), Player::create(args.clone(), env, None)?);
     }
     let (tx, rx) = mpsc::channel();
@@ -1238,7 +1265,7 @@ pub fn run(args: StartArgs) -> Result<()> {
                                     actual.wallpaper_user_data =
                                         Some(root.join(hash).to_string_lossy().into_owned());
                                 }
-                                let env = environment(&actual)?;
+                                let env = environment(&actual, browser_log.as_deref())?;
                                 environments.insert(key, env.clone());
                                 env
                             };
@@ -1294,7 +1321,7 @@ pub fn run(args: StartArgs) -> Result<()> {
                             );
                             let p = players.get(&e.id).context("unknown instance")?;
                             // Samples are not state: a hidden page is not woken for them.
-                            if p.loaded && !p.paused.get() && !p.hidden {
+                            if p.args.wallpaper_audio && p.loaded && !p.paused.get() && !p.hidden {
                                 post(&p.web, &script("livelyAudioListener", &[json!(audio)]))?;
                             }
                         }

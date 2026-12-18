@@ -1818,7 +1818,7 @@ fn link_parsers_match_upstream_forms_including_legacy_and_repeated_queries() {
         );
     }
 
-    // WEB-03: Shadertoy URL forms (WebContentUtil.TryParseShadertoyIdFromUrl).
+    // WEB-03: Shadertoy paths (WebContentUtil.TryParseShadertoyIdFromUrl), with host validation.
     let shadertoy_table: &[(String, Option<&str>)] = &[
         (https(&www_st, "/view/XsXXDn"), Some("XsXXDn")),
         (https(&st_host, "/view/XsXXDn"), Some("XsXXDn")),
@@ -1833,10 +1833,23 @@ fn link_parsers_match_upstream_forms_including_legacy_and_repeated_queries() {
             https(&www_st, "/view/XsXXDn/?utm_source=share#shader"),
             Some("XsXXDn"),
         ),
+        (https(&www_st, "/view/XsXXDn/details/more"), Some("XsXXDn")),
+        (https(&st_host, "/view//XsXXDn//view/other"), Some("XsXXDn")),
+        (
+            https(&www_st, "/view/XsXXDn/details?utm_source=share#shader"),
+            Some("XsXXDn"),
+        ),
         (https(&www_st, "/view/"), None),
+        (https(&www_st, "/view///?id=XsXXDn#shader"), None),
+        (https(&www_st, "/views/XsXXDn/details"), None),
+        (https(&www_st, "/gallery/view/XsXXDn/details"), None),
         (https(&www_st, "/embed/XsXXDn"), None),
         (https(&www_st, "/VIEW/XsXXDn"), None),
         (format!("https://evil.invalid/{st_host}/view/XsXXDn"), None),
+        (
+            format!("https://{st_host}.evil.invalid/view/XsXXDn/details"),
+            None,
+        ),
     ];
     for (url, expected) in shadertoy_table {
         assert_eq!(

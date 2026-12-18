@@ -22,6 +22,7 @@ pub mod shell_image;
 pub mod themes;
 pub mod thumbnails;
 pub mod wallpaper_dir;
+pub mod webview;
 pub mod worker;
 use lively_models::{ControlModel, LivelyProperties, SettingsModel};
 use serde_json::{Value, json};

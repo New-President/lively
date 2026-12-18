@@ -96,6 +96,8 @@ export component MainWindow inherits Window {
     // The wallpaper error bar; empty when there is none.
     in-out property <string> error-message;
     in-out property <bool> webview-missing;
+    // The install button is running; the bar cannot be closed meanwhile.
+    in-out property <bool> webview-installing;
     in property <string> import-label;
     in property <float> import-fraction;
     in property <bool> import-active;
@@ -284,8 +286,9 @@ export component MainWindow inherits Window {
                         padding: 12px;
                         spacing: 12px;
                         Text { text: root.text.webview-required; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                        Button { text: root.text.download; clicked => { root.activate("link:https://go.microsoft.com/fwlink/p/?LinkId=2124703"); } }
-                        Button { text: root.text.close; clicked => { root.webview-missing = false; } }
+                        if root.webview-installing: ProgressIndicator { indeterminate: true; width: 120px; }
+                        Button { text: root.text.download; enabled: !root.webview-installing; clicked => { root.activate("webview:install"); } }
+                        Button { text: root.text.close; enabled: !root.webview-installing; clicked => { root.webview-missing = false; } }
                     }
                 }
                 if root.screensaver-picking && root.page == "Library": Card {

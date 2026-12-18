@@ -16,25 +16,51 @@ pub fn open_target(key: &str, settings: &lively_models::SettingsModel) -> Option
     }
 }
 
+/// Whether the control with `key` opens a folder of this PC, as opposed to a web page or a
+/// Windows settings page.
+pub fn opens_folder(key: &str) -> bool {
+    matches!(key, "theme:show" | "WallpaperDir:open")
+}
+
+/// PKG-04: the real path of a folder or file to show (`PackageUtil.ValidateAndResolvePath`):
+/// the same path while the app is not packaged and the path exists, an error when it does not.
+pub fn resolve_path(path: &std::path::Path) -> Result<std::path::PathBuf, UiError> {
+    lively_common::platform::system::validate_and_resolve_path(path)
+        .map_err(|e| UiError(format!("{}: {e}", path.display())))
+}
+
 /// Open a web page, a `ms-settings:` page or a folder.
 pub fn open(target: &str) -> Result<(), UiError> {
     spawn("explorer.exe", &[target])
 }
 
+/// Open a folder that has to exist (`FileService.OpenFolderAsync`).
+pub fn open_folder(folder: &std::path::Path) -> Result<(), UiError> {
+    let folder = resolve_path(folder)?;
+    open(&without_verbatim_prefix(&folder))
+}
+
 /// Explorer with `target` selected.
 pub fn reveal(target: &std::path::Path) -> Result<(), UiError> {
+    let target = resolve_path(target)?;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("explorer.exe")
             // Explorer reads its own command line, so the quotes go by hand.
-            .raw_arg(format!("/select,\"{}\"", target.display()))
+            .raw_arg(format!("/select,\"{}\"", without_verbatim_prefix(&target)))
             .spawn()
             .map(drop)
             .map_err(|e| UiError(e.to_string()))
     }
     #[cfg(not(windows))]
     open(&target.to_string_lossy())
+}
+
+/// A resolved path of a packaged install starts with `\\?\`, which Explorer does not take.
+fn without_verbatim_prefix(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }
 
 /// A plain error box, for when there is no window yet.

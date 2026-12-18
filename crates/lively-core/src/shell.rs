@@ -36,7 +36,8 @@ impl Applied {
 }
 
 fn texts(language: Option<&str>) -> anyhow::Result<impl Fn(&str) -> String + 'static> {
-    let resources = crate::resources::Resources::active(language.unwrap_or("en-US"))?;
+    let resources =
+        crate::resources::Resources::active(crate::resources::requested_language(language))?;
     Ok(move |key: &str| resources.get(key).to_owned())
 }
 
@@ -89,7 +90,9 @@ impl WallpaperCaptures {
         } else {
             &state.paths.temp_dir
         };
-        let path = directory.join(&name);
+        // PKG-04: upstream resolves the folder first and fails the capture when it is missing.
+        let path =
+            lively_common::platform::system::validate_and_resolve_path(directory)?.join(&name);
         engine.screenshot(id, &path.to_string_lossy())?;
         self.pending.insert(
             name,
@@ -435,6 +438,45 @@ mod tests {
     use crate::wallpapers::{Wallpapers, WindowLayer};
     use lively_models::{DisplayMonitor, Rectangle, WallpaperLayoutModel};
     use serde_json::json;
+
+    #[test]
+    // PKG-04: the capture folder is resolved first; a missing one fails the request and the
+    // player is never asked to write there.
+    fn a_missing_screenshot_folder_fails_the_capture_request() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = capture_state(root.path());
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let mut engine = Wallpapers::new(test_displays(1), Box::new(WindowLayer), sender);
+        engine
+            .set(
+                &state.paths,
+                &state.settings,
+                root.path(),
+                "virtual-1",
+                true,
+            )
+            .unwrap();
+        state.wallpapers = Some(engine);
+        let _ = commands.try_recv().unwrap();
+        state
+            .wallpapers
+            .as_mut()
+            .unwrap()
+            .event(
+                json!({"id":"1","msg":{"Type":2}}),
+                state.settings.wallpaper_arrangement,
+            )
+            .unwrap();
+        while commands.try_recv().is_ok() {}
+        let mut pictures = WallpaperCaptures::default();
+        state.settings.desktop_auto_wallpaper = true;
+        state.paths.screenshot_dir = root.path().join("absent");
+        assert!(pictures.request(&state, "1", true).is_err());
+        assert!(commands.try_recv().is_err(), "no screenshot command");
+        std::fs::create_dir(&state.paths.screenshot_dir).unwrap();
+        pictures.request(&state, "1", true).unwrap();
+        assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 6);
+    }
 
     #[test]
     fn desktop_picture_uses_the_loaded_players_capture_and_display() {

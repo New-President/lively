@@ -110,8 +110,9 @@ impl State {
         ] {
             std::fs::create_dir_all(path)?;
         }
-        let resources =
-            crate::resources::Resources::active(settings.language.as_deref().unwrap_or("en-US"))?;
+        let resources = crate::resources::Resources::active(crate::resources::requested_language(
+            settings.language.as_deref(),
+        ))?;
         crate::initializer::seed_player_defaults(
             &paths,
             settings.is_first_run || settings.is_updated,

@@ -1,6 +1,7 @@
 //! UI-41..43: process-key validation and actual private-pipe rule persistence.
 use lively_ipc::settings::{AppRulesDataModel, AppRulesSettings};
-use lively_ui::app_rules::{add, executable_name, listed, remove};
+use lively_ui::app_rules::{add, add_app, executable_name, listed, remove};
+use std::path::Path;
 
 #[test]
 fn valid_process_keys_and_duplicates() {
@@ -42,6 +43,28 @@ fn valid_process_keys_and_duplicates() {
     assert_eq!(removed.app_rules.len(), 1);
     assert_eq!(removed.app_rules[0].app_name, "other");
     assert_eq!(listed(&add(&mixed, "other").unwrap()), ["other", "Notepad"]);
+}
+
+#[test]
+// APPR-04: the picker's path becomes a pause rule named by the file name without its extension.
+fn a_chosen_executable_becomes_a_pause_rule_by_file_stem() {
+    let rules = add_app(
+        &AppRulesSettings::default(),
+        Path::new(r"C:\Games\My Game.v2.exe"),
+    )
+    .unwrap();
+    assert_eq!(rules.app_rules.len(), 1);
+    assert_eq!(rules.app_rules[0].app_name, "My Game.v2");
+    assert_eq!(rules.app_rules[0].rule, 0);
+    // Only the last extension goes, and the folder never becomes part of the name.
+    let rules = add_app(&rules, Path::new(r"D:\x\notepad.exe")).unwrap();
+    assert_eq!(listed(&rules), ["My Game.v2", "notepad"]);
+    // The same program again changes nothing.
+    assert_eq!(
+        add_app(&rules, Path::new(r"E:\NOTEPAD.EXE")).unwrap(),
+        rules
+    );
+    assert!(add_app(&rules, Path::new("")).is_err());
 }
 
 #[cfg(windows)]

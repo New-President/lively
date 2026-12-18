@@ -541,6 +541,11 @@ impl Screensaver {
 
     /// Input or a display change ends it, also during the fade.
     pub fn stop(&mut self, state: &State) -> anyhow::Result<()> {
+        self.stop_with(state, Self::lock)
+    }
+
+    /// `stop` with the lock supplied, so a test can see whether and when it is asked for.
+    fn stop_with(&mut self, state: &State, lock: fn(&Self) -> bool) -> anyhow::Result<()> {
         match self.phase {
             Phase::Idle | Phase::Locking { .. } => Ok(()),
             Phase::Fading { .. } => self.close(),
@@ -549,7 +554,7 @@ impl Screensaver {
                     state.settings.screensaver_lock_on_resume,
                     since.elapsed(),
                     state.settings.screensaver_grace_period,
-                ) && self.lock()
+                ) && lock(self)
                 {
                     self.phase = Phase::locking(&state.settings, Instant::now());
                     return Ok(());
@@ -803,10 +808,20 @@ fn exclusive_fullscreen() -> bool {
 }
 
 fn activity(check_audio: bool) -> Activity {
+    // SCR-05: any system media session playing, with the 5 second limit of upstream.
+    activity_with(
+        lively_sysinfo::now_playing::any_session_playing,
+        check_audio,
+    )
+}
+
+/// `activity` with the media query supplied; a failed query counts as nothing playing, as
+/// upstream's `IsSmtcPlayingAsync` does.
+fn activity_with(media: impl FnOnce() -> Result<bool, String>, check_audio: bool) -> Activity {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     // SAFETY: this thread's own apartment, balanced below after all COM objects are gone.
     let apartment = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let media_playing = media_playing().unwrap_or_else(|error| {
+    let media_playing = media().unwrap_or_else(|error| {
         tracing::warn!(%error, "cannot query media sessions");
         false
     });
@@ -824,27 +839,6 @@ fn activity(check_audio: bool) -> Activity {
         media_playing,
         audio,
     }
-}
-
-/// Whether the system media controls report anything playing, giving Windows five seconds.
-fn media_playing() -> anyhow::Result<bool> {
-    use windows::Media::Control::{
-        GlobalSystemMediaTransportControlsSessionManager as Manager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
-    };
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let playing = || -> windows::core::Result<bool> {
-            for session in Manager::RequestAsync()?.join()?.GetSessions()? {
-                if session.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        };
-        let _ = sender.send(playing());
-    });
-    Ok(receiver.recv_timeout(Duration::from_secs(5))??)
 }
 
 fn audio_processes() -> windows::core::Result<Vec<u32>> {
@@ -985,6 +979,22 @@ mod tests {
     }
 
     #[test]
+    // SCR-05: the idle check asks the media sessions (`activity` passes the real query) and a
+    // playing session, or only that, keeps the screensaver from starting.
+    fn a_playing_media_session_blocks_the_idle_start() {
+        let playing = activity_with(|| Ok(true), false);
+        assert!(playing.media_playing);
+        assert!(!may_start(&playing, &[]));
+        let silent = activity_with(|| Ok(false), false);
+        assert!(!silent.media_playing && silent.audio.is_none());
+        assert!(may_start(&silent, &[]));
+        // A query that fails or times out counts as nothing playing.
+        let failed = activity_with(|| Err("GSMTC query timed out after 5s".into()), false);
+        assert!(!failed.media_playing);
+        assert!(may_start(&failed, &[]));
+    }
+
+    #[test]
     // SCR-02, SCR-04: idle start by a fake idle time; never over exclusive fullscreen.
     fn idle_start_waits_for_the_delay() {
         let minutes = |m: u64| Duration::from_secs(m * 60);
@@ -1046,6 +1056,22 @@ mod tests {
     }
 
     #[test]
+    // SCR-14: the cover windows `start` and `show` create are popups kept out of the task
+    // switcher, topmost on a real desktop and not topmost in a private profile.
+    fn cover_windows_are_topmost_except_in_a_private_profile() {
+        let (web, _) = tokio::sync::mpsc::unbounded_channel();
+        let (native, _) = tokio::sync::mpsc::unbounded_channel();
+        let real = Screensaver::new(HWND::default(), web, native, false);
+        let private = detached();
+        for (saver, topmost) in [(&real, true), (&private, false)] {
+            let extended = saver.extended();
+            assert_eq!(extended.0 & WS_EX_TOPMOST.0 != 0, topmost);
+            assert_ne!(extended.0 & WS_EX_TOOLWINDOW.0, 0);
+            assert_ne!(extended.0 & WS_EX_NOACTIVATE.0, 0);
+        }
+    }
+
+    #[test]
     // SCR-22, SCR-23: a lock in progress ignores requests and ends at the session event.
     fn lock_waits_for_the_session_event() {
         let root = tempfile::tempdir().unwrap();
@@ -1082,6 +1108,47 @@ mod tests {
         assert!(should_lock(true, Duration::from_millis(5001), 5));
         assert!(!should_lock(true, Duration::from_secs(8), 9));
         assert!(should_lock(true, Duration::from_secs(8), 7));
+    }
+
+    #[test]
+    // SCR-21: stopping asks for the lock only with the setting on and after more than the
+    // grace period, and then waits for the session event; otherwise it just closes.
+    fn stopping_locks_only_after_the_grace_period() {
+        use std::cell::Cell;
+        thread_local!(static ASKED: Cell<u32> = const { Cell::new(0) });
+        fn ask(_: &Screensaver) -> bool {
+            ASKED.with(|asked| asked.set(asked.get() + 1));
+            true
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        assert_eq!(state.settings.screensaver_grace_period, 5);
+        for (lock_on_resume, seconds, locks) in [
+            (true, 6, true),
+            (true, 4, false),
+            (true, 2, false),
+            (false, 600, false),
+        ] {
+            state.settings.screensaver_lock_on_resume = lock_on_resume;
+            let mut saver = detached();
+            saver.phase = Phase::Running {
+                since: Instant::now() - Duration::from_secs(seconds),
+                reveal: None,
+            };
+            ASKED.with(|asked| asked.set(0));
+            saver.stop_with(&state, ask).unwrap();
+            assert_eq!(
+                ASKED.with(Cell::get),
+                u32::from(locks),
+                "{lock_on_resume} {seconds}"
+            );
+            assert_eq!(
+                matches!(saver.phase, Phase::Locking { .. }),
+                locks,
+                "{lock_on_resume} {seconds}"
+            );
+            assert_eq!(matches!(saver.phase, Phase::Idle), !locks);
+        }
     }
 
     #[test]
