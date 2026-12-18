@@ -287,7 +287,12 @@ impl PlayerProcess {
                         return found;
                     }
                 }
-                None => panic!("expected message did not arrive; got {:#?}", self.seen),
+                None => panic!(
+                    "expected message did not arrive from PID {} (status {:?}), received {:#?}",
+                    self.child.id(),
+                    self.child.try_wait(),
+                    self.seen
+                ),
             }
         }
     }

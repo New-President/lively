@@ -168,6 +168,7 @@ class Trees(unittest.TestCase):
 
     def test_names_fall_into_ours_helper_and_parts_we_do_not_control(self):
         expected = {"Lively.exe": "ours", "Lively.Player.Web.exe": "ours", "lively-ui.exe": "ours", "powershell.exe": "helper",
+                    "Lively.Player.Media.exe": "ours", "Lively_Player_Media.exe": "ours",
                     "msedgewebview2.exe": "webview2", "MPV.exe": "mpv", "vlc.exe": "vlc", "libvlc_helper.exe": "vlc",
                     "foo.exe": "unknown"}
         for name, group in expected.items():
@@ -199,6 +200,16 @@ class Trees(unittest.TestCase):
 
 
 class Maths(unittest.TestCase):
+    def test_library_timing_requires_complete_grid_for_this_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = pathlib.Path(directory) / "library-ready.txt"
+            self.assertIsNone(subject.library_seconds(marker, 100, 26))
+            for invalid in ("99 26 0", "200 25 0", "200 26 1", "partial"):
+                marker.write_text(invalid, encoding="ascii")
+                self.assertIsNone(subject.library_seconds(marker, 100, 26))
+            marker.write_text("250000100 26 0", encoding="ascii")
+            self.assertEqual(subject.library_seconds(marker, 100, 26), 0.25)
+
     def test_percent_better(self):
         self.assertEqual(subject.better_percent(10, 1), 90)
         self.assertEqual(subject.better_percent(10, 0), 100)

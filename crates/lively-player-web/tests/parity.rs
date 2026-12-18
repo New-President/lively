@@ -10,7 +10,10 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM},
+    UI::WindowsAndMessaging::*,
+};
 
 struct Player {
     child: Child,
@@ -1808,6 +1811,31 @@ function livelyAudioListener(){note('audio')}
 /// controller is still being created acknowledges teardown cleanly and allows reusing the id.
 #[test]
 fn concurrent_multi_create_and_cancel_during_creation() {
+    unsafe extern "system" fn count_player_windows(
+        hwnd: HWND,
+        data: LPARAM,
+    ) -> windows::core::BOOL {
+        // SAFETY: EnumWindows calls back synchronously with this stack pointer.
+        let (player_pid, count) = unsafe { &mut *(data.0 as *mut (u32, usize)) };
+        let mut pid = 0;
+        let mut class = [0u16; 32];
+        // SAFETY: HWND is supplied by EnumWindows and both output buffers are writable.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == *player_pid {
+                let len = GetClassNameW(hwnd, &mut class) as usize;
+                if class[..len]
+                    .iter()
+                    .copied()
+                    .eq("LivelyRustWeb".encode_utf16())
+                {
+                    *count += 1;
+                }
+            }
+        }
+        true.into()
+    }
+
     let mut player = Player::new();
     let page_a = player.file("a.html", "<!doctype html><title>A</title>");
     let page_b = player.file("b.html", "<!doctype html><title>B</title>");
@@ -1822,9 +1850,27 @@ fn concurrent_multi_create_and_cancel_during_creation() {
     player.send(req_c);
     player.message("c", json!({"Type": 5}));
 
-    player.until(|v| v["id"] == "c" && v["closed"] == true);
-    assert_eq!(player.wait_type("a", 2)["msg"]["Success"], true);
-    assert_eq!(player.wait_type("b", 2)["msg"]["Success"], true);
+    let closed = player.until(|v| v["id"] == "c" && v["closed"] == true);
+    assert!(closed.get("unknown").is_none());
+    let mut windows = (player.child.id(), 0usize);
+    // SAFETY: callback finishes before EnumWindows returns, while the tuple is borrowed.
+    unsafe {
+        EnumWindows(
+            Some(count_player_windows),
+            LPARAM(&raw mut windows as isize),
+        )
+        .unwrap()
+    };
+    assert_eq!(windows.1, 2, "cancelled window still exists after close");
+    for id in ["a", "b"] {
+        let loaded = |v: &Value| v["id"] == id && v["msg"]["Type"] == 2;
+        // A load may arrive before the close or while waiting for the other load.
+        let reply = player.seen.iter().find(|v| loaded(v)).cloned();
+        assert_eq!(
+            reply.unwrap_or_else(|| player.until(loaded))["msg"]["Success"],
+            true
+        );
+    }
     assert_eq!(player.eval("a", "document.title"), "A");
     assert_eq!(player.eval("b", "document.title"), "B");
 

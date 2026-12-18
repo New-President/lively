@@ -41,8 +41,8 @@ UI_NAMES = ("lively-ui.exe", "Lively.UI.exe")
 
 # Our code, by executable name. Helpers are processes our code starts for its own use.
 OURS = {"lively.exe", "lively-player-web.exe", "lively.player.web.exe", "lively-ui.exe", "lively.ui.exe",
-        "lively-watchdog.exe", "lively.watchdog.exe", "lively_player_media.exe", "lively-screensaver.exe",
-        "livelycu.exe"}
+        "lively-watchdog.exe", "lively.watchdog.exe", "lively-screensaver.exe",
+        "livelycu.exe", *(name.lower() for name in MEDIA_NAMES)}
 HELPERS = {"powershell.exe", "pwsh.exe", "conhost.exe", "cmd.exe", "openconsole.exe"}
 # Parts we do not control, by group.
 THIRD_PARTY = {"webview2": {"msedgewebview2.exe"}, "mpv": {"mpv.exe"}, "vlc": {"vlc.exe"}}
@@ -379,6 +379,17 @@ def visible_window_pids() -> set[int]:
     return pids
 
 
+def library_seconds(marker, started_ns, expected_entries):
+    """Time to populate the first grid model, including the command that opens the UI."""
+    try:
+        ready_ns, entries, warnings = map(int, marker.read_text(encoding="ascii").split())
+    except (OSError, ValueError):
+        return None
+    if warnings or entries != expected_entries or not started_ns <= ready_ns <= time.time_ns():
+        return None
+    return (ready_ns - started_ns) / 1e9
+
+
 class Run:
     """One isolated core and everything it started. Only its own processes are ever stopped."""
 
@@ -424,7 +435,7 @@ class Run:
     def start_core(self) -> float:
         started = time.perf_counter()
         self.core = subprocess.Popen([str(self.binaries["core"]), *core_arguments(self.data, self.pipe, self.displays_file)],
-                                     env=child_environment(self.binaries), stdin=subprocess.DEVNULL,
+                                     env={**child_environment(self.binaries), "LIVELY_BENCH_LIBRARY": "1"}, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
         deadline = started + 60
         while time.perf_counter() < deadline:  # one bounded wait, only while starting
@@ -512,12 +523,12 @@ class Run:
         self.tree()
         return summarize(raw)
 
-    def wait_ui(self, timeout=30) -> float | None:
-        started = time.perf_counter()
-        while time.perf_counter() - started < timeout:  # bounded; outside any measured window
+    def wait_ui(self, command_started, timeout=30) -> float | None:
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:  # bounded; outside any measured window
             ui = [p for p in self.tree() if classify(p["name"]) == "ours" and p["name"].lower() in {n.lower() for n in UI_NAMES}]
             if ui and ui[0]["pid"] in visible_window_pids():
-                return time.perf_counter() - started
+                return time.perf_counter() - command_started
             time.sleep(0.01)
         return None
 
@@ -566,7 +577,11 @@ class Run:
         build = self.binaries["core"].parent
         return {"buildFolderBytes": folder(build),
                 "executableBytes": {b.name: b.stat().st_size for b in self.binaries.values() if b},
-                "profileBytes": folder(self.data)}
+                "profileBytes": folder(self.data) - self.marker_bytes()}
+
+    def marker_bytes(self):
+        marker = self.data / "library-ready.txt"
+        return marker.stat().st_size if marker.is_file() else 0
 
     def delete_data(self) -> bool:
         if not safe_to_delete(self.data, self.temp_root):
@@ -637,16 +652,21 @@ def run(args) -> dict:
         state.send(command_words("play"))
         time.sleep(args.settle)
 
+        result["timings"]["libraryOpenSeconds"] = None
         if binaries["ui"] and not args.no_ui:
+            ui_started_ns = time.time_ns()
             ui_started = time.perf_counter()
             state.send(command_words("ui"))
-            opened = state.wait_ui()
+            opened = state.wait_ui(ui_started)
             result["timings"]["interfaceOpenSeconds"] = opened
-            result["timings"]["libraryOpenSeconds"] = None if opened is None else time.perf_counter() - ui_started
             if opened is None:
                 result["warnings"].append("the interface window did not become visible")
             time.sleep(args.settle)
             result["scenarios"]["interface-open"] = state.measure("ui", args.seconds, "interface open, wallpaper playing")
+            loaded = library_seconds(state.data / "library-ready.txt", ui_started_ns, args.library_wallpapers + 2)
+            if loaded is None:
+                result["warnings"].append("no complete library grid with the expected entry count was observed")
+            result["timings"]["libraryOpenSeconds"] = loaded
         else:
             result["scenarios"]["interface-open"] = {"skipped": "no interface binary beside the core, or --no-ui"}
 

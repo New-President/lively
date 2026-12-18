@@ -1148,13 +1148,13 @@ pub fn run(args: StartArgs) -> Result<()> {
         args: StartArgs,
         pending_messages: Vec<IpcMessage>,
         pending_visible: Option<bool>,
+        cancelled: bool,
     }
     let mut environments: HashMap<(Option<String>, String), ICoreWebView2Environment> =
         HashMap::new();
     // Declare players before mirrors so mirrors always drop and unregister before source windows.
     let mut players = HashMap::new();
     let mut creating: HashMap<String, PendingCreate> = HashMap::new();
-    let mut cancelled_windows: HashMap<u64, Window> = HashMap::new();
     let mut create_seq: u64 = 0;
     let mut mirrors: HashMap<String, Mirror> = HashMap::new();
     type CreatedController = (String, u64, windows::core::Result<ICoreWebView2Controller>);
@@ -1218,7 +1218,16 @@ pub fn run(args: StartArgs) -> Result<()> {
             for (key, seq, controller) in completed {
                 worked = true;
                 if creating.get(&key).is_some_and(|p| p.seq == seq) {
-                    let pending = creating.remove(&key).expect("checked pending create");
+                    let mut pending = creating.remove(&key).expect("checked pending create");
+                    if pending.cancelled {
+                        if let Ok(controller) = controller {
+                            // SAFETY: close on the owning STA before destroying the parent HWND.
+                            unsafe { controller.Close()? };
+                        }
+                        pending.window.close()?;
+                        emit_closed(&key, false);
+                        continue;
+                    }
                     let id = Some(key.clone());
                     let built = controller.map_err(anyhow::Error::from).and_then(|c| {
                         let mut p = Player::from_controller(
@@ -1243,12 +1252,11 @@ pub fn run(args: StartArgs) -> Result<()> {
                     }
                 } else {
                     if let Ok(controller) = controller {
-                        // SAFETY: closes the cancelled controller on its owning STA before dropping its HWND.
+                        // SAFETY: close an unexpected controller on its owning STA.
                         unsafe {
                             let _ = controller.Close();
                         }
                     }
-                    cancelled_windows.remove(&seq);
                 }
             }
             for (key, p) in &mut players {
@@ -1281,7 +1289,6 @@ pub fn run(args: StartArgs) -> Result<()> {
                 worked = true;
                 let Some(line) = line else {
                     creating.clear();
-                    cancelled_windows.clear();
                     close_on_input_end(&mut players, &mut mirrors);
                     return Ok(());
                 };
@@ -1499,6 +1506,7 @@ pub fn run(args: StartArgs) -> Result<()> {
                                     args: create,
                                     pending_messages: Vec::new(),
                                     pending_visible: None,
+                                    cancelled: false,
                                 },
                             );
                         }
@@ -1524,11 +1532,11 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 if args.multi {
                                     emit_closed(&e.id, false);
                                 }
-                            } else if let Some(pending) = creating.remove(&e.id) {
-                                cancelled_windows.insert(pending.seq, pending.window);
-                                if args.multi {
-                                    emit_closed(&e.id, false);
-                                }
+                            } else if let Some(pending) = creating.get_mut(&e.id) {
+                                // Keep the ID and HWND until WebView2 finishes creating the controller.
+                                // Repeated closes share the same completion.
+                                pending.cancelled = true;
+                                pending.pending_messages.clear();
                             } else if let Some(mirror) = mirrors.get_mut(&e.id) {
                                 mirror.close()?;
                                 mirrors.remove(&e.id);
@@ -1545,7 +1553,9 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 "mirror instance does not support player messages"
                             );
                             if let Some(pending) = creating.get_mut(&e.id) {
-                                pending.pending_messages.push(msg);
+                                if !pending.cancelled {
+                                    pending.pending_messages.push(msg);
+                                }
                             } else {
                                 players
                                     .get_mut(&e.id)

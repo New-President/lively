@@ -1,18 +1,14 @@
 # Rust rewrite checkpoint
 
-## Checkpoint 2026-12-18 20:15 — Automated work complete; only VM & manual checks remain
+## Checkpoint 2026-12-18 — Follow-up to the Gemini batch
 
-570 of 789 parity rows in `docs/PARITY.md` are verified (`docs/PARITY_VERIFIED.md`). All automated parity rows are now closed (`UI-12` failure-path seam and `LIB-40` real-core + real-Slint-UI edit, including a real `same_folder` path-normalization fix in `crates/lively-core/src/{commandline.rs, preview.rs, host.rs}`).
+The Rust rewrite is on `lively-rs`. The `old-lively` branch preserves upstream C# Lively 2.2.1.0. The parity ledger marks 570 of 789 rows verified. The open rows are grouped in [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
-**Completed in this milestone:**
-- **Branch layout:** `lively-rs` is now the default/main branch containing the Rust rewrite; `old-lively` preserves the original upstream C# Lively 2.2.1.0 codebase (`core-separation`); obsolete legacy upstream branches have been removed.
-- **Core, web player, and GPU acceleration:** Windowless child spawning, `WebHost` command draining, Duplicate single-reload, concurrent `--multi` controller initialization, pipelined property restoration, default `--process-per-site` same-origin renderer sharing, DirectML GPU inference for MiDaS depth wallpapers (`lively-ml`), and D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports (`lively-common`, with pure-Rust WebP decode and software encode fallbacks). Full `old-lively` vs. `lively-rs` comparison in `bench/RESULTS.md` (`-67.9%` CPU, `-36.3%` memory, `-10.8%` GPU 3D, `16 → 10` processes).
-- **Installer size:** Evergreen WebView2 bootstrapper + solid `lzma2/ultra64` produce a `153.98 MiB` compressed installer (`-26.0%` vs `old-lively`'s `207.96 MiB`), with `-SharedVlc` enabled by default (`~330.10 MiB` uncompressed staged payload). Details in `installer/SIZE_REPORT.md`.
-- **CI:** Added `.github/workflows/ci.yml` (Windows `cargo fmt`, strict `clippy`, workspace tests, and Python bench/installer tests).
-
-**Only remaining TODO (VM & manual testing):**
-- Run the 219 manual/VM/hardware parity rows in `docs/MANUAL_CHECKS.md` (58 sessions, plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a clean Windows VM, including installer install/upgrade/uninstall and MSIX checks if a Store release is planned).
-- Optionally run quiet whole-app A/B benchmarks (`bench/whole_app.py`) with installed upstream Lively stopped and decide whether to unbundle optional players (VLC/mpv) or wallpaper/theme ZIPs to shrink the installer further.
+- MiDaS uses ONNX Runtime CPU inference. A DirectML-capable runtime produced depth values outside the upstream reference tolerance during verification.
+- Cancelling a WebView2 create now waits for controller and window teardown before the player acknowledges the close. The core pins job members before termination so it can wait for the original processes during a restart.
+- The Windows Shell thumbnail test compares the file with the local Shell result. The JSON deadline test bounds the server wait and checks for the global timeout. CI runs the Python checks even after a Rust failure.
+- The benchmark starts CPU sampling after counter warm-up, includes the open command in interface timing and attributes the packaged media player to Rust. The isolated UI reports when the library grid is populated. Physical disk attribution and actual wake-ups need separate measurements. The historical paired performance measurements were rejected. See [RESULTS.md](../bench/RESULTS.md).
+- The installer uses the WebView2 bootstrapper and one shared copy of VLC. Install, migration and uninstall still require a disposable Windows machine. See [SIZE_REPORT.md](../installer/SIZE_REPORT.md).
 
 ## Checkpoint 2026-12-18 17:10
 

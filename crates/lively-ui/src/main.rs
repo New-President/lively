@@ -480,6 +480,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             state.library.entries = entries;
             refresh_library(ui, &state);
             window_gallery::library_changed(ui, &state);
+            record_library_ready(state.library.entries.len(), warnings.len());
             drop(state);
             ui.invoke_thumbnail_range(0, 18);
             for warning in warnings {
@@ -651,6 +652,26 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             ui.set_music_restart_needed(restart_needed);
             refresh_music(ui, &state);
         }
+    }
+}
+
+/// Give the isolated benchmark the first populated grid timestamp, before lazy thumbnails.
+fn record_library_ready(entries: usize, warnings: usize) {
+    if std::env::var_os("LIVELY_BENCH_LIBRARY").is_none() {
+        return;
+    }
+    let Some(profile) = std::env::var_os("LIVELY_DATA_DIR").map(std::path::PathBuf::from) else {
+        return;
+    };
+    if !profile.is_absolute() {
+        return;
+    }
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return;
+    };
+    if let Ok(mut marker) = std::fs::File::create_new(profile.join("library-ready.txt")) {
+        use std::io::Write;
+        let _ = writeln!(marker, "{} {entries} {warnings}", now.as_nanos());
     }
 }
 

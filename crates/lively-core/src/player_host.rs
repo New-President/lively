@@ -77,7 +77,6 @@ impl Job {
         // SAFETY: self.0 is a live owned job handle; buffer is properly aligned for
         // JOBOBJECT_BASIC_PROCESS_ID_LIST and sized in bytes.
         unsafe {
-            let _ = TerminateJobObject(self.0, 1);
             let mut words = vec![0usize; 64];
             loop {
                 let bytes = (words.len() * std::mem::size_of::<usize>()) as u32;
@@ -102,17 +101,32 @@ impl Job {
                 break;
             }
         }
-        if pids.is_empty() {
-            return;
-        }
         let handles: Vec<OwnedHandle> = pids
             .into_iter()
             .filter_map(|pid| {
-                // SAFETY: PID came from this job; SYNCHRONIZE-only wait handle is owned and closed on drop.
-                unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok() }
-                    .map(|h| unsafe { OwnedHandle::from_raw_handle(h.0) })
+                // SAFETY: pin the listed process before terminating the job. Confirm
+                // membership in case it exited and its PID was reused after the query.
+                unsafe {
+                    let handle = OwnedHandle::from_raw_handle(
+                        OpenProcess(
+                            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                            false,
+                            pid,
+                        )
+                        .ok()?
+                        .0,
+                    );
+                    let mut member = windows::core::BOOL::default();
+                    IsProcessInJob(HANDLE(handle.as_raw_handle()), Some(self.0), &mut member)
+                        .ok()?;
+                    member.as_bool().then_some(handle)
+                }
             })
             .collect();
+        // SAFETY: the job is still live and all pinned handles remain valid through exit.
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+        }
         if handles.is_empty() {
             return;
         }

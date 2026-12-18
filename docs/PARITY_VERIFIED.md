@@ -439,20 +439,19 @@ Fixed on the way: turning animations off did not stop a card that was already pl
 Still open: THEME-09, UI-10 and UI-36 need a person to look; UI-12 has no test of the failure
 path; LIB-40 is proven only against the fake core.
 
-## Final automated parity, performance, installer and benchmark pass, 2026-12-18 20:15
+## Automated verification update, 2026-12-18 20:15
 
-Closed the last two automated `todo` rows in `docs/PARITY.md` (**570 of 789 verified**; all 219 remaining `todo` rows are exclusively manual, hardware, or VM checks tracked in `docs/MANUAL_CHECKS.md`).
+Added test evidence for UI-12 and LIB-40. The ledger marks 570 of 789 rows verified. The manual checklist covers the 219 open rows.
 
 | Row | Evidence |
 |---|---|
 | UI-12 | UI `the_error_bar_and_the_runtime_bar_follow_the_core` (both success restart path and failure-opens-`DOWNLOAD_URL` + opener-error notification via injectable `url_opener_fake` seam, break-once verified) and `webview::tests::the_install_button_downloads_and_runs_the_setup`. |
-| LIB-40 | UI `real_core_edit_closes_playing_wallpaper_and_refreshes_tile` (real `Lively.exe` + headless Slint `MainWindow` closing the playing wallpaper, opening `WM LIBRARY_PREVIEW`, publishing `"After real edit"` on accept, and refreshing the live tile), `an_edit_reply_refreshes_the_library_title`, `a_cancelled_or_failed_edit_leaves_the_tile_as_it_was`, and Core `tests/preview.rs::successful_edit_publishes_title_and_brackets_busy_commands`. Fixed a real Windows path-comparison bug in `crates/lively-core/src/{commandline.rs, preview.rs, host.rs}` (`same_folder` case/separator/trailing-slash normalization) caught by the real-core UI edit test. |
+| LIB-40 | UI `real_core_edit_closes_playing_wallpaper_and_refreshes_tile` (real `Lively.exe` + headless Slint `MainWindow` closing the playing wallpaper, opening `WM LIBRARY_PREVIEW`, publishing `"After real edit"` on accept, and refreshing the live tile), `an_edit_reply_refreshes_the_library_title`, `a_cancelled_or_failed_edit_leaves_the_tile_as_it_was`, and Core `tests/preview.rs::successful_edit_publishes_title_and_brackets_busy_commands`. Fixed a real Windows path-comparison bug in `crates/lively-core/src/{commandline.rs, preview.rs, host.rs}` (`same_folder` case/separator/trailing-slash normalization) caught by the real-core UI edit test. The visible external-project confirmation dialog remains outside this headless check. |
 
 Performance, installer, benchmark, and CI changes in this milestone:
 - **Core (`lively-core`):** Windowless child spawning (`child.rs`), `WebHost` command draining before `stop_if_idle`, Duplicate `sync_pending` single-reload, no-op telemetry refresh skipping, and default `<app>/plugins/vlc` lookup for libVLC.
-- **Web player (`lively-player-web`):** Default `--process-per-site` same-origin renderer sharing (10 playing processes vs. `old-lively`'s 16), concurrent `--multi` `CreateCoreWebView2Controller` startup, pipelined `Player::restore()`, and `MemoryUsageTargetLevel::Low` for covered/refused-suspend views.
-- **GPU acceleration (`lively-ml`, `lively-common`):** DirectML GPU execution provider for MiDaS depth inference with CPU fallback; D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports with pure-Rust WebP decode and software encode fallbacks.
-- **Installer (`installer/`, `scripts/package.ps1`):** `1.90 MiB` Evergreen WebView2 bootstrapper, solid `lzma2/ultra64` compression (`153.98 MiB` compressed installer vs. `old-lively`'s `207.96 MiB`, `-26.0%`), and `-SharedVlc` enabled by default (`~330.10 MiB` uncompressed staged payload); documented in `installer/SIZE_REPORT.md`.
-- **Benchmarks (`bench/`):** Isolated rewrite runner (`bench/isolated.py` with `libraryOpenSeconds` and real-RPC `importWallpaperSeconds`), `measure.ps1` negative context-switch delta guard, root-runnable Python unit tests (34/34 passing), and consolidated `old-lively` vs. `lively-rs` comparison in `bench/RESULTS.md`.
+- **Web player (`lively-player-web`):** Default `--process-per-site` same-origin renderer sharing, concurrent `--multi` `CreateCoreWebView2Controller` startup, pipelined `Player::restore()`, and `MemoryUsageTargetLevel::Low` for covered/refused-suspend views.
+- **GPU acceleration (`lively-ml`, `lively-common`):** CPU MiDaS inference reproduces the upstream depth maps. D3D11 `BGRA → NV12` and Media Foundation H.264 transcoding for animated WebP imports with pure-Rust WebP decode and software encode fallbacks.
+- **Installer (`installer/`, `scripts/package.ps1`):** `1.90 MiB` Evergreen WebView2 bootstrapper, solid `lzma2/ultra64` compression, and `-SharedVlc` enabled by default; documented in `installer/SIZE_REPORT.md`.
+- **Benchmarks (`bench/`):** Isolated rewrite runner (`bench/isolated.py` with real-RPC `importWallpaperSeconds`), `measure.ps1` negative context-switch delta guard, root-runnable Python unit tests, and consolidated `old-lively` vs. `lively-rs` comparison in `bench/RESULTS.md`.
 - **CI (`.github/workflows/ci.yml`):** Automated Windows workflow running `cargo fmt`, strict `clippy`, workspace tests, and Python unit tests on `lively-rs`.
-

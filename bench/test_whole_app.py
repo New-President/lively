@@ -212,6 +212,8 @@ class Collection(unittest.TestCase):
 
             args = SimpleNamespace(pid=1, seconds=120, role="rewrite", workload=workload, out=root / "accepted.json")
             with patch.object(subject.sys, "platform", "win32"), patch.object(subject, "inventory", return_value=snapshot), \
+                    patch.object(subject.platform, "node", return_value="fixture"), \
+                    patch.object(subject.platform, "version", return_value="fixture"), \
                     patch.object(subject, "fingerprint", side_effect=digest), patch.object(subject.subprocess, "run", side_effect=measure) as execute:
                 subject.collect(args)
                 self.assertEqual(execute.call_count, 1)

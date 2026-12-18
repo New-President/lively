@@ -786,8 +786,11 @@ fn settled_pixel(window: windows::Win32::Foundation::HWND, allow_dark: bool) -> 
         {
             return pixel;
         }
+        // The native reference can spend several seconds initializing D3D11
+        // under load. Keep the adjustment deadline strict once a frame exists.
+        let timeout = if allow_dark { 5 } else { 15 };
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(timeout),
             "no stable frame: {pixel:?}"
         );
         previous = pixel;

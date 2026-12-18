@@ -20,10 +20,10 @@
 
 ## Status
 
-All automated implementation, parity, optimization, benchmarking, installer, and CI work is complete:
+The Rust rewrite builds on Windows x64. Feature parity, performance validation, and installer verification are in progress.
 
-* **Parity:** **570 / 789** rows verified in [docs/PARITY.md](docs/PARITY.md) (**0** automated TODOs remaining; see [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md)).
-* **Only remaining TODO:** The **219** manual, hardware, and clean-VM verification items documented across 58 sessions in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) (plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a disposable VM).
+* **Parity:** **570 / 789** rows marked verified in [docs/PARITY.md](docs/PARITY.md). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
+* **Manual checks:** The **219** open parity rows have grouped verification steps in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) (plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a disposable VM).
 * **Repository branches:**
   * **`lively-rs`** *(default branch)* — Active Rust rewrite.
   * **`old-lively`** — Original upstream C# Lively Wallpaper 2.2.1.0 codebase (`core-separation`).
@@ -40,31 +40,17 @@ All automated implementation, parity, optimization, benchmarking, installer, and
 
 * **Wallpaper types:** Video, GIF, pictures (WMF, mpv, libVLC, external VLC, Windows desktop picture API), interactive HTML/WebGL/WebAudio pages, URLs, YouTube & Shadertoy embeds, and desktop applications/games (Unity, Godot, BizHawk).
 * **Native Rust core & Fluent UI:** Pure Rust core (`Lively.exe`) and Windows 11 Fluent-styled interface (`Lively.UI.exe`) built with Slint—no .NET or WindowsAppSDK required.
-* **Single shared WebView2 host:** One `Lively.Player.Web.exe` process hosts all web wallpapers with `--process-per-site` same-origin renderer sharing (cutting Duplicate-mode renderers in half while keeping distinct wallpapers isolated and preserving independent pause, resume, and screenshots).
+* **Single shared WebView2 host:** One `Lively.Player.Web.exe` process hosts all web wallpapers with `--process-per-site` same-origin renderer sharing, with distinct wallpapers isolated and independent pause, resume, and screenshots.
 * **Centralized telemetry:** One PDH hardware sampler, WASAPI audio visualizer, and GSMTC now-playing service in `Lively.exe`—zero polling when no active wallpaper subscribes.
 * **Smart playback & pause rules:** Automatic pause on fullscreen apps, foreground app rules, battery power, power saver, or Remote Desktop sessions, plus multi-monitor `Per Display`, `Span`, and `Duplicate` layouts.
-* **Screensavers & GPU-accelerated ML/media:** Lightweight native `Lively.scr` stub, ONNX Runtime MiDaS depth-map generation with DirectML GPU execution (and automatic CPU fallback), hardware-accelerated video decoding (`mpv`/`libVLC`/WMF), and D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports (with automatic software encode and pure-Rust WebP decode fallbacks).
+* **Screensavers, depth wallpapers, and media:** Lightweight native `Lively.scr` stub, ONNX Runtime MiDaS depth-map generation on CPU, hardware-accelerated video decoding (`mpv`/`libVLC`/WMF), and D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports (with automatic software encode and pure-Rust WebP decode fallbacks).
 * **Drop-in upstream data & API compatibility:** Loads and saves upstream `Settings.json`, `WallpaperLayout.json`, `ScreenSaverLayout.json`, `AppRules.json`, `LivelyInfo.json`, `LivelyProperties.json`, and `.zip` packages while preserving unknown JSON fields. Supports upstream CLI verbs (`Livelycu.exe`), gRPC named-pipe services, and all JavaScript callbacks (`livelyPropertyListener`, `livelySystemInformation`, `livelyAudioListener`, `livelyCurrentTrack`, `livelyWallpaperPlaybackChanged`).
 
 ---
 
 ## `old-lively` vs. `lively-rs` Comparison
 
-Measured comparison between **`old-lively`** (upstream C# Lively Wallpaper 2.2.1.0) and **`lively-rs`** (Rust rewrite) on 2× 1920×1080 displays (Duplicate arrangement, native FPS, live hardware telemetry). Full methodology, caveats, and per-process attribution live in [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
-
-| Metric | `old-lively` (2.2.1.0) | `lively-rs` | Improvement | Attribution (Rust Code vs. External Runtimes) |
-|---|---:|---:|---:|---|
-| **CPU — Playing (`Simple System`, matched)** | 7.54 % | **2.42 %** | **-67.9 %** | Rust + helpers: `0.046 %` · WebView2: `2.374 %` |
-| **Memory (Private WS) — Playing (matched)** | 436.09 MiB | **277.84 MiB** | **-36.3 %** | Rust + helpers: `12.03 MiB` · WebView2: `265.81 MiB` |
-| **GPU 3D — Playing (matched)** | 1.218 % | **1.086 %** | **-10.8 %** | Rust: `0.000 %` · WebView2: `1.086 %` |
-| **Processes — Playing** | 16 | **10** | **-37.5 %** | Rust + helpers: `4` · WebView2: `6` |
-| **Idle (no wallpaper, isolated release)** | — | **0.000 % CPU · 2.24 MiB WS · 1 proc** | — | 100 % Rust (`Lively.exe`, `0.07` wake-ups/s) |
-| **Paused (isolated release)** | — | **0.161 % CPU · 11.19 MiB WS · 0.03 % GPU** | — | Rust: `0.035 %` CPU / `7.77 MiB` WS |
-| **Responsiveness (isolated release)** | — | Core ready `0.04–0.32 s` · UI open `0.23 s` · Switch `0.30 s` | — | Graceful shutdown `0.46–0.51 s` (`0` forced kills) |
-| **Compressed Installer** | 207.96 MiB | **153.98 MiB** | **-26.0 %** | Rust binaries: `37.35 MiB` uncompressed; rest is bundled players, runtimes & packs |
-| **Staged Installed Payload (Uncompressed)** | — | **~330.10 MiB** *(with `-SharedVlc` default)* | — | Rust binaries: `37.35 MiB` · Third-party players/runtimes/bundles: `~292.75 MiB` |
-
-> **Note on the 90 % stretch goal:** Our Rust binaries account for only `0.02–0.05 %` CPU, `0.00 %` GPU, `2.2–15.8 MiB` Private WS, and `37.35 MiB` uncompressed on disk. **96–100 %** of active HTML/Canvas wallpaper cost lives inside Microsoft's WebView2 Chromium runtime, and most of the installer payload is third-party media runtimes (VLC `179.72 MiB`, mpv `63.52 MiB`, ONNX Runtime `13.55 MiB`, VC++ redist `17.99 MiB`) plus bundled wallpaper/theme packs (`34.03 MiB`).
+The historical whole-app runs and isolated measurements are recorded in [bench/RESULTS.md](bench/RESULTS.md). All three upstream runs in the historical comparison failed the collector’s checks. A fresh paired comparison is pending. See [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) for the staged payload and installer build.
 
 ---
 

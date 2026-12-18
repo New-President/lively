@@ -1,22 +1,22 @@
 # Installer Size Report: `old-lively` vs. `lively-rs`
 
-Measured installer and payload comparison between **`old-lively`** (upstream C# Lively Wallpaper 2.2.1.0) and **`lively-rs`** (Rust rewrite). The installer is compiled and inspected without running Setup or any installed Lively application. All sizes use 1 MiB = 1,048,576 bytes.
+Measured installer and payload comparison between **`old-lively`** (upstream C# Lively Wallpaper 2.2.1.0) and **`lively-rs`** (Rust rewrite). The Rust measurements use the shared-VLC release build at `c782a01c`. Verification covered the staged files and the compressed archive. Installed size requires a separate test machine. All sizes use 1 MiB = 1,048,576 bytes.
 
 ## `old-lively` vs. `lively-rs` Size Comparison
 
 | Component | `old-lively` (2.2.1.0) | `lively-rs` | Notes |
 |---|---:|---:|---|
-| **Complete compressed installer** | 207.96 MiB (218,063,717 B) | **153.98 MiB** (161,463,857 B) | **-25.96 %** smaller than `old-lively` (7.40× the 20.8 MiB stretch target) |
-| **Rust / app executables (uncompressed)** | — | 37.35 MiB | All 7 binaries (`Lively.exe`, `Lively.UI.exe`, web/media players, CLI, watchdog, screensaver) |
+| **Complete compressed installer** | 207.96 MiB (218,063,717 B) | **123.53 MiB** (129,531,108 B) | **40.60% smaller** than `old-lively` |
+| **Rust / app executables (uncompressed)** | — | 38.04 MiB | All 7 binaries (`Lively.exe`, `Lively.UI.exe`, web/media players, CLI, watchdog, screensaver) |
 | **WebView2 prerequisite (uncompressed)** | not bundled | 1.90 MiB | Microsoft Evergreen bootstrapper (`MicrosoftEdgeWebview2Setup.exe`), skipped if runtime is already registered |
 | **VC++ x64 prerequisite (temp at install)** | — | 17.99 MiB | `VC_redist.x64.exe`, not retained in app directory |
 | **mpv directory (uncompressed)** | 108.81 MiB (`mpv.exe`: 114,091,008 B) | 63.52 MiB | Bundled mpv video player |
 | **VLC / shared libVLC (uncompressed)** | not bundled | 179.72 MiB | `-SharedVlc` is enabled by default in `scripts/package.ps1` (`<app>/plugins/vlc` shared by standalone VLC and libVLC) |
 | **ONNX Runtime DLLs (uncompressed)** | — | 13.55 MiB | Dynamically loaded for MiDaS depth wallpapers |
 | **Bundled wallpaper & theme ZIPs (uncompressed)** | — | 34.03 MiB | `32.72 MiB` wallpapers + `1.31 MiB` themes (expand to `43.25 MiB` on first run) |
-| **Staged installed-file payload (uncompressed)** | not measured | **~330.10 MiB** | With `-SharedVlc` default (`466.53 MiB` before deduplicating the 136.43 MiB `libvlc/win-x64` copy) |
+| **Staged installed-file payload (uncompressed)** | not measured | **330.71 MiB** | With `-SharedVlc` default (`466.53 MiB` before deduplicating the 136.43 MiB `libvlc/win-x64` copy) |
 
-Component rows are uncompressed input bytes and cannot be added to get the solid-compressed installer size. Neither prerequisite (`VC_redist.x64.exe` or `MicrosoftEdgeWebview2Setup.exe`) is installed into the app directory. The `153.98 MiB` compressed `.exe` was measured with solid `lzma2/ultra64` compression prior to making `-SharedVlc` the default in `scripts/package.ps1`; rebuilding with `-SharedVlc` enabled will confirm any additional compressed savings (solid LZMA2 already deduplicates identical files across the archive, while installed disk usage drops by the full `136.43 MiB`).
+The seven Rust executables account for 38.04 MiB of the 330.71 MiB staged payload. Other staged files account for 292.67 MiB. Setup also carries the WebView2 bootstrapper and VC++ redistributable as temporary prerequisites. Solid compression shares a dictionary across files, so the compressed sizes cannot be attributed independently.
 
 ## Packaging Configuration (`lively-rs`)
 
@@ -26,9 +26,9 @@ Component rows are uncompressed input bytes and cannot be added to get the solid
 
 ## Build & Inspection Evidence
 
-* **Compiler:** Inno Setup 6.7.3 (`346.390 s` build time).
-* **Installer SHA-256:** `d938c0b0726fbeac94e122e917d7bd67902344c93d5cfeddfa453a76a39ec510`.
-* **Inspection:** `innounp -v` confirmed the Evergreen bootstrapper, `mpv`, VLC/libVLC, and no offline WebView2 installer; extracting the bootstrapper with `innounp -x` reproduced the downloaded bootstrapper's SHA-256 (`aa0d34bc63ae42c4f6164c2ee6ecfdf573004a2d073234ef23394a8d8ada2577`, `1,993,952 B`, valid Microsoft Corporation Authenticode signature).
+* **Compiler:** Inno Setup 6.7.3 (`152.312 s` build time).
+* **Installer SHA-256:** `29a2f40dbd047f11429c260c27eefb154945e601c2d9b573dc39cca63a81fba2`.
+* **Inspection:** Verified the SHA-256 of all 654 manifest entries. The stage including the manifest contained 655 files totaling 346,771,474 bytes. The archive listing showed one shared VLC directory, mpv, and the Evergreen bootstrapper.
 * **Automated validation:** `python -m unittest discover -s installer/tests -p "test_*.py" -v` — 19 / 19 tests passing (including Inno Setup release compile, oversized-bootstrapper rejection, `-SharedVlc` default checks, and `Cargo.lock` vs. `installer/THIRD_PARTY.md` verification).
 
 ## Remaining Size Choices (Why the 20.8 MiB Target Is Not Met)

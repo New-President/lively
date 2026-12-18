@@ -144,10 +144,10 @@ How the timings are taken:
   wallpapers (`--wallpaper-a/-b`) have no such page, so these timings stay empty.
 - The forwarding client gives up after 5 s. If the core is still loading the page, the
   script goes on and notes it in `warnings`.
-- Interface open: first visible window of the UI process in the core's tree.
-- Library and import speed, disk/network per process and wake-ups are only partly
-  covered: see `ioReadBytes`..., `contextSwitchesPerSecond` (a proxy for wake-ups), and
-  machine-wide network/disk. Power comes from the energy meter if the machine has one.
+- Interface open: time from before sending the open command until the script confirms a visible UI window.
+- Library time runs from the open command to the first grid model populated by the UI. The isolated runner enables a timestamp in its private profile and accepts only the expected entry count with zero scan warnings. Thumbnails load lazily after that point. Older binaries leave the timing empty.
+- The import check measures the real `setwp` RPC and checks that it created a library entry.
+- Process transfer bytes include general I/O. Disk, network and energy meter readings are machine-wide. Context switches are reported separately from wake-ups.
 
 `measure.ps1` now also samples memory, handles and threads at every tick, follows
 children that start during the run, and reports GPU video memory, max-engine GPU,
@@ -160,4 +160,3 @@ processes are still errors.
 ```powershell
 python -m unittest discover -s bench -p "test_*.py" -v
 ```
-

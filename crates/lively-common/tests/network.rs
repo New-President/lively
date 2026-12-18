@@ -189,24 +189,50 @@ fn steady_download_outlives_json_total_deadline() {
 #[test]
 fn json_total_deadline_is_enforced() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let address = format!("http://{}/slow-json", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "client never connected"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         read_request(&mut socket);
         socket
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{")
             .unwrap();
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(1500));
         let _ = socket.write_all(b"}");
     });
     let service = HttpDownloadService::with_timeouts(HttpTimeouts {
         connect: Duration::from_secs(1),
-        read: Duration::from_secs(1),
-        total: Duration::from_millis(30),
+        read: Duration::from_secs(5),
+        total: Duration::from_millis(750),
     });
     let result: lively_common::Result<serde_json::Value> = service.get_json(&address);
-    assert!(result.is_err());
     worker.join().unwrap();
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, lively_common::Error::Io(error)
+        if matches!(
+            error.get_ref().and_then(|cause| cause.downcast_ref::<ureq::Error>()),
+            Some(ureq::Error::Timeout(ureq::Timeout::Global))
+        )),
+        "expected the JSON body deadline, got {error}",
+    );
 }
 #[test]
 // PARITY: UPD-03 (fake GitHub releases JSON parsed through HttpDownloadService::get_json + installer_asset).

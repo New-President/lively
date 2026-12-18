@@ -1421,29 +1421,42 @@ mod windows_mp4 {
         }
 
         #[test]
+        fn software_webp_encode_preserves_top_bottom_orientation_and_colors() {
+            check_webp_encode_orientation_and_colors(EncodeMode::SoftwareNv12);
+        }
+
+        #[test]
+        #[ignore = "requires a D3D11 video processor and Media Foundation DXGI input support"]
         fn gpu_d3d11_webp_encode_preserves_top_bottom_orientation_and_colors() {
+            check_webp_encode_orientation_and_colors(EncodeMode::GpuD3d11);
+        }
+
+        fn check_webp_encode_orientation_and_colors(mode: EncodeMode) {
+            const WIDTH: usize = 320;
+            const HEIGHT: usize = 240;
             let tmp = tempfile::tempdir().unwrap();
             let anim_path = tmp.path().join("split.webp");
             // Frame 0: full red canvas; Frame 1: blue bottom half over red top half -> verifies top-down orientation.
             let frames = [
-                (0, 0, 160, 120, 100, [220, 30, 30, 255]),
-                (0, 60, 160, 60, 100, [30, 60, 230, 255]),
+                (0, 0, WIDTH as u32, HEIGHT as u32, 100, [220, 30, 30, 255]),
+                (
+                    0,
+                    HEIGHT as u32 / 2,
+                    WIDTH as u32,
+                    HEIGHT as u32 / 2,
+                    100,
+                    [30, 60, 230, 255],
+                ),
             ];
-            std::fs::write(&anim_path, make_animated_webp(160, 120, &frames)).unwrap();
+            std::fs::write(
+                &anim_path,
+                make_animated_webp(WIDTH as u32, HEIGHT as u32, &frames),
+            )
+            .unwrap();
 
             let mp4_path = tmp.path().join("split.mp4");
             let cancel = AtomicBool::new(false);
-            let report =
-                convert_streaming_mode(&anim_path, &mp4_path, &cancel, EncodeMode::GpuD3d11)
-                    .or_else(|_| {
-                        convert_streaming_mode(
-                            &anim_path,
-                            &mp4_path,
-                            &cancel,
-                            EncodeMode::SoftwareNv12,
-                        )
-                    })
-                    .unwrap();
+            let report = convert_streaming_mode(&anim_path, &mp4_path, &cancel, mode).unwrap();
             assert_eq!(report.frame_count, 2);
 
             let _com = crate::platform::ComScope::enter().unwrap();
@@ -1493,8 +1506,8 @@ mod windows_mp4 {
                         let mut cur_len = 0u32;
                         buf.Lock(&mut ptr, None, Some(&mut cur_len)).unwrap();
                         let slice = std::slice::from_raw_parts(ptr, cur_len as usize);
-                        let top = (25 * 160 + 80) * 4;
-                        let bot = (95 * 160 + 80) * 4;
+                        let top = (HEIGHT / 4 * WIDTH + WIDTH / 2) * 4;
+                        let bot = (HEIGHT * 3 / 4 * WIDTH + WIDTH / 2) * 4;
                         last_top_bottom = Some((
                             [slice[top + 2], slice[top + 1], slice[top]],
                             [slice[bot + 2], slice[bot + 1], slice[bot]],

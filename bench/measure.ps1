@@ -86,14 +86,10 @@ function Test-CounterSet([string]$Name,[switch]$NeedInstances) {
     $true
 }
 
-$allBefore=Get-Processes
-$tree=@(Select-Tree $allBefore)
-if (-not $tree.Count) { throw "No matching root process (name=$Root, pid=$RootProcessId)." }
-$startKeys=@($tree | ForEach-Object { Get-Key $_ } | Sort-Object)
 $script:ownedIds=[Collections.Generic.HashSet[uint32]]::new()
 $processes=[ordered]@{}   # key -> open Process object (keeps the original kernel object across PID reuse)
 $info=@{}                 # key -> name, pid, creation
-$before=@{}; $after=@{}; $memory=@{}; $ioBefore=@{}; $ioAfter=@{}
+$before=@{}; $after=@{}; $cpuStart=@{}; $cpuSeconds=@{}; $memory=@{}; $ioBefore=@{}; $ioAfter=@{}
 $acc=@{}                  # key -> per-tick accumulators
 $exited=[Collections.Generic.List[string]]::new()
 $spawned=[Collections.Generic.List[string]]::new()
@@ -122,13 +118,14 @@ function Add-Process($Item,[bool]$DuringRun) {
     $processes[$key]=$process
     $info[$key]=@{ pid=[int]$Item.ProcessId; name=$Item.Name; created=$Item.CreationDate.ToUniversalTime().ToString('o'); duringRun=$DuringRun }
     $acc[$key]=@{ n=0; priv=0.0; privMax=0.0; ws=0.0; handles=0.0; threads=0.0 }
-    $before[$key]=if($DuringRun){0.0}else{$process.TotalProcessorTime.TotalMilliseconds}
     $ioBefore[$key]=if($DuringRun){@(0,0,0)}else{@([double]$Item.ReadTransferCount,[double]$Item.WriteTransferCount,[double]$Item.OtherTransferCount)}
+    if ($DuringRun) {
+        # A new child contributes all of its CPU time to the full tree window.
+        $before[$key]=0.0
+        $cpuStart[$key]=0.0
+    }
     $true
 }
-foreach ($item in $tree) { $null=Add-Process $item $false }
-$contextBefore=Get-Context $allBefore
-
 $counters=@('\GPU Engine(*)\Utilization Percentage','\Processor(_Total)\% Processor Time')
 $optional=[ordered]@{}
 if (Test-CounterSet 'GPU Process Memory') { $counters+='\GPU Process Memory(*)\Dedicated Usage'; $optional.gpuMemory=$true } else { $optional.gpuMemory=$false }
@@ -141,10 +138,26 @@ $null=Get-Counter -Counter $counters -ErrorAction SilentlyContinue
 $counterErrors=@()
 $wall=[Diagnostics.Stopwatch]::StartNew()
 try {
+    # Finish the optional probes and PDH warm-up before taking any baseline.
     $switchBefore=Get-ContextSwitches
     $switchBeforeAt=$wall.Elapsed.TotalSeconds
+    $allBefore=Get-Processes
+    $tree=@(Select-Tree $allBefore)
+    if (-not $tree.Count) { throw "No matching root process (name=$Root, pid=$RootProcessId)." }
+    $startKeys=@($tree | ForEach-Object { Get-Key $_ } | Sort-Object)
+    foreach ($item in $tree) {
+        if (-not (Add-Process $item $false)) { $errors.Add("Cannot open initial PID $($item.ProcessId).") }
+    }
+    $contextBefore=Get-Context $allBefore
     $startedAt=[DateTimeOffset]::UtcNow
     $clock=[Diagnostics.Stopwatch]::StartNew()
+    foreach ($entry in $processes.GetEnumerator()) {
+        try {
+            $before[$entry.Key]=$entry.Value.TotalProcessorTime.TotalMilliseconds
+            $cpuStart[$entry.Key]=$clock.Elapsed.TotalSeconds
+        }
+        catch { $errors.Add("Initial CPU time unavailable for PID $($info[$entry.Key].pid): $($_.Exception.Message)") }
+    }
     Write-Marker 'sample-start' 0
     $count=[math]::Min($GpuSamples,$Seconds)
     $interval=[math]::Max(1,[int][math]::Floor($Seconds/$count))
@@ -205,12 +218,16 @@ try {
     $remaining=$Seconds-$clock.Elapsed.TotalSeconds
     if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][math]::Ceiling($remaining*1000)) }
     foreach ($entry in $processes.GetEnumerator()) {
-        try { $after[$entry.Key]=$entry.Value.TotalProcessorTime.TotalMilliseconds }
+        try {
+            $after[$entry.Key]=$entry.Value.TotalProcessorTime.TotalMilliseconds
+            if ($cpuStart.ContainsKey($entry.Key)) {
+                $cpuSeconds[$entry.Key]=$clock.Elapsed.TotalSeconds-$cpuStart[$entry.Key]
+            }
+        }
         catch { $errors.Add("CPU unavailable for original PID $($info[$entry.Key].pid): $($_.Exception.Message)") }
     }
     $clock.Stop(); $endedAt=[DateTimeOffset]::UtcNow
     Write-Marker 'sample-end' $clock.Elapsed.TotalSeconds
-    $elapsed=$clock.Elapsed.TotalMilliseconds
     $allAfter=Get-Processes
     $switchAfter=Get-ContextSwitches
     $switchAfterAt=$wall.Elapsed.TotalSeconds
@@ -247,7 +264,7 @@ try {
         [pscustomobject]@{
             pid=$item.pid; name=$item.name; createdAt=$item.created
             startedDuringRun=$item.duringRun; exitedDuringRun=($exited -contains $key)
-            cpuPercent=if($after.ContainsKey($key)){($after[$key]-$before[$key])/$elapsed/$cores*100}else{$null}
+            cpuPercent=if($cpuSeconds[$key] -gt 0){($after[$key]-$before[$key])/($cpuSeconds[$key]*1000)/$cores*100}else{$null}
             privateMiB=if($mem){$mem.workingSetPrivate}else{$null}
             privateBytesMiB=if($mem){$mem.privateBytes}else{$null}
             peakWorkingSetMiB=if($mem){$mem.peakWorkingSet}else{$null}

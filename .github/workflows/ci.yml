@@ -32,10 +32,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Workspace tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Benchmark harness unit tests
+        if: success() || failure()
         run: python -m unittest discover -s bench -p "test_*.py" -v
 
       - name: Installer & packaging unit tests
+        if: success() || failure()
         run: python -m unittest discover -s installer/tests -p "test_*.py" -v

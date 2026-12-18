@@ -1157,6 +1157,17 @@ fn media_package_has_a_shell_thumbnail_and_a_copy_of_the_file() {
     }
     .save_bmp(&source)
     .unwrap();
+    // Upstream uses default Shell flags. The installed provider can return a
+    // fitted thumbnail or a square fallback for the same bitmap.
+    let expected = lively_common::platform::thumbnail::get_thumbnail(
+        &source,
+        512,
+        512,
+        windows::Win32::UI::Shell::SIIGBF(0),
+    )
+    .unwrap();
+    let reference = tmp.path().join("reference.jpg");
+    expected.save_jpeg(&reference).unwrap();
     let destination = tmp.path().join("item");
     let info = library(tmp.path())
         .create_media_wallpaper_package(&source, &destination, true)
@@ -1165,14 +1176,18 @@ fn media_package_has_a_shell_thumbnail_and_a_copy_of_the_file() {
     assert_eq!(info.title.as_deref(), Some("photo"));
     assert!(!info.is_absolute_path);
     assert_eq!(info.file_name.as_deref(), Some("photo.bmp"));
-    assert!(destination.join("photo.bmp").is_file() && source.is_file());
+    assert_eq!(
+        fs::read(destination.join("photo.bmp")).unwrap(),
+        fs::read(source).unwrap(),
+    );
     let thumbnail = info.thumbnail.unwrap();
     assert!(thumbnail.ends_with(".jpg"), "{thumbnail}");
     let jpeg = fs::read(destination.join(thumbnail)).unwrap();
-    let marker = jpeg.windows(2).position(|w| w == b"\xff\xc0").unwrap();
-    let side = |at: usize| u16::from_be_bytes([jpeg[marker + at], jpeg[marker + at + 1]]);
-    // Fitted into 512x512: (height, width).
-    assert_eq!((side(5), side(7)), (384, 512));
+    assert_eq!(
+        jpeg,
+        fs::read(reference).unwrap(),
+        "saved thumbnail differs from Shell output"
+    );
 }
 // PARITY: LIB-03 (an absolute-path item keeps its stored file path; preview and thumbnail are
 // found by file name inside the item folder, whatever directory the metadata recorded).
