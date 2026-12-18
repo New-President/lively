@@ -480,6 +480,7 @@ mod tests {
             "https://www.shadertoy.com/embed/XsXXDn?gui=false&t=10&paused=false&muted=true";
         for url in [
             "https://www.shadertoy.com/view/XsXXDn",
+            "https://shadertoy.com/view/XsXXDn",
             "shadertoy.com/view/XsXXDn/",
             "https://www.shadertoy.com/view/XsXXDn/?utm_source=share#shader",
             "https://www.shadertoy.com/view/XsXXDn/details/more?utm_source=share#shader",
@@ -495,10 +496,13 @@ mod tests {
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=4s",
             "youtube.com/watch?v=dQw4w9WgXcQ",
             "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtu.be/dQw4w9WgXcQ/",
             "https://www.youtube.com/v/dQw4w9WgXcQ",
             "https://www.youtube.com/watch/dQw4w9WgXcQ",
             "https://www.youtube.com/v=dQw4w9WgXcQ",
             "https://youtube.com/a?u=/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/a?u=%2Fwatch%3Fv%3DdQw4w9WgXcQ%26feature%3Dshare",
+            "https://youtube.com/watch?v=dQw4w9WgXcQ&u=/watch?v=AAAAAAAAAAA",
         ] {
             assert_eq!(online_target(url), Target::Youtube(video.into()), "{url}");
         }
@@ -508,6 +512,9 @@ mod tests {
             "https://www.shadertoy.com/view///?id=XsXXDn",
             "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
             "https://www.youtube.com/watch?v=short",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&v=AAAAAAAAAAA",
+            "https://www.youtube.com/watch?v=short&u=/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.example.com/watch?v=dQw4w9WgXcQ",
         ] {
             assert_eq!(online_target(url), Target::Page(url.into()), "{url}");
         }

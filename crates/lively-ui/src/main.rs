@@ -87,7 +87,8 @@ struct State {
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
     )>,
-    /// True while an app update download is active (UI-17).
+    /// True from "start-update" until the core answers it: the interface's own update
+    /// run (UI-17), as upstream's `IsUpdateDownloading`. Not derived from the wire status.
     update_downloading: bool,
     /// Page to return to if the user chooses "Wait" on the close-during-download dialog.
     close_return_page: String,
@@ -572,8 +573,6 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         Reply::Done => ui.set_notification(app.state().text("TextCompleted").into()),
         Reply::Settings(settings) => app.state().settings = *settings,
         Reply::Update(update) => {
-            // `AppUpdateStatus`: downloading = 2.
-            app.state().update_downloading = update.status == 2;
             ui.set_update_available(lively_ui::events::update_badge(update.status));
             if ui.get_page() == "Updates" {
                 let title = app.state().text("TitleUpdates");
@@ -1326,7 +1325,16 @@ fn perform(app: &App, action: &str, id: &str) {
             state.customise.as_ref().map(|_| Command::ResetProperties)
         }
         "check-update" => Some(Command::CheckUpdate),
-        "start-update" => Some(Command::StartUpdate),
+        "start-update" => {
+            // UI-17, LIB-56: upstream's `IsUpdateDownloading` is the interface's own state,
+            // set while the update runs and cleared when it finishes, fails or is cancelled.
+            state.update_downloading = true;
+            drop(state);
+            app.send_then(Command::StartUpdate, |app, _, _| {
+                app.state().update_downloading = false;
+            });
+            return;
+        }
         "whats-new" => {
             ui.set_page("Updates".into());
             ui.set_settings(ModelRc::default());
@@ -5030,6 +5038,67 @@ mod command_integration {
         h.window
             .invoke_action("close-download-cancel".into(), "".into());
         assert!(!h.app.state().update_downloading);
+        assert!(!h.window.window().is_visible());
+    }
+
+    // UI-17, LIB-56: only the interface's own update run asks before closing. The wire status
+    // 2 is `invalid` (an installed build newer than the online one), not "downloading".
+    #[cfg(windows)]
+    #[test]
+    fn closing_asks_only_while_the_update_runs() {
+        if !in_own_process("closing_asks_only_while_the_update_runs") {
+            return;
+        }
+        // The first close would explain the tray icon instead.
+        let h = Harness::new(|settings| settings.is_first_run = false);
+        h.rig.core().update_status = Some(2);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h.window.set_page("Library".into());
+        h.window.show().unwrap();
+        let close = || {
+            h.window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested)
+        };
+
+        // (1) Status 2 (invalid) and no update run: the window closes without a question.
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = seen.clone();
+        h.app.send_then(Command::UpdateStatus, move |_, _, ok| {
+            assert!(ok);
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        h.until("status applied", || {
+            seen.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        assert!(!h.app.state().update_downloading);
+        close();
+        assert_ne!(h.window.get_page(), "Confirm close download");
+        assert!(!h.window.window().is_visible());
+
+        // (2) While the update runs the close is held and the question is shown.
+        h.rig.core().start_update_hold = true;
+        h.window.set_page("Library".into());
+        h.window.show().unwrap();
+        h.window.invoke_action("start-update".into(), "".into());
+        assert!(h.app.state().update_downloading);
+        h.until("update started", || {
+            h.rig.core().log.contains(&"start-update".to_owned())
+        });
+        assert!(h.app.state().update_downloading);
+        close();
+        assert_eq!(h.window.get_page(), "Confirm close download");
+        assert!(h.window.window().is_visible());
+
+        // (3) Once the core has answered, the next close hides the window as usual.
+        h.window
+            .invoke_action("close-download-wait".into(), "".into());
+        assert_eq!(h.window.get_page(), "Library");
+        h.rig.core().start_update_hold = false;
+        h.until("update finished", || !h.app.state().update_downloading);
+        close();
+        assert_ne!(h.window.get_page(), "Confirm close download");
         assert!(!h.window.window().is_visible());
     }
 

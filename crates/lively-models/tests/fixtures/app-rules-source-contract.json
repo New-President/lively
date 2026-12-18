@@ -1,0 +1,7 @@
+[
+  { "AppName": "fixture-game", "Rule": 0, "FutureRule": { "enabled": true } },
+  { "AppName": "fixture-player.exe", "Rule": 1, "FutureRule": null },
+  { "AppName": "应用程序", "Rule": 2 },
+  { "AppName": null, "Rule": 0 },
+  { "AppName": "future-app", "Rule": 917, "FutureRule": ["preserved"] }
+]

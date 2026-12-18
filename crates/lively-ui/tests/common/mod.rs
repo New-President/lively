@@ -57,6 +57,8 @@ pub struct Core {
     pub update_events: Vec<Sender<()>>,
     /// `get_update_status` answers with this; `None`: unimplemented.
     pub update_status: Option<i32>,
+    /// `start_update` waits while this is set, like a core that is still running the update.
+    pub start_update_hold: bool,
 }
 
 pub type Sender<T> = tokio::sync::mpsc::UnboundedSender<Result<T, Status>>;
@@ -282,7 +284,11 @@ impl update::update_service_server::UpdateService for Fake {
         }
     }
     async fn start_update(&self, _: Request<()>) -> Result<Response<()>, Status> {
-        unused()
+        self.record("start-update");
+        while self.core().start_update_hold {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        ok(())
     }
     type SubscribeUpdateCheckedStream = Events<()>;
     async fn subscribe_update_checked(

@@ -300,4 +300,50 @@ mod tests {
         assert!(!options.hardware_decoding);
         assert_eq!(scaler, WallpaperScaler::uniform);
     }
+
+    #[test]
+    // SET-81: inspect generated mpv arguments after the core's production factory.
+    fn color_space_setting_reaches_generated_mpv_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("mpv.exe");
+        std::fs::write(&program, "stand-in").unwrap();
+        let _env = TestEnvGuard::set(&[("LIVELY_MPV", &program)]);
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        assert_eq!(
+            SettingsModel::default().video_target_color_space_mode,
+            TargetColorspaceHintMode::target
+        );
+        for (mode, expected) in [
+            (TargetColorspaceHintMode::target, "target"),
+            (TargetColorspaceHintMode::source, "source"),
+            (TargetColorspaceHintMode::sourceDynamic, "source-dynamic"),
+        ] {
+            let settings = SettingsModel {
+                video_target_color_space_mode: mode,
+                ..Default::default()
+            };
+            let Launch::Mpv(options, _) = launch(
+                Backend::Mpv,
+                &model("video.mp4"),
+                &settings,
+                &paths,
+                None,
+                Rectangle::new(0, 0, 320, 240),
+                true,
+            )
+            .unwrap() else {
+                panic!("expected mpv launch")
+            };
+            let args =
+                lively_player_media::mpv::build_args(&options, "private-color-test").unwrap();
+            let hints: Vec<_> = args
+                .iter()
+                .filter(|arg| arg.starts_with("--target-colorspace-hint-mode="))
+                .collect();
+            assert_eq!(
+                hints,
+                [&format!("--target-colorspace-hint-mode={expected}")]
+            );
+        }
+    }
 }

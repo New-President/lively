@@ -19,6 +19,7 @@ impl Drop for Core {
 fn two_displays_receive_information_property_pause_and_screenshot() {
     let player =
         std::env::var_os("LIVELY_WEB_PLAYER").expect("set LIVELY_WEB_PLAYER to built web player");
+    let player_path = std::fs::canonicalize(&player).expect("canonical web player path");
     let temp = tempfile::tempdir().unwrap();
     let settings = lively_models::SettingsModel {
         wallpaper_dir: Some(temp.path().join("Library").to_string_lossy().into_owned()),
@@ -140,8 +141,7 @@ function livelyWallpaperPlaybackChanged(data){document.body.dataset.paused=JSON.
             .iter()
             .find(|process| {
                 process.path().is_ok_and(|path| {
-                    path.to_string_lossy()
-                        .eq_ignore_ascii_case(&std::path::PathBuf::from(&player).to_string_lossy())
+                    std::fs::canonicalize(path).is_ok_and(|path| path == player_path)
                 })
             })
             .expect("shared web host missing");

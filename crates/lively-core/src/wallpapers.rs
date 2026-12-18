@@ -1434,6 +1434,72 @@ mod tests {
             Ok(())
         }
     }
+
+    #[test]
+    // SET-20: the real set/event path chooses targets and places all three arrangements.
+    fn arrangements_create_and_place_the_expected_surfaces() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let folder = root.path().join("wall");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type":1,"FileName":"index.html"}),
+        )
+        .unwrap();
+        let displays = vec![
+            DisplayMonitor {
+                bounds: Rectangle::new(0, 0, 400, 300),
+                ..display(1)
+            },
+            DisplayMonitor {
+                bounds: Rectangle::new(-200, -100, 200, 400),
+                ..display(2)
+            },
+        ];
+        for (arrangement, expected) in [
+            (
+                WallpaperArrangement::per,
+                vec![Rectangle::new(-200, -100, 200, 400)],
+            ),
+            (
+                WallpaperArrangement::span,
+                vec![Rectangle::new(-200, -100, 600, 400)],
+            ),
+            (
+                WallpaperArrangement::duplicate,
+                displays.iter().map(|d| d.bounds).collect(),
+            ),
+        ] {
+            let settings = SettingsModel {
+                wallpaper_arrangement: arrangement,
+                wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let layer = Placed::default();
+            let placed = layer.0.clone();
+            let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers = Wallpapers::new(displays.clone(), Box::new(layer), sender);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-2", true)
+                .unwrap();
+            assert_eq!(wallpapers.running.len(), expected.len());
+            for _ in &expected {
+                let create = commands.try_recv().unwrap();
+                assert!(create.get("create").is_some(), "{create}");
+            }
+            for (index, bounds) in expected.iter().enumerate() {
+                let id = (index + 1).to_string();
+                wallpapers
+                    .event(json!({"id":id,"msg":{"Type":0,"Hwnd":100}}), arrangement)
+                    .unwrap();
+                assert_eq!(placed.borrow()[index].1, *bounds, "{arrangement:?}");
+                // The attachment asks the web host to reload.
+                assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 4);
+            }
+        }
+    }
     #[test]
     // WEB-20, WEB-22, WEB-23, TYPE-05, TYPE-06: through `set`, the kept profile follows the disk
     // cache and the arrangement, and the opt-ins of the metadata (or the type) become what the

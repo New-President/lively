@@ -25,12 +25,11 @@ Use the Rust build in every session. For the labelled desktop, shell and install
 
 Prepare an isolated Rust profile with two library items with different titles. Use 100% scaling for the size checks.
 
-1. **UI-01** Open the main window and drag its borders inward. It opens at 875 × 875 and stops shrinking at 700 × 700.
-2. **UI-02** Drag, minimise, maximise and close using the title bar. The custom title bar and Mica backdrop are visible, and each action works.
-3. **UI-03** Move and resize the UI, close it and reopen it against the same core. It returns to the saved position and size.
-4. **UI-04** Visit Library, Gallery and Updates. Open Settings and visit General, Performance, Wallpaper, Screensaver and System. Back returns to the main navigation.
-5. **UI-06, UI-07** Open Add Wallpaper, Control Panel, Settings and the overflow menu at the bottom. The overflow has Theme, Help and About, and the footer has no account or sign-in control.
-6. **UI-08** Enter part of a title in Library search and switch pages. Only the matching library titles remain, and the search placeholder changes with the page.
+1. **UI-02** Drag, minimise, maximise and close using the title bar. The custom title bar and Mica backdrop are visible, and each action works.
+2. **UI-03** Move and resize the UI, close it and reopen it against the same core. It returns to the saved position and size.
+3. **UI-04** Visit Library, Gallery and Updates. Open Settings and visit General, Performance, Wallpaper, Screensaver and System. Back returns to the main navigation.
+4. **UI-06, UI-07** Open Add Wallpaper, Control Panel, Settings and the overflow menu at the bottom. The overflow has Theme, Help and About, and the footer has no account or sign-in control.
+5. **UI-08** Enter part of a title in Library search and switch pages. Only the matching library titles remain, and the search placeholder changes with the page.
 
 ## 2. First run and the control-panel tip
 
@@ -79,9 +78,7 @@ Prepare an isolated Rust profile. Open two ordinary desktop apps with visible wi
 Prepare an isolated Rust profile with a local web wallpaper and a default audio output.
 
 1. **UI-44** Change desktop picture and fit, input mode, video player, hardware decoding, colour management, web player, visualizer device and app music exclusion. The corresponding saved fields change in the profile.
-2. **UI-45** Select Keyboard input and then Off. Keyboard shows the notice about hidden desktop icons, and Off clears it.
-3. **UI-47** With a web wallpaper running, toggle disk cache. Click the restart button on the bar. The restart-required bar scrolls into view, and the web wallpaper reloads when pressed.
-4. **UI-48** Open the visualizer audio device list. The first entry says Default with the current device name, followed by outputs with their icons.
+2. **UI-48** Open the visualizer audio device list. The first entry says Default with the current device name, followed by outputs with their icons.
 
 ## 8. Control panel and screensaver settings
 
@@ -134,14 +131,13 @@ Prepare an isolated Rust profile with a customisable file-based wallpaper, a URL
 Prepare an isolated Rust profile with a web wallpaper that takes a few seconds to load and a fixture that uses a DWM thumbnail preview.
 
 1. **RPC-14, LIB-45** Open Preview from the library tile menu while the main UI is visible. A separate preview window shows the chosen item centred over the UI.
-2. **UI-63, UI-64** Preview the slow wallpaper. Try to close it while it loads, then resize it. The roughly 1280 × 720 window shows “Please wait” and stays open during loading. After loading, the wallpaper resizes with the window and the title reads `WxH - title`.
-3. **PIC-03** Open the DWM thumbnail preview and change the source window. The preview updates live, and Task Manager shows no second wallpaper player for it.
+2. **PIC-03** Open the DWM thumbnail preview and change the source window. The preview updates live, and Task Manager shows no second wallpaper player for it.
 
 ## 14. Wallpaper property controls
 
 Prepare an isolated Rust profile with a running web wallpaper. Give it controls with help text, a wrapping textbox, a slider with a visible effect, a colour picker and a folder dropdown containing a PNG and a video.
 
-1. **UI-26, PROP-02** Open Customise for a wallpaper whose title exceeds 35 characters. Hover each control. The dialog title uses the first 35 characters followed by an ellipsis, and each tooltip matches that control's help text.
+1. **PROP-02** Open Customise for the wallpaper and hover each control. Each tooltip matches that control's help text.
 2. **PROP-08, PROP-21** Paste long text and drag the slider. The text wraps and scrolls, and the wallpaper responds while the slider is still moving.
 3. **PROP-28** Open the colour control. The picker offers a spectrum, sliders, channel values and hex input, with no alpha control.
 4. **PROP-29** Use the eyedropper over another app. Select a colour once and repeat with a cancel key or another mouse button. The cursor label shows `rgb(r, g, b)`, left click selects, and cancelling leaves both the colour and the window underneath untouched.
@@ -158,19 +154,11 @@ Prepare an isolated Rust profile with two local web wallpapers. Give one a `Live
 
 Prepare an isolated Rust profile with WebView2, a plain website URL, a Shadertoy view URL and a short YouTube video with audio and embedding enabled.
 
-1. **TYPE-07** Add the plain site as a URL wallpaper and apply it. The web player shows that address directly.
-2. **WEB-03** Apply the Shadertoy URL. The shader runs embedded, muted and with its GUI hidden.
-3. **WEB-04** Apply the YouTube URL and let the video finish. The embedded video autoplays, loops without controls and loads without a referrer error.
-4. **WEB-17** Pause wallpapers while the video is audible. Its animation and audio pause together.
+1. **WEB-03** Apply the Shadertoy URL. The shader runs embedded, muted and with its GUI hidden.
+2. **WEB-04** Apply the YouTube URL and let the video finish. The embedded video autoplays, loops without controls and loads without a referrer error.
+3. **WEB-17** Pause wallpapers while the video is audible. Its animation and audio pause together.
 
-## 17. Web debugging and CEF pop-ups
-
-Prepare an isolated Rust profile with WebView2, an unused local debug port, a browser and a test page that calls `window.open` for a distinct local page.
-
-1. **WEB-12, SET-46** Set `WebDebugPort` in the test profile, restart the web wallpaper and connect the browser debugger. The configured endpoint lists the wallpaper page and lets you inspect it.
-2. **WEB-31** Choose `cef` for the web player and apply the pop-up test page. The destination loads in the same wallpaper view.
-
-## 18. System media and now playing
+## 17. System media and now playing
 
 Prepare an isolated Rust profile. Use a now-playing wallpaper that shows title and artist, a separate media player with two tracks and different cover art, and a video page wallpaper.
 
@@ -178,29 +166,27 @@ Prepare an isolated Rust profile. Use a now-playing wallpaper that shows title a
 2. **NP-03** Close the last media player session. The wallpaper clears the track and receives a null track.
 3. **WEB-06** Apply the video page wallpaper and restart the music player. Press the keyboard media commands. The separate player responds and the wallpaper does not take over the keys.
 
-## 19. Updates and closing during downloads
+## 18. Updates
 
-Prepare an isolated Rust profile with a test build connected to a fake update feed. Have responses for current, available and error states and a slow dummy download. Prepare a slow test wallpaper download as well.
+Prepare an isolated Rust profile with a test build connected to a fake update feed. Have responses for current, available and error states and a slow dummy download.
 
 1. **UI-54** Open Updates and check with each feed response. Start the available download and let the dummy file finish. The page shows the version, the beta or Store label where applicable, state changes, download progress and the Install action after the file is ready.
 2. **UI-55** Open the channel's changelog. Click a link that opens a new window, right-click the page and try its browser developer tools shortcut. The changelog matches the app palette and channel, the link opens in the default browser and the embedded page has no browser menu or developer tools.
-3. **UI-17** Close the main window during an update download. Choose Wait, then close it again and confirm cancellation. It prompts before closing, Wait keeps the download running, and confirmation cancels it and closes the UI.
-4. **LIB-56** Repeat while a wallpaper is downloading. Wait leaves the window and download running, and confirmation cancels the download and closes the UI.
 
-## 20. Gallery sign-in error
+## 19. Gallery sign-in error
 
 Prepare an isolated Rust profile and a test Gallery sign-in account or a test endpoint that returns a denied sign-in.
 
 1. **GAL-10** Start Gallery sign-in and deny access. An error dialog shows the failure and offers Close.
 
-## 21. Depth wallpaper creation
+## 20. Depth wallpaper creation
 
 Prepare an isolated Rust profile, compatible ONNX Runtime, a test photo and the MiDaS model package including its wallpaper template. Start with the model missing. Use a test connection that can be taken offline independently.
 
 1. **ML-02** Start downloading the model and cancel. Retry while offline. Cancellation stops the download and the error state links to the wiki.
 2. **ML-07** Restore connectivity and complete the model download, or stage the model and template in the private profile. Start depth creation. The input and then depth preview appear, the buttons are disabled while inference runs, and the completed wallpaper is added and applied in the test run.
 
-## 22. Logs and help
+## 21. Logs and help
 
 Prepare an isolated Rust profile with more than 1,000 test log lines and a test build that can trigger a UI panic.
 
@@ -208,27 +194,25 @@ Prepare an isolated Rust profile with more than 1,000 test log lines and a test 
 2. **UI-52** Export logs to a test folder and open the archive. Its name follows `lively_log_yyyyMMdd_HHmmss.zip` and the contents open.
 3. **UI-57** Open About and follow the attribution, licence, privacy and website links. Contributors are listed and each link opens its named target.
 4. **UI-58** Open Help and follow the website, wiki, discussions, source and Common Problems links. Each opens its named target.
-5. **UI-23** Trigger the test UI panic and read the isolated UI log. It records the unhandled failure.
 
 ## Sessions requiring a separate test environment or hardware
 
-### 23. Core startup errors — separate machine or VM
+### 22. Core startup errors — separate machine or VM
 
 Prepare a separate Windows test machine or VM with a disposable Rust profile and a fault-injection build. Keep a spare copy of the staged UI executable.
 
 1. **START-04** Use the test fixture to hold the single-instance mutex with no pipe server, then launch the test core. The error box says “Failed to communicate with Core.”
 2. **START-11** Make the disposable profile's data folder unwritable and launch the test core. A startup error box shows the error and the core exits.
-3. **DESK-09** Start the fault-injection core with desktop-layer setup forced to fail, then open its UI. The core reports that it is uninitialised and the UI shows the WorkerW setup error.
-4. **RUN-06** Restore the normal test build. Rename the staged `Lively.UI.exe` copy, launch the core and ask it to open the UI. An error box contains the launch exception.
+3. **RUN-06** Restore the normal test build. Rename the staged `Lively.UI.exe` copy, launch the core and ask it to open the UI. An error box contains the launch exception.
 
-### 24. Elevated core and UI — separate machine or VM
+### 23. Elevated core and UI — separate machine or VM
 
 Prepare a separate Windows test machine or VM, a disposable Rust profile and an administrator test account.
 
 1. **RUN-07** Start the staged core as administrator and open its log. It warns that the UI may not work in an elevated run.
 2. **LIB-14** Open the elevated UI and go to Add Wallpaper. It warns that drag and drop is unavailable and opens the classic Win32 file dialog when you browse.
 
-### 25. Tray menu basics — separate machine or VM
+### 24. Tray menu basics — separate machine or VM
 
 Prepare a normal Rust run with a disposable profile and a running wallpaper. Open the Windows notification-area overflow if it contains the test icon.
 
@@ -238,7 +222,7 @@ Prepare a normal Rust run with a disposable profile and a running wallpaper. Ope
 4. **TRAY-05** Choose Open Lively with the UI closed and repeat with it open. The main window opens or comes to the foreground.
 5. **TRAY-08** From the staged package run `Lively.exe app --play false`, then repeat with `true`. On false, Pause wallpapers is checked and the tray icon is grey. On true, the check clears and the regular icon returns.
 
-### 26. Tray customisation, import and errors — separate machine with two monitors or equivalent VM
+### 25. Tray customisation, import and errors — separate machine with two monitors or equivalent VM
 
 Prepare a normal Rust run with a disposable profile, a scaled primary display, a second display, a customisable wallpaper on each and a clip for import. Import a separate file-backed wallpaper, keep a copy and remove only its test source file.
 
@@ -246,7 +230,7 @@ Prepare a normal Rust run with a disposable profile, a scaled primary display, a
 2. **LIB-29** Import the clip and watch the tray and UI during preview. Both show their busy state until preview ends.
 3. **START-15** Try to apply the wallpaper with the missing file with the UI closed, then with it open. A tray balloon titled “Error” appears for four seconds only when the UI is closed.
 
-### 27. Tray diagnostics and display overlay — separate machine or VM with two displays
+### 26. Tray diagnostics and display overlay — separate machine or VM with two displays
 
 Prepare a normal Rust run with a disposable profile, two displays, a test window you can move and an empty folder for exported logs.
 
@@ -254,14 +238,14 @@ Prepare a normal Rust run with a disposable profile, two displays, a test window
 2. **UI-59** In the roughly 300 × 250 window, try Export Logs, Debug Log, Report bug and the grid toggle. They open the export flow and log viewer, take you to the Common Problems wiki, and show or hide the grid.
 3. **DISP-21, UI-61** Turn on the overlay. Move a window across both displays, click through the overlay and then turn it off. Every display shows tiles sized by `ProcessMonitorGridTileSize`, the tiles covered by the window go red at the configured refresh interval, clicks reach the window and the tiles disappear when disabled.
 
-### 28. Language in the tray and library — separate machine or VM
+### 27. Language in the tray and library — separate machine or VM
 
 Prepare a normal Rust run with a disposable profile and a wallpaper with translated metadata. Set the preferred Windows UI language to a different language from the regional format.
 
 1. **L10N-05** Start with `Language` empty. Open the tray menu and a core window. Their language follows the Windows UI preference.
 2. **SET-03, TRAY-24** Select another language in the app and reopen the tray menu. The open UI, tray labels and translated wallpaper metadata change immediately.
 
-### 29. System, Light and Dark — separate machine or VM
+### 28. System, Light and Dark — separate machine or VM
 
 Prepare a normal Rust run with a disposable profile and a web wallpaper that visibly reports `prefers-color-scheme`.
 
@@ -269,14 +253,14 @@ Prepare a normal Rust run with a disposable profile and a web wallpaper that vis
 2. **THEME-02, THEME-03** Change between Light and Dark with the UI open. The UI process restarts and uses the selected palette.
 3. **START-22, TRAY-22, SET-55** Check the UI, tray menu and wallpaper in Light and Dark. Set System and switch Windows between light and dark app mode while the core stays running. Explicit modes use their chosen scheme and System follows the Windows change.
 
-### 30. Tray update and exit — separate machine or VM
+### 29. Tray update and exit — separate machine or VM
 
 Prepare a normal Rust run with a disposable profile, a playing wallpaper and a fake release feed with a newer build. Keep the Rust UI open for exit.
 
 1. **TRAY-17** Check the fake feed and open the tray. Click the available update item. It is enabled and opens the app's Updates page.
 2. **START-25, TRAY-21, TRAY-25** Choose Exit. The main UI and wallpaper players close, the desktop refreshes, the test RPC server stops accepting connections and the tray icon disappears immediately.
 
-### 31. Player windows, WMF and program volume — separate desktop or VM
+### 30. Player windows, WMF and program volume — separate desktop or VM
 
 Prepare a normal Rust run with a disposable profile, the WMF player, a PNG, a short video and a harmless program wallpaper that plays audio. Select WMF for pictures in a test package without mpv. Have a folder for the screenshot.
 
@@ -284,7 +268,7 @@ Prepare a normal Rust run with a disposable profile, the WMF player, a PNG, a sh
 2. **WMF-04** Run `Lively.exe screenshot --file "$capture"` from the staged directory with `$capture` set to a test JPEG path. The output file opens and contains the player window's current image.
 3. **APP-06** Apply the audio-playing program wallpaper and adjust wallpaper volume. The program's Windows mixer session follows the setting and its output changes audibly.
 
-### 32. Windows wallpaper and icon changes — separate desktop or VM
+### 31. Windows wallpaper and icon changes — separate desktop or VM
 
 Prepare a normal Rust run with a disposable profile, a known Windows background, a different PNG and a video. Use a classic Windows desktop for the close-and-redraw check.
 
@@ -293,7 +277,7 @@ Prepare a normal Rust run with a disposable profile, a known Windows background,
 3. **DESK-24, SET-57** Enable Desktop Picture, apply the video, let it load and quit the Rust app. The Windows background is a captured frame of the video.
 4. **CLI-09** In a test Rust run, call `Lively.exe app --showIcons false` and then `Lively.exe app --showIcons true`. Windows desktop icons disappear and return.
 
-### 33. Classic and raised desktop layers — Windows 10 and Windows 11 test machines or VMs
+### 32. Classic and raised desktop layers — Windows 10 and Windows 11 test machines or VMs
 
 Prepare normal Rust runs with separate disposable profiles on Windows 10 and Windows 11 24H2 or later. Have a moving wallpaper, a desktop shortcut and a window-tree inspector.
 
@@ -301,7 +285,7 @@ Prepare normal Rust runs with separate disposable profiles on Windows 10 and Win
 2. **DESK-02** On Windows 10, inspect the wallpaper window's parent. It is the WorkerW following the window that owns `SHELLDLL_DefView`.
 3. **DESK-04, DESK-05** On Windows 11, inspect Progman's children and click the desktop shortcut. WorkerW is a Progman child at the bottom, the layered wallpaper sits below the icon view, and the shortcut is clickable.
 
-### 34. Explorer, scaling and contrast — separate desktop or VM
+### 33. Explorer, scaling and contrast — separate desktop or VM
 
 Prepare a normal Rust run with a disposable profile and a visibly animated wallpaper. Use a raised desktop for reattachment or a classic desktop for restart. Note the player window and Explorer process ID.
 
@@ -310,13 +294,13 @@ Prepare a normal Rust run with a disposable profile and a visibly animated wallp
 3. **DESK-12** Change display scaling without restarting Explorer and check the TaskbarCreated log and player. Explorer keeps the same process ID and the wallpaper player is unchanged.
 4. **DESK-17** Enable a contrast theme and start the core. The log shows a high-contrast warning and the wallpaper feature remains available.
 
-### 35. Windows 7 desktop layer — Windows 7 VM
+### 34. Windows 7 desktop layer — Windows 7 VM
 
 Prepare a Windows 7 VM with a disposable profile, a Rust build that can run there, a test wallpaper and a window-tree inspector.
 
 1. **DESK-06** Run the build, apply the wallpaper and inspect the desktop window tree. WorkerW is hidden and the wallpaper is parented to Progman.
 
-### 36. Pause, unlock, logoff and watchdog — separate desktop or VM
+### 35. Pause, unlock, logoff and watchdog — separate desktop or VM
 
 Prepare a normal Rust run with a disposable profile, a video wallpaper using WMF, player and core logs, and access to Task Manager. Turn off forced restart on unlock for the player-crash step.
 
@@ -325,7 +309,7 @@ Prepare a normal Rust run with a disposable profile, a video wallpaper using WMF
 3. **START-14, PLAY-13** Log off with the video running and sign in again. The log shows the core orderly closing the player and restoring the desktop before exit, and the desktop has no leftover player window.
 4. **WDOG-06** Restart the Rust run, apply the video and end only the test core in Task Manager. Its watchdog closes the player and refreshes the desktop, clearing the last frame.
 
-### 37. Desktop mouse and keyboard — separate desktop with two displays or equivalent VM
+### 36. Desktop mouse and keyboard — separate desktop with two displays or equivalent VM
 
 Prepare a normal Rust run with a disposable profile, two displays, a text editor and web fixtures with parallax, key and click indicators, scrollable content and a `target="_blank"` link.
 
@@ -334,7 +318,7 @@ Prepare a normal Rust run with a disposable profile, two displays, a text editor
 3. **INP-09** Scroll over the scrollable wallpaper. Its scroll position stays put.
 4. **WEB-13** With mouse forwarding on and WebView2 selected, click the new-window link on the desktop wallpaper. The destination opens in the default browser.
 
-### 38. Idle and fade — separate desktop or VM
+### 37. Idle and fade — separate desktop or VM
 
 Prepare a normal Rust run with a disposable profile, a visible screensaver wallpaper, a one-minute idle wait, fade-in enabled and lock-on-resume off. Use a media player that publishes a Windows media session.
 
@@ -343,7 +327,7 @@ Prepare a normal Rust run with a disposable profile, a visible screensaver wallp
 3. **SCR-17** Repeat and move the mouse during the fade. Try a mouse button and a key on separate runs. Each input cancels the pending start and brings the desktop back.
 4. **SCR-19** Start the saver and stop it with movement, a click and a key on separate starts. Each input dismisses the running saver.
 
-### 39. Screensaver start and lock — separate desktop or VM
+### 38. Screensaver start and lock — separate desktop or VM
 
 Prepare a normal Rust run with a disposable user who can unlock the desktop. Have an empty screensaver layout and a saved desktop wallpaper. Turn input forwarding off.
 
@@ -351,38 +335,38 @@ Prepare a normal Rust run with a disposable user who can unlock the desktop. Hav
 2. **SCR-21, SET-64** With the default five-second grace period, enable Lock on Resume. Stop once before the grace period and once after it. Repeat after turning the setting off. With it enabled, only the later dismissal locks the session. With it off, neither dismissal locks it.
 3. **START-16** Close the test core and start `Lively.exe screensaver --showExclusive true`. Move the mouse when the saver appears. It starts without a fade or restored desktop wallpaper, and the core exits when the saver stops.
 
-### 40. Windows screensaver preview — separate single-monitor desktop or VM
+### 39. Windows screensaver preview — separate single-monitor desktop or VM
 
 Prepare a normal Rust run with a disposable profile on a single-display test system. Register the staged Rust screensaver for that test user.
 
 1. **SCR-24, CLI-40** Open Windows Screen Saver Settings and select the Rust Lively saver. The stub forwards `screensaver --preview <hwnd>`, and the preview box shows a small spinning Lively icon in the supplied child window. Close the settings dialog and the preview closes with it.
 
-### 41. Standalone screensaver file — clean Windows VM
+### 40. Standalone screensaver file — clean Windows VM
 
 Prepare a clean Windows VM with a disposable user and the built Rust `Lively.scr`. Keep the file separate from the package.
 
 1. **SCR2-09** Check the stub's size. Copy only that file to the VM's `System32` and try Preview from Screen Saver Settings. The stub is only a few kilobytes and Windows invokes it without a missing-runtime error.
 
-### 42. Remote Desktop pause — two machines or a VM reachable by RDP
+### 41. Remote Desktop pause — two machines or a VM reachable by RDP
 
 Prepare a test RDP host with a normal Rust run, a disposable profile, a moving wallpaper, player logs and `RemoteDesktopPause` set to Pause. Connect from a separate client.
 
 1. **PAUSE-06** Connect to the test session by RDP, then disconnect. The player log records pause on remote connect and resume on disconnect.
 
-### 43. Battery pause — battery-powered test laptop
+### 42. Battery pause — battery-powered test laptop
 
 Prepare a normal Rust run in a disposable account on a charged test laptop. Set `BatteryPause` to Pause and start an animated wallpaper while plugged in.
 
 1. **PAUSE-07** Unplug the test laptop and then plug it back in. The wallpaper pauses on battery and resumes on AC.
 
-### 44. Audio capture device — test system with two audio outputs
+### 43. Audio capture device — test system with two audio outputs
 
 Prepare an isolated Rust profile, a visualizer wallpaper and two outputs with separate audio streams. Send a steady test tone to one output at a time.
 
 1. **AUD-06, SET-82** Choose the non-default output under Wallpaper settings, then choose Default. The visualizer follows the chosen output and then the Windows default, and `VisualizerAudioDeviceId` reflects the choice.
 2. **AV-03** Leave the visualizer set to Default and switch the Windows default between the two outputs. Capture resumes on the newly selected device and the visualizer follows the tone there.
 
-### 45. Display hotplug, bounds and DPI — two monitors on a test desktop
+### 44. Display hotplug, bounds and DPI — two monitors on a test desktop
 
 Prepare a normal Rust run with a disposable profile, two displays that can use 100% and 150% scaling, two wallpapers with visible edges and a web page that displays `window.devicePixelRatio`. Place the secondary monitor to the left.
 
@@ -392,14 +376,14 @@ Prepare a normal Rust run with a disposable profile, two displays that can use 1
 4. **DISP-16** Change resolution and put the secondary display on the other side in Windows settings. The existing wallpapers move and resize to the new bounds.
 5. **DESK-22** Switch to Span. One wallpaper window covers the full virtual desktop.
 
-### 46. Multi-display screensaver — two monitors on a test desktop or VM
+### 45. Multi-display screensaver — two monitors on a test desktop or VM
 
 Prepare a normal Rust run with a disposable profile, two displays and a screensaver wallpaper whose edges and content make duplication easy to see.
 
 1. **SCR-12** Choose Span in the screensaver layout and start the saver. One window extends across both displays.
 2. **SCR-13** Repeat with Duplicate. Both displays show matching copies of the wallpaper.
 
-### 47. Display map and layout controls — three monitors on a test desktop or equivalent VM
+### 46. Display map and layout controls — three monitors on a test desktop or equivalent VM
 
 Prepare a normal Rust run with a disposable profile and three displays. Place one above and one left of the primary. Have a customisable test wallpaper for each display.
 
@@ -409,7 +393,7 @@ Prepare a normal Rust run with a disposable profile and three displays. Place on
 4. **UI-09** Apply and close wallpapers in each arrangement and hover the Control Panel button. It shows the active count and “N active wallpapers.” The button bounces on changes outside Duplicate mode.
 5. **UI-38** In General, select audio on all displays and then select one on the map. The settings retain each choice.
 
-### 48. Which display receives a wallpaper — two monitors on a test desktop or VM
+### 47. Which display receives a wallpaper — two monitors on a test desktop or VM
 
 Prepare a normal Rust run with a disposable profile, two displays in Per Display mode, two library wallpapers, one test clip and a URL. Enable Ask Which Screen and start with Remember Selected Screen off.
 
@@ -418,7 +402,7 @@ Prepare a normal Rust run with a disposable profile, two displays in Per Display
 3. **LIB-43, LIB-44** Enable Remember Selected Screen and select the secondary display. Click a tile and then use another tile's Set as Wallpaper menu action. They apply to the remembered display without asking and the library marks that display's wallpaper. With remember off, the menu action follows the tile's normal display choice.
 4. **TRAY-06** Apply a wallpaper to both displays and choose Close Wallpapers from the tray. Both displays lose their running wallpapers.
 
-### 49. Windows taskbar styles — Windows 10 test desktop or VM
+### 48. Windows taskbar styles — Windows 10 test desktop or VM
 
 Prepare a normal Rust run with a disposable profile on Windows 10. Use a high-contrast background pattern and a mostly solid-colour wallpaper so the blur and tints are visible.
 
@@ -427,7 +411,7 @@ Prepare a normal Rust run with a disposable profile on Windows 10. Use a high-co
 3. **TASK-08, TASK-09** Try Wallpaper and Wallpaper (fluent). Both pick up the wallpaper's average colour, and the Fluent version uses a more translucent acrylic tint.
 4. **TASK-12** Select None, choose a themed mode again and then quit. The Windows taskbar returns to its normal appearance both times.
 
-### 50. Taskbars on two displays — Windows 10 with two monitors or equivalent VM
+### 49. Taskbars on two displays — Windows 10 with two monitors or equivalent VM
 
 Prepare a normal Rust run with a disposable profile on Windows 10. Turn on the secondary taskbar. Use two plainly different coloured wallpapers and unlock the test taskbar so it can be moved.
 
@@ -435,14 +419,14 @@ Prepare a normal Rust run with a disposable profile on Windows 10. Turn on the s
 2. **TASK-13** Lock and unlock the test account. The taskbar theme resets and reapplies cleanly.
 3. **TRAY-23** Move the taskbar to each edge and open the tray menu. It opens away from the cursor's nearest screen corner on the same display.
 
-### 51. Missing WebView2 — Windows test machine or VM without WebView2
+### 50. Missing WebView2 — Windows test machine or VM without WebView2
 
 Prepare the Rust build with a disposable profile on a test system without the WebView2 Runtime. Have a local HTML wallpaper ready.
 
 1. **WEB-25** Apply the local HTML wallpaper. The player error says “WebView2 not found.”
 2. **UI-56** Open Updates. A fallback message is visible with a button to install the runtime.
 
-### 52. Packaged paths and Store updates — Windows 10 22H2 MSIX test VM
+### 51. Packaged paths and Store updates — Windows 10 22H2 MSIX test VM
 
 Prepare a signed test MSIX containing the Rust build, a disposable Windows user, a local HTML wallpaper and a picture. Use a VM with package path virtualisation.
 
@@ -451,20 +435,20 @@ Prepare a signed test MSIX containing the Rust build, a disposable Windows user,
 3. **PKG-08** Choose Show on Disk on the local wallpaper. Explorer opens the resolved folder with the accessible file or folder selected.
 4. **PKG-10** Press the Store update action. It opens product `9NTM2QC6QWS7` in the Microsoft Store.
 
-### 53. Packaged startup and screensaver activation — MSIX test VM
+### 52. Packaged startup and screensaver activation — MSIX test VM
 
 Prepare a signed test MSIX with the Rust build, its screensaver stub and a disposable Windows account. Use a VM with no Inno Lively installation.
 
 1. **PKG-06** Check the `AppStartup` task, enable startup in Lively, then disable it in Windows Startup Apps and try again. The task starts disabled, Windows handles the first consent prompt, and Windows' user or policy disable is respected.
 2. **SCR2-08** Invoke the stub with the packaged core closed, then with it running. Only the running package is activated as `12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App`.
 
-### 54. Store upgrade — separate test VM
+### 53. Store upgrade — separate test VM
 
 Prepare a VM snapshot with a disposable upstream Store install and a sample library. Use the Rust upgrade MSIX signed for the matching package identity.
 
 1. **PKG-02** Inspect the Rust MSIX manifest and perform the upgrade. It declares `12030rocksdanister.LivelyWallpaper`, full trust and minimum Windows `10.0.17763`. The installed package updates in place and keeps its sample library.
 
-### 55. Installer wizard and shortcuts — separate test VM
+### 54. Installer wizard and shortcuts — separate test VM
 
 Prepare the built Rust installer and its source, a fake update release, and a VM snapshot with a disposable user and no Lively installation.
 
@@ -474,14 +458,14 @@ Prepare the built Rust installer and its source, a fake update release, and a VM
 4. **INST-06, INST-07** Walk the wizard in English and a second listed language. The selected language appears, branding and Welcome are present, there is no program-group page, and English shows the licence.
 5. **INST-08** Use the desktop icon task once enabled and once disabled on clean snapshots. The Start menu entry is present both times, and the desktop icon appears only when selected.
 
-### 56. Clean installer payload — clean Windows 10 1903 VM
+### 55. Clean installer payload — clean Windows 10 1903 VM
 
 Prepare a clean Windows 10 1903 VM, a disposable user, the Rust installer with its offline prerequisites and local samples for the supported wallpaper types.
 
 1. **INST-13** Install and launch without fetching prerequisites yourself. Exercise the supported wallpaper types. Setup installs needed runtimes and the app applies the sample wallpapers.
 2. **INST-14** Inspect the installed files and first-run bundle. The directory contains the app, UI and players, and the bundles supply wallpapers and themes.
 
-### 57. Installer while running and automatic launch — separate test VM
+### 56. Installer while running and automatic launch — separate test VM
 
 Prepare a disposable Rust install, an updated Rust installer, setup logs, and a test fixture that can hold the expected mutex. Take a snapshot before each setup variant.
 
@@ -490,14 +474,14 @@ Prepare a disposable Rust install, an updated Rust installer, setup logs, and a 
 3. **INST-11** Start `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` while the test core is quitting. Setup waits for the core to exit and installs without prompts.
 4. **START-13** Run an update again against a running test core with Restart Manager enabled and `/NOAUTOLAUNCH`. Inspect the setup log. The old core accepts the application-close request and exits, and Restart Manager relaunches the updated core.
 
-### 58. Uninstall and data prompt — separate test VM
+### 57. Uninstall and data prompt — separate test VM
 
 Prepare a snapshot of a disposable Rust install with sample data. Have installer variants or language selections for English, Russian, Spanish, Chinese and Korean.
 
 1. **INST-15** Uninstall with the test app running. Accept the offer to close it. The owned `Lively.exe` ends and uninstall continues.
 2. **INST-16** Uninstall interactively and silently from the test snapshots. Check the prompt in the five languages. The data-folder question appears in the selected language, defaults to No and retains the sample data when declined.
 
-### 59. Upgrade from upstream Inno — separate test VM
+### 58. Upgrade from upstream Inno — separate test VM
 
 Prepare a snapshot with upstream Lively 2.2.1 in a disposable Windows user, a sample wallpaper assignment and an app rule. Build the Rust installer for upstream replacement. Keep the test profile files and old payload list for comparison.
 

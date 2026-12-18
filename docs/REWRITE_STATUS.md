@@ -1,5 +1,22 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-18 16:45
+
+561 of 789 rows are verified (`PARITY_VERIFIED.md`), including the approved differences
+RPC-01, UPD-03, PROP-26, UI-17 and WEB-30. The user moved the performance stage ahead of the
+manual checks, which wait until the user can do them.
+
+This batch: core settings and RPC tests (GPT 6.1 Sol), web player, model and installer tests
+(GPT 6.1 Sol) and the UI-17 and LIB-56 fix (Sonnet 5.5), checked together on a clean export:
+format, strict Clippy, 850 workspace tests, 70 ignored core tests and 16 installer tests.
+
+Running when this was written: Sonnet 5.5 on `lively-ui` (interface rows), GPT 6.1 Sol on
+`lively-player-web` (WebView2 cost), Sonnet 5.5 on `bench/` (an isolated rewrite benchmark).
+The RPC-21 change events fix in `lively-core` is done and waits for the next checked batch.
+
+Open problems: the Windows Sandbox scripts have not run (Windows Sandbox is not enabled); the
+real mpv and libVLC tests need those players installed; 23 rows have a manual step left.
+
 ## Checkpoint 2026-12-18 15:30
 
 545 of 789 rows are verified (`PARITY_VERIFIED.md`). Performance is measured only after all

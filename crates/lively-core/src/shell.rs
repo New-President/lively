@@ -477,6 +477,148 @@ mod tests {
     use lively_models::{DisplayMonitor, Rectangle, WallpaperLayoutModel};
     use serde_json::json;
 
+    // Every OS effect goes to a fake; the shell's message window is owned by this test.
+    fn isolated_glue(state: &State, packaged: bool) -> (Glue, Rc<RefCell<Vec<taskbar::Accent>>>) {
+        struct Icon;
+        impl tray::NotificationIcon for Icon {
+            fn set(&mut self, _: bool, _: bool) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn balloon(&mut self, _: &str, _: &str, _: u32) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct Taskbars(Rc<RefCell<Vec<taskbar::Accent>>>);
+        impl taskbar::TaskbarSystem for Taskbars {
+            fn apply_all(&mut self, accent: taskbar::Accent) -> std::io::Result<()> {
+                self.0.borrow_mut().push(accent);
+                Ok(())
+            }
+            fn reset_all(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let accents = Rc::new(RefCell::new(Vec::new()));
+        let applied = Applied::from(state);
+        let glue = Glue::with_backends(
+            state,
+            ShellConfig {
+                packaged,
+                debug_build: true,
+                tray_visible: true,
+                app_theme: applied.app_theme,
+                taskbar_theme: applied.taskbar_theme,
+            },
+            lively_shell::Backends {
+                icon: Box::new(|_, _| Ok(Box::new(Icon))),
+                taskbar: Box::new(Taskbars(accents.clone())),
+                windows_version: (10, 0, 19045, 0),
+                taskbar_conflict: None,
+                windows_theme: Box::new(|| AppTheme::Dark),
+                register_restart: Box::new(|_| Ok(())),
+                clock: Box::new(|| std::time::Duration::ZERO),
+            },
+            || {},
+            || {},
+        )
+        .unwrap();
+        (glue, accents)
+    }
+
+    #[test]
+    // TRAY-04: inspect the menu created by the same Glue constructor used by the app.
+    fn core_shell_menu_preserves_order_and_packaged_update_omission() {
+        use Action::*;
+        let root = tempfile::tempdir().unwrap();
+        let state = State::open(root.path(), true).unwrap();
+        for packaged in [false, true] {
+            let (glue, _) = isolated_glue(&state, packaged);
+            let actions: Vec<_> = glue
+                .shell
+                .menu()
+                .unwrap()
+                .items()
+                .iter()
+                .map(|item| item.action)
+                .collect();
+            let mut expected = vec![
+                Some(Open),
+                None,
+                Some(Close),
+                Some(TogglePause),
+                Some(Change),
+                Some(Customise),
+            ];
+            if !packaged {
+                expected.extend([None, Some(Update)]);
+            }
+            expected.extend([None, Some(ReportBug), None, Some(Exit)]);
+            assert_eq!(actions, expected);
+            glue.shutdown();
+        }
+    }
+
+    // TASK-04/05/06/08/09: production settings sync and screenshot colour path,
+    // with all taskbar applications captured by the injected backend.
+    fn check_taskbar_policy(theme: TaskbarTheme, accent_state: u32, gradient: u32) {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_TIMER};
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.settings.system_taskbar_theme = TaskbarTheme::none;
+        let (mut glue, accents) = isolated_glue(&state, false);
+        let screenshot = root.path().join("colour.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([0x12, 0x34, 0x56]))
+            .save(&screenshot)
+            .unwrap();
+        state.settings.system_taskbar_theme = theme;
+        glue.sync(&mut state).unwrap();
+        if matches!(
+            theme,
+            TaskbarTheme::wallpaper | TaskbarTheme::wallpaperFluent
+        ) {
+            glue.apply_accent(&screenshot);
+        }
+        accents.borrow_mut().clear();
+        // SAFETY: sends a scalar timer message only to this test's shell window.
+        unsafe {
+            SendMessageW(
+                glue.shell.window(),
+                WM_TIMER,
+                Some(WPARAM(1)),
+                Some(LPARAM(0)),
+            );
+        }
+        let seen = accents.borrow();
+        assert_eq!(seen.len(), 1, "{theme:?}");
+        assert_eq!(
+            (seen[0].state, seen[0].gradient),
+            (accent_state, gradient),
+            "{theme:?}"
+        );
+        glue.shutdown();
+    }
+
+    #[test]
+    fn core_shell_clear_policy() {
+        check_taskbar_policy(TaskbarTheme::clear, 2, 0x00ff_ffff);
+    }
+    #[test]
+    fn core_shell_blur_policy() {
+        check_taskbar_policy(TaskbarTheme::blur, 3, 0);
+    }
+    #[test]
+    fn core_shell_fluent_policy() {
+        check_taskbar_policy(TaskbarTheme::fluent, 4, 0x0a00_0000);
+    }
+    #[test]
+    fn core_shell_wallpaper_policy() {
+        check_taskbar_policy(TaskbarTheme::wallpaper, 2, 0xc856_3412);
+    }
+    #[test]
+    fn core_shell_wallpaper_fluent_policy() {
+        check_taskbar_policy(TaskbarTheme::wallpaperFluent, 4, 0x7d56_3412);
+    }
+
     #[test]
     // PKG-04: the capture folder is resolved first; a missing one fails the request and the
     // player is never asked to write there.

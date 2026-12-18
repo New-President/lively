@@ -111,6 +111,84 @@ fn layout_and_localization_contracts() {
     golden::<AppMusicExclusionRuleModel>(br#"{"AppName":"player","AppPath":"player.exe"}"#);
 }
 
+// FIRST-25: source-based fixtures, not a capture from an installed upstream app.
+// WallpaperLayoutModel.cs names the monitor LivelyScreen for pre-1.9 compatibility;
+// DisplayMonitor.cs and ApplicationRulesModel.cs define the remaining saved fields.
+// The app consumes these same models via State::open_profile -> JsonStorage::load.
+#[test]
+fn upstream_layout_file_keeps_monitors_paths_and_unknown_fields() {
+    let bytes = include_bytes!("fixtures/layout-source-contract.json");
+    golden::<Vec<WallpaperLayoutModel>>(bytes);
+    let mut layouts: Vec<WallpaperLayoutModel> = from_slice(bytes).unwrap();
+    assert_eq!(layouts.len(), 3);
+    let primary = layouts[0].display.as_ref().unwrap();
+    assert_eq!(
+        primary.device_id.as_deref(),
+        Some(r"\\?\DISPLAY#FIXTURE#PRIMARY")
+    );
+    assert_eq!(primary.device_name.as_deref(), Some(r"\\.\DISPLAY1"));
+    assert_eq!(primary.display_name.as_deref(), Some("Fixture primary"));
+    assert!(primary.is_primary);
+    assert_eq!(primary.index, 1);
+    assert_eq!(primary.bounds, Rectangle::new(0, 0, 1920, 1080));
+    assert_eq!(primary.working_area, Rectangle::new(0, 0, 1920, 1040));
+    assert_eq!(primary.h_monitor.value, 65537);
+    assert!(!primary.is_stale);
+    assert_eq!(
+        layouts[0].lively_info_path.as_deref(),
+        Some(r"C:\Wallpaper library\shader")
+    );
+    let secondary = layouts[1].display.as_ref().unwrap();
+    assert_eq!(secondary.bounds, Rectangle::new(-1280, -200, 1280, 1024));
+    assert_eq!(secondary.index, 2);
+    assert!(!secondary.is_primary);
+    assert!(secondary.is_stale);
+    assert_eq!(
+        layouts[1].lively_info_path.as_deref(),
+        Some(r"Library\wallpapers\fixture")
+    );
+    assert!(layouts[2].display.is_none());
+    assert!(layouts[2].lively_info_path.is_none());
+
+    // Editing a known value must keep extensions at both layout and monitor levels.
+    layouts[0].lively_info_path = Some(r"D:\Wallpapers\edited".into());
+    let mut expected: Value = from_slice(bytes).unwrap();
+    expected[0]["LivelyInfoPath"] = json!(r"D:\Wallpapers\edited");
+    assert_eq!(serde_json::to_value(layouts).unwrap(), expected);
+}
+
+#[test]
+fn upstream_app_rules_file_keeps_names_rules_and_unknown_fields() {
+    let bytes = include_bytes!("fixtures/app-rules-source-contract.json");
+    golden::<Vec<ApplicationRulesModel>>(bytes);
+    let mut rules: Vec<ApplicationRulesModel> = from_slice(bytes).unwrap();
+    assert_eq!(rules.len(), 5);
+    for (index, (name, rule)) in [
+        (Some("fixture-game"), AppRules::pause),
+        (Some("fixture-player.exe"), AppRules::ignore),
+        (Some("应用程序"), AppRules::kill),
+        (None, AppRules::pause),
+        (Some("future-app"), AppRules(917)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(rules[index].app_name.as_deref(), name);
+        assert_eq!(rules[index].rule, rule);
+    }
+    rules[0].rule = AppRules::ignore;
+    let mut expected: Value = from_slice(bytes).unwrap();
+    expected[0]["Rule"] = json!(1);
+    assert_eq!(serde_json::to_value(rules).unwrap(), expected);
+
+    // Upstream's JsonStorage writes UTF-8 files; accept a BOM as well as empty lists.
+    let mut bom = b"\xef\xbb\xbf".to_vec();
+    bom.extend_from_slice(bytes);
+    golden::<Vec<ApplicationRulesModel>>(&bom);
+    golden::<Vec<ApplicationRulesModel>>(b"[]");
+    golden::<Vec<WallpaperLayoutModel>>(b"[]");
+}
+
 #[test]
 fn assembly_defaults_are_dotnet_versions() {
     let version = default_app_version();

@@ -29,6 +29,114 @@ async fn decision(core: &mut Core, session: &Value, action: &str) {
 }
 
 #[test]
+#[ignore = "starts owned fixture processes; build lively-core examples and lively-watchdog first"]
+// RPC-22, LIB-40: a successful real-core edit closes the playing instance, preserves
+// metadata until acceptance, saves the title, and brackets the dialog with busy commands.
+fn successful_edit_publishes_title_and_brackets_busy_commands() {
+    let data = Data::new(1, |s| {
+        s.video_player = lively_models::LivelyMediaPlayer::wmf;
+        s.gif_capture = false;
+    });
+    let (folder, media) = data.wallpaper("edit", 7, "video.mp4");
+    let folder = std::path::PathBuf::from(folder);
+    std::fs::write(media, "fixture media").unwrap();
+    let mut original: Value =
+        lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+    original["Title"] = json!("Original title");
+    original["FutureMetadata"] = json!({"keep": 42});
+    lively_common::JsonStorage::store(folder.join("LivelyInfo.json"), &original).unwrap();
+    let record = data.temp.path().join("edit-commands.jsonl");
+    let fake = example("fake_media");
+    let ui = example("preview_ui");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(
+            &data,
+            "AcceptedEdit",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &fake),
+                ("LIVELY_UI", &ui),
+                ("LIVELY_PREVIEW_RECORD", &record),
+            ],
+        )
+        .await;
+        core.set(folder.to_str().unwrap(), 1).await.unwrap();
+        core.wait_running(1).await;
+        let mut desktop = core.desktop.clone();
+        let request = EditWallpaperRequest {
+            lively_info_path: folder.to_string_lossy().into_owned(),
+        };
+        let mut edit = tokio::spawn(async move { desktop.edit_wallpaper(request).await });
+        let session = dialog(&record, 0).await;
+        assert!(
+            core.running().await.is_empty(),
+            "editing must close the running instance"
+        );
+        let before: Value =
+            lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+        assert_eq!(before, original, "edit was published before acceptance");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut edit)
+                .await
+                .is_err()
+        );
+        let opening = std::fs::read_to_string(&record).unwrap();
+        let commands: Vec<_> = opening.lines().collect();
+        let show = commands
+            .iter()
+            .position(|line| *line == "LM SHOWBUSY")
+            .unwrap();
+        let preview = commands
+            .iter()
+            .position(|line| line.starts_with("WM LIBRARY_PREVIEW "))
+            .unwrap();
+        assert!(show < preview && !commands.contains(&"LM HIDEBUSY"));
+        decision(&mut core, &session, "accept").await;
+        let edited = tokio::time::timeout(Duration::from_secs(30), edit)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(edited.is_success, "{:?}", edited.error);
+        let saved: Value =
+            lively_common::JsonStorage::load(folder.join("LivelyInfo.json")).unwrap();
+        assert_eq!(saved["Title"], "Accepted title");
+        assert_eq!(saved["FutureMetadata"], original["FutureMetadata"]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let closing = loop {
+            let text = std::fs::read_to_string(&record).unwrap();
+            if text
+                .lines()
+                .any(|line| line.starts_with("WM LIBRARY_PREVIEW_CLOSED "))
+            {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "edit did not hide busy overlay");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        let commands: Vec<_> = closing.lines().collect();
+        let closed = commands
+            .iter()
+            .position(|line| line.starts_with("WM LIBRARY_PREVIEW_CLOSED "))
+            .unwrap();
+        let hide = commands
+            .iter()
+            .position(|line| *line == "LM HIDEBUSY")
+            .unwrap();
+        assert!(preview < hide && hide < closed, "{closing}");
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|line| **line == "LM HIDEBUSY")
+                .count(),
+            1
+        );
+        core.wait_players("fake_media.exe", 0).await;
+        core.shut_down().await;
+    });
+}
+
+#[test]
 #[ignore = "uses a built Rust WMF/WIC media player and owned preview windows"]
 fn actual_wmf_picture_acceptance_preserves_rendered_pixels() {
     let data = Data::new(1, |s| {

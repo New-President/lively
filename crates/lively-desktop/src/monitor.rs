@@ -223,7 +223,7 @@ impl PlaybackMonitor {
             }
         }
         let power = platform::system::power_status().ok();
-        // SAFETY: Read-only system metric query with no borrowed storage.
+        // SAFETY: SM_REMOTESESSION is a scalar, read-only query and transfers no handles.
         self.state.remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
         (self.state.battery, self.state.power_saver) = power_flags(power.as_ref());
         self.state.game_fullscreen = algorithm == ProcessMonitorAlgorithm::gamemode

@@ -407,8 +407,12 @@ pub fn run() -> anyhow::Result<()> {
         };
         // Upstream shows the UI on the first run.
         // A private profile has no UI to show unless one was named.
-        if (!private_profile || std::env::var_os("LIVELY_UI").is_some())
-            && state.settings.is_first_run
+        if crate::initializer::first_run_plan(
+            &state.settings,
+            private_profile,
+            std::env::var_os("LIVELY_UI").is_some(),
+        )
+        .show_ui
             && let Some(runner) = state.runner.as_mut()
             && let Err(error) = runner.show(&[])
         {
@@ -2154,6 +2158,31 @@ mod tests {
     use super::*;
 
     #[test]
+    // SET-40: the launch preparation preserves a configured root, and persists
+    // the profile's default Library when that configured directory cannot be created.
+    fn library_preparation_uses_configured_folder_and_persists_default_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        let custom = root.path().join("custom-library");
+        state.settings.wallpaper_dir = Some(custom.to_string_lossy().into_owned());
+        prepare_directories(&mut state, root.path()).unwrap();
+        assert!(custom.join("wallpapers").is_dir());
+        assert!(custom.join("SaveData/wpdata").is_dir());
+        assert_eq!(state.settings.wallpaper_dir.as_deref(), custom.to_str());
+        let blocked = root.path().join("file");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        state.settings.wallpaper_dir = Some(blocked.join("library").to_string_lossy().into_owned());
+        prepare_directories(&mut state, root.path()).unwrap();
+        let fallback = root.path().join("Library");
+        assert!(fallback.join("wallpapers").is_dir());
+        assert!(fallback.join("SaveData/wpdata").is_dir());
+        let saved: lively_models::SettingsModel =
+            lively_common::JsonStorage::load(&state.paths.user_settings_path).unwrap();
+        assert_eq!(state.settings.wallpaper_dir.as_deref(), fallback.to_str());
+        assert_eq!(saved.wallpaper_dir, state.settings.wallpaper_dir);
+    }
+
+    #[test]
     fn launch_reapplies_startup_to_a_private_registry_key() {
         use std::path::Path;
         use windows::{Win32::System::Registry::*, core::PCWSTR};
@@ -2795,6 +2824,68 @@ mod tests {
     }
 
     #[test]
+    // PKG-06: launch-time registration forwards the setting to the packaged policy.
+    // This fake never opens a real startup task or a registry key.
+    fn startup_reapplication_respects_packaged_consent_and_policy_states() {
+        use lively_shell::startup::{PackagedStartup, PackagedState, register_packaged_startup};
+        struct Task {
+            state: PackagedState,
+            calls: Vec<&'static str>,
+        }
+        impl PackagedStartup for Task {
+            fn state(&mut self) -> std::io::Result<PackagedState> {
+                self.calls.push("state");
+                Ok(self.state)
+            }
+            fn request_enable(&mut self) -> std::io::Result<PackagedState> {
+                self.calls.push("consent");
+                Ok(PackagedState::Enabled)
+            }
+            fn disable(&mut self) -> std::io::Result<()> {
+                self.calls.push("disable");
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.private_profile = false;
+        assert!(lively_models::SettingsModel::default().startup);
+        for initial in [
+            PackagedState::Disabled,
+            PackagedState::DisabledByUser,
+            PackagedState::DisabledByPolicy,
+            PackagedState::Enabled,
+            PackagedState::EnabledByPolicy,
+        ] {
+            for enabled in [false, true] {
+                state.settings.startup = enabled;
+                let mut task = Task {
+                    state: initial,
+                    calls: Vec::new(),
+                };
+                reapply_startup(&state, |_, setting, _| {
+                    register_packaged_startup(&mut task, setting).map(|_| ())
+                })
+                .unwrap();
+                let mut expected = vec!["state"];
+                match initial {
+                    PackagedState::Disabled | PackagedState::EnabledByPolicy if enabled => {
+                        expected.push("consent")
+                    }
+                    PackagedState::Enabled if !enabled => expected.push("disable"),
+                    _ => {}
+                }
+                assert_eq!(task.calls, expected, "{initial:?} {enabled}");
+            }
+        }
+        state.private_profile = true;
+        reapply_startup(&state, |_, _, _| {
+            panic!("private profile must not register startup")
+        })
+        .unwrap();
+    }
+
+    #[test]
     // RPC-08: SetSettings applies startup, language, tray visibility, taskbar theme, app theme
     // (including UI restart), screensaver idle timer, and volume at once, using injected seams so
     // the real HKCU Run key, tray, and taskbar are never touched.
@@ -3042,6 +3133,50 @@ mod tests {
             "shell texts did not re-localize: {entries:?}"
         );
         glue.shutdown();
+    }
+
+    #[test]
+    // THEME-03: settings RPC saves the new palette before issuing the UI restart.
+    fn theme_change_restarts_the_ui_after_saving_and_unchanged_theme_does_not() {
+        use lively_models::{AppTheme, SettingsModel};
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.settings.application_theme = AppTheme::Dark;
+        state.runner = Some(crate::runner::Runner::new(
+            "private-theme-pipe".into(),
+            None,
+        ));
+        let path = state.paths.user_settings_path.clone();
+        let mut restarts = 0;
+        for (theme, expected_restarts) in [
+            (AppTheme::Light, 1),
+            (AppTheme::Light, 1),
+            (AppTheme::Auto, 2),
+            (AppTheme::Dark, 3),
+        ] {
+            let mut settings = settings_to_wire(&state.settings);
+            settings.application_theme = theme.0;
+            let (reply, _) = tokio::sync::oneshot::channel();
+            handle_with(
+                &mut state,
+                &Call {
+                    method: "settings.set_settings",
+                    payload: settings.encode_to_vec(),
+                    reply,
+                    events: None,
+                },
+                &mut false,
+                |_, _, _| panic!("private settings must not register startup"),
+                |_| {
+                    let saved: SettingsModel = lively_common::JsonStorage::load(&path)?;
+                    assert_eq!(saved.application_theme, theme);
+                    restarts += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(restarts, expected_restarts);
+        }
     }
 
     #[test]

@@ -1,0 +1,33 @@
+[
+  {
+    "LivelyScreen": {
+      "Bounds": "0, 0, 1920, 1080",
+      "DeviceId": "\\\\?\\DISPLAY#FIXTURE#PRIMARY",
+      "DeviceName": "\\\\.\\DISPLAY1",
+      "DisplayName": "Fixture primary",
+      "HMonitor": { "value": 65537, "FutureHandle": null },
+      "Index": 1,
+      "IsPrimary": true,
+      "WorkingArea": "0, 0, 1920, 1040",
+      "isStale": false,
+      "FutureDisplay": { "scale": 1.25 }
+    },
+    "LivelyInfoPath": "C:\\Wallpaper library\\shader",
+    "FutureLayout": [1, null, "preserved"]
+  },
+  {
+    "LivelyScreen": {
+      "Bounds": "-1280, -200, 1280, 1024",
+      "DeviceId": "fixture-secondary",
+      "DeviceName": "\\\\.\\DISPLAY2",
+      "DisplayName": "Fixture secondary",
+      "HMonitor": { "value": 65539 },
+      "Index": 2,
+      "IsPrimary": false,
+      "WorkingArea": "-1280, -200, 1280, 984",
+      "isStale": true
+    },
+    "LivelyInfoPath": "Library\\wallpapers\\fixture"
+  },
+  { "LivelyScreen": null, "LivelyInfoPath": null, "FutureLayout": false }
+]

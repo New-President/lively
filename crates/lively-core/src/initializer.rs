@@ -197,13 +197,35 @@ pub fn install_bundles(state: &mut State, application: &Path) -> anyhow::Result<
 
 /// `HandleFirstRunOrUpdate`, after the directories exist and before wallpapers are restored.
 pub fn first_run_or_update(state: &mut State, application: &Path) -> anyhow::Result<()> {
-    if !(state.settings.is_updated || state.settings.is_first_run) {
+    let plan = first_run_plan(&state.settings, state.private_profile, false);
+    if !plan.install_bundles {
         return Ok(());
     }
     #[cfg(windows)]
-    let _splash = (!state.private_profile).then(Splash::show);
+    let _splash = plan.splash.then(Splash::show);
     install_bundles(state, application)?;
     migrate(state)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FirstRunPlan {
+    pub install_bundles: bool,
+    pub splash: bool,
+    pub show_ui: bool,
+}
+
+/// Private profiles still install their own bundles, and open only an explicitly supplied UI.
+pub(crate) fn first_run_plan(
+    settings: &SettingsModel,
+    private: bool,
+    explicit_ui: bool,
+) -> FirstRunPlan {
+    let install_bundles = settings.is_first_run || settings.is_updated;
+    FirstRunPlan {
+        install_bundles,
+        splash: install_bundles && !private,
+        show_ui: settings.is_first_run && (!private || explicit_ui),
+    }
 }
 
 /// The window shown while bundled content is installed. It only paints once: the thread
@@ -287,6 +309,32 @@ pub fn seed_player_defaults(paths: &CommonPaths, overwrite: bool) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    // SET-08: this plan is consumed by both bundle initialization and host UI startup.
+    fn first_run_plan_follows_first_run_update_and_profile_isolation() {
+        assert!(SettingsModel::default().is_first_run);
+        for first in [false, true] {
+            for updated in [false, true] {
+                for private in [false, true] {
+                    for explicit_ui in [false, true] {
+                        let settings = SettingsModel {
+                            is_first_run: first,
+                            is_updated: updated,
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            first_run_plan(&settings, private, explicit_ui),
+                            FirstRunPlan {
+                                install_bundles: first || updated,
+                                splash: (first || updated) && !private,
+                                show_ui: first && (!private || explicit_ui),
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
     #[test]
     // FIRST-04: seed mpv defaults/localization inside profile, preserve existing defaults until update.
     fn default_properties_seed_profile_and_preserve_existing_until_update() {

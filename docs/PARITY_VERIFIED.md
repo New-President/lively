@@ -388,3 +388,34 @@ Left open: UI-17 and LIB-56 (the interface took update status 2, which means "in
 "downloading"; a fix is running), UI-20 (no test names it), PAUSE-07 and WMF-04 (a manual step
 remains). The Windows Sandbox scripts `scripts/run-sandbox-tests.ps1` and
 `scripts/sandbox-verify.ps1` have not run: Windows Sandbox is not enabled on this machine.
+
+## Core settings, RPC and approved differences, 2026-12-18 16:30
+
+Checked on a clean export of tree `922cf13e`: format, strict Clippy, the workspace tests, the
+ignored core suites (without the two that need the real libVLC and mpv) and the installer tests.
+
+| Row | Evidence |
+|---|---|
+| SET-04, SET-20, SET-27, SET-28, SET-40, SET-66, SET-81, SET-83, SET-84 | Core tests in `host.rs`, `shell.rs`, `wallpapers.rs` and `native_factory.rs` that drive each setting through the real `set_settings` handler and check its side effect; the first-run rules come from `initializer::first_run_plan`, which the startup path calls. |
+| RPC-22 | Core `tests/preview.rs`: the preview request goes through the real RPC server and opens the preview window for the named wallpaper. |
+| LIB-56 | UI `closing_asks_only_while_the_update_runs` and the wallpaper-download prompt test in the fake-core harness; status 2 ("invalid") no longer counts as downloading. |
+
+Approved differences (user decision, 2026-12-18):
+
+- RPC-01: the core keeps its own pipe name, so the rewrite and an installed upstream Lively can
+  run side by side.
+- UPD-03: the release check reads the fork's own releases.
+- PROP-26: Customise saves each change as it happens, with no separate save step.
+- UI-17: closing the interface during an app update does not ask "cancel download?". The update
+  downloads in the core, so closing the window does not stop it.
+- WEB-30: a saved `cef` engine setting becomes `webview2`; pages that upstream ran in CEF run in
+  the Rust web host.
+
+Partly proven, with a manual step left in `docs/MANUAL_CHECKS.md`: TRAY-04, DESK-02, DESK-12,
+DESK-15, DESK-21, INP-03, INP-06, SCR-05, SCR-21, SET-08, LIB-40, THEME-03, TASK-04, TASK-05,
+TASK-06, TASK-08, TASK-09, L10N-05, PKG-06, WEB-03, WEB-04, FIRST-25 and INST-07.
+
+Installer size audit (uncompressed): the offline WebView2 runtime is 281.7 MiB and upstream does
+not ship it; standalone VLC (179.7 MiB) and a byte-identical libVLC copy (136.4 MiB) are both
+packed; mpv 63.5 MiB; VC++ runtime 18.0 MiB; ONNX 13.6 MiB; wallpapers 34.0 MiB; Rust programs
+37.4 MiB. The next step is the WebView2 bootstrapper and a single VLC copy.

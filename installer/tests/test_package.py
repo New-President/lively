@@ -6,10 +6,22 @@ class Packaging(unittest.TestCase):
  def invoke(self,*args):
   return subprocess.run(['pwsh','-NoProfile','-File',str(SCRIPT),*map(str,args)],capture_output=True,text=True)
  def test_languages(self):
-  def names(p):
+  def languages(p):
    s=p.read_text(encoding='utf-8-sig').split('[Languages]')[1].split('[Tasks]')[0]
-   return re.findall(r'Name: "([^"]+)"',s)
-  self.assertEqual(names(ROOT/'installer/lively.iss'),names(ROOT/'src/installer/Script_x64.iss'))
+   return re.findall(r'Name: "([^"]+)"; MessagesFile: "([^"]+)"',s)
+  current=languages(ROOT/'installer/lively.iss');upstream=languages(ROOT/'src/installer/Script_x64.iss')
+  self.assertEqual(len(current),30)
+  self.assertEqual([name for name,_ in current],[name for name,_ in upstream])
+  for (name,message),(_,original) in zip(current,upstream):
+   with self.subTest(language=name):
+    if original.startswith('compiler:'):
+     self.assertEqual(message,original)
+    else:
+     # Compile the very same custom translation files, including upstream Arabic.
+     source=(ROOT/'src/installer'/original.replace('\\','/')).resolve()
+     shipped=(ROOT/'installer'/message.replace('\\','/')).resolve()
+     self.assertEqual(shipped,source)
+     self.assertTrue(source.is_file())
  def test_core_layout(self):
   script=SCRIPT.read_text()
   for source,name in [('runner.rs','Lively.UI.exe'),('host.rs','Lively.Player.Web.exe'),('watchdog.rs','Lively.Watchdog.exe')]:
