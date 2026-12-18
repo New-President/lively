@@ -1,113 +1,180 @@
-
-> **Rust Rewrite (`lively-rs`, default branch):** All automated parity work is complete (**570 / 789** rows verified in [PARITY.md](docs/PARITY.md); the only remaining items are VM and manual checks in [MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md)). The original C# Lively 2.2.1.0 codebase is preserved on the `old-lively` branch. See [current status](docs/REWRITE_STATUS.md), [build and isolated-run instructions](docs/RUST_BUILD.md), [performance results](bench/RESULTS.md), and [installer size report](installer/SIZE_REPORT.md).
-
 <p align="center">
-  <img alt="Files Logo" src="resources/figma_promo_16x9.jpg" width="450" />
-  <h2 align="center">Lively Wallpaper</h2>
-  <p align="center">
-    <a href="https://livelywallpaper.net"><img alt="Website: livelywallpaper.net" src="https://img.shields.io/badge/Website-livelywallpaper.net-2ea44f?style=for-the-badge&logo=googlechrome&logoColor=white" height="40"></a>
-  </p>
+  <img alt="Lively Wallpaper" src="resources/figma_promo_16x9.jpg" width="480" />
 </p>
 
-[![GitHub release](https://img.shields.io/github/release/rocksdanister/lively/all.svg)](https://github.com/rocksdanister/lively/releases)
-[![Github all releases](https://img.shields.io/github/downloads/rocksdanister/lively/total.svg)](https://github.com/rocksdanister/lively/releases)
-[![GitHub stars](https://img.shields.io/github/stars/rocksdanister/lively.svg)](https://github.com/rocksdanister/lively/stargazers)
-[![Documentation](https://img.shields.io/badge/Docs-WIP-red.svg)](https://github.com/rocksdanister/lively/wiki)
-[![Issues](https://img.shields.io/github/issues/rocksdanister/lively.svg)](https://github.com/rocksdanister/lively/issues)
+<h1 align="center">Lively Wallpaper (Rust Rewrite — <code>lively-rs</code>)</h1>
 
-## Contents
-- [About](#about)
-- [Features](#features)
-- [Download](#download)
-- [Support](#support)
-- [License](#license)
+<p align="center">
+  A native Windows x64 Rust rewrite of Lively Wallpaper targeting v2.2.1.0 feature parity with drastically lower host overhead and no .NET or WindowsAppSDK runtime.
+</p>
 
-## About
-<img src="/resources/main_preview.gif" width="600" height="338"/>
+<p align="center">
+  <strong>Platform:</strong> Windows x64 ·
+  <strong>Toolchain:</strong> Rust 2024 Edition ·
+  <strong>Parity:</strong> 570 / 789 verified ·
+  <strong>CI:</strong> <a href=".github/workflows/ci.yml">GitHub Actions (Windows)</a> ·
+  <strong>License:</strong> <a href="LICENSE">GPL-3.0</a>
+</p>
 
-Animated desktop wallpapers, bring your desktop to life!
+---
 
-**Official website: [livelywallpaper.net](https://livelywallpaper.net)**
+## Status
 
-#### Join Discussions:
-* <a href="https://www.reddit.com/r/LivelyWallpaper/">Reddit</a>
-* <a href="https://github.com/rocksdanister/lively/discussions/">Github</a>
+All automated implementation, parity, optimization, benchmarking, installer, and CI work is complete:
 
-## Features
-*Wait a sec, preview gif clips take some time to load.*
-#### Types Of Wallpapers
-| Wallpaper | Example |  Interactive | Resolution | Performance |
-|--|--|--|--|--|
-| Video/GIF | <img src="/resources/wallpaper_video.gif" width="256" height="144"/><br><a href="https://www.pexels.com/video/blue-texture-abstract-leaves-7710243/">Video</a> by Rostislav Uzunov | No| Fixed | Fixed |
-| Webpage | <img src="/resources/wallpaper_html.gif" width="256" height="144"/><br><a href="http://louie.co.nz/25th_hour/"> 25th Hour</a> by Loius Coyle  | Yes| Variable | Variable |
-| Application/Games | <img src="/resources/wallpaper_emulator.gif" width="256" height="144"/><br>Run Unity or Godot games as wallpaper | Yes | Variable | Variable |
-#### Screensavers
-<img src="/resources/screen_saver.gif" width="600" height="338"/>
+* **Parity:** **570 / 789** rows verified in [docs/PARITY.md](docs/PARITY.md) (**0** automated TODOs remaining; see [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md)).
+* **Only remaining TODO:** The **219** manual, hardware, and clean-VM verification items documented across 58 sessions in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) (plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a disposable VM).
+* **Repository branches:**
+  * **`lively-rs`** *(default branch)* — Active Rust rewrite.
+  * **`old-lively`** — Original upstream C# Lively Wallpaper 2.2.1.0 codebase (`core-separation`).
 
-* Lively supports Windows screensaver.
-* Any wallpaper can be used as screensaver.
-* Multiple monitor supported.
-* [Learn more..](https://github.com/rocksdanister/lively/wiki/Screen-Saver)
-#### Automation
-<img src="/resources/rotary_demo.gif" width="600" height="338"/>
+> The C# reference source under `src/` remains in the repository until the remaining VM/manual checks are signed off.
 
-* Lively can be controlled with command line arguments from terminal.
-* Integrate with other languages like Python or scripting software AutoHotKey.
-* [Learn more..](https://github.com/rocksdanister/lively/wiki/Command-Line-Controls)
-#### Lively API
-<img src="/resources/music_api.gif" width="600" height="338"/>
+---
 
-* Powerful set of API for developers to create interactive wallpapers.
-* Get hardware readings, audio graph, music information..
-* [Learn more..](https://github.com/rocksdanister/lively/wiki/API)
-#### Machine Learning
-<img src="/resources/wallpaper_depth.gif" width="600" height="338"/>
+## Key Features & Compatibility
 
-* Leverage Machine Learning inference to create dynamic wallpapers.
-* [Learn more..](https://github.com/rocksdanister/lively/wiki/Machine-Learning)
-#### More Features
-- Minimal webpage renderer powered by Chromium (WebView2, with same-origin renderer sharing via `--process-per-site`).
-- Hardware accelerated video playback using mpv/vlc/WMF players with customizable video filters.
-- Easy to use; Just drag'n'drop media or webpages into lively to set as wallpaper.
-- Native Rust core and Windows 11 Fluent-styled UI powered by Slint (no .NET or WindowsAppSDK runtime required).
-- Efficient, Lively is a native Rust application designed for Windows.
-- Fully opensource & free; no blackmagic, no features behind paywall.
-- Shadertoy.com urls are supported as wallpaper.
-#### Performance
- * Wallpaper playback pauses when fullscreen application/games run on the machine (~0% cpu, gpu usage). 
- * Set wallpaper playback rules based on running foreground application.
- * Can be set to pause wallpaper when running on battery power (laptops.)
- * Wallpaper automatically pauses when running remote desktop session.
+<p align="center">
+  <img src="resources/main_preview.gif" width="600" height="338" alt="Lively Wallpaper preview" />
+</p>
 
-**_Lively is not officially affiliated with Unity technologies, godot, shadertoy;_**
-## Download
-##### Website: [livelywallpaper.net](https://livelywallpaper.net)
+* **Wallpaper types:** Video, GIF, pictures (WMF, mpv, libVLC, external VLC, Windows desktop picture API), interactive HTML/WebGL/WebAudio pages, URLs, YouTube & Shadertoy embeds, and desktop applications/games (Unity, Godot, BizHawk).
+* **Native Rust core & Fluent UI:** Pure Rust core (`Lively.exe`) and Windows 11 Fluent-styled interface (`Lively.UI.exe`) built with Slint—no .NET or WindowsAppSDK required.
+* **Single shared WebView2 host:** One `Lively.Player.Web.exe` process hosts all web wallpapers with `--process-per-site` same-origin renderer sharing (cutting Duplicate-mode renderers in half while keeping distinct wallpapers isolated and preserving independent pause, resume, and screenshots).
+* **Centralized telemetry:** One PDH hardware sampler, WASAPI audio visualizer, and GSMTC now-playing service in `Lively.exe`—zero polling when no active wallpaper subscribes.
+* **Smart playback & pause rules:** Automatic pause on fullscreen apps, foreground app rules, battery power, power saver, or Remote Desktop sessions, plus multi-monitor `Per Display`, `Span`, and `Duplicate` layouts.
+* **Screensavers & ML depth wallpapers:** Lightweight native `Lively.scr` stub and ONNX Runtime MiDaS depth-map generation matching upstream output.
+* **Drop-in upstream data & API compatibility:** Loads and saves upstream `Settings.json`, `WallpaperLayout.json`, `ScreenSaverLayout.json`, `AppRules.json`, `LivelyInfo.json`, `LivelyProperties.json`, and `.zip` packages while preserving unknown JSON fields. Supports upstream CLI verbs (`Livelycu.exe`), gRPC named-pipe services, and all JavaScript callbacks (`livelyPropertyListener`, `livelySystemInformation`, `livelyAudioListener`, `livelyCurrentTrack`, `livelyWallpaperPlaybackChanged`).
 
-##### Microsoft Store (Windows 10 1809 or above)
+---
 
-[<img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="142px" height="52px">](https://apps.microsoft.com/store/detail/9NTM2QC6QWS7)
+## Measured Performance & Size
 
-##### [Installer (Windows 10 1903 or above)](https://github.com/rocksdanister/lively/releases/latest)
+Full methodology, raw run caveats, and per-process attribution live in [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
 
-[Which version do I download?](https://github.com/rocksdanister/lively/wiki/Differences-Between-Distributions)
+### Runtime Comparison (2× 1920×1080 Duplicate)
 
-## Support
-Are you a Lively fan and want to help out? here are some options..
+| Metric | Upstream 2.2.1.0 | `lively-rs` (Measured) | Improvement | Attribution (Our Rust Code vs. WebView2) |
+|---|---:|---:|---:|---|
+| **CPU — Playing (`Simple System`, matched)** | 7.54 % | **2.42 %** | **-67.9 %** | Rust + helpers: `0.046 %` · WebView2: `2.374 %` |
+| **Memory (Private WS) — Playing (matched)** | 436.09 MiB | **277.84 MiB** | **-36.3 %** | Rust + helpers: `12.03 MiB` · WebView2: `265.81 MiB` |
+| **GPU 3D — Playing (matched)** | 1.218 % | **1.086 %** | **-10.8 %** | Rust: `0.000 %` · WebView2: `1.086 %` |
+| **Processes — Playing** | 16 | **10** *(isolated)* / **11** *(pre-`--process-per-site`)* | **-31.3 % to -37.5 %** | Rust + helpers: `4` · WebView2: `6` |
+| **Idle (no wallpaper, isolated release)** | — | **0.000 % CPU · 2.24 MiB WS · 1 proc** | — | 100 % Rust (`Lively.exe`, `0.07` wake-ups/s) |
+| **Paused (isolated release)** | — | **0.161 % CPU · 11.19 MiB WS · 0.03 % GPU** | — | Rust: `0.035 %` CPU / `7.77 MiB` WS |
+| **Responsiveness (isolated release)** | — | Core ready `0.04–0.32 s` · UI open `0.23 s` · Switch `0.30 s` | — | Graceful shutdown `0.46–0.51 s` (`0` forced kills) |
 
-#### Programmer
-Code contributions are welcome, [learn more..](https://github.com/rocksdanister/lively/wiki/Contributing-Guidelines)
+### Installer Footprint
 
-#### Designer
-Help improve UI/UX of Lively, [learn more..](https://github.com/rocksdanister/lively/wiki/Contributing-Guidelines)
+| Build | Compressed Installer | Staged Payload (Uncompressed) |
+|---|---:|---:|
+| **Upstream 2.2.1.0** | 207.96 MiB | — |
+| **Previous Rust build** | 451.19 MiB | 466.53 MiB |
+| **Current `lively-rs`** | **153.98 MiB** *(-26.0 % vs. upstream, pre-`-SharedVlc` rebuild)* | **~330.10 MiB** *(with `-SharedVlc` default, `-136.43 MiB`)* |
 
-#### Localization
-Help translate Lively to more languages, [learn more..](https://github.com/rocksdanister/lively-translations)
+> **Note on the 90 % stretch goal:** Our Rust binaries account for only `0.02–0.05 %` CPU, `0.00 %` GPU, `2.2–15.8 MiB` Private WS, and `37.35 MiB` uncompressed on disk. **96–100 %** of active HTML/Canvas wallpaper cost lives inside Microsoft's WebView2 Chromium runtime, and most of the installer payload is third-party media runtimes (VLC `179.72 MiB`, mpv `63.52 MiB`, ONNX Runtime `13.55 MiB`, VC++ redist `17.99 MiB`) plus bundled wallpaper/theme packs (`34.03 MiB`).
 
-#### Suggestions & Bug report
-Suggest new features or file bug reports to improve Lively, [learn more..](https://github.com/rocksdanister/lively/issues)
+---
 
-#### Spread the word
-Star this repository, leave a Microsoft store review or tell your friend.. any help is welcome :)
+## Architecture & Workspace Layout
 
-## License
-Lively is licensed under [GPL-v3](LICENSE). Based on upstream [rocksdanister/lively](https://github.com/rocksdanister/lively) (preserved on the `old-lively` branch).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full process and IPC design.
+
+### Runtime Processes
+
+| Binary | Crate | Role |
+|---|---|---|
+| `Lively.exe` | `lively-core` | Core daemon, desktop `WorkerW`/Progman layer, playback rules, gRPC pipe server, tray, centralized telemetry |
+| `Lively.UI.exe` | `lively-ui` | Slint Fluent settings, library, gallery, customise panel, and preview dialog (runs only while open) |
+| `Lively.Player.Web.exe` | `lively-player-web` | Shared Win32 STA WebView2 host for all web/URL/Shadertoy/YouTube wallpapers |
+| `Lively.Player.Media.exe` | `lively-player-media` | Native WMF / WIC and libVLC video, GIF, and picture player |
+| `Lively.Watchdog.exe` | `lively-watchdog` | Lightweight pipe-blocked crash cleanup watchdog |
+| `Livelycu.exe` | `lively-cli` | Command-line automation client (`setwp`, `app`, `setprop`, `seekwp`, `screensaver`, `screenshot`) |
+| `Lively.scr` | `lively-screensaver` | Native Windows screensaver stub forwarding to the running core |
+
+### Workspace Crates (`crates/`)
+
+| Crate | Responsibility |
+|---|---|
+| `lively-models` | Upstream-compatible JSON schemas, settings, IPC message enums, and property models |
+| `lively-common` | Paths, JSON storage, archive/ZIP import & export, URL parsers, localization, media conversion |
+| `lively-ipc` | Tonic/Prost gRPC definitions and per-user Windows named-pipe transport |
+| `lively-desktop` | Display enumeration, classic/raised `WorkerW` desktop layering, input forwarding, occlusion/pause rules |
+| `lively-sysinfo` | Centralized PDH hardware usage, WASAPI FFT audio visualizer, and GSMTC now-playing monitor |
+| `lively-shell` | System tray icon/menu, taskbar accent theming, startup registration |
+| `lively-gallery` | Gallery API client, cache, and wallpaper downloads |
+| `lively-ml` | ONNX Runtime MiDaS depth inference and depth-wallpaper packaging |
+| `lively-core` | Main service host orchestrating players, RPC, preview staging, updater, and screensaver |
+| `lively-ui` | Slint Fluent GUI application |
+| `lively-player-web` | Shared WebView2 wallpaper host |
+| `lively-player-media` | WMF/WIC and libVLC player process |
+| `lively-cli` | Automation CLI binary |
+| `lively-watchdog` | Orphan-process watchdog binary |
+| `lively-screensaver` | Windows `.scr` screensaver stub |
+
+---
+
+## Building, Running & Testing
+
+**Prerequisites:** Windows x64, stable Rust MSVC toolchain (`rustfmt`, `clippy`), Visual Studio C++ Build Tools + Windows SDK, Evergreen WebView2 Runtime, PowerShell 7.2+, and Python 3 (for benchmark/installer tests). Inno Setup 6 is optional for compiling `lively_installer.exe`.
+
+### Build
+
+```powershell
+cargo build --release --locked
+```
+
+### Stage & Run Isolated (Safe Alongside Installed Lively)
+
+Never run a development build against your live `%LOCALAPPDATA%\Lively Wallpaper` profile. Use the staging and isolated-run scripts instead (details in [docs/RUST_BUILD.md](docs/RUST_BUILD.md)):
+
+```powershell
+# Stage a package (add -RuntimeDirectory <path> for release bundles with -SharedVlc enabled by default)
+pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory 'D:\path\to\runtimes'
+
+# Launch with a private profile, private pipe, and non-desktop windows
+pwsh -File scripts/run-isolated.ps1 -PackageDirectory 'dist\<staged-folder>' -ShowUi
+```
+
+### Run Automated Verification
+
+```powershell
+# Format & strict lints
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Rust workspace tests
+cargo test --workspace --locked
+
+# Benchmark & installer unit tests
+python -m unittest discover -s bench -p "test_*.py" -v
+python -m unittest discover -s installer/tests -p "test_*.py" -v
+```
+
+### Run Remaining VM / Manual Checks
+
+Follow the 58 guided sessions in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md), or run the automated sandbox/VM guest checks inside Windows Sandbox or a disposable Windows VM:
+
+```powershell
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>'
+```
+
+---
+
+## Documentation Index
+
+* [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md) — Milestone checkpoints and remaining TODO summary
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Process model, IPC, compatibility, and performance rules
+* [docs/RUST_BUILD.md](docs/RUST_BUILD.md) — Detailed build, staging, and isolated-run instructions
+* [docs/PARITY.md](docs/PARITY.md) & [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) — Full 789-row parity matrix and verification log
+* [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) — The 219 remaining manual, hardware, and VM verification steps
+* [bench/RESULTS.md](bench/RESULTS.md) — Consolidated runtime, latency, and A/B benchmark tables
+* [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) & [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md) — Installer payload breakdown and locked crate notices
+
+---
+
+## License & Attribution
+
+Licensed under [GPL-3.0](LICENSE).
+
+Based on upstream Lively Wallpaper by Dani John (`rocksdanister/lively`, preserved in this repository on the `old-lively` branch). Not affiliated with Unity Technologies, Godot, Shadertoy, or Microsoft.
