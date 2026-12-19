@@ -1,4 +1,4 @@
-# lively-sysinfo implementation report
+# lively-sysinfo progress
 
 All edits are under this crate. No Lively process, wallpaper or user configuration was changed. Cargo was first invoked only after baseline-upstream-3.json existed; builds used target-lively-sysinfo.
 

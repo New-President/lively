@@ -95,7 +95,7 @@ machine behavior separately before making a whole-machine savings claim.
 
 The previous concurrent/player-only sessions and empty debug core samples lack
 these collection manifests and are intentionally rejected by this comparator.
-See [PAIRED_COMPARISON_LIMITS.md](results/PAIRED_COMPARISON_LIMITS.md).
+See [Interpretation & Limits of Paired Web Comparison](RESULTS.md#interpretation--limits-of-paired-web-comparison).
 
 Validation (no workloads launched or measurements collected):
 

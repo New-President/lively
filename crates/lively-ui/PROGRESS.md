@@ -13,7 +13,7 @@
   `--appUpdate` (UI-22), and `open_target` no longer opens Explorer with an empty path.
 - New tests: tests/property_messages.rs, `property_files.rs` (2), `settings_controls.rs`
   `buttons_and_links_*`, `view_models.rs` `start_flags_*`, settings_environment unit tests and six window
-  tests in main.rs. Rows and what is still manual: PARITY_EVIDENCE.md.
+  tests in main.rs. Rows and what is still manual: ../../docs/PARITY_EVIDENCE.md.
 
 ## 2026-12-17 depth wallpaper and library checkpoint
 
@@ -81,13 +81,13 @@ failed, 0 ignored), and `python crates/lively-ui/scripts/test_resources.py`
 The UI tests used isolated profiles, fake core IPC, loopback HTTP, and a fake
 estimator. They did not run a real model or set the desktop wallpaper.
 
-Manual checks and remaining cases are in PARITY_EVIDENCE.md. Browser URL drop,
+Manual checks and remaining cases are in ../../docs/PARITY_EVIDENCE.md. Browser URL drop,
 administrator warning and the later library rows remain outside this checkpoint,
 except for the single-picture choice shared with the depth work.
 
 ## 2026-12-16 (night): parity pass, in progress
 
-Parity rows and their evidence: `PARITY_EVIDENCE.md` (update it with every step).
+Parity rows and their evidence: `../../docs/PARITY_EVIDENCE.md` (update it with every step).
 Rules from the user: parity first; events instead of polling; images off the UI
 thread; no drawing or timers while the window is hidden or minimized.
 
@@ -429,4 +429,4 @@ Follow-up cleanup: scripts/package.ps1 is an earlier local helper; parent owns t
 - TRAY-20: nothing new; the core already owns the diagnostic window and the UI button sends `show_debugger`.
 - `tests/settings_table.rs` checks per setting: page, control type, label, options and stored values, default, enabled state. `hover_clip` is split out of `tile_hover` and tested (SET-39).
 - Found: upstream stores the idle-delay list position as the enum value; Rust stores the minutes shown.
-- Not run in this pass: strict clippy over everything, the full test suite and the Python resource test (the usage limit came first). UI, LIB, PROP (other than 02 and 29), THEME and SCR rows are still "open" in PARITY_EVIDENCE.md.
+- Not run in this pass: strict clippy over everything, the full test suite and the Python resource test (the usage limit came first). UI, LIB, PROP (other than 02 and 29), THEME and SCR rows are still "open" in ../../docs/PARITY_EVIDENCE.md.

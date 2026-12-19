@@ -116,7 +116,7 @@ WEB-32; the installer was never compiled; rows that need a manual check on a rea
 
 335 of 789 rows are verified (`PARITY_VERIFIED.md`). Core, desktop, shell, gallery, ML and
 interface suites passed for the manager. The whole-app comparison measured 68 % less CPU
-and 36 % less memory than upstream (`bench/WHOLE_APP_RESULTS.md`, with its limits). The
+and 36 % less memory than upstream (`bench/RESULTS.md`, Whole-App Comparison Details, with its limits). The
 50 % interim target is met; the 90 % goal is not.
 
 Running: GPT 6.2 Sol on `lively-ui` (gallery cache folder, depth dialog, LIB rows). Its
@@ -145,7 +145,7 @@ Create/Edit import, screensaver layout page, translated property texts, gallery
 client functions, real libVLC and mpv checks.
 
 Next, by crate:
-- core: section "Next" in `crates/lively-core/PARITY_EVIDENCE.md`, exit code 87,
+- core: section "Next" in `crates/lively-core/PROGRESS.md` and `docs/PARITY_EVIDENCE.md`, exit code 87,
   routing for TYPE-09, 11 and 12, relayout on display changes.
 - UI: color picker (PROP-29), bug report window, gallery and depth pages.
 - gallery: cache folder from the identity (GAL-13). ML: ML-01, 03, 04, 06, 07, 08.
@@ -194,7 +194,7 @@ retains the legacy network-enumeration shell to preserve its adapter ordering:
 one shell launch instead of two; opt-in DefaultRoute uses none. Formatting,
 strict all-target Clippy and 17 tests pass. Read-only verification matched all
 six legacy names and exercised subscribe/pause/resume/unsubscribe. See
-`crates/lively-sysinfo/REPORT.md` for exact output and limitations. Startup launch
+`crates/lively-sysinfo/PROGRESS.md` for exact output and limitations. Startup launch
 counts are a structural improvement, not a measured whole-app speedup.
 
 Added `bench/whole_app.py` and `bench/WHOLE_APP.md`: collection observes an
@@ -241,7 +241,7 @@ awaits actual teardown and preserves the other. Logs are in
 
 The paired web session has twelve accepted runs, and the later covered-wallpaper
 session is smoke-only. Neither proves the full-app 90% target; see
-`bench/results/PAIRED_COMPARISON_LIMITS.md` for contention and DWM attribution limits.
+`bench/RESULTS.md` (Interpretation & Limits of Paired Web Comparison) for contention and DWM attribution limits.
 The historical checkpoints below describe earlier binaries and test results.
 
 Updated 2026-12-16. This is an active development checkpoint, not a completed rewrite.
@@ -252,7 +252,7 @@ utility portion does not complete the corresponding UI or end-to-end behavior.
 ## Verified in the continuation
 
 - Models/common: formatting, strict Clippy and 47 tests passed. Native Windows TLS
-  HTTPS smoke passed; AWS-LC is absent. See `crates/lively-common/PORT_REPORT.md`.
+  HTTPS smoke passed; AWS-LC is absent. See `crates/lively-common/PROGRESS.md`.
 - Desktop: strict Clippy and 19 tests passed, one native test remains ignored.
   Read-only display/session queries matched Windows. No Explorer attachment test
   or real desktop mutation has been performed.
@@ -328,7 +328,7 @@ is not treated as successful import parity.
 ## Benchmark state
 
 Hydrogen ran through `antigravity_3` with `gemini-4-hydrogen`; its findings are in
-`PERFORMANCE_REVIEW.md`. The review describes the pre-fix snapshot. Follow-up work
+`bench/RESULTS.md` (Historical Performance Measurement Audit). The review describes the pre-fix snapshot. Follow-up work
 corrected the timing/context/rendering checks before the controlled run.
 
 `bench/measure.ps1` now pins original process objects, compares creation identities
@@ -354,7 +354,7 @@ controlled measurement including the real core, telemetry and helpers.
 
 The complete source selection and medians are in
 `bench/results/web-session-20261216-170127-0c84c0f2-recovered.json` and
-`bench/results/web-summary-20261216-170127-0c84c0f2-recovered.md`. Median whole-machine
+`bench/RESULTS.md` (Recovered Web-Player Comparison). Median whole-machine
 CPU for the player/browser tree was 3.190% separate/native, 2.904% shared/native,
 3.164% shared/30 FPS, 1.779% shared/15 FPS, and 1.565% shared/10 FPS. All cases have
 three accepted 45-second repetitions. These measurements do not meet the roughly
@@ -369,7 +369,7 @@ after saving a native mirror implementation and report. Its debug fmt/strict
 Clippy and 15 tests passed, including actual destination HWND image updates,
 resize, visibility, geometry/DPI discovery and cleanup. The stable measured release
 hash remains unchanged; no mirror timing or new-release result is accepted.
-See `crates/lively-player-web/MIRROR_REPORT.md`. No provider fallback was started.
+See `crates/lively-player-web/README.md` (Native Mirror Correctness & Verification Report). No provider fallback was started.
 
 An empty-core debug observer sample is stored as
 `bench/results/core-empty-idle-debug-provisional-20261216-174432.json` with metadata

@@ -36,7 +36,7 @@ build hold. Relevant exact output tails are in the component reports.
 
 | Row | Evidence |
 |---|---|
-| FIRST-24 | Models `realistic_golden_files` and `bom_case_missing_unknown_and_enum_values`; common `storage_atomic_overwrite_bom_unknown_and_failure`. Settings values, BOM/case behavior and unknown fields survive serialization and actual atomic disk save. Common `PORT_REPORT.md` records the passing suites. |
+| FIRST-24 | Models `realistic_golden_files` and `bom_case_missing_unknown_and_enum_values`; common `storage_atomic_overwrite_bom_unknown_and_failure`. Settings values, BOM/case behavior and unknown fields survive serialization and actual atomic disk save. `crates/lively-common/PROGRESS.md` records the passing suites. |
 | TYPE-01 | Models `wallpaper_and_screensaver_enum_numbers` enumerates all twelve named wallpaper variants and checks serialized numbers. Parent compared Rust's named numeric definition with upstream `WallpaperType.cs`. This does not sign off individual player implementations. |
 | IPC-02 | Models `every_ipc_message_round_trips_and_keeps_discriminator` covers tags 0 through 19 and retained extras. Parent also compared all named numeric constants and decode dispatch with upstream `MessageType.cs`; this row covers numbers, not every message consumer. |
 | WDOG-03 | Watchdog `command_protocol_handles_bad_lines_and_case` and `stdin_applies_add_remove_clear_and_stops_reading_at_eof` verify parsing and actual reader application. |
@@ -98,7 +98,7 @@ Clippy passed for each.
 
 | Rows | Reviewed evidence |
 |---|---|
-| WEB-01, 05, 07 to 10, 14 to 16, 19, 27 to 29; JS-01 to 06, 10 to 13 | `crates/lively-player-web/PARITY_EVIDENCE.md` names the test for each row. JS-13 was held until `callbacks_wait_for_the_first_navigation` showed that nothing is delivered before the page has loaded. |
+| WEB-01, 05, 07 to 10, 14 to 16, 19, 27 to 29; JS-01 to 06, 10 to 13 | `docs/PARITY_EVIDENCE.md` (Web Player section) names the test for each row. JS-13 was held until `callbacks_wait_for_the_first_navigation` showed that nothing is delivered before the page has loaded. |
 | WEB-08 | Asked for a manual look. The test reads the window's pixels in both themes while the page never answers. |
 | IPC-03, WMF-01, WMF-02, MPV-19 | `docs/PARITY_EVIDENCE.md`; confirmed by a separate read-only review, then by this run. |
 
@@ -113,7 +113,7 @@ pipes, temporary data and `--no-desktop`). All passed, as did formatting and str
 Clippy. No test process was left and the Run key was unchanged.
 
 Rows: START-03, 05, 12, 17, 18; RUN-01, 02; CLI-08, 14, 41; PLAY-01, 02, 06, 07;
-RPC-04; FIRST-20. The test for each is in `crates/lively-core/PARITY_EVIDENCE.md`.
+RPC-04; FIRST-20. The test for each is in `docs/PARITY_EVIDENCE.md` (Core section).
 
 Held: PLAY-10. Its test ignores whether the program wallpaper started, so a failed
 start would pass too.
@@ -138,7 +138,7 @@ held 01 and 02 for missing volume and mute readback, which
 
 Claimed as proven but still to be read by the manager: MPV-01 to 20, VLC-01 and 02,
 PLAY-13 and 14, and the DESK and DISP rows in
-`crates/lively-player-media/PARITY_EVIDENCE.md`.
+`docs/PARITY_EVIDENCE.md` (Media Player and Desktop section).
 
 ## Interface and combined checks, 2026-12-17 11:49
 
@@ -166,7 +166,7 @@ fixture has no display in it) and PLAY-14 (only the media player is tested, not 
 
 ## Core rows, 2026-12-17 13:40
 
-161 rows from the second pass in `crates/lively-core/PARITY_EVIDENCE.md`. The manager read
+161 rows from the second pass in `docs/PARITY_EVIDENCE.md` (Core section). The manager read
 the source changes, the service, start, playback, launch, migration and bundle tests, and
 accepted the other rows from the named tests and their results. Run again by the manager:
 format, strict Clippy, 72 core and 34 desktop unit tests, 75 shell tests and every isolated
