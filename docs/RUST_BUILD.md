@@ -1,9 +1,8 @@
 # Rust development build
 
-All automated parity checks (`570 / 789` rows in `docs/PARITY.md`) are verified;
-only the VM and manual checks in `docs/MANUAL_CHECKS.md` remain open. The C# source
-in `src/` remains in the repository as the behavior reference (and on the
-`old-lively` branch) until those manual checks are completed.
+[The parity ledger](PARITY.md) has 579 of 789 rows marked verified.
+[Manual checks](MANUAL_CHECKS.md) covers the 210 open rows. The C# source in
+`src/` and on the `old-lively` branch remains the behavior reference.
 
 Build on Windows x64 with the stable Rust MSVC toolchain, Visual Studio C++ build
 tools and Windows SDK, and PowerShell 7.2 or later. Web wallpapers require the

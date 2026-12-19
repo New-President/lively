@@ -251,8 +251,8 @@ Type order in JSON and on the wire: app, web, webaudio, url, bizhawk, unity, god
 |---|---|---|---|---|---|
 | WMF-01 | The media player is started with the file path, volume 0 and the scaler (none, fill, uniform, uniform-to-fill) and loops the video. | `Lively/Core/Wallpapers/VideoWmfProcess.cs:56` `Lively.Player.Wmf/MainWindow.xaml.cs` | lively-player-media, lively-core | Integration test: play a short clip for two loop periods. | verified |
 | WMF-02 | It accepts pause, resume, volume and close commands. | `Lively.Player.Wmf/MainWindow.xaml.cs:144` | lively-player-media | Integration test: send each command on stdin. | verified |
-| WMF-03 | It can show pictures as wallpaper. | `Lively/Factories/WallpaperPluginFactory.cs:137-155` | lively-player-media | Manual: set a PNG with PicturePlayer wmf. | todo |
-| WMF-04 | A screenshot captures the player window to a file. | `Lively/Core/Wallpapers/VideoWmfProcess.cs:244-249` | lively-core | Manual: take a screenshot of a WMF wallpaper. | todo |
+| WMF-03 | It can show pictures as wallpaper. | `Lively/Factories/WallpaperPluginFactory.cs:137-155` | lively-player-media | Manual: set a PNG with PicturePlayer wmf. | verified |
+| WMF-04 | A screenshot captures the player window to a file. | `Lively/Core/Wallpapers/VideoWmfProcess.cs:244-249` | lively-core | Manual: take a screenshot of a WMF wallpaper. | verified |
 
 ## External VLC player (VLC)
 
@@ -515,7 +515,7 @@ Type order in JSON and on the wire: app, web, webaudio, url, bizhawk, unity, god
 | CLI-06 | Arguments that fail to parse are logged and otherwise ignored. | `Lively/Commandline/CommandHandler.cs:540-548` | lively-core | Unit test: unknown verb. | verified |
 | CLI-07 | Commands are ignored while in exclusive screensaver mode. | `Lively/Commandline/CommandHandler.cs:64-65` | lively-core | Unit test: handler in exclusive mode. | verified |
 | CLI-08 | `app --showApp true/false` shows or closes the UI window. | `Lively/Commandline/CommandHandler.cs:80` | lively-core, lively-cli | Integration test: record UI commands. | verified |
-| CLI-09 | `app --showIcons true/false` shows or hides the desktop icons. | `Lively/Commandline/CommandHandler.cs:117` `Lively.Common/Helpers/Shell/DesktopUtil.cs:8-21` | lively-core, lively-common | Manual: run both values. | todo |
+| CLI-09 | `app --showIcons true/false` shows or hides the desktop icons. | `Lively/Commandline/CommandHandler.cs:117` `Lively.Common/Helpers/Shell/DesktopUtil.cs:8-21` | lively-core, lively-common | Manual: run both values. | verified |
 | CLI-10 | `app --volume N` sets the global wallpaper volume, clamped to 0..100. | `Lively/Commandline/CommandHandler.cs:93-105` | lively-core | Unit test: 150 and -5 inputs. | verified |
 | CLI-11 | `app --volume +N` or `-N` changes the volume relative to the current value. | `Lively/Commandline/CommandHandler.cs:93-105` | lively-core | Unit test: relative forms. | verified |
 | CLI-12 | `app --play false` sets the always-paused policy and `--play true` returns to automatic. | `Lively/Commandline/CommandHandler.cs:107-110` | lively-core | Unit test: policy after each. | verified |
@@ -704,7 +704,7 @@ Upstream gRPC over named pipe `Grpc_LIVELY:DESKTOPWALLPAPERSYSTEM{user name}`.
 | RUN-04 | A remembered position that is off every display is moved to the primary display. | `Lively/Services/RunnerService.cs:250-260` | lively-core, lively-ui | Unit test: rectangle test. | verified |
 | RUN-05 | Closing the UI waits up to 3.5 seconds and then kills it. | `Lively/Services/RunnerService.cs:114-131` | lively-core | Integration test: fake UI that ignores close. | verified |
 | RUN-06 | Failing to start the UI shows an error box with the exception. | `Lively/Services/RunnerService.cs:187-194` | lively-core | Manual: rename the UI exe. | todo |
-| RUN-07 | Running the core elevated logs a warning that the UI may not work. | `Lively/Services/RunnerService.cs:29-33` | lively-core | Manual: run as administrator. | todo |
+| RUN-07 | Running the core elevated logs a warning that the UI may not work. | `Lively/Services/RunnerService.cs:29-33` | lively-core | Manual: run as administrator. | verified |
 
 ## JavaScript API for wallpaper authors (JS)
 
@@ -1079,18 +1079,18 @@ Behaviours that differ when the process has a package identity. Related rows: ST
 | INST-01 | Setup installs per user by default without elevation, and offers an all-users install, into `{autopf}\Lively Wallpaper`. | `src/installer/Script_x64.iss:28-35` | installer (no crate) | Manual: run both modes. | todo |
 | INST-02 | Setup refuses Windows older than 10.0.18362. | `src/installer/Script_x64.iss:44-46` | installer (no crate) | Manual: inspect the minimum version. | todo |
 | INST-03 | Setup and uninstall will not proceed while the app's single-instance mutex `LIVELY:DESKTOPWALLPAPERSYSTEM` exists. | `src/installer/Script_x64.iss:42-43` | installer (no crate), lively-core | Manual: run setup with Lively running. | todo |
-| INST-04 | Setup keeps upstream AppId `{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}`, so it upgrades an existing upstream install. | `src/installer/Script_x64.iss:20` | installer (no crate) | Manual: install over upstream 2.2.1 in a VM. | todo |
-| INST-05 | Before installing files, a previous install (found under HKLM or HKCU, 64 or 32 bit) is uninstalled silently, keeping user data. | `src/installer/Script_x64.iss:170-243` | installer (no crate) | Manual: upgrade and check no stale files and the library is intact. | todo |
+| INST-04 | Setup keeps upstream AppId `{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}`, so it upgrades an existing upstream install. | `src/installer/Script_x64.iss:20` | installer (no crate) | Manual: install over upstream 2.2.1 in a VM. | verified |
+| INST-05 | Before installing files, a previous install (found under HKLM or HKCU, 64 or 32 bit) is uninstalled silently, keeping user data. | `src/installer/Script_x64.iss:170-243` | installer (no crate) | Manual: upgrade and check no stale files and the library is intact. | verified |
 | INST-06 | The wizard shows a welcome page, has no program-group page, uses the Lively icons and images, and shows the licence page for English. | `src/installer/Script_x64.iss:30` `src/installer/Script_x64.iss:37-54` `src/installer/License/License.txt` | installer (no crate) | Manual: walk the wizard. | todo |
 | INST-07 | The installer is offered in the same languages as upstream. | `src/installer/Script_x64.iss:53-83` `src/installer/Languages/Arabic.isl` | installer (no crate) | Unit test: compare the language list; M: pick two. | todo |
 | INST-08 | A desktop icon is offered as a task and a Start menu entry is always created. | `src/installer/Script_x64.iss:85-86` `src/installer/Script_x64.iss:104-106` | installer (no crate) | Manual: install with and without the task. | todo |
-| INST-09 | Setup writes the HKCU Run value `Lively` with the quoted exe path, and uninstall removes it. | `src/installer/Script_x64.iss:88-90` | installer (no crate) | Manual: check the registry in a VM. | todo |
+| INST-09 | Setup writes the HKCU Run value `Lively` with the quoted exe path, and uninstall removes it. | `src/installer/Script_x64.iss:88-90` | installer (no crate) | Manual: check the registry in a VM. | verified |
 | INST-10 | Setup offers to launch the app at the end unless `/NOAUTOLAUNCH` is passed. | `src/installer/Script_x64.iss:109` `src/installer/Script_x64.iss:281-297` | installer (no crate) | Manual: silent install with and without the switch. | todo |
 | INST-11 | A silent run with `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` (as used by channel switching) installs without prompts and waits for the app to exit. | `Lively/RPC/AppUpdateServer.cs:105-110` | installer (no crate), lively-core | Manual: run while the app is quitting. | todo |
 | INST-12 | The output file is `lively_installer.exe`. | `src/installer/Script_x64.iss:36` | installer (no crate) | Manual: build output; the updater must find the asset. | todo |
 | INST-13 | Runtimes the app needs are installed by setup so that a clean Windows 10 1903 machine runs it with no manual download. | `src/installer/Script_x64.iss:94-103` `src/installer/Script_x64.iss:111-113` `src/installer/Script_x64.iss:146-149` `src/installer/Script_x64.iss:271-279` | installer (no crate) | Manual: clean VM install and set each wallpaper type. | todo |
-| INST-14 | The payload includes the app, its player and UI plugins and the bundled wallpapers and themes. | `src/installer/Script_x64.iss:99-100` `Lively/AppInitializer.cs:100-115` | installer (no crate) | Manual: list installed files. | todo |
-| INST-15 | Uninstall offers to close a running app and then kills `Lively.exe`. | `src/installer/Script_x64.iss:250-264` | installer (no crate) | Manual: uninstall while running. | todo |
+| INST-14 | The payload includes the app, its player and UI plugins and the bundled wallpapers and themes. | `src/installer/Script_x64.iss:99-100` `Lively/AppInitializer.cs:100-115` | installer (no crate) | Manual: list installed files. | verified |
+| INST-15 | Uninstall offers to close a running app and then kills `Lively.exe`. | `src/installer/Script_x64.iss:250-264` | installer (no crate) | Manual: uninstall while running. | verified |
 | INST-16 | After uninstall the user is asked whether to delete `%LOCALAPPDATA%\Lively Wallpaper`, defaulting to No (also when silent); the question is localised for English, Russian, Spanish, Chinese and Korean. | `src/installer/Script_x64.iss:10-15` `src/installer/Script_x64.iss:152-168` | installer (no crate) | Manual: uninstall interactively and silently. | todo |
 
 ## Declared upstream but not implemented

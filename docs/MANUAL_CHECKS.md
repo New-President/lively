@@ -1,6 +1,6 @@
 # Manual parity checks
 
-Run one session at a time. Allow 10–15 minutes after preparing its files and build. The row IDs refer to [PARITY.md](PARITY.md). Record what you saw for each row. If a control, fixture or build is missing, record the row as blocked.
+These sessions cover the 210 open rows in the parity ledger. Run one session at a time. Allow 10–15 minutes after preparing its files and build. The row IDs refer to [PARITY.md](PARITY.md). Record what you saw for each row. If a control, fixture or build is missing, record the row as blocked.
 
 ## Test setup
 
@@ -209,8 +209,7 @@ Prepare a separate Windows test machine or VM with a disposable Rust profile and
 
 Prepare a separate Windows test machine or VM, a disposable Rust profile and an administrator test account.
 
-1. **RUN-07** Start the staged core as administrator and open its log. It warns that the UI may not work in an elevated run.
-2. **LIB-14** Open the elevated UI and go to Add Wallpaper. It warns that drag and drop is unavailable and opens the classic Win32 file dialog when you browse.
+1. **LIB-14** Start the staged core as administrator, open the elevated UI and go to Add Wallpaper. It warns that drag and drop is unavailable and opens the classic Win32 file dialog when you browse.
 
 ### 24. Tray menu basics — separate machine or VM
 
@@ -262,11 +261,10 @@ Prepare a normal Rust run with a disposable profile, a playing wallpaper and a f
 
 ### 30. Player windows, WMF and program volume — separate desktop or VM
 
-Prepare a normal Rust run with a disposable profile, the WMF player, a PNG, a short video and a harmless program wallpaper that plays audio. Select WMF for pictures in a test package without mpv. Have a folder for the screenshot.
+Prepare a normal Rust run with a disposable profile, the WMF player, a PNG, a short video and a harmless program wallpaper that plays audio. Select WMF for pictures in a test package without mpv.
 
-1. **WMF-03, PLAY-04** Apply the PNG and then the video. The picture and clip show as wallpapers without a player window flashing before attachment.
-2. **WMF-04** Run `Lively.exe screenshot --file "$capture"` from the staged directory with `$capture` set to a test JPEG path. The output file opens and contains the player window's current image.
-3. **APP-06** Apply the audio-playing program wallpaper and adjust wallpaper volume. The program's Windows mixer session follows the setting and its output changes audibly.
+1. **PLAY-04** Apply the PNG and then the video. The picture and clip show as wallpapers without a player window flashing before attachment.
+2. **APP-06** Apply the audio-playing program wallpaper and adjust wallpaper volume. The program's Windows mixer session follows the setting and its output changes audibly.
 
 ### 31. Windows wallpaper and icon changes — separate desktop or VM
 
@@ -275,7 +273,6 @@ Prepare a normal Rust run with a disposable profile, a known Windows background,
 1. **PIC-01, PIC-02** Select `winApi` for pictures, apply the PNG and close it from Lively. The selected display's Windows background changes without a player process and keeps the PNG after closing.
 2. **DESK-23** Apply a video with Desktop Picture disabled, then close it. The desktop redraws to the current Windows background and no video frame remains.
 3. **DESK-24, SET-57** Enable Desktop Picture, apply the video, let it load and quit the Rust app. The Windows background is a captured frame of the video.
-4. **CLI-09** In a test Rust run, call `Lively.exe app --showIcons false` and then `Lively.exe app --showIcons true`. Windows desktop icons disappear and return.
 
 ### 32. Classic and raised desktop layers — Windows 10 and Windows 11 test machines or VMs
 
@@ -463,7 +460,6 @@ Prepare the built Rust installer and its source, a fake update release, and a VM
 Prepare a clean Windows 10 1903 VM, a disposable user, the Rust installer with its offline prerequisites and local samples for the supported wallpaper types.
 
 1. **INST-13** Install and launch without fetching prerequisites yourself. Exercise the supported wallpaper types. Setup installs needed runtimes and the app applies the sample wallpapers.
-2. **INST-14** Inspect the installed files and first-run bundle. The directory contains the app, UI and players, and the bundles supply wallpapers and themes.
 
 ### 56. Installer while running and automatic launch — separate test VM
 
@@ -478,15 +474,12 @@ Prepare a disposable Rust install, an updated Rust installer, setup logs, and a 
 
 Prepare a snapshot of a disposable Rust install with sample data. Have installer variants or language selections for English, Russian, Spanish, Chinese and Korean.
 
-1. **INST-15** Uninstall with the test app running. Accept the offer to close it. The owned `Lively.exe` ends and uninstall continues.
-2. **INST-16** Uninstall interactively and silently from the test snapshots. Check the prompt in the five languages. The data-folder question appears in the selected language, defaults to No and retains the sample data when declined.
+1. **INST-16** Uninstall interactively and silently from the test snapshots. Check the prompt in the five languages. The data-folder question appears in the selected language, defaults to No and retains the sample data when declined.
 
 ### 58. Upgrade from upstream Inno — separate test VM
 
-Prepare a snapshot with upstream Lively 2.2.1 in a disposable Windows user, a sample wallpaper assignment and an app rule. Build the Rust installer for upstream replacement. Keep the test profile files and old payload list for comparison.
+Prepare a snapshot with upstream Lively 2.2.1 in a disposable Windows user. Use upstream to assign a sample wallpaper and create an app rule. Save copies of the test profile files, close upstream and install the Rust build with upstream replacement enabled.
 
-1. **INST-04, INST-05** Close the upstream test install and run the Rust upgrade. Check the same install's AppId `{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}` and setup log. The previous version is silently uninstalled, obsolete files disappear, and the sample library remains.
-2. **FIRST-25** Launch the upgraded Rust build. The saved assignments and app rules are present, and the upstream `WallpaperLayout.json` and `AppRules.json` load with their existing values.
-3. **INST-09** Inspect the test account's Run value after install and after uninstall. `Lively` points to the quoted executable path after install and is removed by uninstall.
+1. **FIRST-25** Launch the upgraded Rust build. The saved assignments and app rules are present, and the upstream `WallpaperLayout.json` and `AppRules.json` load with their existing values.
 
 

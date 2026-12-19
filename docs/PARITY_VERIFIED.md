@@ -1,5 +1,32 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Windows Sandbox
+
+These nine rows passed with the release build from `c26eb6de` on Windows 11
+Sandbox build 28000. Setup installed the VC++ runtime before the desktop checks
+launched the staged binaries. The upgrade ran in a separate guest with upstream
+Lively 2.2.1.0 installed first.
+
+| Row | Evidence |
+|---|---|
+| WMF-03 | `scripts/sandbox-verify.ps1` applied a PNG through `Livelycu.exe` and observed the WMF player's window attached to the desktop. |
+| WMF-04 | The production screenshot command saved a 1920×1000 JPEG from that player. The center pixel matched the green fixture within JPEG tolerance. |
+| CLI-09 | The production `app --showIcons` command hid and restored Explorer's desktop icon list. The test checked visibility after each call. |
+| RUN-07 | The elevated core logged `Process is running elevated, UI may not function properly.` The test checked the log from that launch. |
+| INST-04 | Rust Setup upgraded upstream 2.2.1.0 under the same registered Inno Setup AppId. |
+| INST-05 | The per-user 64-bit upgrade silently removed the previous install and 52 obsolete files. The hashes of all five seeded profile files matched before and after Setup. Other registry views were outside this guest run. |
+| INST-09 | The installer wrote the quoted path to the HKCU `Lively` Run value. The uninstaller removed it. |
+| INST-14 | The 654 installed files matched the package manifest, including the core, UI, players, and wallpaper and theme bundles. |
+| INST-15 | The uninstall log recorded the prompt to close Lively while the upgraded core was running. Silent uninstall accepted the prompt, the owned core exited, and uninstall completed. |
+
+Explorer recovery (DESK-11) failed in the guest. The run confirmed process cleanup
+after a core kill and after orderly shutdown. The WDOG-06 desktop redraw and
+START-25 tray removal and desktop refresh still need checks. The upgrade restored
+the test wallpaper and preserved the app-rule fixture. FIRST-25 still needs
+upstream-created sample files and confirmation that the migrated rule takes effect.
+
+## 2026-12-16 initial review
+
 Reviewed on 2026-12-16 against the upstream source, Rust implementation, meaningful
 test assertions and component validation output. Only these complete acceptance
 rows have been marked `verified` in `PARITY.md`; this is not full product parity.

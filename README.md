@@ -11,7 +11,7 @@
 <p align="center">
   <strong>Platform:</strong> Windows x64 ·
   <strong>Toolchain:</strong> Rust 2024 Edition ·
-  <strong>Parity:</strong> 570 / 789 verified ·
+  <strong>Parity:</strong> 579 / 789 verified ·
   <strong>CI:</strong> <a href=".github/workflows/ci.yml">GitHub Actions (Windows)</a> ·
   <strong>License:</strong> <a href="LICENSE">GPL-3.0</a>
 </p>
@@ -22,8 +22,8 @@
 
 The Rust rewrite builds on Windows x64. Feature parity, performance validation, and installer verification are in progress.
 
-* **Parity:** **570 / 789** rows marked verified in [docs/PARITY.md](docs/PARITY.md). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
-* **Manual checks:** The **219** open parity rows have grouped verification steps in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) (plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a disposable VM).
+* **Parity:** **579 / 789** rows marked verified in [docs/PARITY.md](docs/PARITY.md). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
+* **Manual checks:** The **210** open parity rows have grouped verification steps in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) (plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1` in Windows Sandbox or a disposable VM).
 * **Repository branches:**
   * **`lively-rs`** *(default branch)* — Active Rust rewrite.
   * **`old-lively`** — Original upstream C# Lively Wallpaper 2.2.1.0 codebase (`core-separation`).
@@ -145,7 +145,7 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Process model, IPC, compatibility, and performance rules
 * [docs/RUST_BUILD.md](docs/RUST_BUILD.md) — Detailed build, staging, and isolated-run instructions
 * [docs/PARITY.md](docs/PARITY.md) & [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) — Full 789-row parity matrix and verification log
-* [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) — The 219 remaining manual, hardware, and VM verification steps
+* [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) — Checks for the 210 open parity rows
 * [bench/RESULTS.md](bench/RESULTS.md) — `old-lively` vs. `lively-rs` runtime, latency, and size comparison
 * [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) & [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md) — `old-lively` vs. `lively-rs` installer size breakdown and locked crate notices
 
