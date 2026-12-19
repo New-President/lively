@@ -2,7 +2,7 @@
 
 ## Checkpoint 2026-12-20 — Windows Sandbox verification
 
-The Sandbox results close nine parity rows. The ledger now has 579 of 789 rows verified, with 210 open. See [reviewed parity evidence](PARITY_VERIFIED.md#2026-12-20-windows-sandbox).
+The Sandbox results close nine parity rows. The ledger now has 579 of 789 rows verified, with 210 open — split into 161 automated checks ([AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md): 78 host-automated, 83 VM/Sandbox-automated) and 49 manual checks ([MANUAL_CHECKS.md](MANUAL_CHECKS.md)). See [reviewed parity evidence](PARITY_VERIFIED.md#2026-12-20-windows-sandbox).
 
 - Fixed startup detection of the packaged native media player. Startup and the player launcher now use the same filename. The Sandbox harness runs Setup first to provision the VC++ runtime and uses a fixture inside the guest library.
 - On Windows 11 Sandbox build 28000, nine of ten automated groups passed. The clean install and uninstall verified all 654 payload hashes, shortcuts, startup registration and profile retention. WMF attached to the desktop and captured the fixture. Icon toggling, elevation logging, watchdog cleanup and orderly shutdown also passed.

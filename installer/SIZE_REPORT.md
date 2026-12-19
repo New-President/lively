@@ -37,7 +37,7 @@ The seven Rust executables account for 38.04 MiB of the 330.71 MiB staged payloa
 
 1. **Optional player downloads:** Moving standalone VLC (`179.72 MiB`) and/or `mpv` (`63.52 MiB`) to verified on-demand downloads (or a separate player pack) would shrink the initial installer significantly while keeping those backends available.
 2. **Downloadable wallpaper/theme packs:** Bundled ZIPs total `34.03 MiB` (already above `20.8 MiB`) and expand to `43.25 MiB` on first run; moving them to first-run downloads requires defining offline behavior.
-3. **Clean-VM verification:** Runtime checks for installed/missing WebView2, network failure, in-place upgrade from `old-lively`, and uninstallation remain part of the VM checklist in `docs/MANUAL_CHECKS.md`.
+3. **Clean-VM verification:** Unattended VM/Sandbox checks for installed/missing WebView2, network failure, silent install modes, and in-place upgrade from `old-lively` are tracked in `docs/AUTOMATED_CHECKS.md`; interactive wizard and uninstall prompts remain in `docs/MANUAL_CHECKS.md`.
 
 ## Reproduction
 

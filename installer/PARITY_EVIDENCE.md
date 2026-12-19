@@ -3,8 +3,11 @@
 The original audit inspected the installer source. Packaging and compiler checks
 are covered by `python -m unittest -v` from `installer/tests`. The Windows Sandbox
 run on 2026-12-20 adds install, upgrade and uninstall evidence for five rows.
-See [reviewed parity evidence](../docs/PARITY_VERIFIED.md#2026-12-20-windows-sandbox)
-and [installer size results](SIZE_REPORT.md).
+See [reviewed parity evidence](../docs/PARITY_VERIFIED.md#2026-12-20-windows-sandbox),
+[installer size results](SIZE_REPORT.md), [automated checks](../docs/AUTOMATED_CHECKS.md)
+(`INST-02`, `INST-12` host-automated; `INST-01`, `INST-03`, `INST-08`, `INST-10`,
+`INST-11`, `INST-13`, `PKG-02` VM/Sandbox-automated), and
+[manual checks](../docs/MANUAL_CHECKS.md) (`INST-06`, `INST-07`, `INST-16`).
 
 | Row | Status | Evidence | Remaining step |
 |---|---|---|---|

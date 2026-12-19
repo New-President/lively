@@ -1,7 +1,9 @@
 # Rust development build
 
 [The parity ledger](PARITY.md) has 579 of 789 rows marked verified.
-[Manual checks](MANUAL_CHECKS.md) covers the 210 open rows. The C# source in
+[Automated checks](AUTOMATED_CHECKS.md) tracks 161 automated open rows (78 host,
+83 VM/Sandbox), and [Manual checks](MANUAL_CHECKS.md) covers the 49 remaining
+manual rows. The C# source in
 `src/` and on the `old-lively` branch remains the behavior reference.
 
 Build on Windows x64 with the stable Rust MSVC toolchain, Visual Studio C++ build
