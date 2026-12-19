@@ -3,8 +3,8 @@
 Guest-side automated parity verifier for Windows Sandbox or a disposable Windows VM.
 .DESCRIPTION
 Exercises real desktop/WorkerW attachment, Explorer crash recovery, watchdog cleanup, WMF desktop
-screenshot capture, desktop icon toggling, elevation logging, screensaver stub standalone check,
-Windows theme change handling, and optional silent Inno Setup install/uninstall checks.
+screenshot capture, desktop icon toggling, elevation logging, standalone screensaver launch,
+and optional silent Inno Setup install/uninstall checks.
 Refuses to run on a normal host machine unless -AllowNonSandbox is passed explicitly.
 #>
 [CmdletBinding()]
@@ -45,6 +45,30 @@ function Invoke-Check {
     } catch {
         Add-Result -Row $Row -Status 'FAIL' -Detail $_.Exception.Message
     }
+}
+
+function Invoke-GuestCli {
+    param([string[]]$Words)
+    $ErrorActionPreference = 'Continue'
+    $reply = & $cliExe @Words 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "CLI $($Words[0]) failed with exit code ${LASTEXITCODE}: $reply" }
+}
+
+function Test-GuestCoreReady {
+    $ErrorActionPreference = 'Continue'
+    $null = & $cliExe app 2>&1
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Wait-GuestCondition {
+    param([string]$Description, [scriptblock]$Condition, [int]$Seconds = 30)
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
+        $result = & $Condition
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timed out waiting for $Description"
 }
 
 # Inline Win32 helpers for desktop layer, icon visibility, and mutex checks.
@@ -139,7 +163,8 @@ try {
     $runName = if ($identityUpstream) { 'Lively' } else { 'LivelyRust' }
 
     # Create a tiny solid-green BMP/PNG fixture inside the guest for WMF & WinAPI wallpaper checks.
-    $fixtureDir = 'C:\LivelyGuest\fixtures\green-pic'
+    $library = 'C:\LivelyGuest\Library'
+    $fixtureDir = Join-Path $library 'wallpapers\green-pic'
     $null = New-Item -ItemType Directory -Path $fixtureDir -Force
     Add-Type -AssemblyName System.Drawing
     $bmp = [Drawing.Bitmap]::new(160, 120)
@@ -153,8 +178,8 @@ try {
         @{ Title = 'SandboxGreen'; Type = 11; FileName = 'green.png'; IsAbsolutePath = $false } | ConvertTo-Json -Compress
     )
 
-    # 1. SCR2-09: standalone screensaver stub size and clean unknown-arg exit.
-    Invoke-Check 'SCR2-09' {
+    # 1. Part of SCR2-09: standalone screensaver launch and clean unknown-arg exit.
+    Invoke-Check 'SCR2-09 (launch)' {
         if (-not (Test-Path -LiteralPath $scrExe -PathType Leaf)) { throw 'Lively.scr missing from package' }
         $bytes = (Get-Item -LiteralPath $scrExe).Length
         $p = Start-Process -FilePath $scrExe -ArgumentList '/x' -PassThru -Wait -NoNewWindow
@@ -163,48 +188,112 @@ try {
     }
 
     # Pre-seed settings so WMF is used for pictures and first-run splash doesn't block automation.
+    # With mpv installed, pictures use mpv at startup. Exercise the supported
+    # WMF fallback without removing any files from the package.
+    $env:LIVELY_MPV = Join-Path $workPkg 'absent-mpv-for-wmf-fixture.exe'
     $null = New-Item -ItemType Directory -Path $dataDir -Force
     Set-Content -LiteralPath (Join-Path $dataDir 'Settings.json') -Encoding utf8 -Value (
-        @{ IsFirstRun = $false; Startup = $true; PicturePlayer = 3; VideoPlayer = 0; SysTrayIcon = $true } | ConvertTo-Json
+        @{ IsFirstRun = $false; Startup = $true; PicturePlayer = 3; VideoPlayer = 0; SysTrayIcon = $true; WallpaperDir = $library } | ConvertTo-Json
     )
 
+    # Check install and uninstall first. Setup provisions the VC runtime needed by
+    # the staged core and CLI in a clean guest.
+    if ($InstallerPath -and (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
+        Invoke-Check 'INST-01/08/09/10/14/16' {
+            $profileFiles = @('Settings.json', 'AppRules.json', 'WallpaperLayout.json') |
+                ForEach-Object { Join-Path $dataDir $_ } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+                ForEach-Object { Get-FileHash -LiteralPath $_ }
+            if (-not $profileFiles) { throw 'No guest profile files to check for retention' }
+            $setupLog = Join-Path $OutputDirectory 'setup.log'
+            $instProc = Start-Process -FilePath $InstallerPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NOAUTOLAUNCH /NORESTART /TASKS=desktopicon /LOG=`"$setupLog`"" -PassThru -Wait
+            if ($instProc.ExitCode -ne 0) { throw "Silent install exited with $($instProc.ExitCode)" }
+            if (Get-Process -Name 'Lively' -ErrorAction SilentlyContinue) { throw '/NOAUTOLAUNCH still launched Lively.exe' }
+
+            $candidates = @(
+                (Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper Rust'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper'),
+                (Join-Path $env:ProgramFiles 'Lively Wallpaper Rust'),
+                (Join-Path $env:ProgramFiles 'Lively Wallpaper')
+            )
+            $installDir = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Lively.exe') } | Select-Object -First 1
+            if (-not $installDir) { throw 'Installed Lively.exe not found in expected install paths' }
+            $productName = Split-Path -Leaf $installDir
+            foreach ($folder in 'Programs', 'DesktopDirectory') {
+                $shortcut = Join-Path ([Environment]::GetFolderPath($folder)) "$productName.lnk"
+                if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw "Missing shortcut: $shortcut" }
+            }
+            $registryPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+            $expected = '"' + (Join-Path $installDir 'Lively.exe') + '"'
+            if ((Get-Item -LiteralPath $registryPath).GetValue($runName) -cne $expected) {
+                throw 'Install did not register the quoted executable path'
+            }
+            $manifest = Get-Content -LiteralPath (Join-Path $installDir 'package.json') -Raw | ConvertFrom-Json
+            foreach ($file in $manifest.files) {
+                $installed = Join-Path $installDir $file.path
+                if ((Get-FileHash -LiteralPath $installed).Hash -ne $file.sha256) { throw "Installed file differs: $($file.path)" }
+            }
+
+            $unins = Join-Path $installDir 'unins000.exe'
+            if (-not (Test-Path -LiteralPath $unins -PathType Leaf)) { throw "Uninstaller missing: $unins" }
+            $uninstallLog = Join-Path $OutputDirectory 'uninstall.log'
+            $uninsProc = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$uninstallLog`"" -PassThru -Wait
+            if ($uninsProc.ExitCode -ne 0) { throw "Silent uninstall exited with $($uninsProc.ExitCode)" }
+            if (Test-Path -LiteralPath (Join-Path $installDir 'Lively.exe')) { throw 'Uninstall left the executable' }
+            $runKey = Get-Item -LiteralPath $registryPath -ErrorAction SilentlyContinue
+            if ($null -ne $runKey -and $runKey.GetValue($runName)) { throw 'Uninstall left the Run value' }
+            foreach ($file in $profileFiles) {
+                if ((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash) { throw "Profile file changed: $($file.Path)" }
+            }
+            "Silent install and uninstall passed. $($manifest.files.Count) payload hashes, shortcuts, startup registration and profile retention checked."
+        }
+    } else {
+        Add-Result -Row 'INST-01..16' -Status 'SKIP' -Detail 'No -InstallerPath supplied'
+    }
+
+    if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\vcruntime140.dll') -PathType Leaf)) {
+        throw 'Guest lacks the Visual C++ x64 runtime. Supply the installer or provision the runtime in the guest.'
+    }
     # Launch real core (attached to real Sandbox desktop).
     $coreProc = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
-    Start-Sleep -Seconds 4
-    if ($coreProc.HasExited) { throw "Core exited prematurely with code $($coreProc.ExitCode)" }
+    $null = Wait-GuestCondition 'core IPC readiness' {
+        if ($coreProc.HasExited) { throw "Core exited prematurely with code $($coreProc.ExitCode)" }
+        Test-GuestCoreReady
+    }
 
     # 2. START-21 / SET-04: startup Run registry value.
     Invoke-Check 'START-21/SET-04' {
-        $reg = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
-        $val = $reg.$runName
-        if (-not $val -or $val -notlike "*Lively.exe*") { throw "Expected HKCU Run\$runName to point at Lively.exe, got: $val" }
+        $val = (Get-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').GetValue($runName)
+        $expected = '"' + $coreExe + '"'
+        if ($val -cne $expected) { throw "Expected HKCU Run\$runName to contain $expected, got: $val" }
         "HKCU Run\$runName = $val"
     }
 
     # 3. RUN-07: elevated launch warning in core log (Sandbox runs elevated).
     Invoke-Check 'RUN-07' {
         $logDir = Join-Path $dataDir 'logs'
-        $logText = (Get-ChildItem -Path $logDir -Filter '*.txt' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
-        if ($logText -notmatch '(?i)admin|elevat') { throw "No elevation warning found in $logDir" }
+        $started = $coreProc.StartTime.AddSeconds(-1)
+        $logText = (Get-ChildItem -Path $logDir -Filter '*.txt' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $started } |
+            ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+        if ($logText -notmatch 'Process is running elevated') { throw 'No elevation warning for this guest core launch' }
         'Core logged elevation warning'
     }
 
     # 4. DESK-01/02/04/05 + WMF-03: apply WMF picture wallpaper and verify parenting under Progman/WorkerW.
     Invoke-Check 'DESK-01/02/04/05/WMF-03' {
-        $null = & $cliExe setwp --file "`"$fixtureDir`""
-        Start-Sleep -Seconds 3
-        $media = @(Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue)
-        if ($media.Count -lt 1) { throw 'Lively.Player.Media.exe did not start for WMF picture' }
-        $attached = $media | Where-Object { [SandboxWin32]::HasChildOwnedByPid([uint32]$_.Id) }
-        if (-not $attached) { throw 'Media player window is not parented under Progman or WorkerW' }
-        "Attached player PID=$($attached[0].Id) beneath desktop layer"
+        Invoke-GuestCli @('setwp', '--file', $fixtureDir)
+        $attached = Wait-GuestCondition 'media-player window under Progman or WorkerW' {
+            Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue |
+                Where-Object { [SandboxWin32]::HasChildOwnedByPid([uint32]$_.Id) } | Select-Object -First 1
+        }
+        "Attached player PID=$($attached.Id) beneath desktop layer"
     }
 
     # 5. WMF-04: real desktop screenshot capture via CLI.
     Invoke-Check 'WMF-04' {
         $shot = Join-Path $OutputDirectory 'wmf-desktop-shot.jpg'
-        $null = & $cliExe screenshot --file "`"$shot`""
-        Start-Sleep -Seconds 2
+        Invoke-GuestCli @('screenshot', '--file', $shot)
         if (-not (Test-Path -LiteralPath $shot -PathType Leaf)) { throw "Screenshot file not created: $shot" }
         $img = [Drawing.Bitmap]::FromFile($shot)
         try {
@@ -220,11 +309,9 @@ try {
     Invoke-Check 'CLI-09' {
         $lv = [SandboxWin32]::FindDesktopListView()
         if ($lv -eq [IntPtr]::Zero) { throw 'SysListView32 not found' }
-        $null = & $cliExe app --showIcons false
-        Start-Sleep -Seconds 1
+        Invoke-GuestCli @('app', '--showIcons', 'false')
         $hidden = -not [SandboxWin32]::IsWindowVisible($lv)
-        $null = & $cliExe app --showIcons true
-        Start-Sleep -Seconds 1
+        Invoke-GuestCli @('app', '--showIcons', 'true')
         $shown = [SandboxWin32]::IsWindowVisible($lv)
         if (-not $hidden -or -not $shown) { throw "Icon toggle failed: hidden=$hidden shown=$shown" }
         'Desktop icons hid and restored cleanly'
@@ -232,19 +319,41 @@ try {
 
     # 7. DESK-11: Explorer restart recovery.
     Invoke-Check 'DESK-11' {
-        Stop-Process -Name 'explorer' -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 2
+        if (-not (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue)) {
+            throw 'The fixture was not playing before restarting Explorer'
+        }
+        $explorer = @(Get-Process -Name 'explorer')
+        $oldIds = $explorer.Id
+        $explorer | Stop-Process -Force
         if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
             Start-Process 'explorer.exe'
         }
-        Start-Sleep -Seconds 5
-        $media = @(Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue)
-        if ($media.Count -lt 1) { throw 'Wallpaper player did not recover after Explorer restart' }
-        "Wallpaper recovered after Explorer restart (player PID=$($media[0].Id))"
+        $newExplorer = Wait-GuestCondition 'restarted Explorer' {
+            Get-Process -Name 'explorer' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Id -notin $oldIds } | Select-Object -First 1
+        }
+        $media = Wait-GuestCondition 'reattached media player after Explorer restart' {
+            Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue |
+                Where-Object { [SandboxWin32]::HasChildOwnedByPid([uint32]$_.Id) } | Select-Object -First 1
+        }
+        "Explorer PID=$($newExplorer.Id), attached player PID=$($media.Id)"
     }
 
     # 8. WDOG-06: kill core abruptly and verify watchdog cleans up the player.
     Invoke-Check 'WDOG-06' {
+        if (-not (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue)) {
+            # The preceding Explorer check can leave the desktop layer unavailable.
+            # Start a new core so watchdog cleanup has an independent fixture.
+            Invoke-GuestCli @('app', '--shutdown', 'true')
+            if (-not $coreProc.WaitForExit(10000)) { throw 'Core did not exit before the watchdog fixture' }
+            $script:coreProc = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
+            $null = Wait-GuestCondition 'watchdog fixture core readiness' { Test-GuestCoreReady }
+            Invoke-GuestCli @('setwp', '--file', $fixtureDir)
+        }
+        $null = Wait-GuestCondition 'a running media player and watchdog before killing the core' {
+            (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue) -and
+                (Get-Process -Name 'Lively.Watchdog' -ErrorAction SilentlyContinue)
+        }
         Stop-Process -Id $coreProc.Id -Force
         $deadline = [DateTime]::UtcNow.AddSeconds(10)
         while ((Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue) -and ([DateTime]::UtcNow -lt $deadline)) {
@@ -258,45 +367,40 @@ try {
 
     # 9. START-25: restart core, then verify clean orderly shutdown.
     Invoke-Check 'START-25' {
+        if (-not $coreProc.HasExited) {
+            Invoke-GuestCli @('app', '--shutdown', 'true')
+            if (-not $coreProc.WaitForExit(10000)) { throw 'Original guest core did not exit' }
+        }
         $core2 = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
-        Start-Sleep -Seconds 3
-        $null = & $cliExe app --shutdown true
+        $null = Wait-GuestCondition 'restarted core IPC readiness' {
+            if ($core2.HasExited) { throw "Restarted core exited with code $($core2.ExitCode)" }
+            Test-GuestCoreReady
+        }
+        Invoke-GuestCli @('setwp', '--file', $fixtureDir)
+        $null = Wait-GuestCondition 'media player before orderly shutdown' {
+            Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue
+        }
+        Invoke-GuestCli @('app', '--shutdown', 'true')
         if (-not $core2.WaitForExit(10000)) {
             Stop-Process -Id $core2.Id -Force -ErrorAction SilentlyContinue
             throw 'Core did not exit within 10s after app --shutdown true'
         }
+        if ($core2.ExitCode -ne 0) { throw "Core exited with code $($core2.ExitCode)" }
+        $null = Wait-GuestCondition 'media player and watchdog exit after orderly shutdown' {
+            -not (Get-Process -Name 'Lively.Player.Media','Lively.Watchdog' -ErrorAction SilentlyContinue)
+        } -Seconds 10
         "Orderly shutdown exit code=$($core2.ExitCode)"
     }
 
-    # 10. Optional Inno Setup installer checks (INST-01, INST-08, INST-09, INST-10, INST-14, INST-16).
-    if ($InstallerPath -and (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
-        Invoke-Check 'INST-01/08/09/10/14/16' {
-            $instProc = Start-Process -FilePath $InstallerPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NOAUTOLAUNCH /NORESTART' -PassThru -Wait
-            if ($instProc.ExitCode -ne 0) { throw "Silent install exited with $($instProc.ExitCode)" }
-            if (Get-Process -Name 'Lively' -ErrorAction SilentlyContinue) { throw '/NOAUTOLAUNCH still launched Lively.exe' }
-
-            $candidates = @(
-                (Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper Rust'),
-                (Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper'),
-                (Join-Path $env:ProgramFiles 'Lively Wallpaper Rust'),
-                (Join-Path $env:ProgramFiles 'Lively Wallpaper')
-            )
-            $installDir = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Lively.exe') } | Select-Object -First 1
-            if (-not $installDir) { throw 'Installed Lively.exe not found in expected install paths' }
-
-            $unins = Join-Path $installDir 'unins000.exe'
-            if (-not (Test-Path -LiteralPath $unins -PathType Leaf)) { throw "Uninstaller missing: $unins" }
-            $uninsProc = Start-Process -FilePath $unins -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
-            if ($uninsProc.ExitCode -ne 0) { throw "Silent uninstall exited with $($uninsProc.ExitCode)" }
-            if (-not (Test-Path -LiteralPath $dataDir)) { throw "Silent uninstall deleted user data directory: $dataDir" }
-            "Silent install + /NOAUTOLAUNCH + silent uninstall preserving data OK ($installDir)"
-        }
-    } else {
-        Add-Result -Row 'INST-01..16' -Status 'SKIP' -Detail 'No -InstallerPath supplied'
-    }
 } catch {
     Add-Result -Row 'FATAL' -Status 'FAIL' -Detail $_.Exception.Message
 } finally {
+    $guestProfile = Get-Variable -Name dataDir -ValueOnly -ErrorAction SilentlyContinue
+    if ($guestProfile) {
+        Get-ChildItem -LiteralPath (Join-Path $guestProfile 'logs') -Filter '*.txt' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 4 |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $OutputDirectory "core-$($_.Name)") -ErrorAction SilentlyContinue }
+    }
     $payload = [ordered]@{
         completedAt = [DateTimeOffset]::UtcNow.ToString('o')
         user        = $env:USERNAME

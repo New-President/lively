@@ -28,7 +28,10 @@ impl Installed {
         };
         Self {
             mpv: found("LIVELY_MPV", "plugins/mpv/mpv.exe"),
-            media: found("LIVELY_MEDIA_PLAYER", "lively-player-media.exe"),
+            media: found(
+                "LIVELY_MEDIA_PLAYER",
+                lively_player_media::launch::PLAYER_EXE,
+            ),
             vlc: found("LIVELY_VLC", constants::player_paths::VLC),
         }
     }
