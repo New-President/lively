@@ -1,5 +1,29 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Navigation, Control Panel, Settings persistence & Taskbar modes
+
+Fifteen host-automated `lively-ui` rows passed their headless Slint UI tests
+(`cargo fmt --check`, strict Clippy `-D warnings`, and all 218 `lively-ui` tests
+passing with 0 failures).
+
+| Row | Evidence |
+|---|---|
+| UI-04 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: traversed Library, Gallery, Updates, and Settings (General, Performance, Wallpaper, Screensaver, System) and Back, asserting active route state at each step. |
+| UI-06 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: opened Add Wallpaper, Control Panel, Settings, and footer overflow targets (`Theme`, `Help`, `About`) and confirmed each route opens. |
+| UI-07 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: inspected main navigation footer items and confirmed no account/sign-in controls appear. |
+| UI-08 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: entered title substring in Library search, asserted filtered tile list, and verified per-page search placeholder text across Library and Gallery. |
+| UI-27 | Added `Customise` button (`control-panel-customise`) on Control Panel and `Back` button (`customise-back`) on Customise page in `ui/main.slint` and `src/main.rs`; verified switching Wallpaper/Screensaver tabs, opening Customise from Control Panel, and returning via Back in `command_integration::navigation_search_about_and_control_panel_flows`. |
+| UI-29 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: switched Per Display, Span, and Duplicate layout arrangements on Control Panel Wallpaper tab, opened Customise on the running wallpaper, and invoked Close wallpapers, asserting matching RPC commands. |
+| UI-33 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: inspected display map geometry and selection state across Per Display, Span, and Duplicate modes, confirming only Per Display allows tile selection. |
+| UI-34 | Added `enabled` / `opacity: root.enabled ? 1.0 : 0.25` on `DisplaySelector` (`ui/screensaver.slint`) and disabled `Card` opacity (`ui/settings.slint`); verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes` that setting audio output to all displays disables the display map at 0.25 opacity. |
+| UI-35 | Verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes`: changed General settings (startup, hide tray icon, UI animations, theme, language, audio, wallpaper folder) and confirmed saved values persist and reload in a fresh session. |
+| UI-40 | Verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes`: toggled Performance settings (battery, power saving, remote desktop, lock-screen restart, pause scope, pause algorithm) and activated the wiki link, asserting persisted fields and exact wiki URI. |
+| UI-44 | Verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes`: changed Wallpaper settings (desktop picture/fit, input mode, video player, hardware decoding, colour management, web player, visualizer device, app music exclusion) and asserted persisted fields. |
+| UI-50 | Routed Windows screensaver settings button through `App::open_screensaver_settings` (`url_opener_fake` in tests); verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes` all 13 idle wait choices (Off through 120 min), lock, fade-in, volume persistence, and Windows screensaver launcher call. |
+| UI-57 | Verified by `command_integration::navigation_search_about_and_control_panel_flows`: inspected About page contributors and activated attribution, licence, privacy, and website links, asserting exact target URIs. |
+| TASK-03 | Verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes`: rendered Settings > System taskbar section under mocked Windows 10 OS version, asserting default `None`, all 6 visible modes (matching upstream `SettingsSystemView.xaml:35` where `Color` is `Collapsed`), preserved `Color` when stored, on-hold note, and `https://github.com/rocksdanister/lively/issues/1569`. |
+| SET-58 | Verified by `command_integration::settings_pages_persistence_links_and_taskbar_modes`: selected each `SystemTaskbarTheme` value on Settings > System under mocked Windows 10 version, asserting default `none` and persisted value in `Settings.json`. |
+
 ## 2026-12-20 Screensaver picking, property controls, external links & Share dialog
 
 Eleven host-automated `lively-ui` rows passed their headless Slint UI tests

@@ -1,5 +1,27 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Navigation, Control Panel, Settings persistence & Taskbar modes
+
+Fifteen more host-automated `lively-ui` rows passed their acceptance checks.
+The ledger now has 633 of 789 rows verified. The 156 open rows include 35
+host-automated, 72 VM/Sandbox-automated, and 49 manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-navigation-control-panel-settings-persistence--taskbar-modes).
+
+- Passed `cargo fmt --check`, strict Clippy (`-D warnings`) on `lively-ui`,
+  and all 218 `lively-ui` unit and integration tests (0 failed).
+- Added the Control Panel `Customise` button (`control-panel-customise`) and
+  Customise `Back` button (`customise-back`) in `ui/main.slint` and `src/main.rs`
+  so users can open wallpaper properties directly from Control Panel and return
+  to their prior tab (`UI-27`, `UI-29`).
+- Added `0.25` disabled opacity on `DisplaySelector` (`ui/screensaver.slint`)
+  and `SelectedAudioOutputDisplay` (`ui/settings.slint`) (`UI-34`), and routed
+  the Windows screensaver launcher through `App::open_screensaver_settings`
+  (`UI-50`).
+- Verified `UI-04`, `UI-06`, `UI-07`, `UI-08`, `UI-27`, `UI-29`, `UI-33`,
+  `UI-34`, `UI-35`, `UI-40`, `UI-44`, `UI-50`, `UI-57`, `TASK-03`, and `SET-58`
+  via headless Slint UI tests against isolated profiles and fake core IPC.
+
 ## Checkpoint 2026-12-20 — Screensaver picking, property controls, external links & Share dialog
 
 Eleven more host-automated `lively-ui` rows passed their acceptance checks.

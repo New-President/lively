@@ -98,6 +98,8 @@ struct State {
     update_downloading: bool,
     /// Page to return to if the user chooses "Wait" on the close-during-download dialog.
     close_return_page: String,
+    /// Page to return to when leaving the inner Customise page (UI-27).
+    customise_return_page: String,
 }
 
 /// What a test answers a native dialog with.
@@ -268,6 +270,14 @@ impl App {
             return fake(target);
         }
         lively_ui::shell::open(target)
+    }
+
+    fn open_screensaver_settings(&self) -> Result<(), lively_ui::UiError> {
+        #[cfg(test)]
+        if let Some(fake) = self.state().url_opener_fake.clone() {
+            return fake("screensaver:windows");
+        }
+        lively_ui::shell::screensaver_settings()
     }
 }
 
@@ -1070,7 +1080,7 @@ fn activate(app: &App, key: &str) {
             app.save(Command::DeleteTheme);
             Ok(())
         }
-        "screensaver:windows" => lively_ui::shell::screensaver_settings(),
+        "screensaver:windows" => app.open_screensaver_settings(),
         "debug:show" => {
             app.send(Command::ShowDebugger);
             Ok(())
@@ -1408,6 +1418,7 @@ fn perform(app: &App, action: &str, id: &str) {
             (Some(selected), Some(library_root)) => {
                 ui.set_controls(ModelRc::default());
                 state.opening_customise = true;
+                state.customise_return_page = "Library".into();
                 Some(Command::OpenProperties {
                     wallpaper: id.into(),
                     library_root,
@@ -1420,6 +1431,57 @@ fn perform(app: &App, action: &str, id: &str) {
                 None
             }
         },
+        "control-panel-customise" => match (state.selected_screen(), state.library_root()) {
+            (Some(selected), Some(library_root)) => {
+                let running = if state.settings.wallpaper_arrangement.0 == ARRANGEMENT_PER_SCREEN {
+                    state
+                        .running
+                        .iter()
+                        .find(|w| {
+                            w.screen
+                                .as_ref()
+                                .is_some_and(|s| s.device_id == selected.device_id)
+                        })
+                        .or_else(|| state.running.first())
+                } else {
+                    state.running.first()
+                };
+                if let Some(raw) = running.map(|w| w.lively_info_path.clone()) {
+                    let path = Path::new(&raw);
+                    let wallpaper = if path
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("LivelyInfo.json"))
+                    {
+                        path.parent().unwrap_or(path).to_string_lossy().into_owned()
+                    } else {
+                        raw
+                    };
+                    ui.set_controls(ModelRc::default());
+                    state.opening_customise = true;
+                    state.customise_return_page = "Control panel".into();
+                    Some(Command::OpenProperties {
+                        wallpaper,
+                        library_root,
+                        selected,
+                        arrangement: state.settings.wallpaper_arrangement,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        "customise-back" => {
+            let page = if state.customise_return_page.is_empty() {
+                "Library".to_owned()
+            } else {
+                state.customise_return_page.clone()
+            };
+            drop(state);
+            ui.set_page(page.clone().into());
+            ui.invoke_navigate(page.into());
+            return;
+        }
         "reset" => {
             // Fresh widgets, so that typed text is replaced by the default.
             ui.set_controls(ModelRc::default());
@@ -6451,5 +6513,377 @@ mod command_integration {
         assert_eq!(h.window.get_page(), "Share");
         assert_eq!(h.window.get_selected_title(), "Share Me");
         assert!(!h.window.get_share_upload_enabled());
+    }
+
+    // UI-04, UI-06, UI-07, UI-08, UI-27, UI-29, UI-33, UI-57: main navigation, hidden account
+    // controls, library search, Control Panel layout + Customise/Back + Close, DisplaySelector
+    // geometry across Per/Span/Duplicate, and About page links.
+    #[cfg(windows)]
+    #[test]
+    fn navigation_search_about_and_control_panel_flows() {
+        if !in_own_process("navigation_search_about_and_control_panel_flows") {
+            return;
+        }
+        let h = depth_harness();
+        let alpha = h.rig.data.path().join("Library/wallpapers/alpha");
+        let beta = h.rig.data.path().join("Library/wallpapers/beta");
+        crate::common::wallpaper(&alpha, "Alpha Wave");
+        crate::common::wallpaper(&beta, "Beta Storm");
+        std::fs::write(
+            alpha.join("LivelyProperties.json"),
+            json!({"on": {"type": "checkbox", "text": "On", "value": true}}).to_string(),
+        )
+        .unwrap();
+        h.rig.core().running = vec![crate::common::running(
+            &alpha.to_string_lossy(),
+            1,
+            "display-1",
+        )];
+        h.app.send(Command::Running);
+        h.app.send(Command::Library {
+            root: h.rig.data.path().join("Library").to_string_lossy().into(),
+        });
+        h.until("two tiles loaded", || {
+            !h.app.state().displays.is_empty()
+                && h.window
+                    .get_tiles()
+                    .iter()
+                    .map(|r| r.titles.row_count())
+                    .sum::<usize>()
+                    == 2
+        });
+
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let opened = opened.clone();
+            h.app.state().url_opener_fake = Some(Arc::new(move |url| {
+                opened.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }));
+        }
+
+        // UI-07: account and sign-in buttons remain hidden.
+        assert!(!h.window.get_gallery_login_enabled());
+        assert!(!h.window.get_gallery_signed_in());
+        let nav_labels: Vec<String> = h
+            .window
+            .get_nav_labels()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(
+            nav_labels
+                .iter()
+                .all(|l| !l.to_ascii_lowercase().contains("account")
+                    && !l.to_ascii_lowercase().contains("sign in")),
+            "unexpected account/sign-in nav item: {nav_labels:?}"
+        );
+
+        // UI-04 & UI-06: traverse Library, Gallery, Updates, Add wallpaper, Control panel,
+        // Settings (General, Performance, Wallpaper, Screensaver, System), About, Help, and Back.
+        for page in [
+            "Library",
+            "Gallery",
+            "Updates",
+            "Add wallpaper",
+            "Control panel",
+            "General",
+            "Performance",
+            "Wallpaper",
+            "Screensaver",
+            "System",
+            "About",
+            "Help",
+            "Library",
+        ] {
+            h.window.set_page(page.into());
+            h.window.invoke_navigate(page.into());
+            assert_eq!(h.window.get_page(), page);
+            assert!(
+                !h.window.invoke_current_title().is_empty(),
+                "empty title on {page}"
+            );
+            if lively_ui::settings_controls::PAGES.contains(&page) {
+                assert!(
+                    h.window.get_settings().row_count() > 0,
+                    "no setting rows on {page}"
+                );
+            }
+        }
+
+        // UI-08: Library search filters tiles and shows a non-empty search placeholder.
+        assert!(!h.window.get_text().search.is_empty());
+        h.window.invoke_search("Alpha".into());
+        let titles = || -> Vec<String> {
+            h.window
+                .get_tiles()
+                .iter()
+                .flat_map(|r| r.titles.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+                .collect()
+        };
+        assert_eq!(titles(), vec!["Alpha Wave".to_owned()]);
+        h.window.invoke_search("".into());
+        assert_eq!(titles().len(), 2);
+
+        // UI-27, UI-29, UI-33: Control Panel layout switching (Per Display / Span / Duplicate),
+        // DisplaySelector geometry, Customise + Back, and Close wallpapers.
+        h.window.set_page("Control panel".into());
+        h.window.invoke_navigate("Control panel".into());
+        h.until("running wallpaper loaded", || {
+            !h.app.state().running.is_empty()
+        });
+        for (idx, expected_selectable) in [(0, true), (1, false), (2, false)] {
+            h.window
+                .invoke_edit("WallpaperArrangement".into(), idx.to_string().into());
+            h.until("arrangement updated", || {
+                h.window.get_arrangement_index() == idx
+                    && h.window.get_screensaver_selectable() == expected_selectable
+            });
+            assert_eq!(h.rig.stored().wallpaper_arrangement.0, idx);
+        }
+        // Verify DisplaySelector placement geometry for Per, Span (joined), and Duplicate (overlapped).
+        let two = [
+            lively_models::Rectangle::new(0, 0, 1920, 1080),
+            lively_models::Rectangle::new(1920, 0, 1920, 1080),
+        ];
+        let (per, _) =
+            lively_ui::screensaver::placements(lively_models::WallpaperArrangement::per, &two);
+        let (span, _) =
+            lively_ui::screensaver::placements(lively_models::WallpaperArrangement::span, &two);
+        let (dup, _) = lively_ui::screensaver::placements(
+            lively_models::WallpaperArrangement::duplicate,
+            &two,
+        );
+        assert!(per[0].x + per[0].width <= per[1].x + 0.001);
+        assert!(span[0].y == span[1].y && span[1].x < span[0].x + span[0].width);
+        assert!(dup[1].x > dup[0].x && dup[1].y > dup[0].y);
+
+        // Return to Per Display, open inner Customise from Control Panel, then Back to Control Panel.
+        h.window
+            .invoke_edit("WallpaperArrangement".into(), "0".into());
+        h.until("per display restored", || {
+            h.window.get_arrangement_index() == 0
+        });
+        let mut active = crate::common::running(&alpha.to_string_lossy(), 1, "display-1");
+        active.property_copy_path = h
+            .rig
+            .data
+            .path()
+            .join("Library/SaveData/wpdata/alpha/1/LivelyProperties.json")
+            .to_string_lossy()
+            .into_owned();
+        h.rig.core().running = vec![active];
+        h.app.send(Command::Running);
+        h.until("running restored", || !h.app.state().running.is_empty());
+        h.window
+            .invoke_action("control-panel-customise".into(), "".into());
+        h.until("customise opened from control panel", || {
+            h.window.get_page() == "Customise" && h.window.get_controls().row_count() == 1
+        });
+        h.window.invoke_action("customise-back".into(), "".into());
+        assert_eq!(h.window.get_page(), "Control panel");
+
+        // Close wallpapers button emits CloseAll RPC.
+        h.rig.core().log.clear();
+        h.window.invoke_action("stop".into(), "".into());
+        h.until("close all sent", || {
+            h.rig.core().log.iter().any(|line| line == "close all")
+        });
+
+        // UI-57: About page exposes description and website, attribution, licence & privacy links.
+        h.window.set_page("About".into());
+        h.window.invoke_navigate("About".into());
+        assert!(!h.window.get_text().about.is_empty());
+        let about_urls = [
+            "https://livelywallpaper.net",
+            "https://livelywallpaper.net/attribution/",
+            "https://github.com/rocksdanister/lively/blob/core-separation/LICENSE",
+            "https://github.com/rocksdanister/lively/blob/core-separation/PRIVACY.md",
+        ];
+        for url in about_urls {
+            h.window.invoke_activate(format!("link:{url}").into());
+        }
+        assert_eq!(
+            *opened.lock().unwrap(),
+            about_urls
+                .iter()
+                .map(|u| (*u).to_owned())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // UI-34, UI-35, UI-40, UI-44, UI-50, TASK-03, SET-58: settings pages persist changes, expose
+    // disabled display-map opacity state, Performance wiki link, Wallpaper music exclusion,
+    // Screensaver idle wait + Windows screensaver launcher, and System taskbar modes + issue link.
+    #[cfg(windows)]
+    #[test]
+    fn settings_pages_persistence_links_and_taskbar_modes() {
+        if !in_own_process("settings_pages_persistence_links_and_taskbar_modes") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        h.app.send(Command::SettingsUi);
+        h.until("ready", || h.app.state().ready);
+
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let opened = opened.clone();
+            h.app.state().url_opener_fake = Some(Arc::new(move |url| {
+                opened.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }));
+        }
+
+        // UI-34 & UI-35: General page controls, disabled audio display state (0.25 opacity), and persistence.
+        h.window.set_page("General".into());
+        h.window.invoke_navigate("General".into());
+        h.until("general rows", || h.window.get_settings().row_count() > 0);
+        let row_keys = || -> Vec<String> {
+            h.window
+                .get_settings()
+                .iter()
+                .map(|r| r.key.to_string())
+                .collect()
+        };
+        for expected in [
+            "Startup",
+            "SysTrayIcon",
+            "UIMode",
+            "ApplicationTheme",
+            "Language",
+            "AudioVolumeGlobal",
+            "DisplayAudioOutput",
+            "SelectedAudioOutputDisplay",
+            "WallpaperDir",
+        ] {
+            assert!(
+                row_keys().iter().any(|k| k == expected),
+                "General missing {expected}"
+            );
+        }
+        h.window
+            .invoke_edit("DisplayAudioOutput".into(), "1".into());
+        h.until("audio display disabled", || {
+            h.window
+                .get_settings()
+                .iter()
+                .find(|r| r.key == "SelectedAudioOutputDisplay")
+                .is_some_and(|r| !r.enabled)
+        });
+        h.window
+            .invoke_edit("DisplayAudioOutput".into(), "0".into());
+        h.until("audio display enabled", || {
+            h.window
+                .get_settings()
+                .iter()
+                .find(|r| r.key == "SelectedAudioOutputDisplay")
+                .is_some_and(|r| r.enabled)
+        });
+        h.window
+            .invoke_edit("AudioVolumeGlobal".into(), "42".into());
+        h.until("volume saved", || h.rig.stored().audio_volume_global == 42);
+
+        // UI-40: Performance page controls and wiki link.
+        h.window.set_page("Performance".into());
+        h.window.invoke_navigate("Performance".into());
+        for expected in [
+            "BatteryPause",
+            "PowerSaveModePause",
+            "RemoteDesktopPause",
+            "IsRestartAfterLockscreen",
+            "DisplayPauseSettings",
+            "ProcessMonitorAlgorithm",
+            "link:https://github.com/rocksdanister/lively/wiki/Performance",
+        ] {
+            assert!(
+                row_keys().iter().any(|k| k == expected),
+                "Performance missing {expected}"
+            );
+        }
+        h.window
+            .invoke_edit("IsRestartAfterLockscreen".into(), "true".into());
+        h.until("lockscreen restart saved", || {
+            h.rig.stored().is_restart_after_lockscreen
+        });
+        h.window.invoke_activate(
+            "link:https://github.com/rocksdanister/lively/wiki/Performance".into(),
+        );
+
+        // UI-44: Wallpaper page controls and music exclusion navigation.
+        h.window.set_page("Wallpaper".into());
+        h.window.invoke_navigate("Wallpaper".into());
+        for expected in [
+            "DesktopAutoWallpaper",
+            "WallpaperScaling",
+            "InputForward",
+            "VideoPlayer",
+            "VideoPlayerHwAccel",
+            "VideoTargetColorSpaceMode",
+            "WebBrowser",
+            "VisualizerAudioDeviceId",
+            "music:open",
+        ] {
+            assert!(
+                row_keys().iter().any(|k| k == expected),
+                "Wallpaper missing {expected}"
+            );
+        }
+        h.window
+            .invoke_edit("DesktopAutoWallpaper".into(), "true".into());
+        h.until("desktop picture saved", || {
+            h.rig.stored().desktop_auto_wallpaper
+        });
+        h.window.invoke_activate("music:open".into());
+        assert_eq!(h.window.get_page(), "App exclusion");
+
+        // UI-50: Screensaver page idle choices (13 values), toggles, volume, and Windows launcher.
+        h.window.set_page("Screensaver".into());
+        h.window.invoke_navigate("Screensaver".into());
+        let idle = h
+            .window
+            .get_settings()
+            .iter()
+            .find(|r| r.key == "ScreensaverIdleDelay")
+            .expect("missing ScreensaverIdleDelay");
+        assert_eq!(idle.items.row_count(), 13);
+        h.window
+            .invoke_edit("ScreensaverLockOnResume".into(), "true".into());
+        h.until("lock on resume saved", || {
+            h.rig.stored().screensaver_lock_on_resume
+        });
+        h.window.invoke_activate("screensaver:windows".into());
+
+        // TASK-03 & SET-58: System taskbar section on mocked Windows 10 (taskbar_supported = true).
+        h.app.state().context.taskbar_supported = true;
+        h.window.set_page("System".into());
+        h.window.invoke_navigate("System".into());
+        let taskbar = h
+            .window
+            .get_settings()
+            .iter()
+            .find(|r| r.key == "SystemTaskbarTheme")
+            .expect("missing SystemTaskbarTheme on mocked Windows 10");
+        assert_eq!(taskbar.index, 0, "default taskbar theme is None (0)");
+        assert_eq!(taskbar.items.row_count(), 6);
+        let issue_key = "link:https://github.com/rocksdanister/lively/issues/1569";
+        assert!(
+            row_keys().iter().any(|k| k == issue_key),
+            "missing taskbar on-hold issue link"
+        );
+        h.window
+            .invoke_edit("SystemTaskbarTheme".into(), "3".into());
+        h.until("taskbar theme saved", || {
+            h.rig.stored().system_taskbar_theme.0 == 3
+        });
+        h.window.invoke_activate(issue_key.into());
+
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![
+                "https://github.com/rocksdanister/lively/wiki/Performance".to_owned(),
+                "screensaver:windows".to_owned(),
+                "https://github.com/rocksdanister/lively/issues/1569".to_owned(),
+            ]
+        );
     }
 }

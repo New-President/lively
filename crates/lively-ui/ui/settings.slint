@@ -74,7 +74,7 @@ export component SettingList inherits ScrollView {
                 }
             }
             if row.kind != 4 && row.kind != 7: Card {
-                opacity: row.enabled || row.kind == 3 ? 1 : 0.55;
+                opacity: row.enabled || row.kind == 3 ? 1 : (row.key == "SelectedAudioOutputDisplay" ? 0.25 : 0.55);
                 HorizontalLayout {
                     padding: 12px;
                     spacing: 16px;

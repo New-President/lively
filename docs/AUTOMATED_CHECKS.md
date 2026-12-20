@@ -1,6 +1,6 @@
 # Automated parity verification backlog
 
-This backlog tracks the **122** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **107** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -9,13 +9,13 @@ until its automated check is implemented, executed, and reviewed in
 
 | Tier | Open rows | Execution environment |
 |---|---:|---|
-| **Part 1 — Host-automated** | 50 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
+| **Part 1 — Host-automated** | 35 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
 | **Part 2 — VM / Sandbox-automated** | 72 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **122** | |
+| **Total automated open** | **107** | |
 
 ---
 
-## Part 1: Host-automated checks (50 rows)
+## Part 1: Host-automated checks (35 rows)
 
 Run safely on a developer machine without touching `%LOCALAPPDATA%\Lively Wallpaper`,
 the Windows Run key, or the live desktop wallpaper:
@@ -36,40 +36,25 @@ cargo test -p lively-core --locked --test windows wallpaper_preview_centers_on_u
 cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver_dialog -- --ignored
 ```
 
-### 1.1 UI window state, navigation, dialogs & controls (24 rows)
+### 1.1 UI window state, navigation, dialogs & controls (10 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **UI-03** | `lively-ui, lively-common` | UI test: move and resize UI window against isolated profile, close and relaunch; assert saved bounds restore from settings. |
-| **UI-04** | `lively-ui` | UI test: traverse Library, Gallery, Updates and Settings (General, Performance, Wallpaper, Screensaver, System) plus Back; assert active route state at each step. |
-| **UI-06** | `lively-ui` | UI test: open Add Wallpaper, Control Panel, Settings and footer overflow menu; assert Theme, Help and About items are present and open their targets. |
-| **UI-07** | `lively-ui` | UI test: inspect main navigation footer model and widget tree; assert account and sign-in controls remain hidden. |
-| **UI-08** | `lively-ui` | UI test: enter title substring in Library search and switch pages; assert filtered tile list and per-page search placeholder text. |
-| **UI-27** | `lively-ui` | UI test: open Control Panel; switch between Wallpaper and Screensaver tabs, open inner customise page, and assert Back returns to the tab. |
-| **UI-29** | `lively-ui` | UI test: switch Per Display, Span and Duplicate segmented controls on Control Panel Wallpaper tab and invoke Customise and Close; assert RPC commands match each layout. |
-| **UI-33** | `lively-ui` | UI test: inspect display map selection and layout geometry across Per Display, Span and Duplicate modes; assert only Per Display allows tile selection. |
-| **UI-34** | `lively-ui` | UI test: set audio output to all displays in General; assert disabled display map exposes 0.25 opacity state. |
-| **UI-35** | `lively-ui` | UI test: change startup, hide tray icon, UI animations, theme, language, audio and wallpaper folder on General, reopen UI against isolated profile; assert saved values reload. |
-| **UI-40** | `lively-ui` | UI test: toggle battery, power-saving, remote-desktop, lock-screen restart, pause scope and algorithm on Performance and activate wiki link; assert persisted settings and wiki URI. |
 | **UI-42** | `lively-ui, lively-common` | UI test: open app picker with injected/running visible non-UWP windows; assert entries are sorted by name with icon handles. |
 | **UI-43** | `lively-ui` | UI test: invoke app picker browse handler with a test executable path; assert executable is selected for the rule. |
-| **UI-44** | `lively-ui` | UI test: change desktop picture/fit, input mode, video player, hardware decoding, colour management, web player, visualizer device and app music exclusion on Wallpaper; assert saved fields. |
 | **UI-48** | `lively-ui, lively-sysinfo` | UI test: open visualizer audio device list with mocked/enumerated outputs; assert first entry is Default with active device name followed by outputs with icons. |
-| **UI-50** | `lively-ui` | UI test: verify Screensaver idle wait choices (Off, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120 min), lock, fade-in, volume persistence and Windows screensaver launcher call. |
 | **UI-51** | `lively-ui, lively-ipc` | UI test: press System > Debug against isolated core; assert RPC open-log-viewer command is sent and log viewer opens. |
 | **UI-54** | `lively-ui` | UI test: point Updates page at loopback fake release feed (current, available, error, slow download); assert version/channel suffix, states, progress and Install action. |
 | **UI-55** | `lively-ui, lively-player-web` | UI test: open Updates changelog against local test server; assert theme/channel URL, context menu and DevTools disabled, and `target=_blank` routed to URL opener. |
-| **UI-57** | `lively-ui` | UI test: inspect About page contributor list and activate attribution, licence, privacy and website links; assert expected target URIs. |
 | **UI-60** | `lively-ui, lively-core` | Integration test: trigger Debug log viewer twice against core with >1000 log lines; assert single instance, 1000-line cap, and live append. |
 | **UI-67** | `lively-ui, lively-core` | Integration test: start import preview with UI visible and hidden; assert topmost style, centering over UI or screen, and taskbar progress state during capture. |
 | **UI-68** | `lively-ui` | UI test: trigger message, confirm, text-input, wait and progress dialogs across error, project confirm, exe args, channel cancel and first-run tray help flows; assert upstream titles and buttons. |
-| **TASK-03** | `lively-ui` | UI test: render Settings > System taskbar section with mocked Windows 10 OS version; assert all 7 modes, default None, on-hold note and upstream issue URI. |
 
-### 1.2 Settings, theme persistence & localisation (6 rows)
+### 1.2 Settings, theme persistence & localisation (5 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **SET-58** | `lively-core, lively-ui` | UI test: select each `SystemTaskbarTheme` value on Settings > System with mocked Windows 10 version; assert default `none` and saved value in `Settings.json`. |
 | **SET-75** | `lively-ui` | UI test: select a custom picture theme, restart UI against isolated profile; assert `ApplicationThemeBackgroundPath` reloads and selects the folder. |
 | **THEME-01** | `lively-ui` | UI test: pick System, Light and Dark on Appearance and restart UI against isolated profile; assert `ApplicationTheme` persists and reselects. |
 | **THEME-09** | `lively-ui` | Unit test: fake settings; UI test: select a custom theme and assert `ApplicationThemeBackground`, folder path and window background image update immediately. |

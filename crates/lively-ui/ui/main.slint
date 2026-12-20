@@ -510,6 +510,8 @@ export component MainWindow inherits Window {
                         Text { text: root.text.volume; }
                         Slider { minimum: 0; maximum: 100; value: root.audio-volume; accessible-label: root.text.volume; released(value) => { root.edit("AudioVolumeGlobal", "" + round(value)); } }
                         HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: root.text.customise; clicked => { root.action("control-panel-customise", ""); } }
                             Button { text: root.text.close-wallpapers; clicked => { root.action("stop", ""); } }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -580,7 +582,11 @@ export component MainWindow inherits Window {
                 }
                 if root.page == "Customise": VerticalBox {
                     padding: 0;
-                    ComboBox { model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: root.text.back; clicked => { root.action("customise-back", ""); } }
+                        ComboBox { horizontal-stretch: 1; model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
+                    }
                     if root.property-error != "": LinkRow {
                         title: root.property-error;
                         button: root.text.learn-more;
