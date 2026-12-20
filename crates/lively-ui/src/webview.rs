@@ -7,6 +7,96 @@ use std::path::Path;
 /// Microsoft's evergreen bootstrapper, and the page that offers it to a person.
 pub const DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
+/// Upstream changelog URLs (`AppUpdateView.xaml.cs:31-93`, `UI-55`).
+pub const CHANGELOG_STABLE_URL: &str = "https://www.livelywallpaper.net/changelog/";
+pub const CHANGELOG_BETA_URL: &str = "https://www.livelywallpaper.net/changelog/beta.html";
+
+/// WebView2 restrictions for the Updates changelog view (`UI-55`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangelogWebViewConfig {
+    pub context_menu_enabled: bool,
+    pub accelerator_keys_enabled: bool,
+    pub dev_tools_enabled: bool,
+}
+
+impl ChangelogWebViewConfig {
+    /// Upstream `AppUpdateView.xaml.cs`: context menu, browser accelerator keys, and DevTools off.
+    pub const fn upstream() -> Self {
+        Self {
+            context_menu_enabled: false,
+            accelerator_keys_enabled: false,
+            dev_tools_enabled: false,
+        }
+    }
+}
+
+/// Build the themed, channel-specific changelog URL (`AppUpdateView.xaml.cs:40-56`, `UI-55`).
+pub fn changelog_url(
+    beta: bool,
+    theme: lively_models::AppTheme,
+    color_light_hex: &str,
+    color_dark_hex: &str,
+    base_override: Option<&str>,
+) -> String {
+    let page_theme = match theme {
+        lively_models::AppTheme::Light => "light",
+        lively_models::AppTheme::Dark => "dark",
+        _ => "auto",
+    };
+    let light = color_light_hex.trim_start_matches('#');
+    let dark = color_dark_hex.trim_start_matches('#');
+    let base = match base_override {
+        Some(url) if !url.is_empty() => url,
+        _ if beta => CHANGELOG_BETA_URL,
+        _ => CHANGELOG_STABLE_URL,
+    };
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}source=app&theme={page_theme}&colorLight={light}&colorDark={dark}")
+}
+
+/// `AppUpdateView.xaml.cs` `NewWindowRequested` handler (`UI-55`):
+/// non-user-initiated popups are ignored; user-initiated `target=_blank` links are handled and
+/// routed to the default browser opener.
+pub fn handle_new_window(
+    uri: &str,
+    is_user_initiated: bool,
+    open_external: &mut impl FnMut(&str),
+) -> bool {
+    if !is_user_initiated || uri.trim().is_empty() {
+        return false;
+    }
+    open_external(uri);
+    true
+}
+
+/// Fetch the changelog HTML for the Updates page. Loopback `http://` is permitted for local test
+/// servers; all other origins require HTTPS.
+pub fn fetch_changelog_html(url: &str) -> Result<String, UiError> {
+    let is_loopback = url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
+    let error = |e: &dyn std::fmt::Display| UiError(e.to_string());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| error(&e))?;
+    runtime
+        .block_on(async {
+            let mut builder =
+                reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
+            if !is_loopback {
+                builder = builder.https_only(true);
+            }
+            builder
+                .build()?
+                .get(url)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await
+        })
+        .map_err(|e| error(&e))
+}
+
 /// Where the bootstrapper is saved, in the temporary folder.
 pub const INSTALLER: &str = "MicrosoftEdgeWebview2Setup.exe";
 

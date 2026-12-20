@@ -166,6 +166,7 @@ impl State {
 
 thread_local! {
     static LIVE_PREVIEW: std::cell::RefCell<Option<lively_ui::live_preview::LivePreview>> = const { std::cell::RefCell::new(None) };
+    static CHANGELOG_VIEW: std::cell::RefCell<Option<lively_ui::changelog_webview::ChangelogWebView>> = const { std::cell::RefCell::new(None) };
     /// Left, top, width and height of the preview area, in logical pixels.
     static PREVIEW_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
     static ANIMATOR: slint::Timer = slint::Timer::default();
@@ -404,6 +405,9 @@ fn connect(window: &MainWindow, app: &App) {
             refresh_settings(&ui, &state, page.as_str());
             if page == "Updates" {
                 refresh_updates(&ui, &state);
+                sync_changelog_webview(&ui, &state, handle.data_root.as_deref());
+            } else {
+                close_changelog_webview();
             }
             drop(state);
             if page == "Updates" {
@@ -1613,6 +1617,64 @@ fn refresh_updates(ui: &MainWindow, state: &State) {
     }
 }
 
+/// UI-55: host the embedded WebView2 changelog on the Updates page with upstream restrictions
+/// (context menu, browser accelerator keys, and DevTools disabled) and `target=_blank` routed
+/// to the default browser.
+#[cfg(windows)]
+fn sync_changelog_webview(ui: &MainWindow, state: &State, data_root: Option<&Path>) {
+    let owner = native_owner(ui);
+    if owner == 0 || !lively_ui::changelog_webview::runtime_available() {
+        return;
+    }
+    let override_url = std::env::var("LIVELY_CHANGELOG_URL").ok();
+    let url = lively_ui::webview::changelog_url(
+        state.context.beta_build,
+        state.settings.application_theme,
+        "0078d4",
+        "60cdff",
+        override_url.as_deref(),
+    );
+    let user_data_dir = lively_ui::profile_paths(data_root)
+        .map(|p| p.temp_dir.join("changelog-webview"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("lively-changelog-webview"));
+    CHANGELOG_VIEW.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if let Some(view) = guard.as_ref() {
+            let _ = view.navigate(&url);
+            let _ = view.set_visible(true);
+            return;
+        }
+        let opener = |uri: &str| {
+            if let Ok(parsed) = lively_common::links::sanitize_url(uri) {
+                let _ = lively_common::platform::open_browser(&parsed);
+            }
+        };
+        if let Ok(view) = lively_ui::changelog_webview::ChangelogWebView::create(
+            owner,
+            &user_data_dir,
+            &url,
+            lively_ui::webview::ChangelogWebViewConfig::upstream(),
+            opener,
+        ) {
+            let scale = ui.window().scale_factor();
+            let size = ui.window().size();
+            let left = (224.0 * scale).round() as i32;
+            let top = (180.0 * scale).round() as i32;
+            let width = (size.width as i32 - left - (24.0 * scale).round() as i32).max(1);
+            let height = (size.height as i32 - top - (24.0 * scale).round() as i32).max(1);
+            let _ = view.set_bounds(left, top, width, height);
+            *guard = Some(view);
+        }
+    });
+}
+
+#[cfg(windows)]
+fn close_changelog_webview() {
+    CHANGELOG_VIEW.with(|slot| {
+        slot.borrow_mut().take();
+    });
+}
+
 /// UI-54: apply an `UpdateResponse` from the core to the Updates badge and page.
 fn apply_update_reply(ui: &MainWindow, state: &State, update: &lively_ipc::update::UpdateResponse) {
     let available = lively_ui::events::update_badge(update.status);
@@ -1845,6 +1907,11 @@ fn finish_preview(ui: &MainWindow) {
         surface.borrow_mut().take();
     });
     if !ui.get_preview_session().is_empty() {
+        let owner = native_owner(ui);
+        if owner != 0 {
+            let _ = lively_ui::live_preview::set_taskbar_progress_indeterminate(owner, false);
+            let _ = lively_ui::live_preview::set_window_topmost(owner, false);
+        }
         ui.set_preview_session(Default::default());
         ui.set_preview_pending(false);
         ui.set_page("Library".into());
@@ -1924,6 +1991,10 @@ fn preview_decision(app: &App, accept: bool) {
         website: ui.get_preview_website().to_string(),
     };
     ui.set_preview_pending(true);
+    let owner = native_owner(&ui);
+    if owner != 0 {
+        let _ = lively_ui::live_preview::set_taskbar_progress_indeterminate(owner, true);
+    }
     let weak = ui.as_weak();
     let result = lively_ui::preview::decide(app.pipe.clone(), decision, move |result| {
         let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -1931,6 +2002,11 @@ fn preview_decision(app: &App, accept: bool) {
                 return;
             }
             if let Err(error) = result {
+                let owner = native_owner(&ui);
+                if owner != 0 {
+                    let _ =
+                        lively_ui::live_preview::set_taskbar_progress_indeterminate(owner, false);
+                }
                 ui.set_preview_pending(false);
                 ui.set_preview_close_after(false);
                 ui.set_notification(error.0.into());
@@ -1940,6 +2016,9 @@ fn preview_decision(app: &App, accept: bool) {
         });
     });
     if let Err(error) = result {
+        if owner != 0 {
+            let _ = lively_ui::live_preview::set_taskbar_progress_indeterminate(owner, false);
+        }
         ui.set_preview_pending(false);
         ui.set_preview_close_after(false);
         ui.set_notification(error.0.into());
@@ -1976,9 +2055,35 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
             ui.set_settings(ModelRc::default());
             ui.set_notification(Default::default());
             ui.set_page("Library preview".into());
+            let owner_before = native_owner(ui);
+            let ui_visible = ui.window().is_visible();
+            let ui_rect = if ui_visible {
+                let pos = ui.window().position();
+                let size = ui.window().size();
+                Some(lively_models::Rectangle::new(
+                    pos.x,
+                    pos.y,
+                    size.width as i32,
+                    size.height as i32,
+                ))
+            } else {
+                None
+            };
+            if let Some(work_area) = lively_ui::live_preview::work_area_for_window(owner_before) {
+                let size = ui.window().size();
+                let placed = lively_ui::live_preview::center_rect(
+                    size.width as i32,
+                    size.height as i32,
+                    ui_rect,
+                    work_area,
+                );
+                ui.window()
+                    .set_position(slint::PhysicalPosition::new(placed.x, placed.y));
+            }
             let _ = ui.show();
             let owner = native_owner(ui);
             if owner != 0 {
+                let _ = lively_ui::live_preview::set_window_topmost(owner, true);
                 match lively_ui::live_preview::LivePreview::attach(owner, preview.hwnd) {
                     Ok(surface) => {
                         LIVE_PREVIEW.with(|slot| {
@@ -7616,27 +7721,31 @@ mod command_integration {
         assert!(h.window.invoke_dialog_open());
         h.window.set_release_switching(false);
 
-        // PROP-31: folderDropdown lists PNG + video; PNG decodes directly, video shell
-        // thumbnail caches under temp\folderDropdown\<wallpaper folder>.
-        let wp_dir = h
+        // PROP-31: folderDropdown lists PNG + video; PNG decodes directly, and video shell
+        // thumbnails cache under temp\folderDropdown\<wallpaper>-<hash>\<file>.png so two
+        // different wallpapers on per-display folder "1" with the same filename never collide.
+        let temp_dir = lively_ui::profile_paths(Some(h.rig.data.path()))
+            .unwrap()
+            .temp_dir;
+        let wp1_dir = h
             .rig
             .data
             .path()
             .join("Library")
             .join("wallpapers")
-            .join("wp-prop31");
-        let media_dir = wp_dir.join("media");
-        std::fs::create_dir_all(&media_dir).unwrap();
-        crate::common::wallpaper(&wp_dir, "FolderWP");
-        let png_path = media_dir.join("pic.png");
+            .join("wp-prop31-a");
+        let wp1_media = wp1_dir.join("media");
+        std::fs::create_dir_all(&wp1_media).unwrap();
+        crate::common::wallpaper(&wp1_dir, "FolderWPA");
+        let png_path = wp1_media.join("pic.png");
         image::RgbImage::from_pixel(32, 32, image::Rgb([10, 120, 220]))
             .save(&png_path)
             .unwrap();
-        let mp4_path = media_dir.join("clip.mp4");
-        std::fs::write(&mp4_path, b"not-a-real-mp4-shell-icon-fallback").unwrap();
-        let props_src = wp_dir.join("LivelyProperties.json");
+        let mp4_path_a = wp1_media.join("clip.mp4");
+        std::fs::write(&mp4_path_a, b"not-a-real-mp4-wallpaper-a").unwrap();
+        let props_src_a = wp1_dir.join("LivelyProperties.json");
         std::fs::write(
-            &props_src,
+            &props_src_a,
             serde_json::to_string(&json!({
                 "asset": {
                     "type": "folderDropdown",
@@ -7650,57 +7759,132 @@ mod command_integration {
             .unwrap(),
         )
         .unwrap();
-        let copy_path = h
+        let copy_path_a = h
             .rig
             .data
             .path()
             .join("SaveData")
             .join("wpdata")
-            .join("wp-prop31")
+            .join("wp-prop31-a")
+            .join("1")
             .join("LivelyProperties.json");
-        std::fs::create_dir_all(copy_path.parent().unwrap()).unwrap();
-        let temp_dir = lively_ui::profile_paths(Some(h.rig.data.path()))
-            .unwrap()
-            .temp_dir;
-        let mut vm = lively_ui::CustomiseViewModel::load_at(
-            wp_dir.to_string_lossy().into_owned(),
+        std::fs::create_dir_all(copy_path_a.parent().unwrap()).unwrap();
+        let mut vm_a = lively_ui::CustomiseViewModel::load_at(
+            wp1_dir.to_string_lossy().into_owned(),
             "display-1".into(),
-            &props_src,
-            &copy_path,
+            &props_src_a,
+            &copy_path_a,
         )
         .unwrap();
-        vm.refresh_folder_items().unwrap();
+        vm_a.refresh_folder_items().unwrap();
         assert_eq!(
-            vm.folder_items.get("asset").unwrap(),
+            vm_a.folder_items.get("asset").unwrap(),
             &vec!["clip.mp4".to_owned(), "pic.png".to_owned()]
         );
-        vm.refresh_previews_in(Some(&temp_dir));
-        let pic_thumb = vm
+        vm_a.refresh_previews_in(Some(&temp_dir));
+        let pic_thumb = vm_a
             .folder_previews
             .get("asset")
             .expect("PNG decoded directly");
         assert_eq!((pic_thumb.width, pic_thumb.height), (32, 32));
 
-        // Switch selection to clip.mp4 and verify shell thumbnail is cached under temp\folderDropdown\wp-prop31.
+        // Switch selection to clip.mp4 on wallpaper A (display 1).
         if let Some(lively_models::ControlModel::FolderDropdownModel(folder)) =
-            vm.controls.get_mut("asset")
+            vm_a.controls.get_mut("asset")
         {
             folder.value = Some("clip.mp4".into());
         }
-        vm.refresh_previews_in(Some(&temp_dir));
-        let cached = temp_dir
-            .join("folderDropdown")
-            .join("wp-prop31")
-            .join("clip.mp4.png");
+        vm_a.refresh_previews_in(Some(&temp_dir));
+        let cached_a = lively_ui::folder_dropdown_cache_path(
+            &temp_dir,
+            &wp1_dir.to_string_lossy(),
+            &mp4_path_a,
+        )
+        .unwrap();
         assert!(
-            vm.folder_previews.contains_key("asset"),
-            "video shell thumbnail loaded"
+            vm_a.folder_previews.contains_key("asset"),
+            "video shell thumbnail loaded for wallpaper A"
         );
         assert!(
-            cached.is_file(),
+            cached_a.is_file(),
             "video shell thumbnail cached at {}",
-            cached.display()
+            cached_a.display()
         );
+
+        // Second wallpaper also on per-display folder "1" with the same filename "clip.mp4".
+        let wp2_dir = h
+            .rig
+            .data
+            .path()
+            .join("Library")
+            .join("wallpapers")
+            .join("wp-prop31-b");
+        let wp2_media = wp2_dir.join("media");
+        std::fs::create_dir_all(&wp2_media).unwrap();
+        crate::common::wallpaper(&wp2_dir, "FolderWPB");
+        let mp4_path_b = wp2_media.join("clip.mp4");
+        std::fs::write(&mp4_path_b, b"not-a-real-mp4-wallpaper-b").unwrap();
+        let props_src_b = wp2_dir.join("LivelyProperties.json");
+        std::fs::write(
+            &props_src_b,
+            serde_json::to_string(&json!({
+                "asset": {
+                    "type": "folderDropdown",
+                    "text": "Asset",
+                    "help": "",
+                    "folder": "media",
+                    "filter": "*.*",
+                    "value": "clip.mp4"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let copy_path_b = h
+            .rig
+            .data
+            .path()
+            .join("SaveData")
+            .join("wpdata")
+            .join("wp-prop31-b")
+            .join("1")
+            .join("LivelyProperties.json");
+        std::fs::create_dir_all(copy_path_b.parent().unwrap()).unwrap();
+        let mut vm_b = lively_ui::CustomiseViewModel::load_at(
+            wp2_dir.to_string_lossy().into_owned(),
+            "display-1".into(),
+            &props_src_b,
+            &copy_path_b,
+        )
+        .unwrap();
+        vm_b.refresh_folder_items().unwrap();
+        vm_b.refresh_previews_in(Some(&temp_dir));
+        let cached_b = lively_ui::folder_dropdown_cache_path(
+            &temp_dir,
+            &wp2_dir.to_string_lossy(),
+            &mp4_path_b,
+        )
+        .unwrap();
+        assert_ne!(
+            cached_a, cached_b,
+            "two wallpapers on display 1 with clip.mp4 must not share a cache key"
+        );
+        assert!(
+            cached_b.is_file(),
+            "video shell thumbnail cached at {}",
+            cached_b.display()
+        );
+        // Seed wallpaper A's cache with a sentinel red image and verify wallpaper B still returns its own.
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+            .save(&cached_a)
+            .unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 255]))
+            .save(&cached_b)
+            .unwrap();
+        vm_a.refresh_previews_in(Some(&temp_dir));
+        vm_b.refresh_previews_in(Some(&temp_dir));
+        assert_eq!(&vm_a.folder_previews["asset"].rgba[0..3], &[255, 0, 0]);
+        assert_eq!(&vm_b.folder_previews["asset"].rgba[0..3], &[0, 0, 255]);
     }
 
     // GAL-10: Gallery sign-in against loopback endpoint returning access_denied shows error dialog.

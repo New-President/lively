@@ -1,6 +1,7 @@
 //! UI-independent state and commands. No Slint types cross this boundary.
 pub mod app_rules;
 pub mod apps;
+pub mod changelog_webview;
 pub mod core_commands;
 pub mod events;
 pub mod eyedropper;
@@ -293,25 +294,19 @@ impl CustomiseViewModel {
     }
     /// Shell pictures of the selected files (PROP-31). Pictures and GIFs are
     /// decoded directly; other files (such as videos) load a shell thumbnail
-    /// and cache it under `temp\folderDropdown\<wallpaper folder>` when a temp
-    /// directory is provided. A file without a preview shows none.
+    /// and cache it under `temp\folderDropdown\<key>\<file>.png` keyed by both
+    /// wallpaper and source file path when a temp directory is provided.
     pub fn refresh_previews(&mut self) {
         self.refresh_previews_in(None);
     }
     pub fn refresh_previews_in(&mut self, temp_dir: Option<&Path>) {
-        let wallpaper_folder = self
-            .copy_path
-            .as_deref()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty());
+        let wallpaper = self.wallpaper.as_str();
         self.folder_previews = self
             .controls
             .keys()
             .filter_map(|name| {
                 let (path, _) = self.selected_file(name).ok()?;
-                let picture = folder_entry_preview(&path, temp_dir, wallpaper_folder)?;
+                let picture = folder_entry_preview(&path, temp_dir, wallpaper)?;
                 Some((name.clone(), picture))
             })
             .collect();
@@ -750,13 +745,52 @@ pub fn resource_directory() -> Result<std::path::PathBuf, UiError> {
     )))
 }
 
+/// Compute a stable cache path under `temp\folderDropdown\` keyed by both the wallpaper path and
+/// the source file path so per-display property copies (e.g. `...\1\LivelyProperties.json`) and
+/// identical filenames across wallpapers never collide (`PROP-31`).
+pub fn folder_dropdown_cache_path(
+    temp_dir: &Path,
+    wallpaper: &str,
+    path: &Path,
+) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let wp_path = Path::new(wallpaper);
+    let wp_label = wp_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("wallpaper");
+    let canonical_wp = std::fs::canonicalize(wp_path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| wallpaper.to_owned());
+    let canonical_file = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in canonical_wp
+        .bytes()
+        .chain([0])
+        .chain(canonical_file.bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(
+        temp_dir
+            .join("folderDropdown")
+            .join(format!("{wp_label}-{hash:016x}"))
+            .join(format!("{name}.png")),
+    )
+}
+
 /// PROP-31: folder dropdown preview — pictures/GIFs decode directly; other files
 /// (such as videos) load a Windows shell thumbnail and cache it under
-/// `temp\folderDropdown\<wallpaper folder>\<file>.png`.
+/// `temp\folderDropdown\<wallpaper>-<hash>\<file>.png`.
 fn folder_entry_preview(
     path: &Path,
     temp_dir: Option<&Path>,
-    wallpaper_folder: Option<&str>,
+    wallpaper: &str,
 ) -> Option<thumbnails::Thumbnail> {
     let ext = path
         .extension()
@@ -771,14 +805,7 @@ fn folder_entry_preview(
             .ok()
             .or_else(|| shell_image::load(path, 96, false).ok());
     }
-    let cache_path = temp_dir.zip(wallpaper_folder).and_then(|(temp, folder)| {
-        let name = path.file_name()?.to_str()?;
-        Some(
-            temp.join("folderDropdown")
-                .join(folder)
-                .join(format!("{name}.png")),
-        )
-    });
+    let cache_path = temp_dir.and_then(|temp| folder_dropdown_cache_path(temp, wallpaper, path));
     if let Some(cached) = cache_path.as_deref().filter(|p| p.is_file())
         && let Ok(thumb) = thumbnails::decode(cached, 96, 96)
     {

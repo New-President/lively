@@ -13,20 +13,77 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{Controls::Dialogs::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
+        Storage::FileSystem::{
+            FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+            FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+        },
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
+        },
+        UI::{Controls::Dialogs::*, WindowsAndMessaging::*},
     },
     core::{HSTRING, PCWSTR, PWSTR, w},
 };
 
 pub const CLASS: &str = "LivelyRust.Diagnostics";
 pub const OVERLAY_CLASS: &str = "LivelyRust.Diagnostics.Grid";
+pub const LOG_CLASS: &str = "LivelyRust.DebugLog";
+pub const LOG_EDIT_ID: i32 = 201;
+pub const LOG_MAX_LINES: usize = 1000;
+const LOG_TAIL_CHUNK_BYTES: usize = 64 * 1024;
+const LOG_TAIL_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const HELP: &str = "https://github.com/rocksdanister/lively/wiki/Common-Problems";
 const EXPORT: usize = 101;
 const LOG: usize = 102;
 const REPORT: usize = 103;
 const GRID: usize = 104;
 const TIMER: usize = 1;
+const WM_APP_LOG_CHANGED: u32 = WM_APP + 1;
+const EM_LINESCROLL: u32 = 0x00B6;
+const EM_GETLINECOUNT: u32 = 0x00BA;
+const EM_SETLIMITTEXT: u32 = 0x00C5;
+
+/// UI-60: keep at most the last `max_lines` lines for the live debug log viewer.
+pub fn tail_log_lines(content: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\r\n")
+}
+
+/// UI-60: read at most the last `max_lines` lines by scanning backwards from the end of `path`
+/// in bounded chunks (never allocating an arbitrarily large log file into memory).
+pub fn read_tail_lines(path: &Path, max_lines: usize) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if max_lines == 0 {
+        return Ok(String::new());
+    }
+    let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len == 0 {
+        return Ok(String::new());
+    }
+    let floor = file_len.saturating_sub(LOG_TAIL_MAX_BYTES);
+    let mut pos = file_len;
+    let mut buf = Vec::new();
+    let mut newlines = 0usize;
+    while pos > floor {
+        let step = (pos - floor).min(LOG_TAIL_CHUNK_BYTES as u64) as usize;
+        pos -= step as u64;
+        file.seek(SeekFrom::Start(pos))?;
+        let mut chunk = vec![0u8; step];
+        file.read_exact(&mut chunk)?;
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        chunk.extend_from_slice(&buf);
+        buf = chunk;
+        // Need max_lines + 1 newlines to guarantee we captured the start of line -max_lines.
+        if newlines > max_lines {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    Ok(tail_log_lines(&text, max_lines))
+}
 
 /// Which tiles of a display some window touches, row by row, as upstream's overlay draws it.
 pub fn covered_tiles(
@@ -66,9 +123,92 @@ pub struct Context {
     pub texts: [String; 3],
 }
 
+struct LogWatcher {
+    stop_event: isize,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LogWatcher {
+    fn start(log_dir: PathBuf, hwnd: isize) -> Option<Self> {
+        let _ = std::fs::create_dir_all(&log_dir);
+        // SAFETY: anonymous manual-reset event closed by the watcher thread or Drop.
+        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        let stop_raw = event.0 as isize;
+        let thread = std::thread::Builder::new()
+            .name("lively-debug-log-watch".into())
+            .spawn(move || {
+                let stop = HANDLE(stop_raw as *mut _);
+                let dir = HSTRING::from(log_dir.as_os_str());
+                // SAFETY: watches `log_dir` for file name, size, or write changes until `stop`
+                // is signaled, then closes both handles before exiting.
+                unsafe {
+                    let Ok(notify) = FindFirstChangeNotificationW(
+                        &dir,
+                        false,
+                        FILE_NOTIFY_CHANGE_FILE_NAME
+                            | FILE_NOTIFY_CHANGE_LAST_WRITE
+                            | FILE_NOTIFY_CHANGE_SIZE,
+                    ) else {
+                        let _ = CloseHandle(stop);
+                        return;
+                    };
+                    let handles = [stop, notify];
+                    loop {
+                        let wait = WaitForMultipleObjects(&handles, false, INFINITE);
+                        if wait == WAIT_OBJECT_0 {
+                            break;
+                        }
+                        if wait == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                            let target = HWND(hwnd as *mut _);
+                            let _ = PostMessageW(
+                                Some(target),
+                                WM_APP_LOG_CHANGED,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                            if FindNextChangeNotification(notify).is_err() {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    let _ = FindCloseChangeNotification(notify);
+                    let _ = CloseHandle(stop);
+                }
+            })
+            .ok();
+        let Some(thread) = thread else {
+            // SAFETY: thread failed to spawn so we still own `event`.
+            unsafe {
+                let _ = CloseHandle(event);
+            }
+            return None;
+        };
+        Some(Self {
+            stop_event: stop_raw,
+            thread: Some(thread),
+        })
+    }
+
+    fn stop(mut self) {
+        if let Some(thread) = self.thread.take() {
+            // SAFETY: `stop_event` stays open inside the watcher thread until it observes
+            // the event and exits; joining guarantees teardown completes before return.
+            unsafe {
+                let _ = SetEvent(HANDLE(self.stop_event as *mut _));
+            }
+            let _ = thread.join();
+        }
+    }
+}
+
 struct Open {
     context: Context,
     overlays: Vec<(isize, Rectangle)>,
+    log_window: Option<isize>,
+    log_watcher: Option<LogWatcher>,
+    log_text: String,
 }
 
 thread_local! {
@@ -126,6 +266,9 @@ fn run(context: Context, ready: &mpsc::Sender<anyhow::Result<isize>>) {
         *open.borrow_mut() = Some(Open {
             context,
             overlays: Vec::new(),
+            log_window: None,
+            log_watcher: None,
+            log_text: String::new(),
         });
     });
     let _ = ready.send(Ok(window.0 as isize));
@@ -224,6 +367,7 @@ unsafe extern "system" fn procedure(
         }
         WM_DESTROY => {
             overlay(window, false);
+            close_log_viewer();
             // SAFETY: ends this thread's loop.
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -253,22 +397,8 @@ fn command(window: HWND, id: usize) {
                 }
             }
         }
-        // Upstream shows its own log viewer; the newest log opens in the user's editor.
-        LOG => {
-            if let Some(log) = newest_log(&context.paths.log_dir) {
-                // SAFETY: terminated strings that outlive the call.
-                unsafe {
-                    ShellExecuteW(
-                        Some(window),
-                        w!("open"),
-                        &HSTRING::from(log.as_os_str()),
-                        PCWSTR::null(),
-                        PCWSTR::null(),
-                        SW_SHOWNORMAL,
-                    );
-                }
-            }
-        }
+        // UI-60: single-instance live log viewer showing the last 1000 lines.
+        LOG => open_log_viewer(window),
         REPORT => match url::Url::parse(HELP) {
             Ok(address) => {
                 if let Err(error) = platform::open_browser(&address) {
@@ -286,6 +416,190 @@ fn command(window: HWND, id: usize) {
             overlay(window, checked);
         }
         _ => {}
+    }
+}
+
+fn open_log_viewer(owner: HWND) {
+    let existing = OPEN.with(|open| open.borrow().as_ref().and_then(|o| o.log_window));
+    if let Some(raw) = existing {
+        let hwnd = HWND(raw as *mut _);
+        // SAFETY: read-only handle validity check on our own thread's window.
+        if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            // SAFETY: brings existing single-instance viewer to front.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            return;
+        }
+    }
+    let class = HSTRING::from(LOG_CLASS);
+    // SAFETY: static wndproc, owned by this diagnostic thread.
+    let created = unsafe {
+        let Ok(module) = GetModuleHandleW(None) else {
+            return;
+        };
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(log_procedure),
+            hInstance: module.into(),
+            hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as isize as *mut _),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: PCWSTR(class.as_ptr()),
+            ..Default::default()
+        });
+        let Ok(window) = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            &class,
+            w!("Lively Debug Log"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            760,
+            480,
+            Some(owner),
+            None,
+            Some(module.into()),
+            None,
+        ) else {
+            return;
+        };
+        let mut area = RECT::default();
+        let _ = GetClientRect(window, &mut area);
+        if let Ok(edit) = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("EDIT"),
+            PCWSTR::null(),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_VSCROLL
+                | WS_HSCROLL
+                | WINDOW_STYLE(
+                    (ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_READONLY) as u32,
+                ),
+            0,
+            0,
+            area.right,
+            area.bottom,
+            Some(window),
+            Some(HMENU(LOG_EDIT_ID as isize as *mut _)),
+            Some(module.into()),
+            None,
+        ) {
+            SendMessageW(
+                edit,
+                WM_SETFONT,
+                Some(WPARAM(GetStockObject(ANSI_FIXED_FONT).0 as usize)),
+                Some(LPARAM(1)),
+            );
+            // Allow >64 KiB of log text in the multiline edit control.
+            SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+        window
+    };
+    let watcher =
+        context().and_then(|ctx| LogWatcher::start(ctx.paths.log_dir, created.0 as isize));
+    OPEN.with(|open| {
+        if let Some(state) = open.borrow_mut().as_mut() {
+            state.log_window = Some(created.0 as isize);
+            state.log_watcher = watcher;
+            state.log_text.clear();
+        }
+    });
+    refresh_log_viewer(created, true);
+}
+
+fn close_log_viewer() {
+    let existing = OPEN.with(|open| open.borrow_mut().as_mut().and_then(|o| o.log_window.take()));
+    if let Some(raw) = existing {
+        let hwnd = HWND(raw as *mut _);
+        // SAFETY: destroys child-owned log viewer on the same thread.
+        unsafe {
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+    let watcher = OPEN.with(|open| {
+        open.borrow_mut()
+            .as_mut()
+            .and_then(|o| o.log_watcher.take())
+    });
+    if let Some(watcher) = watcher {
+        watcher.stop();
+    }
+}
+
+fn refresh_log_viewer(window: HWND, force: bool) {
+    let Some(context) = context() else {
+        return;
+    };
+    let Some(log_path) = newest_log(&context.paths.log_dir) else {
+        return;
+    };
+    let Ok(text) = read_tail_lines(&log_path, LOG_MAX_LINES) else {
+        return;
+    };
+    let unchanged = OPEN.with(|open| {
+        open.borrow()
+            .as_ref()
+            .is_some_and(|state| !force && state.log_text == text)
+    });
+    if unchanged {
+        return;
+    }
+    OPEN.with(|open| {
+        if let Some(state) = open.borrow_mut().as_mut() {
+            state.log_text = text.clone();
+        }
+    });
+    // SAFETY: updates the read-only EDIT child of our own window.
+    unsafe {
+        if let Ok(edit) = GetDlgItem(Some(window), LOG_EDIT_ID) {
+            let _ = SetWindowTextW(edit, &HSTRING::from(text));
+            let count = SendMessageW(edit, EM_GETLINECOUNT, None, None).0 as isize;
+            SendMessageW(edit, EM_LINESCROLL, Some(WPARAM(0)), Some(LPARAM(count)));
+        }
+    }
+}
+
+unsafe extern "system" fn log_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_SIZE => {
+            let mut area = RECT::default();
+            // SAFETY: resizes child edit control to fill client area.
+            unsafe {
+                if GetClientRect(window, &mut area).is_ok()
+                    && let Ok(edit) = GetDlgItem(Some(window), LOG_EDIT_ID)
+                {
+                    let _ = MoveWindow(edit, 0, 0, area.right, area.bottom, true);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_LOG_CHANGED => {
+            refresh_log_viewer(window, false);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let watcher = OPEN.with(|open| {
+                open.borrow_mut().as_mut().and_then(|state| {
+                    state.log_window = None;
+                    state.log_text.clear();
+                    state.log_watcher.take()
+                })
+            });
+            if let Some(watcher) = watcher {
+                watcher.stop();
+            }
+            LRESULT(0)
+        }
+        // SAFETY: default handling for all other messages.
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
 

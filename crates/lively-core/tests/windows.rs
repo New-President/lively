@@ -373,3 +373,128 @@ fn wallpaper_preview_centers_on_ui_or_work_area() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts the core; build lively-watchdog first"]
+// UI-60: Debug log viewer shows last 1000 lines live and only one instance can be open.
+fn debug_log_viewer_single_instance_cap_and_live_append() {
+    use std::io::Write;
+    let data = Data::new(1, |_| {});
+    let log_dir = data.temp.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let log_file = log_dir.join("zzzz_ui60_test.txt");
+    {
+        let mut f = std::fs::File::create(&log_file).unwrap();
+        for i in 1..=1200 {
+            writeln!(f, "line-{i:04}").unwrap();
+        }
+    }
+
+    let read_edit_text = |edit: HWND| -> String {
+        // SAFETY: WM_GETTEXTLENGTH / WM_GETTEXT marshal across process boundaries for child EDIT controls.
+        unsafe {
+            let len = SendMessageW(edit, WM_GETTEXTLENGTH, None, None).0 as usize;
+            let mut buf = vec![0u16; len + 1];
+            let got = SendMessageW(
+                edit,
+                WM_GETTEXT,
+                Some(WPARAM(buf.len())),
+                Some(LPARAM(buf.as_mut_ptr() as isize)),
+            )
+            .0 as usize;
+            String::from_utf16_lossy(&buf[..got])
+        }
+    };
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let core = Core::start(&data, "DebugLogViewer", &[]).await;
+        let mut client = CommandsClient::new(core.channel());
+        client.show_debugger(()).await.unwrap();
+        let diag = core.windows(diagnostic::CLASS);
+        assert_eq!(diag.len(), 1);
+
+        // Click Developer Log button (id 102) twice; assert single instance.
+        // SAFETY: button 102 is the diagnostics window's child.
+        let log_btn = unsafe { GetDlgItem(Some(diag[0]), 102) }.unwrap();
+        send(log_btn, BM_CLICK);
+        until("log viewer opened", || {
+            core.windows(diagnostic::LOG_CLASS).len() == 1
+        })
+        .await;
+        send(log_btn, BM_CLICK);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let viewers = core.windows(diagnostic::LOG_CLASS);
+        assert_eq!(viewers.len(), 1, "debug log viewer must be single-instance");
+
+        // SAFETY: child EDIT control of the test core's debug log viewer.
+        let edit = unsafe { GetDlgItem(Some(viewers[0]), diagnostic::LOG_EDIT_ID) }.unwrap();
+        until("initial 1000-line tail loaded", || {
+            let text = read_edit_text(edit);
+            text.contains("line-1200") && text.contains("line-0201")
+        })
+        .await;
+        let initial = read_edit_text(edit);
+        assert!(
+            !initial.contains("line-0200"),
+            "older lines beyond 1000 must be truncated"
+        );
+        assert_eq!(initial.lines().count(), diagnostic::LOG_MAX_LINES);
+
+        // Append a new line and verify live tail updates while keeping the 1000-line cap.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&log_file)
+                .unwrap();
+            writeln!(f, "LIVE_APPEND_LINE_1201").unwrap();
+        }
+        until("live append reflected", || {
+            read_edit_text(edit).contains("LIVE_APPEND_LINE_1201")
+        })
+        .await;
+        let updated = read_edit_text(edit);
+        assert!(!updated.contains("line-0201"));
+        assert_eq!(updated.lines().count(), diagnostic::LOG_MAX_LINES);
+
+        // Replace log with a DIFFERENT file of the EXACT SAME byte length (same-size rotation).
+        let old_len = std::fs::metadata(&log_file).unwrap().len() as usize;
+        let mut rotated = String::new();
+        for i in 1..=1000 {
+            if i == 1000 {
+                rotated.push_str("SAME_SIZE_ROTATED_LINE\n");
+            } else {
+                rotated.push_str(&format!("rot-{i:04}\n"));
+            }
+        }
+        assert!(rotated.len() < old_len);
+        let pad = old_len - rotated.len();
+        let mut padded = "P".repeat(pad.saturating_sub(1));
+        if pad > 0 {
+            padded.push('\n');
+        }
+        rotated.insert_str(0, &padded);
+        assert_eq!(
+            rotated.len(),
+            old_len,
+            "rotated file must have exact same size"
+        );
+        let temp_rot = log_dir.join("zzzz_ui60_test.tmp");
+        std::fs::write(&temp_rot, &rotated).unwrap();
+        std::fs::rename(&temp_rot, &log_file).unwrap();
+        until("same-size rotation reflected", || {
+            read_edit_text(edit).contains("SAME_SIZE_ROTATED_LINE")
+        })
+        .await;
+        let after_rotate = read_edit_text(edit);
+        assert!(!after_rotate.contains("LIVE_APPEND_LINE_1201"));
+        assert_eq!(after_rotate.lines().count(), diagnostic::LOG_MAX_LINES);
+
+        send(diag[0], WM_CLOSE);
+        until("diag and log viewer closed", || {
+            core.windows(diagnostic::CLASS).is_empty()
+                && core.windows(diagnostic::LOG_CLASS).is_empty()
+        })
+        .await;
+        core.shut_down().await;
+    });
+}
