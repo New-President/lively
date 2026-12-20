@@ -7,18 +7,18 @@ verified. The 195 open rows include 66 host-automated, 80 VM/Sandbox-automated,
 and 49 manual checks. See the [automated backlog](AUTOMATED_CHECKS.md) and
 [reviewed evidence](PARITY_VERIFIED.md#2026-12-20-automated-parity-follow-up).
 
-- An isolated export passed formatting, strict Clippy, and 881 Rust tests. The
-  three focused opt-in startup and preview tests, 35 benchmark-harness tests,
-  and 21 installer and packaging tests also passed.
+- An isolated export passed formatting, strict Clippy, and 881 default Rust
+  tests. Fourteen opt-in startup, preview, native media and WebView2 tests also
+  passed, along with 35 benchmark-harness tests and 21 installer tests.
 - Explorer recovery preserves the wallpaper layout while the desktop layer is
   unavailable and restores it after the shell restarts. The Sandbox also
   confirmed that `TaskbarCreated` with the same shell PID leaves the player in
   place.
 - The screensaver tab refreshes running wallpaper previews when the display
   list changes. The window test exercised that event without a wallpaper event.
-- The staged release and its installer passed 12 Windows Sandbox groups on the
-  repeat run. Silent install and uninstall matched 654 payload hashes and kept
-  the seeded profile. The desktop shortcut followed the selected setup task.
+- The final staged release and its installer passed all 12 Windows Sandbox
+  groups. Silent install matched 654 payload hashes, and uninstall kept the
+  seeded profile. The desktop shortcut followed the selected setup task.
 - A separate Sandbox upgraded upstream Lively 2.2.1.0 under the same installer
   identity. Setup removed 52 obsolete files and preserved five seeded profile
   files byte for byte. The upgraded core restored the green fixture, confirmed

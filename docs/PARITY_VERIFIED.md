@@ -24,9 +24,13 @@ remaining acceptance checks.
 | DESK-12 | A `TaskbarCreated` message sent to the staged core's window in Sandbox left the Explorer PID and the attached player PID unchanged. The core's Explorer event test confirmed that the same PID requests no desktop reset. |
 | INST-08 | Silent installs with and without the desktop icon task both created the Start menu shortcut. Only the first created the desktop shortcut. The test uninstalled between the two cases and checked that both shortcuts were removed. |
 
-The release guest passed all 12 harness groups on the repeat run. One earlier
-WMF screenshot command reached its RPC deadline with a host-mapped output
-path. The harness now captures to the guest disk and copies the validated JPEG
+The final packaged binaries and installer passed all 12 harness groups in a
+fresh guest. The host opt-in runs also passed six private startup cases, three
+wallpaper preview cases, the hosted screensaver preview, three packaged native
+playback cases (WMF, mpv and libVLC), and the packaged WebView2 smoke test.
+
+One earlier WMF screenshot command reached its RPC deadline with a host-mapped
+output path. The harness now captures to the guest disk and copies the validated JPEG
 to the mapped results folder. The standalone screensaver launch, watchdog
 process cleanup and orderly shutdown results cover portions of SCR2-09,
 WDOG-06 and START-25. Those rows still require their remaining assertions.
