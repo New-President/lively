@@ -1,6 +1,6 @@
 # Automated parity verification backlog
 
-This backlog tracks the **107** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **91** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -9,13 +9,13 @@ until its automated check is implemented, executed, and reviewed in
 
 | Tier | Open rows | Execution environment |
 |---|---:|---|
-| **Part 1 — Host-automated** | 35 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
+| **Part 1 — Host-automated** | 19 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
 | **Part 2 — VM / Sandbox-automated** | 72 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **107** | |
+| **Total automated open** | **91** | |
 
 ---
 
-## Part 1: Host-automated checks (35 rows)
+## Part 1: Host-automated checks (19 rows)
 
 Run safely on a developer machine without touching `%LOCALAPPDATA%\Lively Wallpaper`,
 the Windows Run key, or the live desktop wallpaper:
@@ -51,41 +51,20 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **UI-67** | `lively-ui, lively-core` | Integration test: start import preview with UI visible and hidden; assert topmost style, centering over UI or screen, and taskbar progress state during capture. |
 | **UI-68** | `lively-ui` | UI test: trigger message, confirm, text-input, wait and progress dialogs across error, project confirm, exe args, channel cancel and first-run tray help flows; assert upstream titles and buttons. |
 
-### 1.2 Settings, theme persistence & localisation (5 rows)
-
-| ID | Target crate | Automated check |
-|---|---|---|
-| **SET-75** | `lively-ui` | UI test: select a custom picture theme, restart UI against isolated profile; assert `ApplicationThemeBackgroundPath` reloads and selects the folder. |
-| **THEME-01** | `lively-ui` | UI test: pick System, Light and Dark on Appearance and restart UI against isolated profile; assert `ApplicationTheme` persists and reselects. |
-| **THEME-09** | `lively-ui` | Unit test: fake settings; UI test: select a custom theme and assert `ApplicationThemeBackground`, folder path and window background image update immediately. |
-| **THEME-12** | `lively-ui` | UI test: open context menu on user and built-in themes; assert user theme invokes Explorer open-folder and built-in themes hide open and delete. |
-| **THEME-19** | `lively-ui` | UI test: select Dynamic theme, emit wallpaper-changed events from isolated core and reopen UI; assert background tracks active wallpaper on change and launch. |
-
 ### 1.3 Wallpaper property controls (1 row)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **PROP-31** | `lively-ui` | UI test: open folder dropdown containing a PNG and a video; assert both names, PNG image source, and video shell thumbnail cached under `temp\folderDropdown\<wallpaper folder>`. |
 
-### 1.4 Library, import, preview & export (15 rows)
+### 1.4 Library, import, preview & export (4 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **LIB-12** | `lively-ui` | UI test: exercise Add Wallpaper URL drop, single/multi file drop, file picker filters, URL input and Create button; assert each enters its matching import flow. |
-| **LIB-15** | `lively-ui` | UI test: drop URL, single file, multiple files and unsupported file on Library page; assert apply, bulk import and error dialog routes. |
-| **LIB-17** | `lively-ui` | UI test: import a single PNG; assert choice prompt offers open as-is or create depth wallpaper. |
-| **LIB-20** | `lively-ui` | UI test: import a >10 MiB valid wallpaper ZIP; assert progress indicator and file name appear during extraction. |
-| **LIB-23** | `lively-ui` | UI test: import a harmless `.exe` and enter launch arguments; assert `Arguments` field is saved in `LivelyInfo.json`. |
 | **LIB-27** | `lively-core, lively-ui` | Integration test: import a test video against isolated core; assert preview opens with editable title, description, author and website saved on confirm. |
-| **LIB-30** | `lively-ui` | UI test: complete single file and URL imports with a target display selected; assert `SetWallpaper` RPC targets that display. |
 | **LIB-38** | `lively-ui` | UI test: during active preview capture, attempt move, resize, cancel and close actions; assert progress remains visible and dialog stays locked until capture finishes. |
 | **LIB-39** | `lively-ui` | UI test: press Esc in import preview before capture; assert preview closes and import is cancelled without adding to library. |
-| **LIB-41** | `lively-ui` | UI test: inspect Library tile menu for customisable, non-customisable and downloading tiles; assert all 8 actions, Customise disabled without properties, and no menu while downloading. |
-| **LIB-44** | `lively-ui` | UI test: invoke Set as Wallpaper from tile menu with `RememberSelectedScreen` on and off; assert target display matches click/remember rules. |
 | **LIB-45** | `lively-ui, lively-core` | UI test: invoke Preview from Library tile menu on a web wallpaper against isolated core; assert separate preview window opens. |
-| **LIB-46** | `lively-ui` | UI test: invoke Show on Disk for a file-based item and a URL/stream item; assert Explorer command selects the local file vs opens the item folder. |
-| **LIB-47** | `lively-ui` | UI test: open About for an installed item and an external item; assert title, description, type, author, source link, and folder size only for installed. |
-| **LIB-53** | `lively-ui` | UI test: export a library item to ZIP; assert valid archive is written and Explorer launcher is called with `/select,<zip>`. |
 
 ### 1.5 Gallery, depth ML, Store link & installer metadata (4 rows)
 

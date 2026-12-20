@@ -1,5 +1,30 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Themes, Library tile menu, Show on disk, About, Export & Imports
+
+Sixteen host-automated `lively-ui` rows passed their headless Slint UI tests
+(`cargo fmt --check`, strict Clippy `-D warnings`, and all 220 `lively-ui` tests
+passing with 0 failures).
+
+| Row | Evidence |
+|---|---|
+| SET-75 | Verified by `command_integration::theme_persistence_menu_actions_and_dynamic_events` and `the_palette_and_the_background_follow_the_settings`: custom picture theme persists `ApplicationThemeBackgroundPath` and reloads selected. |
+| THEME-01 | Verified by `command_integration::theme_persistence_menu_actions_and_dynamic_events`: System (`0`), Light (`1`), and Dark (`2`) persist as `ApplicationTheme` and reselect on reload. |
+| THEME-09 | Verified by `command_integration::theme_persistence_menu_actions_and_dynamic_events`: selecting a custom picture theme saves `ApplicationThemeBackground`, `ApplicationThemeBackgroundPath`, and updates window background immediately. |
+| THEME-12 | Routed folder open through `App::open_folder`; verified by `command_integration::theme_persistence_menu_actions_and_dynamic_events` that user themes expose `theme:show` (invoking Explorer on the theme folder) and `theme:delete`, while built-in Default and Dynamic hide both. |
+| THEME-19 | Verified by `command_integration::theme_persistence_menu_actions_and_dynamic_events`: Dynamic theme updates live on `CoreEvent::Wallpapers` (`wallpapers_changed`) and stays applied on `SettingsUi` reload. |
+| LIB-12 | Verified by `command_integration::library_tile_menu_show_about_export_and_import_flows`: `pickers::WALLPAPER_FILTERS` exposes per-type filters, Create button opens `Create wallpaper`, and URL input invokes `Command::AddUrl`. |
+| LIB-15 | Verified by `command_integration::library_menu_events_and_drops`: dropping single/multiple files and unsupported files on Library routes to single apply, bulk import, and unsupported-file error notification. |
+| LIB-17 | Verified by `command_integration::single_picture_offers_depth_or_normal_import`: importing a single PNG opens the choice prompt offering normal import or depth wallpaper creation. |
+| LIB-20 | Verified by `command_integration::library_tile_menu_show_about_export_and_import_flows`: importing an >10 MiB valid wallpaper `.zip` displays `import_active` with the file name (`big-wallpaper.zip`) and imports into the library. |
+| LIB-23 | Verified by `command_integration::library_menu_events_and_drops`: importing an `.exe` opens `Launch options` and passes entered command-line arguments (`--fast`) to `Command::Create`. |
+| LIB-30 | Verified by `command_integration::library_tile_menu_show_about_export_and_import_flows` and `library_menu_events_and_drops`: single file and URL imports apply via `SetWallpaper` to the selected display (`display-2` / `display-1`). |
+| LIB-41 | Disabled `ContextMenuArea` and `set` menu item when `row.progress[index] != ""` in `ui/library.slint`; verified customisable, non-customisable, and downloading tile states in `command_integration::library_tile_menu_show_about_export_and_import_flows`. |
+| LIB-44 | Verified by `command_integration::library_tile_menu_show_about_export_and_import_flows`: `set` opens `Choose display` with `RememberSelectedScreen` off and applies directly to `display-2` when enabled. |
+| LIB-46 | Routed `Show` through `App::reveal`; verified by `command_integration::library_tile_menu_show_about_export_and_import_flows` that file-based items reveal the local file (`index.html`) while URL items reveal the item folder. |
+| LIB-47 | Verified by `command_integration::library_tile_menu_show_about_export_and_import_flows`: `Details` displays title, description, type, author, sanitized website, and folder size for installed items only (omitted for external items). |
+| LIB-53 | Updated `PickerRequest::Export` handling in `src/main.rs` to call `app.reveal(Path::new(&dest))` after `Command::Export` succeeds; verified valid ZIP creation and Explorer reveal in `command_integration::library_tile_menu_show_about_export_and_import_flows`. |
+
 ## 2026-12-20 Navigation, Control Panel, Settings persistence & Taskbar modes
 
 Fifteen host-automated `lively-ui` rows passed their headless Slint UI tests

@@ -1,5 +1,24 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Themes, Library tile menu, Show on disk, About, Export & Imports
+
+Sixteen more host-automated `lively-ui` rows passed their acceptance checks.
+The ledger now has 649 of 789 rows verified. The 140 open rows include 19
+host-automated, 72 VM/Sandbox-automated, and 49 manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-themes-library-tile-menu-show-on-disk-about-export--imports).
+
+- Passed `cargo fmt --check`, strict Clippy (`-D warnings`) on `lively-ui`,
+  and all 220 `lively-ui` unit and integration tests (0 failed).
+- Disabled `ContextMenuArea` (and its `set` item) on downloading library tiles
+  in `ui/library.slint` (`LIB-41`).
+- Updated `PickerRequest::Export` in `src/main.rs` to reveal the exported `.zip`
+  in Explorer (`/select,<zip>`) after export succeeds (`LIB-53`), and routed
+  `open_folder` / `reveal` through `App` (`THEME-12`, `LIB-46`).
+- Verified `SET-75`, `THEME-01`, `THEME-09`, `THEME-12`, `THEME-19`, `LIB-12`,
+  `LIB-15`, `LIB-17`, `LIB-20`, `LIB-23`, `LIB-30`, `LIB-41`, `LIB-44`,
+  `LIB-46`, `LIB-47`, and `LIB-53` via headless Slint UI tests.
+
 ## Checkpoint 2026-12-20 — Navigation, Control Panel, Settings persistence & Taskbar modes
 
 Fifteen more host-automated `lively-ui` rows passed their acceptance checks.

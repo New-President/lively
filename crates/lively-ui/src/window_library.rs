@@ -47,7 +47,7 @@ pub fn item_action(app: &App, ui: &MainWindow, action: &str, id: &str) -> bool {
     };
     if action == "Show" {
         let target = lively_ui::library::reveal_target(&entry);
-        if let Err(error) = lively_ui::shell::reveal(&target) {
+        if let Err(error) = app.reveal(&target) {
             ui.set_notification(error.0.into());
         }
         return true;

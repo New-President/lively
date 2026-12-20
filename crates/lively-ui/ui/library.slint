@@ -56,9 +56,10 @@ export component LibraryPage inherits Rectangle {
                         border-width: row.active[index] ? 2px : 1px;
                         border-color: row.active[index] ? Palette.accent-background : Palette.border;
                         menu := ContextMenuArea {
+                            enabled: row.progress[index] == "";
                             Menu {
                                 MenuItem { title: root.text.about-wallpaper; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Details", row.ids[index]); } }
-                                MenuItem { title: root.text.set; activated => { root.action("set", row.ids[index]); } }
+                                MenuItem { title: root.text.set; enabled: row.progress[index] == ""; activated => { root.action("set", row.ids[index]); } }
                                 MenuItem { title: root.text.preview; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Preview", row.ids[index]); } }
                                 MenuItem { title: root.text.customise; enabled: !root.picking && row.progress[index] == "" && row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
                                 MenuItem { title: root.text.show-on-disk; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Show", row.ids[index]); } }

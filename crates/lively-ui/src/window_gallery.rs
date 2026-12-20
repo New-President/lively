@@ -30,10 +30,10 @@ pub struct GalleryState {
     loading: bool,
     confirm_delete: bool,
     pictures: HashMap<String, lively_ui::thumbnails::Thumbnail>,
-    progress: HashMap<String, (String, u8)>,
-    downloading: HashSet<String>,
+    pub(super) progress: HashMap<String, (String, u8)>,
+    pub(super) downloading: HashSet<String>,
     selected_download: Option<String>,
-    titles: HashMap<String, String>,
+    pub(super) titles: HashMap<String, String>,
     last_library_refresh: Option<std::time::Instant>,
     /// Library folders that were deleted from the subscriptions page: those are not unsubscribed.
     keep_subscription: HashSet<String>,

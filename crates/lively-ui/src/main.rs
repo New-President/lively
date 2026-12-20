@@ -279,6 +279,22 @@ impl App {
         }
         lively_ui::shell::screensaver_settings()
     }
+
+    fn open_folder(&self, folder: &Path) -> Result<(), lively_ui::UiError> {
+        #[cfg(test)]
+        if let Some(fake) = self.state().url_opener_fake.clone() {
+            return fake(&format!("folder:{}", folder.display()));
+        }
+        lively_ui::shell::open_folder(folder)
+    }
+
+    fn reveal(&self, target: &Path) -> Result<(), lively_ui::UiError> {
+        #[cfg(test)]
+        if let Some(fake) = self.state().url_opener_fake.clone() {
+            return fake(&format!("reveal:{}", target.display()));
+        }
+        lively_ui::shell::reveal(target)
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1117,7 +1133,7 @@ fn activate(app: &App, key: &str) {
             let target = lively_ui::shell::open_target(key, &app.state().settings);
             target.map_or(Ok(()), |target| {
                 if lively_ui::shell::opens_folder(key) {
-                    lively_ui::shell::open_folder(std::path::Path::new(&target))
+                    app.open_folder(std::path::Path::new(&target))
                 } else {
                     app.open_url(&target)
                 }
@@ -2179,6 +2195,23 @@ fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
                     Ok(Picked::Command(
                         command @ (Command::AddTheme { .. } | Command::MoveWallpaperDir { .. }),
                     )) => handle.save(command),
+                    Ok(Picked::Command(Command::Export {
+                        wallpaper,
+                        destination,
+                    })) => {
+                        let dest = destination.clone();
+                        handle.send_then(
+                            Command::Export {
+                                wallpaper,
+                                destination,
+                            },
+                            move |app, ui, succeeded| {
+                                if succeeded && let Err(error) = app.reveal(Path::new(&dest)) {
+                                    ui.set_notification(error.0.into());
+                                }
+                            },
+                        );
+                    }
                     Ok(Picked::Command(command)) => handle.send(command),
                     Ok(_) => {}
                     Err(error) => ui.set_notification(error.0.into()),
@@ -6884,6 +6917,366 @@ mod command_integration {
                 "screensaver:windows".to_owned(),
                 "https://github.com/rocksdanister/lively/issues/1569".to_owned(),
             ]
+        );
+    }
+
+    // SET-75, THEME-01, THEME-09, THEME-12, THEME-19: theme mode persistence, custom picture
+    // themes, Explorer open-folder vs hidden built-in actions, and live dynamic wallpaper events.
+    #[test]
+    fn theme_persistence_menu_actions_and_dynamic_events() {
+        if !in_own_process("theme_persistence_menu_actions_and_dynamic_events") {
+            return;
+        }
+        let h = depth_harness();
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = opened.clone();
+        h.app.state().url_opener_fake = Some(Arc::new(move |target| {
+            sink.lock().unwrap().push(target.to_owned());
+            Ok(())
+        }));
+
+        // THEME-01: System (0), Light (1), Dark (2) persist as ApplicationTheme and reselect.
+        h.window.set_page("General".into());
+        h.window.invoke_navigate("General".into());
+        for (value, expected) in [
+            ("2", lively_models::AppTheme::Dark),
+            ("1", lively_models::AppTheme::Light),
+            ("0", lively_models::AppTheme::Auto),
+        ] {
+            h.window
+                .invoke_edit("ApplicationTheme".into(), value.into());
+            h.until("theme mode saved", || {
+                h.rig.stored().application_theme == expected && !h.window.get_settings_busy()
+            });
+            h.app.send(Command::SettingsUi);
+            h.until("theme mode reloaded", || !h.window.get_settings_busy());
+            let row = h
+                .window
+                .get_settings()
+                .iter()
+                .find(|r| r.key == "ApplicationTheme")
+                .expect("missing ApplicationTheme");
+            assert_eq!(row.index, value.parse::<i32>().unwrap());
+        }
+
+        // Built-in Default hides theme:show and theme:delete (THEME-12).
+        let has_key = |key: &str| h.window.get_settings().iter().any(|r| r.key == key);
+        assert!(!has_key("theme:show"));
+        assert!(!has_key("theme:delete"));
+
+        // SET-75 & THEME-09: add custom picture theme, verify persisted path + immediate background.
+        let source = h.rig.data.path().join("source/theme.png");
+        crate::common::picture(&source);
+        h.app.send(Command::AddTheme { picture: source });
+        h.until("custom theme added", || {
+            h.window.get_has_background() && !h.window.get_settings_busy()
+        });
+        let theme_folder = h
+            .rig
+            .stored()
+            .application_theme_background_path
+            .clone()
+            .expect("missing ApplicationThemeBackgroundPath");
+        assert_eq!(
+            h.rig.stored().application_theme_background,
+            lively_models::AppThemeBackground::custom
+        );
+
+        // Reload SettingsUi (simulating restart): custom folder stays selected.
+        h.app.send(Command::SettingsUi);
+        h.until("custom theme reloaded", || !h.window.get_settings_busy());
+        assert_eq!(
+            h.rig.stored().application_theme_background_path.as_deref(),
+            Some(theme_folder.as_str())
+        );
+        assert!(has_key("theme:show"));
+        assert!(has_key("theme:delete"));
+
+        // THEME-12: activating theme:show invokes Explorer open-folder for the user theme.
+        h.window.invoke_activate("theme:show".into());
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![format!("folder:{theme_folder}")]
+        );
+
+        // THEME-19: Dynamic hides theme:show/theme:delete, clears background when idle, and
+        // updates live when CoreEvent::Wallpapers arrives.
+        h.window
+            .invoke_edit("ApplicationThemeBackground".into(), "1".into());
+        h.until("dynamic saved", || {
+            h.rig.stored().application_theme_background
+                == lively_models::AppThemeBackground::dynamic
+                && !h.window.get_settings_busy()
+        });
+        assert!(!has_key("theme:show"));
+        assert!(!has_key("theme:delete"));
+        assert!(!h.window.get_has_background());
+
+        let wall = h.rig.data.path().join("Library/wallpapers/dyn");
+        crate::common::wallpaper(&wall, "Dyn");
+        h.rig.core().running = vec![crate::common::running(
+            &wall.to_string_lossy(),
+            1,
+            "display-1",
+        )];
+        window_events::apply(&h.app, &h.window, lively_ui::events::CoreEvent::Wallpapers);
+        h.until("dynamic updates on wallpaper event", || {
+            h.window.get_has_background()
+        });
+
+        // Re-reading SettingsUi on launch keeps the dynamic background applied.
+        h.app.send(Command::SettingsUi);
+        h.until("dynamic stays on reload", || {
+            h.window.get_has_background() && !h.window.get_settings_busy()
+        });
+    }
+
+    // LIB-12, LIB-15, LIB-17, LIB-20, LIB-23, LIB-30, LIB-41, LIB-44, LIB-46, LIB-47, LIB-53:
+    // tile menu states, remember-screen rules, Show on disk, About details, ZIP export reveal,
+    // Add Wallpaper entry points, and >10 MiB ZIP progress bar.
+    #[test]
+    fn library_tile_menu_show_about_export_and_import_flows() {
+        if !in_own_process("library_tile_menu_show_about_export_and_import_flows") {
+            return;
+        }
+        let h = depth_harness();
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = opened.clone();
+        h.app.state().url_opener_fake = Some(Arc::new(move |target| {
+            sink.lock().unwrap().push(target.to_owned());
+            Ok(())
+        }));
+
+        // Prepare 3 items: installed customisable file-based, external non-customisable URL, and
+        // a downloading gallery tile.
+        let lib_root = h.rig.data.path().join("Library");
+        let file_wall = lib_root.join("wallpapers").join("file-wall");
+        crate::common::wallpaper(&file_wall, "File Wall");
+        std::fs::write(file_wall.join("LivelyProperties.json"), "{}").unwrap();
+        let file_id = file_wall.to_string_lossy().into_owned();
+
+        let ext_wall = lib_root.join("SaveData").join("wptmp").join("url-wall");
+        std::fs::create_dir_all(&ext_wall).unwrap();
+        std::fs::write(
+            ext_wall.join("LivelyInfo.json"),
+            r#"{"Title":"Url Wall","Desc":"Stream desc","Author":"Alice","Contact":"https://example.com","Type":3,"FileName":"https://example.com/live","IsAbsolutePath":true}"#,
+        )
+        .unwrap();
+        h.app.send(Command::Library {
+            root: lib_root.to_string_lossy().into_owned(),
+        });
+        h.until("two library items loaded", || {
+            h.app.state().library.entries.len() == 2
+        });
+        let url_id = h
+            .app
+            .state()
+            .library
+            .entries
+            .iter()
+            .find(|e| e.title == "Url Wall")
+            .unwrap()
+            .id
+            .clone();
+
+        // LIB-41: customisable vs non-customisable vs downloading tile states.
+        {
+            let mut state = h.app.state();
+            state.gallery.downloading.insert("dl-1".into());
+            state
+                .gallery
+                .titles
+                .insert("dl-1".into(), "Downloading".into());
+            state
+                .gallery
+                .progress
+                .insert("dl-1".into(), ("4/10 MB".into(), 40));
+            refresh_library(&h.window, &state);
+        }
+        let all_tiles: Vec<(String, bool, String)> = h
+            .window
+            .get_tiles()
+            .iter()
+            .flat_map(|row| {
+                (0..row.ids.row_count()).map(move |i| {
+                    (
+                        row.ids.row_data(i).unwrap().to_string(),
+                        row.customisable.row_data(i).unwrap(),
+                        row.progress.row_data(i).unwrap().to_string(),
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            all_tiles
+                .iter()
+                .any(|(id, c, p)| id == &file_id && *c && p.is_empty())
+        );
+        assert!(
+            all_tiles
+                .iter()
+                .any(|(id, c, p)| id == &url_id && !*c && p.is_empty())
+        );
+        assert!(
+            all_tiles
+                .iter()
+                .any(|(id, _, p)| id == "gallery:dl-1" && p == "4/10 MB")
+        );
+        {
+            let mut state = h.app.state();
+            state.gallery.downloading.clear();
+            state.gallery.progress.clear();
+            refresh_library(&h.window, &state);
+        }
+
+        // LIB-44: Set as wallpaper with RememberSelectedScreen off vs on (two displays).
+        h.window
+            .invoke_edit("RememberSelectedScreen".into(), "false".into());
+        h.until("remember off", || {
+            !h.rig.stored().remember_selected_screen && !h.window.get_settings_busy()
+        });
+        h.window.set_page("Library".into());
+        h.window.invoke_action("set".into(), file_id.clone().into());
+        assert_eq!(h.window.get_page(), "Choose display");
+        h.window.invoke_action("cancel-display".into(), "".into());
+
+        h.window
+            .invoke_edit("RememberSelectedScreen".into(), "true".into());
+        h.until("remember on", || {
+            h.rig.stored().remember_selected_screen && !h.window.get_settings_busy()
+        });
+        h.window.invoke_select_display(1);
+        h.until("display-2 selected", || {
+            h.rig
+                .stored()
+                .selected_display
+                .is_some_and(|d| d.device_id.as_deref() == Some("display-2"))
+        });
+        h.rig.take_log();
+        h.window.set_page("Library".into());
+        h.window.invoke_action("set".into(), file_id.clone().into());
+        h.until("applied to remembered display", || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.ends_with(" on display-2"))
+        });
+
+        // LIB-46: Show on disk selects the local file for file-based items, and opens the item
+        // folder for URL/stream items.
+        opened.lock().unwrap().clear();
+        h.window
+            .invoke_action("Show".into(), file_id.clone().into());
+        h.window.invoke_action("Show".into(), url_id.clone().into());
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![
+                format!("reveal:{}", file_wall.join("index.html").display()),
+                format!("reveal:{url_id}"),
+            ]
+        );
+
+        // LIB-47: About shows metadata + folder size for installed, and omits size for external.
+        h.window
+            .invoke_action("Details".into(), file_id.clone().into());
+        assert_eq!(h.window.get_page(), "Details");
+        assert_eq!(h.window.get_selected_title(), "File Wall");
+        h.until("installed size shown", || {
+            !h.window.get_details_size().is_empty()
+        });
+        h.window
+            .invoke_action("Details".into(), url_id.clone().into());
+        assert_eq!(h.window.get_selected_title(), "Url Wall");
+        assert_eq!(h.window.get_details_description(), "Stream desc");
+        assert_eq!(h.window.get_details_author(), "Alice");
+        assert_eq!(h.window.get_details_website(), "https://example.com/");
+        assert!(h.window.get_details_size().is_empty());
+
+        // LIB-53: Export writes a valid ZIP and reveals it in Explorer.
+        let export_zip = h.rig.data.path().join("exported.zip");
+        let export_path = export_zip.clone();
+        h.app.state().picker_fake = Some(Arc::new(move |req| match req {
+            PickerRequest::Export { wallpaper, .. } => Ok(Picked::Command(Command::Export {
+                wallpaper: wallpaper.clone(),
+                destination: export_path.to_string_lossy().into_owned(),
+            })),
+            _ => Ok(Picked::Cancelled),
+        }));
+        opened.lock().unwrap().clear();
+        h.window
+            .invoke_action("export".into(), file_id.clone().into());
+        h.until("export revealed", || {
+            opened
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t == &format!("reveal:{}", export_zip.display()))
+        });
+        assert!(export_zip.is_file());
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&export_zip).unwrap()).unwrap();
+        assert!(archive.by_name("LivelyInfo.json").is_ok());
+        h.app.state().picker_fake = None;
+
+        // LIB-12 & LIB-30: file picker filters present, Create button opens Create wallpaper,
+        // and AddUrl applies to the selected display.
+        assert!(lively_ui::pickers::WALLPAPER_FILTERS.len() >= 5);
+        h.window.set_page("Add wallpaper".into());
+        h.window.invoke_action("create-wallpaper".into(), "".into());
+        assert_eq!(h.window.get_page(), "Create wallpaper");
+
+        h.rig.take_log();
+        h.window.set_page("Add wallpaper".into());
+        h.window
+            .invoke_action("url".into(), "https://example.org/demo".into());
+        h.until("url added", || {
+            h.rig
+                .core()
+                .log
+                .iter()
+                .any(|line| line.ends_with(" on display-2"))
+        });
+
+        // LIB-20: importing a >10 MiB valid wallpaper ZIP shows progress bar with file name.
+        let big_src = h.rig.data.path().join("big-src");
+        crate::common::wallpaper(&big_src, "Big Zip");
+        std::fs::write(big_src.join("payload.bin"), vec![0u8; 11 * 1024 * 1024]).unwrap();
+        let big_zip = h.rig.data.path().join("big-wallpaper.zip");
+        {
+            let file = std::fs::File::create(&big_zip).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for name in ["LivelyInfo.json", "index.html", "payload.bin"] {
+                zip.start_file(name, opts).unwrap();
+                std::io::Write::write_all(&mut zip, &std::fs::read(big_src.join(name)).unwrap())
+                    .unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        assert!(std::fs::metadata(&big_zip).unwrap().len() > 10 * 1024 * 1024);
+        h.window.set_page("Library".into());
+        h.window.set_notification("".into());
+        h.window.invoke_action(
+            "import".into(),
+            big_zip.to_string_lossy().into_owned().into(),
+        );
+        let saw_label = std::cell::Cell::new(false);
+        h.until("big zip imported", || {
+            if h.window.get_import_label() == "big-wallpaper.zip" {
+                saw_label.set(true);
+            }
+            !h.window.get_import_active()
+                && h.app
+                    .state()
+                    .library
+                    .entries
+                    .iter()
+                    .any(|e| e.title == "Big Zip")
+        });
+        assert!(
+            saw_label.get(),
+            "expected import bar to show big-wallpaper.zip"
         );
     }
 }
