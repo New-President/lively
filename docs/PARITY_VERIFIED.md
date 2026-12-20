@@ -1,5 +1,25 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Screensaver picking, property controls, external links & Share dialog
+
+Eleven host-automated `lively-ui` rows passed their headless Slint UI tests
+(`cargo fmt --check`, strict Clippy `-D warnings`, and all 216 `lively-ui` tests
+passing with 0 failures).
+
+| Row | Evidence |
+|---|---|
+| UI-14 | Fixed `ui/main.slint`, `ui/library.slint`, and `src/window_screensaver.rs` so screensaver-picking mode hides the top bar and `…` button, disables non-`set` menu items, and suppresses `Details`, `Preview`, `Customise`, `Show`, `Share`, `Delete`, and `Edit`. Verified by `command_integration::screensaver_tab_follows_the_core`. |
+| UI-28 | Verified by `command_integration::screensaver_tab_follows_the_core`: `screensaver-add` leaves `Control panel` for `Library` with `screensaver_picking == true`, and both `set` and `screensaver-cancel` restore `Control panel` with `screensaver_picking == false`. |
+| PROP-02 | Verified by `command_integration::the_customise_panel_shows_each_control_error_and_empty_state`: loaded all 9 control kinds (`label`, `checkbox`, `textbox`, `button`, `slider`, `dropdown`, `scalerDropdown`, `color`, `folderDropdown`) with `help` strings and asserted every rendered control row exposes its exact tooltip string. |
+| PROP-08 | Verified by `command_integration::the_customise_panel_shows_each_control_error_and_empty_state`: entered long multi-line wrapping text into `textbox` (`TextEdit { wrap: word-wrap }`), confirmed persistence in `SaveData/wpdata/kinds/1/LivelyProperties.json`, and confirmed reloading the panel displays the full string. |
+| PROP-12 | Routed `activate` external URLs through `App::open_url` (`url_opener_fake` in tests); verified by `command_integration::the_customise_panel_shows_each_control_error_and_empty_state` that unknown control type `foo` clears controls, displays `"Control type 'foo' is not supported."`, and launches `https://github.com/rocksdanister/lively/wiki/Common-Problems`. |
+| PROP-13 | Verified by `command_integration::the_customise_panel_shows_each_control_error_and_empty_state`: empty `{}` `LivelyProperties.json` sets `property_empty == true` (`"No control(s) defined."`) and launches `https://github.com/rocksdanister/lively/wiki/Web-Guide-IV-:-Interaction`. |
+| PROP-21 | Verified by `command_integration::the_panel_sends_each_change_as_it_is_made`: stepped `invoke_property_live` slider positions (`4`, `5`, `6`), asserted throttled live `SetProperty` IPC message (`Value: 6`) fires before release, and final value (`7`) follows on release with nothing left pending. |
+| UI-58 | Verified by `command_integration::help_settings_links_and_share_dialog_controls`: activated all 5 Help page links and asserted exact target URIs (`https://livelywallpaper.net`, `https://github.com/rocksdanister/lively/wiki`, `https://github.com/rocksdanister/lively/discussions`, `https://github.com/rocksdanister/lively`, `https://github.com/rocksdanister/lively/wiki/Common-Problems`). |
+| THEME-13 | Verified by `command_integration::help_settings_links_and_share_dialog_controls`: confirmed `theme:colors` row on Settings > General and asserted activating it launches `ms-settings:colors`. |
+| L10N-09 | Verified by `command_integration::help_settings_links_and_share_dialog_controls`: confirmed translation-help link row on Settings > General and asserted activating it launches `https://rocksdanister.github.io/lively/translation`. |
+| GAL-21 | Verified by `command_integration::help_settings_links_and_share_dialog_controls`: opened Share dialog for a library item and asserted item title, Export enabled, Upload disabled (`share_upload_enabled == false`), and Copy Link disabled (`ui/main.slint`). |
+
 ## 2026-12-20 Display chooser, screensaver & WinAPI picture
 
 Thirteen rows passed their acceptance checks across the workspace test suite and

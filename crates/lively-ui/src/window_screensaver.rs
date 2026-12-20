@@ -150,6 +150,8 @@ pub fn action(app: &App, ui: &MainWindow, action: &str, id: &str) -> bool {
             ui.set_page(PAGE.into());
             send(app, saver::Action::Add(id.to_owned()));
         }
+        // UI-14: suppress normal library item actions while picking a screensaver.
+        "Details" | "Preview" | "Customise" | "Show" | "Share" | "Delete" | "Edit" if picking => {}
         _ => return false,
     }
     true

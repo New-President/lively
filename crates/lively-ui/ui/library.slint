@@ -20,6 +20,7 @@ export component LibraryPage inherits Rectangle {
     in property <[TileRow]> tiles;
     in property <int> columns: 3;
     in property <bool> core-busy;
+    in property <bool> picking;
     in property <int> wallpaper-count;
     callback action(string, string);
     callback open-page(string);
@@ -33,7 +34,7 @@ export component LibraryPage inherits Rectangle {
         VerticalBox {
             padding: 0;
             LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
-            HorizontalBox {
+            if !root.picking: HorizontalBox {
                 padding: 0;
                 Button { text: root.text.add-wallpaper; clicked => { root.open-page("Add wallpaper"); } }
                 Button {
@@ -56,14 +57,14 @@ export component LibraryPage inherits Rectangle {
                         border-color: row.active[index] ? Palette.accent-background : Palette.border;
                         menu := ContextMenuArea {
                             Menu {
-                                MenuItem { title: root.text.about-wallpaper; enabled: row.progress[index] == ""; activated => { root.action("Details", row.ids[index]); } }
+                                MenuItem { title: root.text.about-wallpaper; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Details", row.ids[index]); } }
                                 MenuItem { title: root.text.set; activated => { root.action("set", row.ids[index]); } }
-                                MenuItem { title: root.text.preview; enabled: row.progress[index] == ""; activated => { root.action("Preview", row.ids[index]); } }
-                                MenuItem { title: root.text.customise; enabled: row.progress[index] == "" && row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
-                                MenuItem { title: root.text.show-on-disk; enabled: row.progress[index] == ""; activated => { root.action("Show", row.ids[index]); } }
-                                MenuItem { title: root.text.share; enabled: row.progress[index] == ""; activated => { root.action("Share", row.ids[index]); } }
-                                MenuItem { title: root.text.delete; enabled: row.progress[index] == ""; activated => { root.action("Delete", row.ids[index]); } }
-                                MenuItem { title: root.text.edit-metadata; enabled: row.progress[index] == ""; activated => { root.action("Edit", row.ids[index]); } }
+                                MenuItem { title: root.text.preview; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Preview", row.ids[index]); } }
+                                MenuItem { title: root.text.customise; enabled: !root.picking && row.progress[index] == "" && row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
+                                MenuItem { title: root.text.show-on-disk; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Show", row.ids[index]); } }
+                                MenuItem { title: root.text.share; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Share", row.ids[index]); } }
+                                MenuItem { title: root.text.delete; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Delete", row.ids[index]); } }
+                                MenuItem { title: root.text.edit-metadata; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Edit", row.ids[index]); } }
                             }
                             hover := TouchArea {
                                 changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
@@ -83,7 +84,7 @@ export component LibraryPage inherits Rectangle {
                                         padding: 0;
                                         spacing: 6px;
                                         Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }
-                                        more := Button {
+                                        if !root.picking: more := Button {
                                             text: "…";
                                             width: 40px;
                                             accessible-label: title;

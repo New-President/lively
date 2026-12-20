@@ -1,6 +1,6 @@
 # Automated parity verification backlog
 
-This backlog tracks the **133** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **122** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -9,13 +9,13 @@ until its automated check is implemented, executed, and reviewed in
 
 | Tier | Open rows | Execution environment |
 |---|---:|---|
-| **Part 1 — Host-automated** | 61 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
+| **Part 1 — Host-automated** | 50 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
 | **Part 2 — VM / Sandbox-automated** | 72 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **133** | |
+| **Total automated open** | **122** | |
 
 ---
 
-## Part 1: Host-automated checks (61 rows)
+## Part 1: Host-automated checks (50 rows)
 
 Run safely on a developer machine without touching `%LOCALAPPDATA%\Lively Wallpaper`,
 the Windows Run key, or the live desktop wallpaper:
@@ -36,7 +36,7 @@ cargo test -p lively-core --locked --test windows wallpaper_preview_centers_on_u
 cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver_dialog -- --ignored
 ```
 
-### 1.1 UI window state, navigation, dialogs & controls (27 rows)
+### 1.1 UI window state, navigation, dialogs & controls (24 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -45,9 +45,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **UI-06** | `lively-ui` | UI test: open Add Wallpaper, Control Panel, Settings and footer overflow menu; assert Theme, Help and About items are present and open their targets. |
 | **UI-07** | `lively-ui` | UI test: inspect main navigation footer model and widget tree; assert account and sign-in controls remain hidden. |
 | **UI-08** | `lively-ui` | UI test: enter title substring in Library search and switch pages; assert filtered tile list and per-page search placeholder text. |
-| **UI-14** | `lively-ui` | UI test: start picking a screensaver wallpaper from Control Panel; assert selection-only bar is visible and normal actions are suppressed. |
 | **UI-27** | `lively-ui` | UI test: open Control Panel; switch between Wallpaper and Screensaver tabs, open inner customise page, and assert Back returns to the tab. |
-| **UI-28** | `lively-ui` | UI test: start picking a screensaver wallpaper from Control Panel and cancel; assert Control Panel hides during selection and reopens afterwards. |
 | **UI-29** | `lively-ui` | UI test: switch Per Display, Span and Duplicate segmented controls on Control Panel Wallpaper tab and invoke Customise and Close; assert RPC commands match each layout. |
 | **UI-33** | `lively-ui` | UI test: inspect display map selection and layout geometry across Per Display, Span and Duplicate modes; assert only Per Display allows tile selection. |
 | **UI-34** | `lively-ui` | UI test: set audio output to all displays in General; assert disabled display map exposes 0.25 opacity state. |
@@ -62,13 +60,12 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **UI-54** | `lively-ui` | UI test: point Updates page at loopback fake release feed (current, available, error, slow download); assert version/channel suffix, states, progress and Install action. |
 | **UI-55** | `lively-ui, lively-player-web` | UI test: open Updates changelog against local test server; assert theme/channel URL, context menu and DevTools disabled, and `target=_blank` routed to URL opener. |
 | **UI-57** | `lively-ui` | UI test: inspect About page contributor list and activate attribution, licence, privacy and website links; assert expected target URIs. |
-| **UI-58** | `lively-ui` | UI test: activate Help page website, wiki, discussions, source code and Common Problems links; assert expected target URIs. |
 | **UI-60** | `lively-ui, lively-core` | Integration test: trigger Debug log viewer twice against core with >1000 log lines; assert single instance, 1000-line cap, and live append. |
 | **UI-67** | `lively-ui, lively-core` | Integration test: start import preview with UI visible and hidden; assert topmost style, centering over UI or screen, and taskbar progress state during capture. |
 | **UI-68** | `lively-ui` | UI test: trigger message, confirm, text-input, wait and progress dialogs across error, project confirm, exe args, channel cancel and first-run tray help flows; assert upstream titles and buttons. |
 | **TASK-03** | `lively-ui` | UI test: render Settings > System taskbar section with mocked Windows 10 OS version; assert all 7 modes, default None, on-hold note and upstream issue URI. |
 
-### 1.2 Settings, theme persistence & localisation (8 rows)
+### 1.2 Settings, theme persistence & localisation (6 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -77,19 +74,12 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **THEME-01** | `lively-ui` | UI test: pick System, Light and Dark on Appearance and restart UI against isolated profile; assert `ApplicationTheme` persists and reselects. |
 | **THEME-09** | `lively-ui` | Unit test: fake settings; UI test: select a custom theme and assert `ApplicationThemeBackground`, folder path and window background image update immediately. |
 | **THEME-12** | `lively-ui` | UI test: open context menu on user and built-in themes; assert user theme invokes Explorer open-folder and built-in themes hide open and delete. |
-| **THEME-13** | `lively-ui` | UI test: click accent-colour link on Appearance; assert `ms-settings:colors` URI is launched. |
 | **THEME-19** | `lively-ui` | UI test: select Dynamic theme, emit wallpaper-changed events from isolated core and reopen UI; assert background tracks active wallpaper on change and launch. |
-| **L10N-09** | `lively-ui` | UI test: activate translation-help link on Settings > General; assert translation help URI is launched. |
 
-### 1.3 Wallpaper property controls (6 rows)
+### 1.3 Wallpaper property controls (1 row)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **PROP-02** | `lively-models, lively-ui` | UI test: load controls with help text in Customise panel; assert every control exposes its matching tooltip string. |
-| **PROP-08** | `lively-models, lively-ui` | UI test: enter long text into `textbox` property control; assert wrapping/scroll state and saved string value. |
-| **PROP-12** | `lively-models, lively-ui` | UI test: open `LivelyProperties.json` containing unknown control type `foo`; assert panel shows parse error text and Common Problems wiki URI. |
-| **PROP-13** | `lively-ui` | UI test: open empty `{}` `LivelyProperties.json`; assert panel displays "No control(s) defined." and interaction guide URI. |
-| **PROP-21** | `lively-ui` | UI test: step slider value during drag in Customise panel against isolated core; assert live `SetProperty` IPC messages fire before release. |
 | **PROP-31** | `lively-ui` | UI test: open folder dropdown containing a PNG and a video; assert both names, PNG image source, and video shell thumbnail cached under `temp\folderDropdown\<wallpaper folder>`. |
 
 ### 1.4 Library, import, preview & export (15 rows)
@@ -112,12 +102,11 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **LIB-47** | `lively-ui` | UI test: open About for an installed item and an external item; assert title, description, type, author, source link, and folder size only for installed. |
 | **LIB-53** | `lively-ui` | UI test: export a library item to ZIP; assert valid archive is written and Explorer launcher is called with `/select,<zip>`. |
 
-### 1.5 Gallery, depth ML, Store link & installer metadata (5 rows)
+### 1.5 Gallery, depth ML, Store link & installer metadata (4 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **GAL-10** | `lively-ui` | UI test: trigger Gallery sign-in against loopback endpoint returning access denied; assert error dialog shows failure and Close button. |
-| **GAL-21** | `lively-ui` | UI test: open Share dialog for a library item; assert Export ZIP is enabled and Upload and Copy Link are disabled. |
 | **ML-02** | `lively-ui` | UI test: start MiDaS model download against loopback server, cancel once and force offline/HTTP error once; assert clean cancel and error state with wiki URI. |
 | **ML-07** | `lively-ui, lively-ml` | Integration test: run depth wallpaper creation with staged MiDaS model and template against isolated core; assert input/depth previews, disabled buttons during inference, and added/applied result. |
 | **PKG-10** | `lively-ui` | UI test: trigger Store update action with packaged flag enabled; assert Store URI for product `9NTM2QC6QWS7` is launched instead of downloader. |

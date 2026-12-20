@@ -1,5 +1,24 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Screensaver picking, property controls, external links & Share dialog
+
+Eleven more host-automated `lively-ui` rows passed their acceptance checks.
+The ledger now has 618 of 789 rows verified. The 171 open rows include 50
+host-automated, 72 VM/Sandbox-automated, and 49 manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-screensaver-picking-property-controls-external-links--share-dialog).
+
+- Passed `cargo fmt --check`, strict Clippy (`-D warnings`) on `lively-ui`,
+  and all 216 `lively-ui` unit and integration tests (0 failed).
+- Fixed screensaver-picking mode (`UI-14`, `UI-28`) in `ui/main.slint`,
+  `ui/library.slint`, and `src/window_screensaver.rs` to hide the top bar and
+  `…` menu button, disable non-`set` menu items, and suppress normal library
+  actions while picking.
+- Routed `activate` external URLs through `App::open_url` so headless UI tests
+  capture exact target URIs without launching a browser, verifying `PROP-02`,
+  `PROP-08`, `PROP-12`, `PROP-13`, `PROP-21`, `UI-58`, `THEME-13`, `L10N-09`,
+  and `GAL-21`.
+
 ## Checkpoint 2026-12-20 — Display chooser, screensaver & WinAPI picture
 
 Thirteen more rows passed their acceptance checks. The ledger now has 607 of

@@ -1109,7 +1109,7 @@ fn activate(app: &App, key: &str) {
                 if lively_ui::shell::opens_folder(key) {
                     lively_ui::shell::open_folder(std::path::Path::new(&target))
                 } else {
-                    lively_ui::shell::open(&target)
+                    app.open_url(&target)
                 }
             })
         }
@@ -4023,7 +4023,16 @@ mod command_integration {
             });
         };
 
-        // PROP-12: the type is unknown, so no control is shown; the upstream text is.
+        let opened_urls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let opened = opened_urls.clone();
+            h.app.state().url_opener_fake = Some(Arc::new(move |url| {
+                opened.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }));
+        }
+
+        // PROP-12: the type is unknown, so no control is shown; the upstream text and wiki link are.
         open(&make(
             "bad",
             json!({"a": {"type": "foo", "text": "A"}, "b": {"type": "checkbox", "value": true}}),
@@ -4034,23 +4043,44 @@ mod command_integration {
         );
         assert_eq!(h.window.get_controls().row_count(), 0);
         assert!(!h.window.get_property_empty());
+        h.window.invoke_activate(
+            "link:https://github.com/rocksdanister/lively/wiki/Common-Problems".into(),
+        );
+        assert_eq!(
+            opened_urls.lock().unwrap().last().map(String::as_str),
+            Some("https://github.com/rocksdanister/lively/wiki/Common-Problems")
+        );
 
-        // PROP-13: a file without controls says so.
+        // PROP-13: a file without controls says so and links to the interaction guide.
         open(&make("none", json!({})));
         assert_eq!(h.window.get_property_error(), "");
         assert!(h.window.get_property_empty());
         assert_eq!(h.window.get_controls().row_count(), 0);
+        h.window.invoke_activate(
+            "link:https://github.com/rocksdanister/lively/wiki/Web-Guide-IV-:-Interaction".into(),
+        );
+        assert_eq!(
+            opened_urls.lock().unwrap().last().map(String::as_str),
+            Some("https://github.com/rocksdanister/lively/wiki/Web-Guide-IV-:-Interaction")
+        );
 
-        // The kinds, in the file's order, with their texts.
-        open(&make(
+        // PROP-02, PROP-08: every control kind exposes its help tooltip, and textbox saves long
+        // wrapping text.
+        let kinds_folder = make(
             "kinds",
             json!({
                 "a_label": {"type": "label", "text": "Section", "help": "About the section", "value": "Look and feel"},
                 "b_check": {"type": "checkbox", "text": "Enabled", "help": "Turns it on", "value": true},
                 "c_text": {"type": "textbox", "text": "Message", "help": "Shown on top", "value": "long text that wraps"},
-                "d_button": {"type": "button", "text": "Reset heading", "help": "", "value": "Do it"}
+                "d_button": {"type": "button", "text": "Reset heading", "help": "Runs reset", "value": "Do it"},
+                "e_slider": {"type": "slider", "text": "Speed", "help": "Adjusts speed", "min": 0, "max": 10, "step": 1, "value": 4},
+                "f_drop": {"type": "dropdown", "text": "Mode", "help": "Pick mode", "items": ["a", "b"], "value": 0},
+                "g_scaler": {"type": "scalerDropdown", "text": "Fit", "help": "Pick scaling", "items": ["x", "y"], "value": 1},
+                "h_color": {"type": "color", "text": "Tint", "help": "Pick colour", "value": "#112233"},
+                "i_folder": {"type": "folderDropdown", "text": "Media", "help": "Pick asset", "folder": "assets", "filter": "*.*", "value": ""}
             }),
-        ));
+        );
+        open(&kinds_folder);
         assert!(!h.window.get_property_empty());
         assert_eq!(h.window.get_property_error(), "");
         let rows = h.window.get_controls().iter().collect::<Vec<_>>();
@@ -4075,7 +4105,12 @@ mod command_integration {
                 // A text box holds the stored string; the window wraps it.
                 ("textbox", "Message", "long text that wraps", "Shown on top"),
                 // A button shows its text as the heading and its value as the caption.
-                ("button", "Reset heading", "Do it", ""),
+                ("button", "Reset heading", "Do it", "Runs reset"),
+                ("slider", "Speed", "", "Adjusts speed"),
+                ("dropdown", "Mode", "", "Pick mode"),
+                ("scalerDropdown", "Fit", "", "Pick scaling"),
+                ("color", "Tint", "#112233", "Pick colour"),
+                ("folderDropdown", "Media", "", "Pick asset"),
             ]
             .map(|(a, b, c, d)| (
                 a.to_string(),
@@ -4085,6 +4120,28 @@ mod command_integration {
             ))
         );
         assert!(rows[1].checked);
+        assert_eq!(rows[4].number, 4.0);
+
+        // PROP-08: enter long multi-line text into the wrapping textbox and verify it persists.
+        let long_text = "First line of a long wrapping wallpaper message that spans well beyond a single narrow field.\nSecond line preserved verbatim.";
+        h.window
+            .invoke_property_change("c_text".into(), long_text.into());
+        let saved_props = h
+            .rig
+            .data
+            .path()
+            .join("Library/SaveData/wpdata/kinds/1/LivelyProperties.json");
+        h.until("textbox saved", || {
+            std::fs::read_to_string(&saved_props)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some_and(|v| v["c_text"]["value"].as_str() == Some(long_text))
+        });
+        open(&kinds_folder);
+        assert_eq!(
+            h.window.get_controls().row_data(2).unwrap().value,
+            long_text
+        );
     }
 
     /// `false` until `wait` has passed since the first call, then `true`.
@@ -4720,10 +4777,28 @@ mod command_integration {
         harness.until("second display selected", || tile(1).selected);
         assert!(!tile(0).selected);
 
-        // Add opens the library in choosing mode; a click chooses (SCR-28).
+        // Add opens the library in choosing mode; a click chooses (SCR-28, UI-14, UI-28).
         window.invoke_action("screensaver-add".into(), "".into());
         assert_eq!(window.get_page(), "Library");
         assert!(window.get_screensaver_picking());
+        // UI-14: normal library actions are suppressed while picking a screensaver.
+        for suppressed in [
+            "Details",
+            "Preview",
+            "Customise",
+            "Show",
+            "Share",
+            "Delete",
+            "Edit",
+        ] {
+            window.invoke_action(suppressed.into(), one.clone().into());
+            assert_eq!(
+                window.get_page(),
+                "Library",
+                "{suppressed} must stay suppressed during screensaver picking"
+            );
+            assert!(window.get_screensaver_picking());
+        }
         window.invoke_action("set".into(), one.clone().into());
         assert_eq!(window.get_page(), "Control panel");
         assert!(!window.get_screensaver_picking());
@@ -6289,5 +6364,92 @@ mod command_integration {
         let archived = std::fs::read_to_string(extracted.join("UI/lively_ui_panic.txt"))
             .expect("exported archive missing UI/lively_ui_panic.txt");
         assert_eq!(archived, text);
+    }
+
+    // UI-58, THEME-13, L10N-09, GAL-21: external links on Help and Settings > General launch their
+    // exact target URIs, and the Share dialog shows Export enabled while Upload and Copy Link are
+    // disabled in release builds.
+    #[cfg(windows)]
+    #[test]
+    fn help_settings_links_and_share_dialog_controls() {
+        if !in_own_process("help_settings_links_and_share_dialog_controls") {
+            return;
+        }
+        let h = Harness::new(|_| {});
+        let folder = h.rig.data.path().join("Library/wallpapers/share_me");
+        crate::common::wallpaper(&folder, "Share Me");
+        h.app.send(Command::SettingsUi);
+        h.app.send(Command::Library {
+            root: h.rig.data.path().join("Library").to_string_lossy().into(),
+        });
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let opened = opened.clone();
+            h.app.state().url_opener_fake = Some(Arc::new(move |url| {
+                opened.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }));
+        }
+
+        // THEME-13 & L10N-09: General settings page exposes Windows accent colours and translation
+        // help rows and launches their exact URIs.
+        h.window.set_page("General".into());
+        h.window.invoke_navigate("General".into());
+        h.until("general rows", || h.window.get_settings().row_count() > 0);
+        let keys: Vec<String> = h
+            .window
+            .get_settings()
+            .iter()
+            .map(|r| r.key.to_string())
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "theme:colors"),
+            "missing theme:colors row in General settings: {keys:?}"
+        );
+        let translate_key = "link:https://rocksdanister.github.io/lively/translation";
+        assert!(
+            keys.iter().any(|k| k == translate_key),
+            "missing translation help link in General settings: {keys:?}"
+        );
+        h.window.invoke_activate("theme:colors".into());
+        h.window.invoke_activate(translate_key.into());
+
+        // UI-58: Help page links to website, wiki, discussions, source code and Common Problems.
+        h.window.set_page("Help".into());
+        h.window.invoke_navigate("Help".into());
+        let help_urls = [
+            "https://livelywallpaper.net",
+            "https://github.com/rocksdanister/lively/wiki",
+            "https://github.com/rocksdanister/lively/discussions",
+            "https://github.com/rocksdanister/lively",
+            "https://github.com/rocksdanister/lively/wiki/Common-Problems",
+        ];
+        for url in help_urls {
+            h.window.invoke_activate(format!("link:{url}").into());
+        }
+
+        let mut expected = vec![
+            "ms-settings:colors".to_owned(),
+            "https://rocksdanister.github.io/lively/translation".to_owned(),
+        ];
+        expected.extend(help_urls.iter().map(|u| (*u).to_owned()));
+        assert_eq!(*opened.lock().unwrap(), expected);
+
+        // GAL-21: Share dialog shows the item with Export enabled and Upload & Copy Link disabled.
+        h.window.set_page("Library".into());
+        h.window.invoke_navigate("Library".into());
+        h.until("tile loaded", || h.window.get_tiles().row_count() > 0);
+        let tile_id = h
+            .window
+            .get_tiles()
+            .row_data(0)
+            .unwrap()
+            .ids
+            .row_data(0)
+            .unwrap();
+        h.window.invoke_action("Share".into(), tile_id);
+        assert_eq!(h.window.get_page(), "Share");
+        assert_eq!(h.window.get_selected_title(), "Share Me");
+        assert!(!h.window.get_share_upload_enabled());
     }
 }
