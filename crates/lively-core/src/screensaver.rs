@@ -482,19 +482,27 @@ impl Screensaver {
 
     fn show(&mut self, state: &State) -> anyhow::Result<()> {
         let displays = self.players.displays.clone();
+        let (layout, arrangement) = saved_layout(state);
+        let cover_bounds: Vec<_> = if layout.is_empty() {
+            lively_desktop::display::virtual_bounds(&displays)
+                .into_iter()
+                .collect()
+        } else {
+            displays.iter().map(|display| display.bounds).collect()
+        };
         if !self.private {
             // SAFETY: a pointer-free call; upstream moves the cursor off screen.
             unsafe {
                 let _ = SetCursorPos(i32::MAX, 0);
             }
         }
-        for display in &displays {
+        for bounds in cover_bounds {
             let cover = window(
                 COVER_CLASS,
                 Some(cover_procedure),
                 WS_POPUP,
                 self.extended(),
-                display.bounds,
+                bounds,
                 None,
             )?;
             // SAFETY: the cover was just created.
@@ -507,7 +515,6 @@ impl Screensaver {
             since: Instant::now(),
             reveal: None,
         };
-        let (layout, arrangement) = saved_layout(state);
         for show in plan(
             &layout,
             arrangement,

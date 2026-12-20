@@ -71,6 +71,37 @@ function Wait-GuestCondition {
     throw "Timed out waiting for $Description"
 }
 
+function Start-GuestScreensaver {
+    Invoke-GuestCli @('screensaver', '--show', 'true', '--fadeIn', 'false')
+    Wait-GuestCondition 'the owned screensaver cover' {
+        [SandboxWin32]::WindowsOwnedBy([uint32]$coreProc.Id, 'LivelyRust.Screensaver.Cover') |
+            Where-Object { [SandboxWin32]::IsWindowVisible($_) } | Select-Object -First 1
+    } -Seconds 10
+}
+
+function Test-ScreensaverDismissal {
+    param([ValidateSet('move', 'click', 'key')][string]$Action)
+    $null = Start-GuestScreensaver
+    try {
+        [SandboxWin32]::SendScreensaverInput($Action)
+        $null = Wait-GuestCondition "screensaver dismissal after $Action" {
+            [SandboxWin32]::WindowsOwnedBy([uint32]$coreProc.Id, 'LivelyRust.Screensaver.Cover').Length -eq 0
+        } -Seconds 5
+        if (-not (Test-GuestCoreReady)) { throw "Core did not remain running after $Action" }
+    } finally {
+        if ([SandboxWin32]::WindowsOwnedBy([uint32]$coreProc.Id, 'LivelyRust.Screensaver.Cover').Length) {
+            Invoke-GuestCli @('screensaver', '--show', 'false')
+        }
+    }
+}
+
+function Read-GuestWallpaperLayouts {
+    param([string]$Path)
+    # Windows PowerShell preserves JSON arrays nested in objects, including empty arrays.
+    $document = ConvertFrom-Json ('{"items":' + (Get-Content -LiteralPath $Path -Raw) + '}')
+    $document.items
+}
+
 # Inline Win32 helpers for desktop layer, icon visibility, and mutex checks.
 Add-Type -TypeDefinition @"
 using System;
@@ -80,6 +111,82 @@ using System.Text;
 
 public static class SandboxWin32 {
     public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyInput { public ushort Key, Scan; public uint Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputData {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyInput Key;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input { public uint Kind; public InputData Data; }
+
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
+    [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint color, out byte alpha, out uint flags);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] input, int size);
+
+    public static IntPtr[] WindowsOwnedBy(uint pid, string className) {
+        var result = new List<IntPtr>();
+        EnumWindows((hwnd, _) => {
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            if (owner == pid && ClassOf(hwnd) == className) result.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+        return result.ToArray();
+    }
+
+    public static byte LayeredAlpha(IntPtr hwnd) {
+        uint color, flags;
+        byte alpha;
+        if (!GetLayeredWindowAttributes(hwnd, out color, out alpha, out flags) || (flags & 2) == 0)
+            throw new InvalidOperationException("Wallpaper did not use a constant layered alpha");
+        return alpha;
+    }
+
+    public static bool DesktopIconsAcceptHit(IntPtr icons) {
+        Rect rect;
+        if (icons == IntPtr.Zero || !GetWindowRect(icons, out rect)) return false;
+        for (int y = rect.Top + 8; y < Math.Min(rect.Bottom, rect.Top + 192); y += 16) {
+            for (int x = rect.Left + 8; x < Math.Min(rect.Right, rect.Left + 192); x += 16) {
+                var hit = WindowFromPoint(new Point { X = x, Y = y });
+                if (hit == icons || IsChild(icons, hit)) return true;
+            }
+        }
+        return false;
+    }
+
+    public static void SendScreensaverInput(string action) {
+        Input[] events;
+        switch (action) {
+            case "move": events = new[] { new Input { Data = new InputData { Mouse = new MouseInput { X = -48, Y = 48, Flags = 1 } } } }; break;
+            case "click": events = new[] {
+                new Input { Data = new InputData { Mouse = new MouseInput { Flags = 2 } } },
+                new Input { Data = new InputData { Mouse = new MouseInput { Flags = 4 } } }
+            }; break;
+            case "key": events = new[] {
+                new Input { Kind = 1, Data = new InputData { Key = new KeyInput { Key = 0x87 } } }, // F24
+                new Input { Kind = 1, Data = new InputData { Key = new KeyInput { Key = 0x87, Flags = 2 } } }
+            }; break;
+            default: throw new ArgumentOutOfRangeException("action");
+        }
+        if (SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input))) != (uint)events.Length)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
@@ -155,10 +262,32 @@ public static class SandboxWin32 {
         SystemParametersInfo(0x0073 /* SPI_GETDESKWALLPAPER */, (uint)sb.Capacity, sb, 0);
         return sb.ToString();
     }
+
+    [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDesktopWallpaper {
+        void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
+        [return: MarshalAs(UnmanagedType.LPWStr)]
+        string GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor);
+        [return: MarshalAs(UnmanagedType.LPWStr)]
+        string GetMonitorDevicePathAt(uint index);
+        uint GetMonitorDevicePathCount();
+    }
+
+    public static string PictureForOnlyMonitor() {
+        var classId = new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD");
+        var desktop = (IDesktopWallpaper)Activator.CreateInstance(Type.GetTypeFromCLSID(classId));
+        try {
+            if (desktop.GetMonitorDevicePathCount() != 1) throw new InvalidOperationException("Expected one guest monitor");
+            return desktop.GetWallpaper(desktop.GetMonitorDevicePathAt(0));
+        } finally {
+            Marshal.ReleaseComObject(desktop);
+        }
+    }
 }
 "@
 
 try {
+    $null = [SandboxWin32]::SetProcessDPIAware()
     # Copy package to a writable local folder inside the guest so logs/temp work normally.
     $workPkg = 'C:\LivelyGuest\app'
     $null = New-Item -ItemType Directory -Path $workPkg -Force
@@ -202,14 +331,15 @@ try {
     $env:LIVELY_MPV = Join-Path $workPkg 'absent-mpv-for-wmf-fixture.exe'
     $null = New-Item -ItemType Directory -Path $dataDir -Force
     Set-Content -LiteralPath (Join-Path $dataDir 'Settings.json') -Encoding utf8 -Value (
-        @{ IsFirstRun = $false; Startup = $true; PicturePlayer = 3; VideoPlayer = 0; SysTrayIcon = $true; WallpaperDir = $library } | ConvertTo-Json
+        @{ IsFirstRun = $false; Startup = $true; PicturePlayer = 3; VideoPlayer = 0; SysTrayIcon = $true; WallpaperDir = $library; InputForward = 0; ScreensaverType = 1; ScreensaverLockOnResume = $false } | ConvertTo-Json
     )
+    Set-Content -LiteralPath (Join-Path $dataDir 'ScreenSaverLayout.json') -Encoding utf8 -Value '[]'
 
     # Check install and uninstall first. Setup provisions the VC runtime needed by
     # the staged core and CLI in a clean guest.
     if ($InstallerPath -and (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
         $shortcutTrial = @{}
-        Invoke-Check 'INST-01/09/10/14/16' {
+        Invoke-Check 'INST-01/09/14/16' {
             $profileFiles = @('Settings.json', 'AppRules.json', 'WallpaperLayout.json') |
                 ForEach-Object { Join-Path $dataDir $_ } |
                 Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
@@ -279,6 +409,34 @@ try {
             }
             'Start menu shortcut present with both task choices; desktop shortcut present only when requested.'
         }
+        Invoke-Check 'INST-10' {
+            if ($shortcutTrial.Count -eq 0) { throw 'Setup with /NOAUTOLAUNCH did not complete' }
+            $installedExe = Join-Path (Split-Path -Parent $shortcutTrial.Uninstaller) 'Lively.exe'
+            if (Test-Path -LiteralPath $installedExe) { throw 'Previous install was not removed' }
+            $setupLog = Join-Path $OutputDirectory 'setup-autolaunch.log'
+            # Wait for Setup itself. The core it launches should still be alive when Setup exits.
+            $setup = Start-Process -FilePath $InstallerPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=!desktopicon /LOG=`"$setupLog`"" -PassThru
+            if (-not $setup.WaitForExit(120000)) { throw 'Autolaunch setup exceeded its time limit' }
+            $setup.Refresh()
+            if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
+            try {
+                $null = Wait-GuestCondition 'Setup to launch the installed Lively.exe' {
+                    Get-Process -Name Lively -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Path -eq $installedExe } | Select-Object -First 1
+                }
+                $null = Wait-GuestCondition 'autolaunched core IPC' { Test-GuestCoreReady }
+                'Setup launched the installed core with default options and kept it closed with /NOAUTOLAUNCH.'
+            } finally {
+                if (Get-Process -Name Lively -ErrorAction SilentlyContinue) {
+                    Invoke-GuestCli @('app', '--shutdown', 'true')
+                    $null = Wait-GuestCondition 'autolaunched core to exit' {
+                        -not (Get-Process -Name Lively -ErrorAction SilentlyContinue)
+                    }
+                }
+                $uninstall = Start-Process -FilePath $shortcutTrial.Uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+                if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)" }
+            }
+        }
     } else {
         Add-Result -Row 'INST-01..16' -Status 'SKIP' -Detail 'No -InstallerPath supplied'
     }
@@ -291,6 +449,46 @@ try {
     $null = Wait-GuestCondition 'core IPC readiness' {
         if ($coreProc.HasExited) { throw "Core exited prematurely with code $($coreProc.ExitCode)" }
         Test-GuestCoreReady
+    }
+
+    Invoke-Check 'SCR-09' {
+        if ([SandboxWin32]::GetSystemMetrics(80) -ne 1) { throw 'The empty-layout fixture requires one guest monitor' }
+        $cover = Start-GuestScreensaver
+        try {
+            $rect = New-Object SandboxWin32+Rect
+            if (-not [SandboxWin32]::GetWindowRect($cover, [ref]$rect)) { throw 'Could not read the cover bounds' }
+            $width = [SandboxWin32]::GetSystemMetrics(78)
+            $height = [SandboxWin32]::GetSystemMetrics(79)
+            if ($rect.Left -ne [SandboxWin32]::GetSystemMetrics(76) -or $rect.Top -ne [SandboxWin32]::GetSystemMetrics(77) -or
+                $rect.Right - $rect.Left -ne $width -or $rect.Bottom - $rect.Top -ne $height) {
+                throw "Empty-layout cover did not fill the ${width}x${height} virtual desktop"
+            }
+            $pixel = [Drawing.Bitmap]::new(1, 1)
+            $graphics = [Drawing.Graphics]::FromImage($pixel)
+            try {
+                $graphics.CopyFromScreen(($rect.Left + [int]($width / 2)), ($rect.Top + [int]($height / 2)), 0, 0, $pixel.Size)
+                $color = $pixel.GetPixel(0, 0)
+                if ($color.R -ne 0 -or $color.G -ne 0 -or $color.B -ne 0) { throw "Empty-layout cover was not black: $color" }
+            } finally {
+                $graphics.Dispose()
+                $pixel.Dispose()
+            }
+            "Black empty-layout cover filled the ${width}x${height} virtual desktop."
+        } finally {
+            Invoke-GuestCli @('screensaver', '--show', 'false')
+        }
+    }
+
+    Invoke-Check 'INP-10' {
+        Test-ScreensaverDismissal 'key'
+        'F24 dismissed the screensaver with InputForward disabled.'
+    }
+
+    Invoke-Check 'SCR-19' {
+        if (-not ($results | Where-Object { $_.row -eq 'INP-10' -and $_.status -eq 'PASS' })) { throw 'Keyboard dismissal did not pass' }
+        Test-ScreensaverDismissal 'move'
+        Test-ScreensaverDismissal 'click'
+        'Mouse movement, a mouse button press and F24 closed the cover on separate runs.'
     }
 
     # 2. START-21 / SET-04: startup Run registry value.
@@ -312,14 +510,51 @@ try {
         'Core logged elevation warning'
     }
 
-    # 4. DESK-01/02/04/05 + WMF-03: apply WMF picture wallpaper and verify parenting under Progman/WorkerW.
-    Invoke-Check 'DESK-01/02/04/05/WMF-03' {
+    # Apply a WMF picture and verify that its player belongs to the desktop layer.
+    Invoke-Check 'DESK-01/WMF-03' {
         Invoke-GuestCli @('setwp', '--file', $fixtureDir)
         $attached = Wait-GuestCondition 'media-player window under Progman or WorkerW' {
             Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue |
                 Where-Object { [SandboxWin32]::HasChildOwnedByPid([uint32]$_.Id) } | Select-Object -First 1
         }
         "Attached player PID=$($attached.Id) beneath desktop layer"
+    }
+
+    Invoke-Check 'DESK-04' {
+        $progman = [SandboxWin32]::FindWindowByClass('Progman')
+        if ($progman -eq [IntPtr]::Zero -or -not ([SandboxWin32]::GetWindowLongW($progman, -20) -band 0x00200000)) {
+            throw 'Explorer is not using the raised desktop'
+        }
+        $desktopWorker = [SandboxWin32]::FindWindowEx($progman, [IntPtr]::Zero, 'WorkerW', [NullString]::Value)
+        if ($desktopWorker -eq [IntPtr]::Zero) { throw 'Raised Progman has no WorkerW child' }
+        if (-not (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue |
+            Where-Object { [SandboxWin32]::HasChildOwnedByPid([uint32]$_.Id) })) { throw 'No attached wallpaper' }
+        'Explorer had a WorkerW directly beneath raised Progman with an attached wallpaper.'
+    }
+
+    Invoke-Check 'DESK-05' {
+        $progman = [SandboxWin32]::FindWindowByClass('Progman')
+        $player = Get-Process -Name 'Lively.Player.Media' -ErrorAction Stop | Select-Object -First 1
+        $children = [Collections.Generic.List[IntPtr]]::new()
+        for ($hwnd = [SandboxWin32]::GetWindow($progman, 5); $hwnd -ne [IntPtr]::Zero; $hwnd = [SandboxWin32]::GetWindow($hwnd, 2)) {
+            $children.Add($hwnd)
+        }
+        $view = $children | Where-Object { [SandboxWin32]::ClassOf($_) -eq 'SHELLDLL_DefView' } | Select-Object -First 1
+        $worker = $children | Where-Object { [SandboxWin32]::ClassOf($_) -eq 'WorkerW' } | Select-Object -First 1
+        $wallpaper = $children | Where-Object {
+            [uint32]$owner = 0
+            $null = [SandboxWin32]::GetWindowThreadProcessId($_, [ref]$owner)
+            $owner -eq $player.Id
+        } | Select-Object -First 1
+        if (-not $view -or -not $wallpaper -or -not $worker) { throw 'Progman is missing a required direct child' }
+        if ($children.IndexOf($view) -ge $children.IndexOf($wallpaper) -or $children.IndexOf($worker) -ne $children.Count - 1) {
+            throw 'Expected the icon view above the wallpaper and WorkerW at the bottom'
+        }
+        if (-not ([SandboxWin32]::GetWindowLongW($wallpaper, -20) -band 0x00080000) -or [SandboxWin32]::LayeredAlpha($wallpaper) -ne 255) {
+            throw 'Wallpaper is not an opaque layered Progman child'
+        }
+        if (-not [SandboxWin32]::DesktopIconsAcceptHit([SandboxWin32]::FindDesktopListView())) { throw 'Desktop hit testing did not reach the icon list' }
+        'Wallpaper alpha was 255 beneath the icon view, WorkerW was last, and screen hit testing reached the icons.'
     }
 
     # 5. WMF-04: real desktop screenshot capture via CLI.
@@ -450,6 +685,49 @@ try {
             -not (Get-Process -Name 'Lively.Player.Media','Lively.Watchdog' -ErrorAction SilentlyContinue)
         } -Seconds 10
         "Orderly shutdown exit code=$($core2.ExitCode)"
+    }
+
+    # Use the same packaged core with the separate WinAPI picture backend.
+    if (-not (Get-Process -Name Lively -ErrorAction SilentlyContinue)) {
+        $settingsPath = Join-Path $dataDir 'Settings.json'
+        $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+        $settings.PicturePlayer = 1
+        $settings | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $settingsPath -Encoding utf8
+        $layoutPath = Join-Path $dataDir 'WallpaperLayout.json'
+        Set-Content -LiteralPath $layoutPath -Value '[]' -Encoding utf8
+        $pictureCore = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
+        try {
+            $null = Wait-GuestCondition 'WinAPI picture core' { Test-GuestCoreReady }
+            Invoke-Check 'PIC-01' {
+                if ([SandboxWin32]::PictureForOnlyMonitor() -eq $pngPath) { throw 'Fixture was already the desktop background' }
+                Invoke-GuestCli @('setwp', '--file', $fixtureDir, '--monitor', '1')
+                $null = Wait-GuestCondition 'fixture path reported by IDesktopWallpaper' {
+                    [SandboxWin32]::PictureForOnlyMonitor() -eq $pngPath
+                }
+                $null = Wait-GuestCondition 'the assigned PNG in the wallpaper layout' {
+                    $saved = @(Read-GuestWallpaperLayouts $layoutPath)
+                    $saved.Count -eq 1 -and $saved[0].LivelyInfoPath -eq $fixtureDir
+                }
+                if (Get-Process -Name 'Lively.Player.Media','Lively.Player.Web','mpv','vlc' -ErrorAction SilentlyContinue) {
+                    throw 'The WinAPI picture unexpectedly started a player process'
+                }
+                'IDesktopWallpaper returned the PNG on the guest monitor without a player process.'
+            }
+            Invoke-Check 'PIC-02' {
+                if (-not ($results | Where-Object { $_.row -eq 'PIC-01' -and $_.status -eq 'PASS' })) { throw 'The WinAPI picture fixture was not applied' }
+                Invoke-GuestCli @('closewp', '--monitor', '1')
+                $null = Wait-GuestCondition 'the closed fixture to leave the wallpaper layout' {
+                    @(Read-GuestWallpaperLayouts $layoutPath).Count -eq 0
+                }
+                if ([SandboxWin32]::PictureForOnlyMonitor() -ne $pngPath) { throw 'Closing the WinAPI wallpaper restored the previous desktop picture' }
+                'The running layout became empty and Windows kept the assigned PNG.'
+            }
+        } finally {
+            if (-not $pictureCore.HasExited) {
+                Invoke-GuestCli @('app', '--shutdown', 'true')
+                if (-not $pictureCore.WaitForExit(10000)) { throw 'The WinAPI fixture core did not shut down' }
+            }
+        }
     }
 
 } catch {

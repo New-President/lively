@@ -281,7 +281,7 @@ fn per_display_entries_with_a_broken_and_a_missing_one() {
 
 #[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
-// SCR-09: with no wallpaper set, or an empty saved layout, only black windows show.
+// SCR-09: no wallpaper or an empty layout leaves one cover across the virtual desktop.
 fn no_layout_leaves_black_windows() {
     for different in [false, true] {
         let data = Data::new(2, |settings| {
@@ -289,6 +289,19 @@ fn no_layout_leaves_black_windows() {
                 settings.screensaver_type = lively_models::ScreensaverType::different;
             }
         });
+        let screens = [(-320, -80, false), (0, 0, true)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, y, primary))| lively_models::DisplayMonitor {
+                index: i as i32 + 1,
+                device_id: Some(format!("virtual-{}", i + 1)),
+                bounds: lively_models::Rectangle::new(x, y, 320, 240),
+                is_primary: primary,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        lively_common::JsonStorage::store(data.temp.path().join("displays.json"), &screens)
+            .unwrap();
         if different {
             std::fs::write(
                 data.temp.path().join("ScreenSaverLayout.json"),
@@ -303,7 +316,13 @@ fn no_layout_leaves_black_windows() {
             core.command(&["screensaver", "--show", "true"])
                 .await
                 .unwrap();
-            assert_eq!(core.windows(COVER).len(), 2);
+            let covers = core.windows(COVER);
+            assert_eq!(covers.len(), 1);
+            let (bounds, _, _) = frame(covers[0]);
+            assert_eq!(
+                (bounds.left, bounds.top, bounds.right, bounds.bottom),
+                (-320, -80, 320, 240)
+            );
             tokio::time::sleep(Duration::from_millis(500)).await;
             players(&core, 0).await;
             core.command(&["screensaver", "--show", "false"])

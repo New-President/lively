@@ -30,6 +30,43 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[test]
+fn audio_display_choice_survives_switching_to_all_displays() {
+    use lively_models::DisplayAudioMode;
+
+    let rig = Rig::new(|settings| settings.display_audio_output = DisplayAudioMode::all);
+    let picker = |bundle: lively_ui::worker::SettingsBundle| {
+        settings_controls::controls(
+            &bundle.settings,
+            "General",
+            &bundle.resources,
+            &bundle.context,
+        )
+        .into_iter()
+        .find(|row| row.key == "SelectedAudioOutputDisplay")
+        .unwrap()
+    };
+    assert!(!picker(rig.bundle(Command::SettingsUi)).enabled);
+    assert!(picker(rig.edit("DisplayAudioOutput", "0")).enabled);
+    let display = picker(rig.edit("SelectedAudioOutputDisplay", "1"));
+    assert_eq!(
+        display.choices[display.index as usize].value["DeviceId"],
+        "display-2"
+    );
+    assert_eq!(
+        fields(&rig.stored())["SelectedAudioOutputDisplay"]["DeviceId"],
+        "display-2"
+    );
+    assert!(!picker(rig.edit("DisplayAudioOutput", "1")).enabled);
+    assert_eq!(rig.stored().display_audio_output, DisplayAudioMode::all);
+    let reopened = picker(rig.edit("DisplayAudioOutput", "0"));
+    assert!(reopened.enabled);
+    assert_eq!(
+        reopened.choices[reopened.index as usize].value["DeviceId"],
+        "display-2"
+    );
+}
+
 // SET-03, SET-04, SET-27, SET-28, SET-31, SET-32, SET-35, SET-41, SET-42,
 // SET-49, SET-50, SET-51, SET-52, SET-55, SET-57, SET-58, SET-61, SET-64,
 // SET-65, SET-66, SET-76, SET-81, SET-82, SET-83, SET-84, SET-85: every control
@@ -609,6 +646,30 @@ fn picture_theme_is_added_shown_and_deleted() {
         AppThemeBackground::default_mica
     );
     rig.send(Command::DeleteTheme).unwrap_err();
+}
+
+#[test]
+fn legacy_acrylic_background_loads_as_the_default_choice() {
+    let rig = Rig::new(|settings| {
+        settings.application_theme_background = AppThemeBackground::default_acrylic;
+    });
+    let loaded = rig.bundle(Command::SettingsUi);
+    assert_eq!(
+        loaded.settings.application_theme_background,
+        AppThemeBackground::default_acrylic
+    );
+    assert!(loaded.background.is_none());
+    let picker = settings_controls::controls(
+        &loaded.settings,
+        "General",
+        &loaded.resources,
+        &loaded.context,
+    )
+    .into_iter()
+    .find(|row| row.key == "ApplicationThemeBackground")
+    .unwrap();
+    assert_eq!(picker.index, 0);
+    assert_eq!(picker.choices[0].value, "");
 }
 
 // THEME-16, THEME-17, THEME-18

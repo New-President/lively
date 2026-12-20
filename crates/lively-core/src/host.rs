@@ -962,7 +962,7 @@ pub fn run() -> anyhow::Result<()> {
                     continue;
                 }
                 let running_before = state.wallpapers.as_ref().map_or(0, |w| w.running.len());
-                let response = handle(&mut state, &call, &mut quit);
+                let mut response = handle(&mut state, &call, &mut quit);
                 if response.is_ok() {
                     if call.method == "desktop.close_all_wallpapers" {
                         if desktop_reset.clear() {
@@ -1191,6 +1191,23 @@ pub fn run() -> anyhow::Result<()> {
                     && let Some(events) = call.events
                 {
                     subscribers.push((call.method, events));
+                }
+                let sync_picture_added = response.is_ok()
+                    && before.as_ref().is_some_and(|before| {
+                        state.wallpapers.as_ref().is_some_and(|w| {
+                            w.running.iter().any(|(id, r)| {
+                                !before.contains(id)
+                                    && r.ready
+                                    && r.backend == crate::plugins::Backend::PictureApi
+                            })
+                        })
+                    });
+                if sync_picture_added {
+                    if let Err(error) = persist_running_layout(&mut state) {
+                        response = Err(error);
+                    } else {
+                        notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
+                    }
                 }
                 let new_ids = before.map_or_else(Default::default, |before| {
                     state

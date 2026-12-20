@@ -1,5 +1,27 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Display chooser, screensaver & WinAPI picture
+
+Thirteen rows passed their acceptance checks across the workspace test suite and
+a fresh Windows 11 Sandbox (build 28000) run using the staged release package
+and freshly compiled installer (`20 passed, 0 failed, 0 skipped`).
+
+| Row | Evidence |
+|---|---|
+| UI-25 | UI `command_integration::a_library_click_applies_to_the_remembered_display_or_asks` opened the Choose display page (`DisplaySelector`) with two virtual displays and Ask Which Screen enabled, verified Cancel (`cancel-display`) and Escape return without applying, and verified clicking a display applies to that display ID. |
+| UI-38 | UI `tests/settings_rpc.rs::audio_display_choice_survives_switching_to_all_displays` toggled `DisplayAudioOutput` between all displays and a specific display (`display-2`) on General and verified the saved audio display ID persists across toggles. |
+| SET-76 | UI `tests/settings_rpc.rs::legacy_acrylic_background_loads_as_the_default_choice` (together with `tests/settings_rpc.rs` Default/Dynamic/custom theme checks) verified `ApplicationThemeBackground` mapping including loading a legacy `default_acrylic` profile as the default choice. |
+| LIB-42 | UI `command_integration::a_library_click_applies_to_the_remembered_display_or_asks` clicked a Library tile with one display vs two displays in Per Display mode and verified immediate apply on primary vs opening the display chooser. |
+| LIB-43 | UI `command_integration::a_library_click_applies_to_the_remembered_display_or_asks` enabled `RememberSelectedScreen` with `display-2` remembered, clicked a tile, and verified apply skipped the chooser and the grid marked the running item on `display-2`. |
+| INST-10 | `scripts/sandbox-verify.ps1` ran silent Setup on a clean Windows 11 Sandbox without and with `/NOAUTOLAUNCH`, confirming `Lively.exe` auto-launched only without `/NOAUTOLAUNCH`. |
+| SCR-09 | `scripts/sandbox-verify.ps1` started the screensaver with an empty layout and verified the black cover HWND filled the 1520×823 virtual desktop; Core `tests/screensaver.rs::no_layout_leaves_black_windows` verified the single virtual-desktop cover across negative-origin multi-monitor bounds. |
+| INP-10 | `scripts/sandbox-verify.ps1` disabled `InputForward`, started the screensaver, and sent `F24` via `SendInput`, confirming the screensaver exited. |
+| SCR-19 | `scripts/sandbox-verify.ps1` started the screensaver and injected mouse movement, a mouse button press, and `F24` on separate runs via `SendInput`, confirming each dismissed the cover. |
+| DESK-04 | `scripts/sandbox-verify.ps1` on Windows 11 build 28000 applied a wallpaper and confirmed Explorer's `WorkerW` was a direct child of raised `Progman`. |
+| DESK-05 | `scripts/sandbox-verify.ps1` on Windows 11 build 28000 confirmed the wallpaper window was a layered (`WS_EX_LAYERED`, alpha 255) child of `Progman` beneath `SHELLDLL_DefView`, `WorkerW` was last, and screen hit-testing reached the desktop icons. |
+| PIC-01 | `scripts/sandbox-verify.ps1` applied a PNG with `PicturePlayer=winApi` via `Livelycu.exe setwp`, confirmed `IDesktopWallpaper::GetWallpaper` returned the PNG on the guest monitor with no player process started, and confirmed `WallpaperLayout.json` recorded the running entry. Fixed `crates/lively-core/src/host.rs` so synchronous `PictureApi` applies persist the layout and emit `desktop.subscribe_wallpaper_changed`. |
+| PIC-02 | `scripts/sandbox-verify.ps1` closed the `winApi` picture via `Livelycu.exe closewp`, confirmed `WallpaperLayout.json` became empty, and confirmed `IDesktopWallpaper::GetWallpaper` still returned the applied PNG. |
+
 ## 2026-12-20 Automated parity follow-up
 
 The checks below exercised the Rust code from an isolated source export and a

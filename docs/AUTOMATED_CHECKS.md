@@ -1,6 +1,6 @@
 # Automated parity verification backlog
 
-This backlog tracks the **146** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **133** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -9,13 +9,13 @@ until its automated check is implemented, executed, and reviewed in
 
 | Tier | Open rows | Execution environment |
 |---|---:|---|
-| **Part 1 — Host-automated** | 66 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
-| **Part 2 — VM / Sandbox-automated** | 80 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **146** | |
+| **Part 1 — Host-automated** | 61 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
+| **Part 2 — VM / Sandbox-automated** | 72 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
+| **Total automated open** | **133** | |
 
 ---
 
-## Part 1: Host-automated checks (66 rows)
+## Part 1: Host-automated checks (61 rows)
 
 Run safely on a developer machine without touching `%LOCALAPPDATA%\Lively Wallpaper`,
 the Windows Run key, or the live desktop wallpaper:
@@ -36,7 +36,7 @@ cargo test -p lively-core --locked --test windows wallpaper_preview_centers_on_u
 cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver_dialog -- --ignored
 ```
 
-### 1.1 UI window state, navigation, dialogs & controls (29 rows)
+### 1.1 UI window state, navigation, dialogs & controls (27 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -46,14 +46,12 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **UI-07** | `lively-ui` | UI test: inspect main navigation footer model and widget tree; assert account and sign-in controls remain hidden. |
 | **UI-08** | `lively-ui` | UI test: enter title substring in Library search and switch pages; assert filtered tile list and per-page search placeholder text. |
 | **UI-14** | `lively-ui` | UI test: start picking a screensaver wallpaper from Control Panel; assert selection-only bar is visible and normal actions are suppressed. |
-| **UI-25** | `lively-ui` | UI test: configure two virtual displays with Ask Which Screen enabled; assert choose-display dialog shows display map, Cancel returns none, and clicking a display returns its ID. |
 | **UI-27** | `lively-ui` | UI test: open Control Panel; switch between Wallpaper and Screensaver tabs, open inner customise page, and assert Back returns to the tab. |
 | **UI-28** | `lively-ui` | UI test: start picking a screensaver wallpaper from Control Panel and cancel; assert Control Panel hides during selection and reopens afterwards. |
 | **UI-29** | `lively-ui` | UI test: switch Per Display, Span and Duplicate segmented controls on Control Panel Wallpaper tab and invoke Customise and Close; assert RPC commands match each layout. |
 | **UI-33** | `lively-ui` | UI test: inspect display map selection and layout geometry across Per Display, Span and Duplicate modes; assert only Per Display allows tile selection. |
 | **UI-34** | `lively-ui` | UI test: set audio output to all displays in General; assert disabled display map exposes 0.25 opacity state. |
 | **UI-35** | `lively-ui` | UI test: change startup, hide tray icon, UI animations, theme, language, audio and wallpaper folder on General, reopen UI against isolated profile; assert saved values reload. |
-| **UI-38** | `lively-ui` | UI test: with two virtual displays on General, toggle audio between all displays and a specific display; assert saved audio display ID persists. |
 | **UI-40** | `lively-ui` | UI test: toggle battery, power-saving, remote-desktop, lock-screen restart, pause scope and algorithm on Performance and activate wiki link; assert persisted settings and wiki URI. |
 | **UI-42** | `lively-ui, lively-common` | UI test: open app picker with injected/running visible non-UWP windows; assert entries are sorted by name with icon handles. |
 | **UI-43** | `lively-ui` | UI test: invoke app picker browse handler with a test executable path; assert executable is selected for the rule. |
@@ -70,13 +68,12 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **UI-68** | `lively-ui` | UI test: trigger message, confirm, text-input, wait and progress dialogs across error, project confirm, exe args, channel cancel and first-run tray help flows; assert upstream titles and buttons. |
 | **TASK-03** | `lively-ui` | UI test: render Settings > System taskbar section with mocked Windows 10 OS version; assert all 7 modes, default None, on-hold note and upstream issue URI. |
 
-### 1.2 Settings, theme persistence & localisation (9 rows)
+### 1.2 Settings, theme persistence & localisation (8 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **SET-58** | `lively-core, lively-ui` | UI test: select each `SystemTaskbarTheme` value on Settings > System with mocked Windows 10 version; assert default `none` and saved value in `Settings.json`. |
 | **SET-75** | `lively-ui` | UI test: select a custom picture theme, restart UI against isolated profile; assert `ApplicationThemeBackgroundPath` reloads and selects the folder. |
-| **SET-76** | `lively-ui` | UI test: select Default, Dynamic, custom theme and load legacy `default_acrylic` profile; assert `ApplicationThemeBackground` value and background kind mapping. |
 | **THEME-01** | `lively-ui` | UI test: pick System, Light and Dark on Appearance and restart UI against isolated profile; assert `ApplicationTheme` persists and reselects. |
 | **THEME-09** | `lively-ui` | Unit test: fake settings; UI test: select a custom theme and assert `ApplicationThemeBackground`, folder path and window background image update immediately. |
 | **THEME-12** | `lively-ui` | UI test: open context menu on user and built-in themes; assert user theme invokes Explorer open-folder and built-in themes hide open and delete. |
@@ -95,7 +92,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **PROP-21** | `lively-ui` | UI test: step slider value during drag in Customise panel against isolated core; assert live `SetProperty` IPC messages fire before release. |
 | **PROP-31** | `lively-ui` | UI test: open folder dropdown containing a PNG and a video; assert both names, PNG image source, and video shell thumbnail cached under `temp\folderDropdown\<wallpaper folder>`. |
 
-### 1.4 Library, import, preview & export (17 rows)
+### 1.4 Library, import, preview & export (15 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -109,8 +106,6 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 | **LIB-38** | `lively-ui` | UI test: during active preview capture, attempt move, resize, cancel and close actions; assert progress remains visible and dialog stays locked until capture finishes. |
 | **LIB-39** | `lively-ui` | UI test: press Esc in import preview before capture; assert preview closes and import is cancelled without adding to library. |
 | **LIB-41** | `lively-ui` | UI test: inspect Library tile menu for customisable, non-customisable and downloading tiles; assert all 8 actions, Customise disabled without properties, and no menu while downloading. |
-| **LIB-42** | `lively-ui` | UI test: click a Library tile with one display vs two displays in Per Display mode; assert immediate apply on primary vs display-chooser prompt. |
-| **LIB-43** | `lively-ui` | UI test: enable `RememberSelectedScreen` with secondary display remembered and click tile; assert apply skips chooser and grid marks that display's item. |
 | **LIB-44** | `lively-ui` | UI test: invoke Set as Wallpaper from tile menu with `RememberSelectedScreen` on and off; assert target display matches click/remember rules. |
 | **LIB-45** | `lively-ui, lively-core` | UI test: invoke Preview from Library tile menu on a web wallpaper against isolated core; assert separate preview window opens. |
 | **LIB-46** | `lively-ui` | UI test: invoke Show on Disk for a file-based item and a URL/stream item; assert Explorer command selects the local file vs opens the item folder. |
@@ -129,7 +124,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 ---
 
-## Part 2: VM / Sandbox-automated checks (80 rows)
+## Part 2: VM / Sandbox-automated checks (72 rows)
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
@@ -145,7 +140,7 @@ includes cases that need other guest configurations or additional assertions.
 
 Environment coverage required across Part 2:
 
-- **Windows 11 24H2+ Sandbox / VM:** core startup errors, tray automation, raised desktop (`DESK-04/05/10/17`), input forwarding, GSMTC now-playing, screensaver automation, and silent Inno Setup / upstream upgrade (`INST-*`, `FIRST-25`).
+- **Windows 11 24H2+ Sandbox / VM:** core startup errors, tray automation, raised desktop (`DESK-10/17`), input forwarding, GSMTC now-playing, screensaver automation, and silent Inno Setup / upstream upgrade (`INST-*`, `FIRST-25`).
 - **Multi-virtual-display VM (2 displays, secondary at negative X):** `TRAY-06`, `DESK-21`, `DESK-22`, `INP-06`, `SCR-12`, `SCR-13`, `PROP-37`.
 - **Windows 10 VM (single & dual display, plus clean 1903 snapshot):** `DESK-02`, `DESK-23`, `DESK-26`, `TASK-11`, `TASK-12`, `INST-13`, `SCR2-09`.
 - **Windows 7 VM:** `DESK-06`.
@@ -188,19 +183,15 @@ Environment coverage required across Part 2:
 | **TRAY-25** | `lively-core` | VM/Sandbox automated: exit core and query `Shell_TrayWnd` notification icons; assert no orphaned tray icon remains. |
 | **UI-59** | `lively-ui, lively-core` | VM/Sandbox automated: open diagnostics window, verify ~300x250 single instance and exercise Export Logs, Debug Log, Report bug URI and grid toggle. |
 
-### 2.3 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (26 rows)
+### 2.3 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (21 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **PIC-01** | `lively-core` | VM/Sandbox automated: apply PNG with `PicturePlayer=winApi`; assert `IDesktopWallpaper::GetWallpaper` matches PNG on target monitor with no player process. |
-| **PIC-02** | `lively-core` | VM/Sandbox automated: close `winApi` picture wallpaper; assert `IDesktopWallpaper::GetWallpaper` still returns the applied PNG. |
 | **PIC-03** | `lively-core` | VM/Sandbox automated: open DWM thumbnail preview of a running wallpaper; assert live DWM thumbnail registration and no second player process. |
 | **WEB-13** | `lively-player-web` | VM/Sandbox automated: enable mouse forwarding, click `target=_blank` link on desktop web wallpaper via `SendInput`; assert registered test browser handler receives URL. |
 | **WEB-25** | `lively-core, lively-player-web` | VM/Sandbox automated: run on VM/Sandbox without WebView2 Runtime (or empty runtime folder) and apply local HTML; assert player reports "WebView2 not found". |
 | **WEB-26** | `lively-core, lively-common` | VM/Sandbox automated: in MSIX VM, apply local web wallpaper and inspect player argv; assert paths resolve under `Packages\<family>\LocalCache\Local\Lively Wallpaper`. |
 | **DESK-02** | `lively-core, lively-common` | Unit test: window-tree search over a fake tree; VM/Sandbox automated: on Windows 10 VM, apply wallpaper and assert parent HWND is WorkerW after `SHELLDLL_DefView`. |
-| **DESK-04** | `lively-core` | VM/Sandbox automated: on Windows 11 24H2+ Sandbox/VM, apply wallpaper and assert WorkerW is a child of Progman. |
-| **DESK-05** | `lively-core` | VM/Sandbox automated: on Windows 11 24H2+ Sandbox/VM, assert wallpaper is layered (`WS_EX_LAYERED` alpha 255) child of Progman below `SHELLDLL_DefView` and desktop hit-test reaches icons. |
 | **DESK-06** | `lively-core` | VM/Sandbox automated: on Windows 7 VM, apply wallpaper and assert WorkerW is hidden and wallpaper parent HWND is Progman. |
 | **DESK-10** | `lively-core` | VM/Sandbox automated: trigger Windows wallpaper/theme change while wallpaper runs; assert WorkerW replacement is detected and wallpaper reattaches (raised) or restarts (classic). |
 | **DESK-17** | `lively-core` | VM/Sandbox automated: enable Windows High Contrast via `SystemParametersInfo`, launch core, assert high-contrast warning in log and wallpaper still applies. |
@@ -215,21 +206,18 @@ Environment coverage required across Part 2:
 | **INP-03** | `lively-core` | Unit test: foreground classes; VM/Sandbox automated: focus desktop vs test editor window and send keys/clicks; assert wallpaper receives input only when desktop is focused. |
 | **INP-06** | `lively-core, lively-common` | Unit test: lParam bits; VM/Sandbox automated: enable keyboard forwarding on 2-virtual-display VM in Per Display and Span modes, send keys over desktop; assert scan code and key state arrive on target fixture. |
 | **INP-09** | `lively-core` | VM/Sandbox automated: with mouse forwarding on, send `MOUSEEVENTF_WHEEL` over scrollable desktop web fixture; assert `scrollTop` remains 0. |
-| **INP-10** | `lively-core` | VM/Sandbox automated: disable `InputForward`, start screensaver and send key via `SendInput`; assert screensaver exits. |
 | **NP-01** | `lively-sysinfo` | VM/Sandbox automated: publish two tracks with distinct title, artist and thumbnail via a WinRT GSMTC test publisher; assert now-playing wallpaper receives both updates. |
 | **NP-03** | `lively-sysinfo` | VM/Sandbox automated: close the GSMTC test publisher session; assert now-playing wallpaper receives null track payload. |
 
-### 2.4 Screensaver & screensaver stub (9 rows)
+### 2.4 Screensaver & screensaver stub (7 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **SCR-05** | `lively-core, lively-sysinfo` | Unit test: decision function; VM/Sandbox automated: run GSMTC test publisher through idle timeout, then stop it; assert screensaver suppresses during playback and starts after. |
-| **SCR-09** | `lively-core` | VM/Sandbox automated: start screensaver with empty layout; assert black HWND covers full virtual desktop bounds. |
 | **SCR-12** | `lively-core` | VM/Sandbox automated: on 2-virtual-display VM with Span layout, start screensaver; assert single window spans virtual desktop. |
 | **SCR-13** | `lively-core` | VM/Sandbox automated: on 2-virtual-display VM with Duplicate layout, start screensaver; assert matching wallpaper windows cover both displays. |
 | **SCR-17** | `lively-core` | VM/Sandbox automated: trigger idle fade-in and send mouse move, button click and key press on separate runs during fade; assert each cancels start. |
 | **SCR-18** | `lively-core` | VM/Sandbox automated: start screensaver and query `GetCursorPos` / cursor visibility; assert cursor moves off-screen. |
-| **SCR-19** | `lively-core` | VM/Sandbox automated: start screensaver and inject mouse move, mouse click and key press on separate runs via `SendInput`; assert each dismisses screensaver. |
 | **SCR2-08** | `lively-screensaver` | VM/Sandbox automated: in MSIX VM with no Inno install, run `Lively.scr` with package stopped then running; assert activation of `12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App` only when running. |
 | **SCR2-09** | `lively-screensaver` | VM/Sandbox automated: copy standalone `Lively.scr` to `System32` on clean VM, verify file size (few KiB target) and invoke `/p` without missing-runtime error. |
 
@@ -257,12 +245,11 @@ Environment coverage required across Part 2:
 | **PKG-05** | `lively-core, lively-player-web` | VM/Sandbox automated: on Windows 10 22H2 MSIX VM, apply web wallpaper and assert WebView2 user-data and temp directories reside in resolved package-local path. |
 | **PKG-08** | `lively-ui` | VM/Sandbox automated: in MSIX VM, trigger Show on Disk on local wallpaper and verify resolved path passed to Explorer launcher. |
 
-### 2.7 Installer VM automation (5 rows)
+### 2.7 Installer VM automation (4 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **INST-01** | `installer (no crate)` | VM/Sandbox automated: run `lively_installer.exe` silently in default per-user mode (non-elevated) and `/ALLUSERS` mode (elevated) on clean snapshots; assert install paths end in `Lively Wallpaper`. |
 | **INST-03** | `installer (no crate), lively-core` | VM/Sandbox automated: hold single-instance mutex `LIVELY:DESKTOPWALLPAPERSYSTEM` and run setup/uninstall; assert both refuse or wait until mutex is released. |
-| **INST-10** | `installer (no crate)` | VM/Sandbox automated: run silent install on clean snapshots without and with `/NOAUTOLAUNCH`; assert `Lively.exe` auto-launches only without the switch. |
 | **INST-11** | `installer (no crate), lively-core` | VM/Sandbox automated: launch `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` while core is running/quitting; assert setup waits for exit and completes without prompts. |
 | **INST-13** | `installer (no crate)` | VM/Sandbox automated: on clean Windows 10 1903 VM without manual downloads, run silent setup and apply one sample wallpaper of each supported type. |

@@ -112,6 +112,8 @@ export component MainWindow inherits Window {
     in property <int> screensaver-arrangement: 0;
     // The screensaver tab: each display with its picture (SCR-32).
     in property <[DisplayTile]> screensaver-tiles;
+    in property <[DisplayTile]> chooser-tiles;
+    in property <float> chooser-aspect: 1.7778;
     in property <float> screensaver-aspect: 1.7778;
     in property <bool> screensaver-selectable: false;
     in property <bool> screensaver-can-remove: false;
@@ -567,8 +569,13 @@ export component MainWindow inherits Window {
                 if root.page == "Choose display": VerticalBox {
                     padding: 0;
                     alignment: start;
-                    for display[i] in root.displays: Button { text: display; clicked => { root.action("set-on-display", "" + i); } }
-                    Button { text: root.text.cancel; clicked => { root.go("Library"); } }
+                    DisplaySelector {
+                        tiles: root.chooser-tiles;
+                        aspect: root.chooser-aspect;
+                        selectable: true;
+                        picked(index) => { root.action("set-on-display", "" + index); }
+                    }
+                    Button { text: root.text.cancel; clicked => { root.action("cancel-display", ""); } }
                 }
                 if root.page == "Customise": VerticalBox {
                     padding: 0;

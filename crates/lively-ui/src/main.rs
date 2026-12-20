@@ -781,6 +781,30 @@ fn refresh_displays(ui: &MainWindow, state: &State) {
             .collect::<Vec<_>>(),
     )));
     ui.set_display_index(state.selected_display as i32);
+    if ui.get_page() == "Choose display" {
+        let bounds: Vec<_> = state
+            .displays
+            .iter()
+            .map(|screen| lively_ui::screensaver::monitor(screen).bounds)
+            .collect();
+        let (positions, aspect) =
+            lively_ui::screensaver::placements(lively_models::WallpaperArrangement::per, &bounds);
+        let tiles: Vec<_> = state
+            .displays
+            .iter()
+            .zip(positions)
+            .map(|(screen, position)| DisplayTile {
+                x: position.x,
+                y: position.y,
+                w: position.width,
+                h: position.height,
+                label: screen.index.to_string().into(),
+                ..Default::default()
+            })
+            .collect();
+        ui.set_chooser_tiles(ModelRc::new(VecModel::from(tiles)));
+        ui.set_chooser_aspect(aspect);
+    }
 }
 
 fn refresh_rules(ui: &MainWindow, state: &State) {
@@ -1251,6 +1275,7 @@ fn perform(app: &App, action: &str, id: &str) {
             if choose {
                 state.pending = Some(id.into());
                 ui.set_page("Choose display".into());
+                refresh_displays(&ui, &state);
             } else if let Some(display) = target {
                 drop(state);
                 set_wallpaper(app, id.into(), display);
@@ -1258,6 +1283,9 @@ fn perform(app: &App, action: &str, id: &str) {
             return;
         }
         "set-on-display" => {
+            if ui.get_page() != "Choose display" {
+                return;
+            }
             let chosen = id
                 .parse::<usize>()
                 .ok()
@@ -1268,6 +1296,11 @@ fn perform(app: &App, action: &str, id: &str) {
                 drop(state);
                 set_wallpaper(app, wallpaper, chosen);
             }
+            return;
+        }
+        "cancel-display" => {
+            state.pending = None;
+            ui.set_page("Library".into());
             return;
         }
         "url" => {
@@ -1713,6 +1746,10 @@ fn escape(app: &App) {
     }
     if ui.get_page() == "Confirm close download" {
         ui.invoke_action("close-download-wait".into(), "".into());
+        return;
+    }
+    if ui.get_page() == "Choose display" {
+        ui.invoke_action("cancel-display".into(), "".into());
         return;
     }
     if !ui.get_preview_session().is_empty() {
@@ -3591,11 +3628,21 @@ mod command_integration {
             settings.remember_selected_screen = true;
             settings.control_panel_opened = true;
         });
-        h.app.send(Command::SettingsUi);
-        h.until("settings", || h.app.state().ready);
         let wall = h.rig.data.path().join("Library/wallpapers/one");
         crate::common::wallpaper(&wall, "One");
-        let id = wall.to_string_lossy().into_owned();
+        h.app.send(Command::SettingsUi);
+        h.until("library and settings", || {
+            h.app.state().ready && h.tile_titles() == ["One"]
+        });
+        let id = h
+            .window
+            .get_tiles()
+            .row_data(0)
+            .unwrap()
+            .ids
+            .row_data(0)
+            .unwrap()
+            .to_string();
         let sets = || {
             h.rig
                 .core()
@@ -3630,6 +3677,29 @@ mod command_integration {
         h.window.invoke_action("set".into(), id.clone().into());
         h.until("set on display 2", || sets().len() == 2);
         assert_eq!(sets()[1], format!("set {id} on display-2"));
+        assert_eq!(h.window.get_page(), "Library");
+
+        let active = || {
+            h.window
+                .get_tiles()
+                .row_data(0)
+                .unwrap()
+                .active
+                .row_data(0)
+                .unwrap()
+        };
+        h.rig.core().running = vec![crate::common::running(&id, 0, "display-1")];
+        h.app.send(Command::Running);
+        h.until("first display running", || {
+            !h.app.state().running.is_empty()
+        });
+        assert!(!active());
+        h.rig.core().running = vec![crate::common::running(&id, 0, "display-2")];
+        h.app.send(Command::Running);
+        h.until("remembered display marked", active);
+        h.rig.core().running.clear();
+        h.app.send(Command::Running);
+        h.until("running cleared", || h.app.state().running.is_empty());
 
         // Remembering off with two displays: the user is asked, nothing is set yet.
         edit("RememberSelectedScreen", "false");
@@ -3639,6 +3709,17 @@ mod command_integration {
         h.window.invoke_action("set".into(), id.clone().into());
         assert_eq!(h.window.get_page(), "Choose display");
         assert_eq!(sets().len(), 2);
+        let map = h.window.get_chooser_tiles();
+        assert_eq!(map.row_count(), 2);
+        let first = map.row_data(0).unwrap();
+        let second = map.row_data(1).unwrap();
+        assert_eq!((first.label.as_str(), second.label.as_str()), ("1", "2"));
+        assert_eq!((first.x, second.x, first.w, second.w), (0.0, 0.5, 0.5, 0.5));
+        h.window.invoke_action("cancel-display".into(), "".into());
+        assert!(h.app.state().pending.is_none());
+        assert_eq!(h.window.get_page(), "Library");
+        assert_eq!(sets().len(), 2);
+        h.window.invoke_action("set".into(), id.clone().into());
         h.window.invoke_action("set-on-display".into(), "0".into());
         h.until("set on the chosen display", || sets().len() == 3);
         assert_eq!(sets()[2], format!("set {id} on display-1"));
@@ -3659,6 +3740,18 @@ mod command_integration {
         h.window.invoke_action("set".into(), id.clone().into());
         h.until("set on display 2 again", || sets().len() == 5);
         assert_eq!(sets()[4], format!("set {id} on display-2"));
+
+        edit("WallpaperArrangement", "0");
+        edit("RememberSelectedScreen", "false");
+        h.rig.core().display_count = Some(1);
+        h.app.send(Command::SettingsUi);
+        h.until("single display", || {
+            h.window.get_displays().row_count() == 1
+        });
+        h.window.invoke_action("set".into(), id.clone().into());
+        h.until("single display applied", || sets().len() == 6);
+        assert_eq!(sets()[5], format!("set {id} on display-1"));
+        assert_eq!(h.window.get_page(), "Library");
     }
 
     // THEME-02, THEME-03, SET-75, SET-76: the window is drawn with the palette of

@@ -1,5 +1,31 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Display chooser, screensaver & WinAPI picture
+
+Thirteen more rows passed their acceptance checks. The ledger now has 607 of
+789 rows verified. The 182 open rows include 61 host-automated, 72
+VM/Sandbox-automated, and 49 manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-display-chooser-screensaver--winapi-picture).
+
+- Passed `cargo fmt --check`, strict Clippy (`-D warnings`) on `lively-core`
+  and `lively-ui`, the full `cargo test --locked --workspace` suite, the
+  opt-in `SCR-09` screensaver test (`no_layout_leaves_black_windows`), all 21
+  installer Python tests, and all 35 benchmark Python tests.
+- Replaced the Choose display button list in `lively-ui` with the visual
+  `DisplaySelector` map, Escape/Cancel handling, and `RememberSelectedScreen`
+  active-tile checks (`UI-25`, `LIB-42`, `LIB-43`), plus `UI-38` audio-display
+  persistence and `SET-76` legacy `default_acrylic` handling.
+- Updated `lively-core` screensaver empty-layout mode to cover the full virtual
+  desktop with a single black window (`SCR-09`).
+- Fixed `crates/lively-core/src/host.rs` so synchronous `PictureApi`
+  (`IDesktopWallpaper`) applies persist `WallpaperLayout.json` and notify
+  `desktop.subscribe_wallpaper_changed`.
+- Rebuilt release `Lively.exe` and `Lively.UI.exe`, restaged the package and
+  installer, and passed all 20 Windows 11 Sandbox (build 28000) guest checks
+  with 0 failures and 0 skips (`INST-10`, `SCR-09`, `INP-10`, `SCR-19`,
+  `DESK-04`, `DESK-05`, `PIC-01`, `PIC-02`, plus all 12 prior groups).
+
 ## Checkpoint 2026-12-20 — Automated parity follow-up
 
 Fifteen rows passed their acceptance checks. The ledger has 594 of 789 rows
