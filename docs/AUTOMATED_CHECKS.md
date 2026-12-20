@@ -1,6 +1,6 @@
 # Automated parity verification backlog
 
-This backlog tracks the **78** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **72** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -9,48 +9,34 @@ until its automated check is implemented, executed, and reviewed in
 
 | Tier | Open rows | Execution environment |
 |---|---:|---|
-| **Part 1 — Host-automated** | 6 | Isolated Rust unit/integration tests, headless Slint UI tests, private named pipes, loopback HTTP mocks, ISCC compile checks |
+| **Part 1 — Host-automated** | 0 | All host-automated checks verified (`cargo test --workspace --locked` + opt-in core/UI tests) |
 | **Part 2 — VM / Sandbox-automated** | 72 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **78** | |
+| **Total automated open** | **72** | |
 
 ---
 
-## Part 1: Host-automated checks (6 rows)
+## Part 1: Host-automated checks (0 open — complete)
 
-Run safely on a developer machine without touching `%LOCALAPPDATA%\Lively Wallpaper`,
-the Windows Run key, or the live desktop wallpaper:
+All Part 1 host-automated checks have been verified on a developer machine
+without touching `%LOCALAPPDATA%\Lively Wallpaper`, the Windows Run key, or the
+live desktop wallpaper:
 
 ```powershell
 cargo test --workspace --locked
 python -m unittest discover -s installer/tests -p "test_*.py" -v
 ```
 
-The [reviewed evidence](PARITY_VERIFIED.md#2026-12-20-automated-parity-follow-up)
-names the opt-in startup and preview tests. Build the binaries and examples
-before running those tests explicitly.
+The [reviewed evidence](PARITY_VERIFIED.md#2026-12-20-part-1-host-automated-completion-ui-03-ui-55-ui-60-ui-67-lib-27--lib-45)
+names the opt-in startup, debug log, and preview tests. Build the binaries and
+examples before running those tests explicitly.
 
 ```powershell
 cargo build --workspace --bins --examples --locked
 cargo test -p lively-core --locked --test startup first_run_shows_and_closes_splash_while_installing_bundle -- --ignored
 cargo test -p lively-core --locked --test windows wallpaper_preview_centers_on_ui_or_work_area -- --ignored
+cargo test -p lively-core --locked --test windows debug_log_viewer_single_instance_cap_and_live_append -- --ignored
 cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver_dialog -- --ignored
 ```
-
-### 1.1 UI window state, navigation, dialogs & controls (4 rows)
-
-| ID | Target crate | Automated check |
-|---|---|---|
-| **UI-03** | `lively-ui, lively-common` | UI test: move and resize UI window against isolated profile, close and relaunch; assert saved bounds restore from settings. |
-| **UI-55** | `lively-ui, lively-player-web` | UI test: open Updates changelog against local test server; assert theme/channel URL, context menu and DevTools disabled, and `target=_blank` routed to URL opener. |
-| **UI-60** | `lively-ui, lively-core` | Integration test: trigger Debug log viewer twice against core with >1000 log lines; assert single instance, 1000-line cap, and live append. |
-| **UI-67** | `lively-ui, lively-core` | Integration test: start import preview with UI visible and hidden; assert topmost style, centering over UI or screen, and taskbar progress state during capture. |
-
-### 1.4 Library, import, preview & export (2 rows)
-
-| ID | Target crate | Automated check |
-|---|---|---|
-| **LIB-27** | `lively-core, lively-ui` | Integration test: import a test video against isolated core; assert preview opens with editable title, description, author and website saved on confirm. |
-| **LIB-45** | `lively-ui, lively-core` | UI test: invoke Preview from Library tile menu on a web wallpaper against isolated core; assert separate preview window opens. |
 
 ---
 

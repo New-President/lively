@@ -1,5 +1,21 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Part 1 host-automated completion (UI-03, UI-55, UI-60, UI-67, LIB-27 & LIB-45)
+
+The final six Part 1 host-automated rows passed through their normal app entry
+points (`cargo fmt --check`, strict Clippy `-D warnings` on `lively-core` and
+`lively-ui`, `lively-ui` lib + bin test suites, and `lively-core` opt-in
+diagnostics/preview tests).
+
+| Row | Evidence |
+|---|---|
+| UI-03 | Added `ui_bounds.json` persistence (`load_ui_bounds`/`save_ui_bounds` with `700x700` minimum guard) wired into `MainWindow` startup (`restore_window_bounds`) and close/exit (`save_window_bounds`); verified on a real winit `MainWindow` in `command_integration::ui03_window_bounds_persist_and_restore_through_main_window` and `ui_bounds_tests::ui_bounds_roundtrip_and_min_size_guard`. |
+| UI-55 | Wired embedded `ChangelogWebView` (`crates/lively-ui/src/changelog_webview.rs`) into Updates page navigation (`sync_changelog_webview` / `close_changelog_webview`) with `App::open_url` routing for user-initiated `target=_blank` popups; verified through `MainWindow::invoke_navigate("Updates")` against a loopback HTTP server in `command_integration::ui55_updates_page_loads_embedded_changelog_and_routes_links` and `changelog_webview::tests::changelog_webview_loopback_urls_restrictions_and_popup_routing` (light/dark/beta URLs, context menu/accelerator keys/DevTools disabled, non-user popups blocked, teardown on leaving Updates). |
+| UI-60 | Replaced polling with event-driven `LogWatcher` (`FindFirstChangeNotificationW`) and bounded backward tail reads (`read_tail_lines`) in `crates/lively-core/src/diagnostic.rs`; verified through `CommandsClient::show_debugger` -> Diagnostics window -> Developer Log button (`102`) in `tests/windows.rs::debug_log_viewer_single_instance_cap_and_live_append` (single instance, 1,000-line cap, live append, exact same-size rotation, and close teardown). |
+| UI-67 | Wired `center_rect`, `work_area_for_window`, `set_window_topmost`, and scoped-COM `set_taskbar_progress_indeterminate` into `CoreCommand::LibraryPreview`, `preview_decision`, and `finish_preview`; verified on a real winit `MainWindow` in `command_integration::ui67_import_preview_centers_topmost_and_taskbar_progress_clears` and `live_preview::tests::{center_rect_prefers_visible_ui_else_work_area, topmost_and_taskbar_progress_toggle_and_clear}` (centering with UI visible/hidden, topmost toggle, and taskbar progress clearing on completion, cancel, and error). |
+| LIB-27 | Verified in `crates/lively-core/tests/windows.rs::create_accept_cancel_and_edit_are_pending_until_final_publication`: importing against an isolated core opens the preview with editable title, description, author, and website saved on confirm. |
+| LIB-45 | Verified in `crates/lively-core/tests/windows.rs::wallpaper_preview_window`: invoking preview on a wallpaper opens a separate preview window against an isolated core. |
+
 ## 2026-12-20 Updates, Store link, Debug, Audio devices, App picker, Preview lock, Dialogs, Folder dropdown & Gallery/Depth
 
 Thirteen host-automated `lively-ui` rows passed their headless Slint UI and

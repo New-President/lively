@@ -319,6 +319,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     let window = MainWindow::new()?;
+    restore_window_bounds(&window, None);
     if let Some(page) = args.start_page() {
         window.set_page(page.into());
     }
@@ -354,6 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     window.run()?;
+    save_window_bounds(&window, app.data_root.as_deref());
     cancel_release(&app);
     window_library::finish_before_exit(&app);
     drop(events);
@@ -405,7 +407,7 @@ fn connect(window: &MainWindow, app: &App) {
             refresh_settings(&ui, &state, page.as_str());
             if page == "Updates" {
                 refresh_updates(&ui, &state);
-                sync_changelog_webview(&ui, &state, handle.data_root.as_deref());
+                sync_changelog_webview(&ui, &state, &handle);
             } else {
                 close_changelog_webview();
             }
@@ -1621,7 +1623,7 @@ fn refresh_updates(ui: &MainWindow, state: &State) {
 /// (context menu, browser accelerator keys, and DevTools disabled) and `target=_blank` routed
 /// to the default browser.
 #[cfg(windows)]
-fn sync_changelog_webview(ui: &MainWindow, state: &State, data_root: Option<&Path>) {
+fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
     let owner = native_owner(ui);
     if owner == 0 || !lively_ui::changelog_webview::runtime_available() {
         return;
@@ -1634,7 +1636,7 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, data_root: Option<&Pat
         "60cdff",
         override_url.as_deref(),
     );
-    let user_data_dir = lively_ui::profile_paths(data_root)
+    let user_data_dir = lively_ui::profile_paths(app.data_root.as_deref())
         .map(|p| p.temp_dir.join("changelog-webview"))
         .unwrap_or_else(|_| std::env::temp_dir().join("lively-changelog-webview"));
     CHANGELOG_VIEW.with(|slot| {
@@ -1644,9 +1646,10 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, data_root: Option<&Pat
             let _ = view.set_visible(true);
             return;
         }
-        let opener = |uri: &str| {
+        let opener_app = app.clone();
+        let opener = move |uri: &str| {
             if let Ok(parsed) = lively_common::links::sanitize_url(uri) {
-                let _ = lively_common::platform::open_browser(&parsed);
+                let _ = opener_app.open_url(parsed.as_str());
             }
         };
         if let Ok(view) = lively_ui::changelog_webview::ChangelogWebView::create(
@@ -1697,6 +1700,32 @@ fn apply_update_reply(ui: &MainWindow, state: &State, update: &lively_ipc::updat
     ui.set_update_can_install(available || state.context.packaged);
 }
 
+/// UI-03: restore saved main-window bounds from `<data_root>/ui_bounds.json`.
+fn restore_window_bounds(ui: &MainWindow, data_root: Option<&Path>) {
+    if let Ok(paths) = lively_ui::profile_paths(data_root)
+        && let Some(bounds) = lively_ui::load_ui_bounds(&paths.app_data_dir)
+    {
+        ui.window()
+            .set_position(slint::PhysicalPosition::new(bounds.x, bounds.y));
+        ui.window().set_size(slint::PhysicalSize::new(
+            bounds.width as u32,
+            bounds.height as u32,
+        ));
+    }
+}
+
+/// UI-03: save current main-window bounds into `<data_root>/ui_bounds.json`.
+fn save_window_bounds(ui: &MainWindow, data_root: Option<&Path>) {
+    if let Ok(paths) = lively_ui::profile_paths(data_root) {
+        let pos = ui.window().position();
+        let size = ui.window().size();
+        let _ = lively_ui::save_ui_bounds(
+            &paths.app_data_dir,
+            lively_models::Rectangle::new(pos.x, pos.y, size.width as i32, size.height as i32),
+        );
+    }
+}
+
 /// `MainWindow.Window_Closed`: the first close explains the tray icon, and the
 /// update notice is dismissed by closing.
 fn close_requested(app: &App) -> slint::CloseRequestResponse {
@@ -1717,6 +1746,9 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
         .is_some_and(|ui| ui.invoke_dialog_open())
     {
         return slint::CloseRequestResponse::KeepWindowShown;
+    }
+    if let Some(ui) = app.window.upgrade() {
+        save_window_bounds(&ui, app.data_root.as_deref());
     }
     let mut state = app.state();
     if !state.ready || state.closing {
@@ -2802,6 +2834,33 @@ mod command_integration {
                 "--exact",
                 &format!("command_integration::{name}"),
                 "--include-ignored",
+            ])
+            .env("LIVELY_UI_WINDOW_PROBE", name)
+            .env_remove("LIVELY_UI_TEST_LIBRARY")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        false
+    }
+
+    /// Run one test in its own process on the OS main thread (`--test-threads=1`) so the real
+    /// Slint winit backend can create native Win32 HWNDs.
+    #[cfg(windows)]
+    fn in_own_main_thread(name: &str) -> bool {
+        if std::env::var("LIVELY_UI_WINDOW_PROBE").as_deref() == Ok(name) {
+            return true;
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("command_integration::{name}"),
+                "--include-ignored",
+                "--test-threads=1",
             ])
             .env("LIVELY_UI_WINDOW_PROBE", name)
             .env_remove("LIVELY_UI_TEST_LIBRARY")
@@ -7942,5 +8001,463 @@ mod command_integration {
         );
         h.window.set_error_message("".into());
         assert!(h.window.get_error_message().is_empty());
+    }
+
+    // UI-03: move and resize a real MainWindow, close through close_requested, and restore bounds on relaunch.
+    #[cfg(windows)]
+    #[test]
+    fn ui03_window_bounds_persist_and_restore_through_main_window() {
+        if !in_own_main_thread("ui03_window_bounds_persist_and_restore_through_main_window") {
+            return;
+        }
+        let rig = crate::common::Rig::new(|_| {});
+        let window = MainWindow::new().unwrap();
+        let app = App {
+            state: Arc::new(Mutex::new(State {
+                columns: 3,
+                ready: true,
+                ..Default::default()
+            })),
+            queue: rig.worker.queue().unwrap(),
+            pipe: rig.pipe.clone(),
+            data_root: Some(rig.data.path().to_path_buf()),
+            window: window.as_weak(),
+        };
+        connect(&window, &app);
+        let target_pos = slint::PhysicalPosition::new(160, 110);
+        let target_size = slint::PhysicalSize::new(1024, 768);
+        window.window().set_position(target_pos);
+        window.window().set_size(target_size);
+        window.show().unwrap();
+
+        let weak = window.as_weak();
+        let app_clone = app.clone();
+        let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let fail_clone = failure.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(80), move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ui = weak.upgrade().unwrap();
+                ui.window().set_position(target_pos);
+                ui.window().set_size(target_size);
+                let _ = close_requested(&app_clone);
+                let _ = ui.hide();
+
+                let saved = lively_ui::load_ui_bounds(app_clone.data_root.as_deref().unwrap())
+                    .expect("ui_bounds.json must be saved on close_requested");
+                assert_eq!(saved.x, target_pos.x);
+                assert_eq!(saved.y, target_pos.y);
+                assert_eq!(saved.width, target_size.width as i32);
+                assert_eq!(saved.height, target_size.height as i32);
+
+                let reopened = MainWindow::new().unwrap();
+                restore_window_bounds(&reopened, app_clone.data_root.as_deref());
+                reopened.show().unwrap();
+                assert_eq!(reopened.window().position(), target_pos);
+                assert_eq!(reopened.window().size(), target_size);
+                let _ = reopened.hide();
+            }));
+            if let Err(err) = result {
+                let msg = err
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_else(|| "panic in ui03".into());
+                *fail_clone.lock().unwrap() = Some(msg);
+            }
+            let _ = slint::quit_event_loop();
+        });
+        slint::run_event_loop().unwrap();
+        if let Some(msg) = failure.lock().unwrap().take() {
+            panic!("{msg}");
+        }
+    }
+
+    // UI-55: navigate to Updates through MainWindow, verify embedded WebView2 loads loopback
+    // changelog with theme query params, disables context menu/accelerators/DevTools, blocks
+    // non-user popups, and tears down when navigating away.
+    #[cfg(windows)]
+    #[test]
+    fn ui55_updates_page_loads_embedded_changelog_and_routes_links() {
+        if !in_own_main_thread("ui55_updates_page_loads_embedded_changelog_and_routes_links") {
+            return;
+        }
+        if !lively_ui::changelog_webview::runtime_available() {
+            return;
+        }
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let req_clone = requests.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let server = std::thread::spawn(move || {
+            let body = "<!doctype html><html><body>\
+                <a id='ext' href='https://rocksdanister.com/lively' target='_blank'>External</a>\
+                <script>window.open('https://example.invalid/auto-popup','_blank');</script>\
+                </body></html>";
+            while !stop_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        if let Ok(n) = stream.read(&mut buf)
+                            && n > 0
+                        {
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            if let Some(first) = req.lines().next() {
+                                req_clone.lock().unwrap().push(first.to_owned());
+                            }
+                        }
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base_url = format!("http://127.0.0.1:{port}/changelog");
+        // SAFETY: isolated single-threaded subprocess before UI navigation; no other thread reads this var.
+        unsafe {
+            std::env::set_var("LIVELY_CHANGELOG_URL", &base_url);
+        }
+
+        let rig = crate::common::Rig::new(|s| {
+            s.application_theme = lively_models::AppTheme::Light;
+        });
+        let window = MainWindow::new().unwrap();
+        let opened = Arc::new(Mutex::new(Vec::<String>::new()));
+        let opened_clone = opened.clone();
+        let app = App {
+            state: Arc::new(Mutex::new(State {
+                columns: 3,
+                settings: lively_models::SettingsModel {
+                    application_theme: lively_models::AppTheme::Light,
+                    ..Default::default()
+                },
+                url_opener_fake: Some(Arc::new(move |u| {
+                    opened_clone.lock().unwrap().push(u.to_owned());
+                    Ok(())
+                })),
+                ..Default::default()
+            })),
+            queue: rig.worker.queue().unwrap(),
+            pipe: rig.pipe.clone(),
+            data_root: Some(rig.data.path().to_path_buf()),
+            window: window.as_weak(),
+        };
+        connect(&window, &app);
+        window.show().unwrap();
+
+        let weak = window.as_weak();
+        let app_clone = app.clone();
+        let reqs = requests.clone();
+        let opened_check = opened.clone();
+        let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let fail_clone = failure.clone();
+        let phase = Rc::new(std::cell::Cell::new(0u8));
+        let started = Instant::now();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(50),
+            move || {
+                let fail = |msg: String| {
+                    *fail_clone.lock().unwrap() = Some(msg);
+                    let _ = slint::quit_event_loop();
+                };
+                if started.elapsed() > Duration::from_secs(15) {
+                    fail(format!(
+                        "timed out in phase {}; requests={:?}",
+                        phase.get(),
+                        reqs.lock().unwrap()
+                    ));
+                    return;
+                }
+                let Some(ui) = weak.upgrade() else {
+                    fail("MainWindow dropped".into());
+                    return;
+                };
+                match phase.get() {
+                    0 => {
+                        if native_owner(&ui) == 0 {
+                            return;
+                        }
+                        ui.invoke_navigate("Updates".into());
+                        phase.set(1);
+                    }
+                    1 => {
+                        if !reqs.lock().unwrap().iter().any(|r| {
+                            r.contains("/changelog?source=app&theme=light&colorLight=0078d4&colorDark=60cdff")
+                        }) {
+                            return;
+                        }
+                        let snap = CHANGELOG_VIEW.with(|slot| {
+                            slot.borrow()
+                                .as_ref()
+                                .and_then(|v| v.settings_snapshot().ok())
+                        });
+                        let Some(snap) = snap else {
+                            fail("embedded changelog WebView2 missing on Updates page".into());
+                            return;
+                        };
+                        if snap.context_menu_enabled
+                            || snap.accelerator_keys_enabled
+                            || snap.dev_tools_enabled
+                        {
+                            fail(format!("unexpected WebView2 settings: {snap:?}"));
+                            return;
+                        }
+                        app_clone.state().settings.application_theme = lively_models::AppTheme::Dark;
+                        ui.invoke_navigate("Updates".into());
+                        phase.set(2);
+                    }
+                    2 => {
+                        if !reqs.lock().unwrap().iter().any(|r| {
+                            r.contains("/changelog?source=app&theme=dark&colorLight=0078d4&colorDark=60cdff")
+                        }) {
+                            return;
+                        }
+                        if !opened_check.lock().unwrap().is_empty() {
+                            fail(format!(
+                                "non-user window.open invoked opener: {:?}",
+                                opened_check.lock().unwrap()
+                            ));
+                            return;
+                        }
+                        ui.invoke_navigate("Library".into());
+                        let closed = CHANGELOG_VIEW.with(|slot| slot.borrow().is_none());
+                        if !closed {
+                            fail("leaving Updates did not close embedded changelog".into());
+                            return;
+                        }
+                        let _ = ui.hide();
+                        let _ = slint::quit_event_loop();
+                    }
+                    _ => {}
+                }
+            },
+        );
+        slint::run_event_loop().unwrap();
+        drop(timer);
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+        if let Some(msg) = failure.lock().unwrap().take() {
+            panic!("{msg}");
+        }
+    }
+
+    // UI-67: start import preview through CoreCommand::LibraryPreview with UI visible and hidden;
+    // verify centering, topmost toggle, and taskbar progress clearing on completion, cancel, and error.
+    #[cfg(windows)]
+    #[test]
+    fn ui67_import_preview_centers_topmost_and_taskbar_progress_clears() {
+        if !in_own_main_thread("ui67_import_preview_centers_topmost_and_taskbar_progress_clears") {
+            return;
+        }
+        use lively_ui::preview::{Closed as LibraryPreviewClosed, Preview as LibraryPreview};
+        let rig = crate::common::Rig::new(|_| {});
+        let window = MainWindow::new().unwrap();
+        let app = App {
+            state: Arc::new(Mutex::new(State {
+                columns: 3,
+                ..Default::default()
+            })),
+            queue: rig.worker.queue().unwrap(),
+            pipe: rig.pipe.clone(),
+            data_root: Some(rig.data.path().to_path_buf()),
+            window: window.as_weak(),
+        };
+        connect(&window, &app);
+        window
+            .window()
+            .set_position(slint::PhysicalPosition::new(180, 140));
+        window.window().set_size(slint::PhysicalSize::new(900, 720));
+        window.show().unwrap();
+
+        let weak = window.as_weak();
+        let app_clone = app.clone();
+        let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let fail_clone = failure.clone();
+        let phase = Rc::new(std::cell::Cell::new(0u8));
+        let started = std::time::Instant::now();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(50),
+            move || {
+                let fail = |msg: String| {
+                    *fail_clone.lock().unwrap() = Some(msg);
+                    let _ = slint::quit_event_loop();
+                };
+                if started.elapsed() > std::time::Duration::from_secs(10) {
+                    fail(format!("timed out in ui67 phase {}", phase.get()));
+                    return;
+                }
+                let Some(ui) = weak.upgrade() else {
+                    fail("MainWindow dropped".into());
+                    return;
+                };
+                let owner = native_owner(&ui);
+                if owner == 0 {
+                    return;
+                }
+                match phase.get() {
+                    0 => {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            assert!(!lively_ui::live_preview::is_window_topmost(owner));
+                            let prev_pos = ui.window().position();
+                            apply_core_command(
+                                &ui,
+                                CoreCommand::LibraryPreview(LibraryPreview {
+                                    session: "s-visible".into(),
+                                    hwnd: 0,
+                                    title: "Import Clip".into(),
+                                    author: String::new(),
+                                    description: String::new(),
+                                    website: String::new(),
+                                    folder: String::new(),
+                                    gif_capture: false,
+                                    source_folder: None,
+                                    source_tree: Vec::new(),
+                                }),
+                            );
+                            assert_eq!(ui.get_page(), "Library preview");
+                            assert!(lively_ui::live_preview::is_window_topmost(owner));
+                            assert_eq!(ui.window().position(), prev_pos);
+
+                            preview_decision(&app_clone, true);
+                            assert!(ui.get_preview_pending());
+                            apply_core_command(
+                                &ui,
+                                CoreCommand::LibraryPreviewClosed(LibraryPreviewClosed {
+                                    session: "s-visible".into(),
+                                    success: true,
+                                    error: String::new(),
+                                }),
+                            );
+                            assert!(ui.get_preview_session().is_empty());
+                            assert!(!ui.get_preview_pending());
+                            assert!(!lively_ui::live_preview::is_window_topmost(owner));
+
+                            ui.hide().unwrap();
+                            let work_area =
+                                lively_ui::live_preview::work_area_for_window(owner).unwrap();
+                            let size = ui.window().size();
+                            let expected = lively_ui::live_preview::center_rect(
+                                size.width as i32,
+                                size.height as i32,
+                                None,
+                                work_area,
+                            );
+                            apply_core_command(
+                                &ui,
+                                CoreCommand::LibraryPreview(LibraryPreview {
+                                    session: "s-hidden".into(),
+                                    hwnd: 0,
+                                    title: "Hidden Import".into(),
+                                    author: String::new(),
+                                    description: String::new(),
+                                    website: String::new(),
+                                    folder: String::new(),
+                                    gif_capture: false,
+                                    source_folder: None,
+                                    source_tree: Vec::new(),
+                                }),
+                            );
+                            assert!(lively_ui::live_preview::is_window_topmost(owner));
+                            let placed = ui.window().position();
+                            assert!(
+                                (placed.x - expected.x).abs() <= 40
+                                    && (placed.y - expected.y).abs() <= 40,
+                                "expected hidden preview near ({}, {}), got ({}, {})",
+                                expected.x,
+                                expected.y,
+                                placed.x,
+                                placed.y
+                            );
+                            preview_decision(&app_clone, false);
+                            assert!(ui.get_preview_pending());
+                            apply_core_command(
+                                &ui,
+                                CoreCommand::LibraryPreviewClosed(LibraryPreviewClosed {
+                                    session: "s-hidden".into(),
+                                    success: false,
+                                    error: String::new(),
+                                }),
+                            );
+                            assert!(!ui.get_preview_pending());
+                            assert!(!lively_ui::live_preview::is_window_topmost(owner));
+
+                            let bad_app = App {
+                                pipe: format!("lively-nonexistent-pipe-{}", std::process::id()),
+                                ..app_clone.clone()
+                            };
+                            apply_core_command(
+                                &ui,
+                                CoreCommand::LibraryPreview(LibraryPreview {
+                                    session: "s-fail".into(),
+                                    hwnd: 0,
+                                    title: "Fail Import".into(),
+                                    author: String::new(),
+                                    description: String::new(),
+                                    website: String::new(),
+                                    folder: String::new(),
+                                    gif_capture: false,
+                                    source_folder: None,
+                                    source_tree: Vec::new(),
+                                }),
+                            );
+                            preview_decision(&bad_app, true);
+                        }));
+                        if let Err(err) = result {
+                            let msg = err
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                                .unwrap_or_else(|| "panic in ui67".into());
+                            fail(msg);
+                            return;
+                        }
+                        phase.set(1);
+                    }
+                    1 => {
+                        if ui.get_preview_pending() {
+                            return;
+                        }
+                        if ui.get_notification().is_empty() {
+                            fail("expected error notification on failed preview decision".into());
+                            return;
+                        }
+                        finish_preview(&ui);
+                        if lively_ui::live_preview::is_window_topmost(owner) {
+                            fail("topmost not cleared after finish_preview".into());
+                            return;
+                        }
+                        let _ = ui.hide();
+                        let _ = slint::quit_event_loop();
+                    }
+                    _ => {}
+                }
+            },
+        );
+        slint::run_event_loop().unwrap();
+        drop(timer);
+        if let Some(msg) = failure.lock().unwrap().take() {
+            panic!("{msg}");
+        }
     }
 }

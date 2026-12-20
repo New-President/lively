@@ -1,5 +1,24 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Part 1 host-automated parity complete (UI-03, UI-55, UI-60, UI-67, LIB-27, LIB-45)
+
+The final six Part 1 host-automated rows passed through their normal app entry
+points. The ledger now has **668 of 789** rows verified. The **121** open rows
+include **0** host-automated, **72** VM/Sandbox-automated, and **49** manual
+checks. See the [automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-part-1-host-automated-completion-ui-03-ui-55-ui-60-ui-67-lib-27--lib-45).
+
+- Passed `cargo fmt --check`, strict Clippy (`-D warnings`) on `lively-core` and
+  `lively-ui`, all `lively-ui` lib (29/29) and bin (62/62) tests, and
+  `lively-core` opt-in diagnostics/preview tests.
+- Fixed `PROP-31` `folderDropdown` cache key (`<wallpaper>-<fnv1a64>`) so
+  per-display property copies with identical filenames never collide, added
+  event-driven `FindFirstChangeNotificationW` + bounded tail reads for `UI-60`,
+  scoped COM guard + full preview wiring for `UI-67`, embedded WebView2
+  changelog wiring for `UI-55`, and `ui_bounds.json` window persistence for
+  `UI-03`.
+- Verified `UI-03`, `UI-55`, `UI-60`, `UI-67`, `LIB-27`, and `LIB-45`.
+
 ## Checkpoint 2026-12-20 — Updates, Store link, Debug, Audio devices, App picker, Preview lock, Dialogs, Folder dropdown & Gallery/Depth
 
 Thirteen more host-automated `lively-ui` rows passed their acceptance checks.

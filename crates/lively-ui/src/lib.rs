@@ -833,6 +833,42 @@ pub fn customise_title(title: &str) -> String {
     }
 }
 
+/// UI-03: persisted main-window bounds stored under `<data_root>/ui_bounds.json`.
+pub const UI_BOUNDS_FILE: &str = "ui_bounds.json";
+
+/// UI-03: load previously saved window bounds from `data_root/ui_bounds.json`, ignoring invalid
+/// or zero-sized entries.
+pub fn load_ui_bounds(data_root: &Path) -> Option<lively_models::Rectangle> {
+    let path = data_root.join(UI_BOUNDS_FILE);
+    let value: Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())?;
+    let x = value.get("x")?.as_i64()? as i32;
+    let y = value.get("y")?.as_i64()? as i32;
+    let width = value.get("width")?.as_i64()? as i32;
+    let height = value.get("height")?.as_i64()? as i32;
+    if width < 700 || height < 700 {
+        return None;
+    }
+    Some(lively_models::Rectangle::new(x, y, width, height))
+}
+
+/// UI-03: persist main-window bounds to `data_root/ui_bounds.json`.
+pub fn save_ui_bounds(data_root: &Path, rect: lively_models::Rectangle) -> Result<(), UiError> {
+    if rect.width < 700 || rect.height < 700 {
+        return Ok(());
+    }
+    std::fs::create_dir_all(data_root).map_err(|e| UiError(e.to_string()))?;
+    let path = data_root.join(UI_BOUNDS_FILE);
+    let body = serde_json::to_string_pretty(&json!({
+        "x": rect.x,
+        "y": rect.y,
+        "width": rect.width,
+        "height": rect.height,
+    }))?;
+    std::fs::write(path, body).map_err(|e| UiError(e.to_string()))
+}
+
 /// UI-23: record unhandled UI panics in the profile's `UI` log directory (`log_dir_ui`),
 /// which `lively_common::logging::extract_log_files` includes in exported diagnostics.
 pub fn install_panic_log(log_dir: std::path::PathBuf) {
@@ -855,4 +891,35 @@ pub fn install_panic_log(log_dir: std::path::PathBuf) {
         }
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod ui_bounds_tests {
+    use super::*;
+    use lively_models::Rectangle;
+
+    #[test]
+    // UI-03: persist and restore window bounds across restarts in an isolated profile,
+    // ignoring invalid or below-minimum sizes.
+    fn ui_bounds_roundtrip_and_min_size_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_ui_bounds(dir.path()), None);
+
+        save_ui_bounds(dir.path(), Rectangle::new(120, 80, 500, 400)).unwrap();
+        assert!(
+            !dir.path().join(UI_BOUNDS_FILE).exists(),
+            "below-minimum sizes must not be saved"
+        );
+
+        let expected = Rectangle::new(140, 95, 1024, 768);
+        save_ui_bounds(dir.path(), expected).unwrap();
+        assert_eq!(load_ui_bounds(dir.path()), Some(expected));
+
+        std::fs::write(
+            dir.path().join(UI_BOUNDS_FILE),
+            r#"{"x":0,"y":0,"width":200,"height":200}"#,
+        )
+        .unwrap();
+        assert_eq!(load_ui_bounds(dir.path()), None);
+    }
 }
