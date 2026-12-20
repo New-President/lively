@@ -275,6 +275,29 @@ mod tests {
     use super::*;
     use std::os::windows::io::AsRawHandle;
 
+    fn descriptor_dacl(descriptor: PSECURITY_DESCRIPTOR) -> String {
+        // SAFETY: the caller keeps the descriptor live and LocalAllocation owns the returned text.
+        unsafe {
+            let mut text = core::ptr::null_mut();
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    core::ptr::null_mut(),
+                ),
+                0
+            );
+            let _text = LocalAllocation(text.cast());
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(core::slice::from_raw_parts(text, len))
+        }
+    }
+
     fn dacl_sddl(handle: HANDLE) -> String {
         // SAFETY: caller owns the live kernel handle; Windows allocates the returned
         // descriptor and string and LocalAllocation releases both on drop.
@@ -294,23 +317,26 @@ mod tests {
                 0
             );
             let _descriptor = LocalAllocation(descriptor);
-            let mut text = core::ptr::null_mut();
+            descriptor_dacl(descriptor)
+        }
+    }
+
+    fn canonical_dacl(sddl: &str) -> String {
+        let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: terminated input and writable output. LocalAllocation owns the descriptor.
+        unsafe {
+            let mut descriptor = core::ptr::null_mut();
             assert_ne!(
-                ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    descriptor,
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
                     SDDL_REVISION_1,
-                    DACL_SECURITY_INFORMATION,
-                    &mut text,
+                    &mut descriptor,
                     core::ptr::null_mut(),
                 ),
                 0
             );
-            let _text = LocalAllocation(text.cast());
-            let mut len = 0;
-            while *text.add(len) != 0 {
-                len += 1;
-            }
-            String::from_utf16_lossy(core::slice::from_raw_parts(text, len))
+            let _descriptor = LocalAllocation(descriptor);
+            descriptor_dacl(descriptor)
         }
     }
 
@@ -335,7 +361,8 @@ mod tests {
                 .raw_os_error(),
             Some(5)
         );
-        let expected = format!("D:P(A;;FA;;;{})", identity().unwrap().0);
+        // Windows may spell the local Administrator SID as LA in the retrieved descriptor.
+        let expected = canonical_dacl(&format!("D:P(A;;FA;;;{})", identity().unwrap().0));
         assert_eq!(dacl_sddl(listener.next.as_raw_handle()), expected);
 
         let connect_name = name.clone();

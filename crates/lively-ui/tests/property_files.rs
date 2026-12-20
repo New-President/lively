@@ -82,7 +82,8 @@ fn selected(vm: &lively_ui::CustomiseViewModel) -> Option<String> {
 /// Which of the three colours a preview shows: 0 red, 1 green, 2 blue.
 fn colour(vm: &lively_ui::CustomiseViewModel) -> Option<usize> {
     let picture = vm.folder_previews.get("image")?;
-    let pixel = &picture.rgba[(picture.rgba.len() / 8) * 4..][..3];
+    let center = ((picture.height / 2) * picture.width + picture.width / 2) as usize * 4;
+    let pixel = &picture.rgba[center..center + 3];
     (0..3).max_by_key(|channel| pixel[*channel])
 }
 

@@ -409,10 +409,12 @@ impl Drop for Dialog {
 
 #[test]
 #[ignore = "starts the core; build lively-watchdog first"]
-// SCR, CLI: --preview attaches to the screensaver dialog on a single display only.
+// SCR, CLI-40: --preview attaches as a child of the host HWND on a single display and closes
+// when the host HWND is destroyed.
 fn preview_in_the_screensaver_dialog() {
     let (data, _) = data(1);
     let dialog = Dialog::open();
+    let host = HWND(dialog.window as *mut _);
     let handle = (dialog.window as i32).to_string();
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(&data, "SaverPreview", &[]).await;
@@ -420,14 +422,43 @@ fn preview_in_the_screensaver_dialog() {
             .await
             .unwrap();
         assert!(dialog.has_preview());
+        // Verify child attachment and size match the host client area.
+        // SAFETY: host and child belong to this test and its isolated core.
+        let preview =
+            unsafe { FindWindowExW(Some(host), None, w!("LivelyRust.Screensaver.Preview"), None) }
+                .unwrap();
+        let (mut host_rect, mut preview_rect) = (RECT::default(), RECT::default());
+        // SAFETY: host and preview are live HWNDs belonging to this test and its isolated core.
+        unsafe {
+            assert_eq!(GetParent(preview).unwrap(), host);
+            GetClientRect(host, &mut host_rect).unwrap();
+            GetClientRect(preview, &mut preview_rect).unwrap();
+        }
+        assert_eq!(
+            (preview_rect.right, preview_rect.bottom),
+            (host_rect.right, host_rect.bottom)
+        );
+
+        // Destroying the host window closes the attached preview while the core stays alive.
+        drop(dialog);
+        until("preview closes when host destroys", || {
+            // SAFETY: read-only handle validity check.
+            !unsafe { IsWindow(Some(preview)) }.as_bool()
+                && core.windows("LivelyRust.Screensaver.Preview").is_empty()
+        })
+        .await;
+
+        // Multi-display skips preview attachment as upstream does.
+        let dialog2 = Dialog::open();
+        let handle2 = (dialog2.window as i32).to_string();
         data.set_displays(2);
         core.displays_changed();
-        core.command(&["screensaver", "--preview", &handle])
+        core.command(&["screensaver", "--preview", &handle2])
             .await
             .unwrap();
+        assert!(!dialog2.has_preview());
         core.shut_down().await;
     });
-    assert!(!dialog.has_preview());
 }
 
 #[test]

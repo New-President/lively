@@ -235,3 +235,141 @@ fn wallpaper_preview_locks_close_while_loading_and_formats_title_on_resize() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// RPC-14: PreviewWallpaper spawns centred on the work area when the UI is hidden, and centred
+// on the UI window when the UI is visible.
+fn wallpaper_preview_centers_on_ui_or_work_area() {
+    use lively_models::{DisplayMonitor, Rectangle};
+
+    let data = Data::new(1, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let work = Rectangle::new(0, 0, 1920, 1040);
+    let displays = vec![DisplayMonitor {
+        device_id: Some("virtual-1".into()),
+        index: 1,
+        is_primary: true,
+        bounds: Rectangle::new(0, 0, 1920, 1080),
+        working_area: work,
+        ..Default::default()
+    }];
+    lively_common::JsonStorage::store(data.temp.path().join("displays.json"), &displays).unwrap();
+
+    let (folder, file) = data.wallpaper("centered-preview", VIDEO, "clip.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let fake = example("fake_media");
+    let ui = example("preview_ui");
+    let record = data.temp.path().join("ui-record.txt");
+
+    let window_rect = |hwnd: HWND| -> Rectangle {
+        let mut rect = RECT::default();
+        // SAFETY: read-only rect query on test-owned window.
+        unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+        Rectangle::new(
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        )
+    };
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start_configured(&data, "ViewerCenter", &[], |cmd| {
+            cmd.env("LIVELY_MEDIA_PLAYER", &fake)
+                .env("LIVELY_UI", &ui)
+                .env("LIVELY_UI_WINDOW", "1")
+                .env("LIVELY_PREVIEW_RECORD", &record);
+        })
+        .await;
+
+        let request = PreviewWallpaperRequest {
+            lively_info_path: folder.clone(),
+        };
+
+        // 1. UI hidden: preview spawns centred on the display's working area.
+        core.desktop
+            .preview_wallpaper(request.clone())
+            .await
+            .unwrap();
+        let hidden_windows = core.windows(viewer::CLASS);
+        assert_eq!(hidden_windows.len(), 1);
+        let hidden_players = core.wait_players(PLAYER, 1).await;
+        // Wait for the player to finish attaching so UI-63 unlocks WM_CLOSE.
+        // SAFETY: a query on a window of the core under test.
+        until("first preview player is a child", || unsafe {
+            GetWindow(hidden_windows[0], GW_CHILD).is_ok()
+        })
+        .await;
+        assert!(core.running().await.is_empty());
+        let hidden_rect = window_rect(hidden_windows[0]);
+        let expected_work = Rectangle::new(319, 139, 1281, 762);
+        assert_eq!(hidden_rect, expected_work);
+
+        send(hidden_windows[0], WM_CLOSE);
+        until("first preview closed", || {
+            core.windows(viewer::CLASS).is_empty()
+        })
+        .await;
+        for player in hidden_players {
+            assert!(player.exited(15_000));
+            player.release();
+        }
+
+        // 2. UI visible: launch test UI window, then preview spawns centred on UI HWND.
+        let mut commands = CommandsClient::new(core.channel());
+        commands.show_ui(()).await.unwrap();
+        let ui_hwnd = {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                // SAFETY: class name is a static null-terminated UTF-16 literal.
+                let h = unsafe { FindWindowW(windows::core::w!("LivelyRust.Test.Ui"), None) };
+                if let Ok(hwnd) = h {
+                    break hwnd;
+                }
+                assert!(Instant::now() < deadline, "test UI window did not open");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        };
+        // SAFETY: move only the test-owned UI window, without activating it or changing Z order.
+        unsafe {
+            SetWindowPos(
+                ui_hwnd,
+                None,
+                550,
+                295,
+                500,
+                380,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .unwrap();
+        }
+        assert_eq!(window_rect(ui_hwnd), Rectangle::new(550, 295, 500, 380));
+
+        core.desktop.preview_wallpaper(request).await.unwrap();
+        let visible_windows = core.windows(viewer::CLASS);
+        assert_eq!(visible_windows.len(), 1);
+        let visible_players = core.wait_players(PLAYER, 1).await;
+        // Wait for the player to finish attaching so UI-63 unlocks WM_CLOSE.
+        // SAFETY: a query on a window of the core under test.
+        until("second preview player is a child", || unsafe {
+            GetWindow(visible_windows[0], GW_CHILD).is_ok()
+        })
+        .await;
+        assert!(core.running().await.is_empty());
+        let visible_rect = window_rect(visible_windows[0]);
+        assert_eq!(visible_rect, Rectangle::new(160, 104, 1281, 762));
+
+        send(visible_windows[0], WM_CLOSE);
+        until("second preview closed", || {
+            core.windows(viewer::CLASS).is_empty()
+        })
+        .await;
+        for player in visible_players {
+            assert!(player.exited(15_000));
+            player.release();
+        }
+        core.shut_down().await;
+    });
+}

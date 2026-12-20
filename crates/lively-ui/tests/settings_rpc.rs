@@ -444,12 +444,29 @@ fn debugger_and_log_export() {
     let logs = rig.data.path().join("logs");
     std::fs::create_dir_all(&logs).unwrap();
     std::fs::write(logs.join("core.txt"), "line").unwrap();
-    let destination = rig.data.path().join("export.zip");
+    let filename = lively_ui::shell::log_file_name();
+    let stamp = filename
+        .strip_prefix("lively_log_")
+        .and_then(|name| name.strip_suffix(".zip"))
+        .unwrap();
+    let (date, time) = stamp.split_once('_').unwrap();
+    assert_eq!((date.len(), time.len()), (8, 6));
+    assert!(
+        date.bytes()
+            .chain(time.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    );
+    let destination = rig.data.path().join(filename);
     rig.send(Command::ExportLogs {
         destination: destination.clone(),
     })
     .unwrap();
-    assert!(destination.metadata().unwrap().len() > 0);
+    let extracted = rig.data.path().join("exported");
+    lively_common::archive::extract(&destination, &extracted, false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(extracted.join("logs/core.txt")).unwrap(),
+        "line"
+    );
 }
 
 /// A library with one wallpaper and its saved properties.
@@ -675,4 +692,86 @@ fn web_setting_change_requires_and_performs_web_wallpaper_restart() {
 
     let after_debug = rig.edit("WebDebugPort", "true");
     assert!(after_debug.context.web_restart_needed);
+}
+
+// SCR-32: Control Panel Screensaver tab refreshes display tiles when running wallpapers
+// and the display list change against the core.
+#[test]
+fn screensaver_tab_refreshes_on_wallpaper_and_display_changes() {
+    use lively_models::{ScreensaverType, WallpaperArrangement};
+    use lively_ui::screensaver as saver;
+
+    let rig = Rig::new(|settings| {
+        settings.screensaver_type = ScreensaverType::wallpaper;
+        settings.wallpaper_arrangement = WallpaperArrangement::per;
+    });
+    let thumb_a = rig.data.path().join("thumbs/a.png");
+    let thumb_b = rig.data.path().join("thumbs/b.png");
+    picture(&thumb_a);
+    picture(&thumb_b);
+
+    let fetch_tab = |rig: &Rig| -> lively_ui::worker::ScreensaverTab {
+        let bundle = rig.bundle(Command::SettingsUi);
+        let running_list = match rig.send(Command::Running).unwrap() {
+            Reply::Running(list) => list,
+            other => panic!("expected running list, got {other:?}"),
+        };
+        let running: Vec<saver::Running> = running_list
+            .iter()
+            .filter_map(|w| {
+                Some(saver::Running {
+                    device_id: w.screen.as_ref()?.device_id.clone(),
+                    pictures: saver::Pictures {
+                        preview: Some(w.preview_path.clone()),
+                        thumbnail: Some(w.thumbnail_path.clone()),
+                    },
+                })
+            })
+            .collect();
+        let displays: Vec<_> = bundle.context.displays.iter().map(saver::monitor).collect();
+        let req = saver::Request {
+            action: saver::Action::Show,
+            kind: bundle.settings.screensaver_type,
+            wallpaper_arrangement: bundle.settings.wallpaper_arrangement,
+            screensaver_arrangement: bundle.settings.screensaver_arragement,
+            displays,
+            selected: 0,
+            running,
+        };
+        match rig.send(Command::ScreensaverTab(Box::new(req))).unwrap() {
+            Reply::ScreensaverTab(tab) => *tab,
+            other => panic!("expected screensaver tab, got {other:?}"),
+        }
+    };
+
+    // Initial state: 2 displays, no running wallpapers -> both tiles empty.
+    let initial = fetch_tab(&rig);
+    assert_eq!(initial.tiles.len(), 2);
+    assert!(initial.tiles.iter().all(|(_, pic)| pic.is_none()));
+
+    // Running wallpaper added on display-1 -> tile 0 updates with decoded thumbnail.
+    let mut wp1 = running("wp1", 1, "display-1");
+    wp1.thumbnail_path = text(&thumb_a);
+    rig.core().running = vec![wp1];
+    rig.core().wallpapers_changed();
+    let after_wp = fetch_tab(&rig);
+    assert_eq!(after_wp.tiles.len(), 2);
+    assert!(after_wp.tiles[0].1.is_some());
+    assert!(after_wp.tiles[1].1.is_none());
+
+    // Display list grows to 3 and display-3 gets a running wallpaper -> 3 tiles with previews on 1 & 3.
+    let mut wp3 = running("wp3", 1, "display-3");
+    wp3.thumbnail_path = text(&thumb_b);
+    {
+        let mut core = rig.core();
+        core.display_count = Some(3);
+        core.running.push(wp3);
+        core.displays_changed();
+        core.wallpapers_changed();
+    }
+    let after_disp = fetch_tab(&rig);
+    assert_eq!(after_disp.tiles.len(), 3);
+    assert!(after_disp.tiles[0].1.is_some());
+    assert!(after_disp.tiles[1].1.is_none());
+    assert!(after_disp.tiles[2].1.is_some());
 }

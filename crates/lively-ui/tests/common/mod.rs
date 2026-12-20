@@ -33,6 +33,7 @@ pub struct Core {
     pub switch_pending: bool,
     pub switch_fails: bool,
     pub display_suffix: String,
+    pub display_count: Option<i32>,
     pub settings: settings::SettingsDataModel,
     pub rules: settings::AppRulesSettings,
     pub reject_rules: bool,
@@ -192,14 +193,22 @@ impl display::display_service_server::DisplayService for Fake {
         &self,
         _: Request<()>,
     ) -> Result<Response<display::GetScreensResponse>, Status> {
+        let count = self.core().display_count.unwrap_or(2);
+        let suffix = self.core().display_suffix.clone();
         ok(display::GetScreensResponse {
-            screens: (1..=2)
+            screens: (1..=count)
                 .map(|index| display::ScreenData {
                     device_id: format!("display-{index}"),
                     device_name: format!("DISPLAY{index}"),
-                    display_name: format!("Test display {index}{}", self.core().display_suffix),
+                    display_name: format!("Test display {index}{suffix}"),
                     index,
                     is_primary: index == 1,
+                    bounds: Some(display::Rectangle {
+                        x: (index - 1) * 1920,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                    }),
                     ..Default::default()
                 })
                 .collect(),

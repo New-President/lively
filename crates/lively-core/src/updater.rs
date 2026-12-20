@@ -154,7 +154,7 @@ impl Updater {
                             .unwrap_or(false))
             })
             .ok_or_else(|| anyhow::anyhow!("no published release"))?;
-        // The fork uses the upstream asset naming contract, but only its own repository.
+        // The fork accepts its compiled installer name and the legacy architecture names.
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else if cfg!(target_arch = "x86") {
@@ -459,6 +459,42 @@ mod tests {
             let candidate = checked("v9.0.0.0", "3.0.0").candidate.unwrap();
             assert_eq!(candidate.asset.name, "lively_setup_x86_full.exe");
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    // INST-12: compiled Inno Setup output `lively_installer.exe` matches the core updater.
+    fn compiled_installer_filename_matches_updater_asset() {
+        struct CompiledOutput;
+        impl Transport for CompiledOutput {
+            fn releases(&self, _: &str) -> anyhow::Result<Vec<Release>> {
+                Ok(vec![serde_json::from_value(serde_json::json!({
+                    "tag_name": "v3.0.0.0",
+                    "assets": [{
+                        "name": "lively_installer.exe.sig",
+                        "browser_download_url": "https://example.invalid/lively_installer.exe.sig",
+                        "digest": format!("sha256:{:x}", Sha256::digest(b"signature"))
+                    }, {
+                        "name": "lively_installer.exe",
+                        "browser_download_url": "https://example.invalid/lively_installer.exe",
+                        "digest": format!("sha256:{:x}", Sha256::digest(b"setup"))
+                    }]
+                }))?])
+            }
+            fn download(&self, _: &str, _: &Path) -> anyhow::Result<()> {
+                unreachable!()
+            }
+        }
+        let mut updater = Updater::new(Repositories {
+            stable: Some("someone/lively".into()),
+            beta: None,
+        });
+        updater.check(&CompiledOutput, "2.2.1.0").unwrap();
+        assert_eq!(updater.status, 1);
+        assert_eq!(
+            updater.candidate.as_ref().unwrap().asset.name,
+            "lively_installer.exe"
+        );
     }
     #[test]
     // UPD-01: a packaged or debug build stays "not checked" without any request.

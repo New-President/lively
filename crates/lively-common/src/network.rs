@@ -238,13 +238,25 @@ pub fn asset_url<'a>(release: &'a Release, contains: &str) -> Option<&'a Release
         .iter()
         .find(|a| a.name.to_ascii_lowercase().contains(&needle))
 }
-/// Find the architecture installer, retaining the historical x64-to-x86 fallback.
+/// Find the architecture installer, retaining the historical x64-to-x86 fallback
+/// and matching the compiled Inno Setup output (`lively_installer.exe`, INST-12).
 pub fn installer_asset<'a>(release: &'a Release, arch: &str) -> Option<&'a ReleaseAsset> {
-    asset_url(release, &format!("lively_setup_{arch}_full")).or_else(|| {
-        (arch == "x64")
-            .then(|| asset_url(release, "lively_setup_x86_full"))
-            .flatten()
-    })
+    asset_url(release, &format!("lively_setup_{arch}_full"))
+        .or_else(|| {
+            (arch == "x64")
+                .then(|| asset_url(release, "lively_setup_x86_full"))
+                .flatten()
+        })
+        .or_else(|| {
+            (arch == "x64")
+                .then(|| {
+                    release
+                        .assets
+                        .iter()
+                        .find(|asset| asset.name.eq_ignore_ascii_case("lively_installer.exe"))
+                })
+                .flatten()
+        })
 }
 /// Fetch upstream's newest published release, matching its GetAll()[0] behavior.
 pub fn latest_release(

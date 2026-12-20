@@ -100,6 +100,15 @@ public static class SandboxWin32 {
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string name);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam,
+        IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+    public static IntPtr FindWindowByClass(string name) { return FindWindow(name, null); }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, StringBuilder pvParam, uint fWinIni);
 
     public static string ClassOf(IntPtr hwnd) {
@@ -199,7 +208,8 @@ try {
     # Check install and uninstall first. Setup provisions the VC runtime needed by
     # the staged core and CLI in a clean guest.
     if ($InstallerPath -and (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
-        Invoke-Check 'INST-01/08/09/10/14/16' {
+        $shortcutTrial = @{}
+        Invoke-Check 'INST-01/09/10/14/16' {
             $profileFiles = @('Settings.json', 'AppRules.json', 'WallpaperLayout.json') |
                 ForEach-Object { Join-Path $dataDir $_ } |
                 Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
@@ -245,7 +255,29 @@ try {
             foreach ($file in $profileFiles) {
                 if ((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash) { throw "Profile file changed: $($file.Path)" }
             }
+            $shortcutTrial.ProductName = $productName
+            $shortcutTrial.Uninstaller = $unins
             "Silent install and uninstall passed. $($manifest.files.Count) payload hashes, shortcuts, startup registration and profile retention checked."
+        }
+        Invoke-Check 'INST-08' {
+            if ($shortcutTrial.Count -eq 0) { throw 'Install with the desktop icon task did not complete' }
+            $productName = $shortcutTrial.ProductName
+            $menuShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$productName.lnk"
+            $desktopShortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$productName.lnk"
+            foreach ($shortcut in $menuShortcut, $desktopShortcut) {
+                if (Test-Path -LiteralPath $shortcut) { throw "Previous uninstall left $shortcut" }
+            }
+            $setupLog = Join-Path $OutputDirectory 'setup-no-desktop-icon.log'
+            $instProc = Start-Process -FilePath $InstallerPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NOAUTOLAUNCH /NORESTART /TASKS=!desktopicon /LOG=`"$setupLog`"" -PassThru -Wait
+            if ($instProc.ExitCode -ne 0) { throw "Install without desktop icon exited with $($instProc.ExitCode)" }
+            try {
+                if (-not (Test-Path -LiteralPath $menuShortcut -PathType Leaf)) { throw 'Install skipped the Start menu shortcut' }
+                if (Test-Path -LiteralPath $desktopShortcut) { throw 'Install created an unwanted desktop shortcut' }
+            } finally {
+                $uninsProc = Start-Process -FilePath $shortcutTrial.Uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+                if ($uninsProc.ExitCode -ne 0) { throw "Uninstall exited with $($uninsProc.ExitCode)" }
+            }
+            'Start menu shortcut present with both task choices; desktop shortcut present only when requested.'
         }
     } else {
         Add-Result -Row 'INST-01..16' -Status 'SKIP' -Detail 'No -InstallerPath supplied'
@@ -292,13 +324,15 @@ try {
 
     # 5. WMF-04: real desktop screenshot capture via CLI.
     Invoke-Check 'WMF-04' {
-        $shot = Join-Path $OutputDirectory 'wmf-desktop-shot.jpg'
+        # The player's timed RPC writes into the guest, then the harness copies the evidence.
+        $shot = Join-Path (Split-Path -Parent $workPkg) 'wmf-desktop-shot.jpg'
         Invoke-GuestCli @('screenshot', '--file', $shot)
         if (-not (Test-Path -LiteralPath $shot -PathType Leaf)) { throw "Screenshot file not created: $shot" }
         $img = [Drawing.Bitmap]::FromFile($shot)
         try {
             $px = $img.GetPixel([int]($img.Width / 2), [int]($img.Height / 2))
             if ($px.G -lt 150 -or $px.R -gt 80) { throw "Unexpected center pixel RGB=($($px.R),$($px.G),$($px.B))" }
+            Copy-Item -LiteralPath $shot -Destination $OutputDirectory
             "Captured $($img.Width)x$($img.Height) center RGB=($($px.R),$($px.G),$($px.B))"
         } finally {
             $img.Dispose()
@@ -315,6 +349,32 @@ try {
         $shown = [SandboxWin32]::IsWindowVisible($lv)
         if (-not $hidden -or -not $shown) { throw "Icon toggle failed: hidden=$hidden shown=$shown" }
         'Desktop icons hid and restored cleanly'
+    }
+
+    Invoke-Check 'DESK-12' {
+        $player = Get-Process -Name 'Lively.Player.Media' -ErrorAction Stop |
+            Where-Object { [SandboxWin32]::HasChildOwnedByPid([uint32]$_.Id) } | Select-Object -First 1
+        if (-not $player) { throw 'The fixture is not attached' }
+        $shell = [SandboxWin32]::FindWindowByClass('Shell_TrayWnd')
+        [uint32]$shellPid = 0
+        $null = [SandboxWin32]::GetWindowThreadProcessId($shell, [ref]$shellPid)
+        $window = [SandboxWin32]::FindWindowByClass('LivelyRust.Core.MessageWindow')
+        [uint32]$owner = 0
+        $null = [SandboxWin32]::GetWindowThreadProcessId($window, [ref]$owner)
+        if (-not $shellPid -or $owner -ne $coreProc.Id) { throw 'Shell or staged core window missing' }
+        $message = [SandboxWin32]::RegisterWindowMessage('TaskbarCreated')
+        $reply = [IntPtr]::Zero
+        if (-not $message -or [SandboxWin32]::SendMessageTimeout($window, $message, [IntPtr]::Zero, [IntPtr]::Zero, 2, 5000, [ref]$reply) -eq [IntPtr]::Zero) {
+            throw 'The staged core window did not acknowledge TaskbarCreated'
+        }
+        if (-not (Test-GuestCoreReady)) { throw 'The staged core did not answer after TaskbarCreated' }
+        [uint32]$currentShellPid = 0
+        $null = [SandboxWin32]::GetWindowThreadProcessId([SandboxWin32]::FindWindowByClass('Shell_TrayWnd'), [ref]$currentShellPid)
+        if ($currentShellPid -ne $shellPid) { throw 'Explorer restarted during the same-shell test' }
+        if ($player.HasExited -or -not [SandboxWin32]::HasChildOwnedByPid([uint32]$player.Id)) {
+            throw 'TaskbarCreated restarted the player with the same Explorer PID'
+        }
+        "Explorer PID=$shellPid and player PID=$($player.Id) survived TaskbarCreated"
     }
 
     # 7. DESK-11: Explorer restart recovery.

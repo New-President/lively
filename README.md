@@ -11,7 +11,7 @@
 <p align="center">
   <strong>Platform:</strong> Windows x64 ·
   <strong>Toolchain:</strong> Rust 2024 Edition ·
-  <strong>Parity:</strong> 579 / 789 verified ·
+  <strong>Parity:</strong> 594 / 789 verified ·
   <strong>CI:</strong> <a href=".github/workflows/ci.yml">GitHub Actions (Windows)</a> ·
   <strong>License:</strong> <a href="LICENSE">GPL-3.0</a>
 </p>
@@ -22,8 +22,8 @@
 
 The Rust rewrite builds on Windows x64. Feature parity, performance validation, and installer verification are in progress.
 
-* **Parity:** **579 / 789** rows marked verified in [docs/PARITY.md](docs/PARITY.md). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
-* **Open checks (210 remaining):** **161** automated checks (78 host-automated, 83 VM/Sandbox-automated) are tracked in [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md) (plus `scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`); **49** manual human/hardware checks are grouped in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md).
+* **Parity:** **594 / 789** rows marked verified in [docs/PARITY.md](docs/PARITY.md). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
+* **Open checks (195 remaining)** include 146 automated rows (66 host, 80 VM/Sandbox) in [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md) and 49 manual rows in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md).
 * **Repository branches:**
   * **`lively-rs`** *(default branch)* — Active Rust rewrite.
   * **`old-lively`** — Original upstream C# Lively Wallpaper 2.2.1.0 codebase (`core-separation`).
@@ -131,10 +131,12 @@ python -m unittest discover -s installer/tests -p "test_*.py" -v
 
 ### Run Remaining VM / Manual Checks
 
-Track the 161 automated open checks in [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md), follow the 7 guided manual sessions (49 rows) in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md), or run the automated sandbox/VM guest checks inside Windows Sandbox or a disposable Windows VM:
+The [automated backlog](docs/AUTOMATED_CHECKS.md) lists the open checks and their
+required environments. The Windows Sandbox harness runs a subset of those
+checks. On a clean guest, supply the installer to provision the VC++ runtime.
 
 ```powershell
-pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>'
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>' -InstallerPath 'dist\installer\lively_installer.exe'
 ```
 
 ---
@@ -145,7 +147,7 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Process model, IPC, compatibility, and performance rules
 * [docs/RUST_BUILD.md](docs/RUST_BUILD.md) — Detailed build, staging, and isolated-run instructions
 * [docs/PARITY.md](docs/PARITY.md) & [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) — Full 789-row parity matrix and verification log
-* [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md) — Backlog for the 161 automated open parity rows (78 host, 83 VM/Sandbox)
+* [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md) — Backlog for the 146 automated open parity rows (66 host, 80 VM/Sandbox)
 * [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) — Guided checks for the 49 manual open parity rows
 * [bench/RESULTS.md](bench/RESULTS.md) — `old-lively` vs. `lively-rs` runtime, latency, and size comparison
 * [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) & [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md) — `old-lively` vs. `lively-rs` installer size breakdown and locked crate notices

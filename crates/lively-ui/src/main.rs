@@ -4514,6 +4514,11 @@ mod command_integration {
         window.invoke_action("Delete".into(), id.clone().into());
         assert_eq!(window.get_page(), "Confirm delete");
         assert!(!window.get_delete_external());
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(window.window().is_visible());
+        assert_eq!(window.get_page(), "Confirm delete");
         assert!(wall.is_dir());
         assert!(saved_properties.is_file());
         assert!(!rig.core().log.iter().any(|line| line.starts_with("close ")));
@@ -4714,7 +4719,10 @@ mod command_integration {
         harness.until("same type", || window.get_screensaver_type() == 0);
         window.invoke_edit("WallpaperArrangement".into(), "0".into());
         let _events = window_events::listen(app).unwrap();
-        harness.until("subscriptions", || !rig.core().wallpaper_events.is_empty());
+        harness.until("subscriptions", || {
+            let core = rig.core();
+            !core.wallpaper_events.is_empty() && !core.display_events.is_empty()
+        });
         let mut running = crate::common::running(&two, 0, "display-1");
         running.thumbnail_path = format!("{two}/t.png");
         rig.core().running = vec![running];
@@ -4724,6 +4732,21 @@ mod command_integration {
         rig.core().running.clear();
         rig.core().wallpapers_changed();
         harness.until("running wallpaper gone", || !tile(0).has_picture);
+
+        // Display list change refreshes screensaver tiles via CoreEvent::Displays (SCR-32).
+        let mut running3 = crate::common::running(&two, 0, "display-3");
+        running3.thumbnail_path = format!("{two}/t.png");
+        {
+            let mut core = rig.core();
+            core.display_count = Some(3);
+            core.running = vec![running3];
+            core.displays_changed();
+        }
+        harness.until("three screensaver tiles", || {
+            window.get_screensaver_tiles().row_count() == 3 && tile(2).has_picture
+        });
+        assert!(!tile(0).has_picture);
+        assert!(!tile(1).has_picture);
     }
 
     /// The callbacks, the worker and the window together, against a fake core.
@@ -4793,6 +4816,28 @@ mod command_integration {
             .iter()
             .find(|row| row.key == "Language")
             .unwrap();
+        for (choice, general, search, label) in [
+            ("日本語", "一般", "検索", "言語"),
+            ("English", "General", "Search", "Language"),
+        ] {
+            let index = language
+                .items
+                .iter()
+                .position(|name| name == choice)
+                .unwrap();
+            window.invoke_edit("Language".into(), index.to_string().into());
+            assert!(window.get_settings_busy());
+            until(choice, &|| !window.get_settings_busy());
+            assert_eq!(window.get_page(), "General");
+            assert_eq!(window.get_nav_labels().row_data(2).unwrap(), general);
+            assert_eq!(window.get_text().search, search);
+            let current = window
+                .get_settings()
+                .iter()
+                .find(|row| row.key == "Language")
+                .unwrap();
+            assert_eq!(current.label, label);
+        }
         let german = language
             .items
             .iter()
@@ -4904,8 +4949,12 @@ mod command_integration {
         apply_core_command(&window, CoreCommand::ControlPanel);
         assert_eq!(window.get_page(), "Library preview");
         window.set_preview_title("é".repeat(150).into());
+        window.set_preview_author("あ".repeat(150).into());
+        window.set_preview_description("文".repeat(5100).into());
         window.invoke_preview_edited();
         assert_eq!(window.get_preview_title().chars().count(), 100);
+        assert_eq!(window.get_preview_author().chars().count(), 100);
+        assert_eq!(window.get_preview_description().chars().count(), 5000);
         // The project folder has to be confirmed first.
         window.invoke_preview_decision(true);
         assert!(!window.get_preview_pending() && rig.core().decisions.is_empty());

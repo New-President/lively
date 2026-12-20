@@ -254,12 +254,18 @@ pub fn run() -> anyhow::Result<()> {
         }
         let mut state = State::open_profile(profile.clone(), no_desktop)?;
         prepare_directories(&mut state, &profile.data_dir)?;
-        crate::initializer::first_run_or_update(
-            &mut state,
+        let bundle_root = if state.private_profile {
+            std::env::var_os("LIVELY_TEST_BUNDLE_DIR").map(PathBuf::from)
+        } else {
+            None
+        }
+        .unwrap_or(
             std::env::current_exe()?
                 .parent()
-                .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?,
-        )?;
+                .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?
+                .to_path_buf(),
+        );
+        crate::initializer::first_run_or_update(&mut state, &bundle_root)?;
         if let Err(error) = reapply_startup(&state, system::apply_windows_startup) {
             tracing::warn!(%error, "cannot update the startup registration");
         }
@@ -315,9 +321,9 @@ pub fn run() -> anyhow::Result<()> {
         // SAFETY: registers a pointer-free broadcast name with static terminated storage.
         let taskbar_message =
             unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) };
-        if real_layer.is_some() {
-            let pid =
-                lively_common::platform::window_pid(lively_common::platform::desktop::progman()?);
+        if real_layer.is_some()
+            && let Some(pid) = explorer_pid()
+        {
             let _ = explorer.taskbar_created(
                 pid,
                 began.elapsed(),
@@ -373,7 +379,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         let mut subscribers = Vec::new();
         let mut screenshots: PendingScreenshots = std::collections::BTreeMap::new();
-        let mut retry_reset = None;
+        let mut desktop_reset = DesktopReset::default();
         let mut pending_sets = std::collections::VecDeque::new();
         let mut loads: Vec<PendingLoad> = Vec::new();
         let mut closes: Vec<PendingClose> = Vec::new();
@@ -502,15 +508,21 @@ pub fn run() -> anyhow::Result<()> {
             let retrying_reset = msg.message == WM_TIMER
                 && msg.hwnd == window.handle()
                 && msg.wParam.0 == DESKTOP_RESET_TIMER
-                && retry_reset.is_some();
+                && desktop_reset.has_retry();
             let mut unlock = UnlockAction::None;
             if let Some(layer) = real_layer.as_ref() {
-                let worker_destroyed = msg.message == WM_APP + 2 && retry_reset.is_none();
+                let worker_destroyed = msg.message == WM_APP + 2
+                    && !desktop_reset.has_retry()
+                    && (msg.wParam.0 == 0
+                        || layer
+                            .borrow()
+                            .watched_worker()
+                            .is_none_or(|watched| watched == msg.wParam.0));
                 if broadcast == WM_WTSSESSION_CHANGE {
                     unlock =
                         unlock_action(detail, &state.settings, || layer.borrow().worker_is_valid());
                 }
-                let unlock_reset = retry_reset.is_none() && unlock == UnlockAction::ResetNow;
+                let unlock_reset = !desktop_reset.has_retry() && unlock == UnlockAction::ResetNow;
                 let check_exits = msg.message == WM_TIMER
                     && msg.hwnd == window.handle()
                     && msg.wParam.0 == DESKTOP_UNLOCK_TIMER;
@@ -520,7 +532,7 @@ pub fn run() -> anyhow::Result<()> {
                         let _ = KillTimer(Some(window.handle()), DESKTOP_UNLOCK_TIMER);
                     }
                 }
-                let exited_after_unlock = retry_reset.is_none()
+                let exited_after_unlock = !desktop_reset.has_retry()
                     && check_exits
                     && !playback.monitor.state.locked
                     && state
@@ -540,24 +552,33 @@ pub fn run() -> anyhow::Result<()> {
                             let _ = KillTimer(Some(window.handle()), DESKTOP_RESET_TIMER);
                         }
                     }
-                    match reset_desktop(&mut state, retry_reset.take(), |displays, settings| {
-                        let mut next = lively_desktop::layer::WinDesktopLayer::initialize(
-                            displays.to_vec(),
-                            settings.is_worker_w_parent,
-                        )?;
-                        next.watch_explorer(window.handle(), WM_APP + 2)?;
-                        *layer.borrow_mut() = next;
-                        Ok(())
-                    }) {
-                        Ok(Some(layout)) => {
+                    match reset_desktop(
+                        &mut state,
+                        &mut desktop_reset,
+                        retrying_reset,
+                        |displays, settings| {
+                            let mut next = lively_desktop::layer::WinDesktopLayer::initialize(
+                                displays.to_vec(),
+                                settings.is_worker_w_parent,
+                            )?;
+                            next.watch_explorer(window.handle(), WM_APP + 2)?;
+                            *layer.borrow_mut() = next;
+                            Ok(())
+                        },
+                    ) {
+                        Ok(ResetOutcome::RetryAfterDelay) => {
                             // SAFETY: a timer on the live main-thread message window.
                             let timer = unsafe {
                                 SetTimer(Some(window.handle()), DESKTOP_RESET_TIMER, 500, None)
                             };
                             anyhow::ensure!(timer != 0, "could not schedule desktop reset retry");
-                            retry_reset = Some(layout);
                         }
-                        Ok(None) => input.refresh_desktop_windows(),
+                        Ok(ResetOutcome::Restored) => input.refresh_desktop_windows(),
+                        Ok(ResetOutcome::Parked) => {
+                            tracing::info!(
+                                "desktop layer still absent after retry; keeping layout until Explorer restarts"
+                            );
+                        }
                         Err(error) => tracing::warn!(%error, "desktop reset failed"),
                     }
                 }
@@ -565,10 +586,8 @@ pub fn run() -> anyhow::Result<()> {
             if taskbar_message != 0
                 && broadcast == taskbar_message
                 && let Some(layer) = real_layer.as_ref()
+                && let Some(pid) = explorer_pid()
             {
-                let pid = lively_common::platform::window_pid(
-                    lively_common::platform::desktop::progman()?,
-                );
                 let actions = explorer.taskbar_created(
                     pid,
                     began.elapsed(),
@@ -577,8 +596,9 @@ pub fn run() -> anyhow::Result<()> {
                     ),
                 );
                 let show_error = !state.private_profile;
-                if handle_explorer_actions(
+                let recovery = handle_explorer_actions(
                     &mut state,
+                    &mut desktop_reset,
                     actions,
                     |title, message| {
                         if show_error {
@@ -587,8 +607,28 @@ pub fn run() -> anyhow::Result<()> {
                             });
                         }
                     },
-                    |arrangement, reattach| layer.borrow_mut().rebuild(arrangement, reattach),
-                )? {
+                    |displays, settings| {
+                        let mut next = lively_desktop::layer::WinDesktopLayer::initialize(
+                            displays.to_vec(),
+                            settings.is_worker_w_parent,
+                        )?;
+                        next.watch_explorer(window.handle(), WM_APP + 2)?;
+                        *layer.borrow_mut() = next;
+                        Ok(())
+                    },
+                )?;
+                if recovery.schedule_retry_timer {
+                    // SAFETY: a timer on the live main-thread message window.
+                    let timer =
+                        unsafe { SetTimer(Some(window.handle()), DESKTOP_RESET_TIMER, 500, None) };
+                    anyhow::ensure!(timer != 0, "could not schedule desktop reset retry");
+                } else if recovery.cancel_retry_timer {
+                    // SAFETY: TaskbarCreated superseded or cancelled this window's pending reset.
+                    unsafe {
+                        let _ = KillTimer(Some(window.handle()), DESKTOP_RESET_TIMER);
+                    }
+                }
+                if recovery.unstable {
                     notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
                 }
                 input.refresh_desktop_windows();
@@ -739,7 +779,7 @@ pub fn run() -> anyhow::Result<()> {
                         notify(&mut subscribers, "update.subscribe_update_checked");
                     }
                     if closed {
-                        if retry_reset.take().is_some() {
+                        if desktop_reset.clear() {
                             // SAFETY: Closing the wallpapers cancels this window's pending reset.
                             unsafe {
                                 let _ = KillTimer(Some(window.handle()), DESKTOP_RESET_TIMER);
@@ -757,7 +797,7 @@ pub fn run() -> anyhow::Result<()> {
                 break;
             }
             while !quit {
-                let setting_wallpaper = !loads.is_empty() || retry_reset.is_some();
+                let setting_wallpaper = !loads.is_empty() || desktop_reset.has_retry();
                 let call = if setting_wallpaper {
                     receiver.try_recv().ok()
                 } else {
@@ -923,6 +963,18 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 let running_before = state.wallpapers.as_ref().map_or(0, |w| w.running.len());
                 let response = handle(&mut state, &call, &mut quit);
+                if response.is_ok() {
+                    if call.method == "desktop.close_all_wallpapers" {
+                        if desktop_reset.clear() {
+                            // SAFETY: Closing all wallpapers cancels this window's pending reset.
+                            unsafe {
+                                let _ = KillTimer(Some(window.handle()), DESKTOP_RESET_TIMER);
+                            }
+                        }
+                    } else if call.method == "desktop.set_wallpaper" {
+                        desktop_reset.clear_parked();
+                    }
+                }
                 let screenshot = screenshot.or_else(|| state.pending_screenshot.take());
                 let (requested, results) = match state.wallpapers.as_mut() {
                     Some(wallpapers) => (
@@ -1360,22 +1412,92 @@ fn reapply_startup(
     Ok(())
 }
 
+/// PID of the running Explorer shell (`WinDesktopCore.cs:1357`), falling back to `Progman`
+/// if `Shell_TrayWnd` is not yet created. Never fails the core message loop when Explorer is absent.
+fn explorer_pid() -> Option<u32> {
+    // SAFETY: Static UTF-16 class name; returned HWND is borrowed from Explorer.
+    let tray = unsafe {
+        FindWindowW(
+            windows::core::w!("Shell_TrayWnd"),
+            windows::core::PCWSTR::null(),
+        )
+    }
+    .ok()
+    .map(lively_common::platform::window_pid)
+    .filter(|&pid| pid != 0);
+    tray.or_else(|| {
+        lively_common::platform::desktop::progman()
+            .ok()
+            .map(lively_common::platform::window_pid)
+            .filter(|&pid| pid != 0)
+    })
+}
+
+/// Pending desktop-reset state owned by the main thread.
+#[derive(Default)]
+struct DesktopReset {
+    /// Layout awaiting the one-shot 500 ms `DESKTOP_RESET_TIMER` retry.
+    retry: Option<Vec<lively_models::WallpaperLayoutModel>>,
+    /// Layout preserved after a `NoDesktopLayer` retry exhausted while Explorer was
+    /// absent, ready to restore once `TaskbarCreated` announces the new shell.
+    parked: Option<Vec<lively_models::WallpaperLayoutModel>>,
+}
+
+impl DesktopReset {
+    fn has_retry(&self) -> bool {
+        self.retry.is_some()
+    }
+
+    fn clear(&mut self) -> bool {
+        let had_timer = self.retry.take().is_some();
+        self.parked = None;
+        had_timer
+    }
+
+    fn clear_parked(&mut self) {
+        self.parked = None;
+    }
+
+    fn take_saved_layout(&mut self) -> Option<Vec<lively_models::WallpaperLayoutModel>> {
+        self.retry.take().or_else(|| self.parked.take())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResetOutcome {
+    Restored,
+    RetryAfterDelay,
+    Parked,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ExplorerRecovery {
+    unstable: bool,
+    cancel_retry_timer: bool,
+    schedule_retry_timer: bool,
+    rebuilt: bool,
+}
+
 fn handle_explorer_actions(
     state: &mut State,
+    reset: &mut DesktopReset,
     actions: Vec<lively_desktop::layer::ExplorerAction>,
     mut show_error: impl FnMut(String, String),
     mut rebuild: impl FnMut(
-        lively_models::WallpaperArrangement,
-        bool,
-    ) -> lively_desktop::contract::DesktopEvent,
-) -> anyhow::Result<bool> {
+        &[lively_models::DisplayMonitor],
+        &lively_models::SettingsModel,
+    ) -> Result<(), lively_desktop::contract::LayerError>,
+) -> anyhow::Result<ExplorerRecovery> {
     use lively_desktop::layer::ExplorerAction;
 
-    let mut unstable = false;
+    let mut outcome = ExplorerRecovery::default();
     for action in actions {
         match action {
             ExplorerAction::Unstable => {
-                unstable = true;
+                outcome.unstable = true;
+                if reset.clear() {
+                    outcome.cancel_retry_timer = true;
+                }
                 tracing::warn!("Explorer is repeatedly restarting; wallpapers are stopping");
                 let text = |key| state.resources.get(key);
                 show_error(
@@ -1386,16 +1508,44 @@ fn handle_explorer_actions(
                     wallpapers.close_all()?;
                 }
             }
+            ExplorerAction::Rebuild if outcome.unstable => {
+                if let Some(wallpapers) = state.wallpapers.as_ref() {
+                    match rebuild(&wallpapers.displays, &state.settings) {
+                        Ok(()) => outcome.rebuilt = true,
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "desktop layer rebuild after Explorer crash failed"
+                            );
+                        }
+                    }
+                }
+            }
             ExplorerAction::Rebuild => {
-                let event = rebuild(state.settings.wallpaper_arrangement, !unstable);
-                restart_lost(state, event)?;
+                if reset.has_retry() {
+                    outcome.cancel_retry_timer = true;
+                }
+                match reset_desktop(state, reset, false, &mut rebuild) {
+                    Ok(ResetOutcome::Restored) => {
+                        outcome.rebuilt = true;
+                    }
+                    Ok(ResetOutcome::RetryAfterDelay) => {
+                        outcome.schedule_retry_timer = true;
+                    }
+                    Ok(ResetOutcome::Parked) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "desktop reset after TaskbarCreated failed");
+                    }
+                }
             }
         }
     }
-    if unstable && let Err(error) = state.sync_layouts() {
+    if outcome.unstable
+        && let Err(error) = state.sync_layouts()
+    {
         tracing::warn!(%error, "cannot save the layout after Explorer restarted");
     }
-    Ok(unstable)
+    Ok(outcome)
 }
 
 fn restart_after_unlock(reason: usize, settings: &lively_models::SettingsModel) -> bool {
@@ -1440,35 +1590,59 @@ fn reattach_after_worker_loss(settings: &lively_models::SettingsModel, raised: b
 }
 
 /// Close the current layout, rebuild WorkerW and restore it. A missing layer on the
-/// first attempt leaves the layout intact for the main thread's one-shot retry.
+/// first attempt schedules one 500 ms retry; if the retry also sees `NoDesktopLayer`
+/// (e.g. Explorer is still restarting), the layout stays parked for `TaskbarCreated`.
 fn reset_desktop(
     state: &mut State,
-    retry: Option<Vec<lively_models::WallpaperLayoutModel>>,
+    reset: &mut DesktopReset,
+    from_retry_timer: bool,
     rebuild: impl FnOnce(
         &[lively_models::DisplayMonitor],
         &lively_models::SettingsModel,
     ) -> Result<(), lively_desktop::contract::LayerError>,
-) -> anyhow::Result<Option<Vec<lively_models::WallpaperLayoutModel>>> {
+) -> anyhow::Result<ResetOutcome> {
     use lively_desktop::contract::LayerError;
     let Some(wallpapers) = state.wallpapers.as_mut() else {
-        return Ok(None);
+        reset.clear();
+        return Ok(ResetOutcome::Restored);
     };
-    let first_attempt = retry.is_none();
-    let layout = if let Some(layout) = retry {
-        layout
+    let layout = if from_retry_timer {
+        match reset.retry.take() {
+            Some(layout) => layout,
+            None => return Ok(ResetOutcome::Restored),
+        }
+    } else if let Some(saved) = reset.take_saved_layout() {
+        let live = wallpapers.layouts();
+        if live.is_empty() {
+            saved
+        } else {
+            wallpapers.close_all()?;
+            live
+        }
     } else {
         let layout = wallpapers.layouts();
         wallpapers.close_all()?;
         layout
     };
     match rebuild(&wallpapers.displays, &state.settings) {
-        Err(LayerError::NoDesktopLayer) if first_attempt => return Ok(Some(layout)),
-        result => result?,
+        Ok(()) => {
+            for error in
+                wallpapers.restore(&layout, &state.paths, &state.settings, state.no_desktop)
+            {
+                tracing::warn!(%error, "restore after desktop reset failed");
+            }
+            Ok(ResetOutcome::Restored)
+        }
+        Err(LayerError::NoDesktopLayer) if !from_retry_timer => {
+            reset.retry = Some(layout);
+            Ok(ResetOutcome::RetryAfterDelay)
+        }
+        Err(LayerError::NoDesktopLayer) => {
+            reset.parked = Some(layout);
+            Ok(ResetOutcome::Parked)
+        }
+        Err(error) => Err(error.into()),
     }
-    for error in wallpapers.restore(&layout, &state.paths, &state.settings, state.no_desktop) {
-        tracing::warn!(%error, "restore after desktop reset failed");
-    }
-    Ok(None)
 }
 
 fn restart_lost(
@@ -2558,18 +2732,31 @@ mod tests {
             attempts += 1;
             Err(LayerError::NoDesktopLayer)
         };
-        let retry = reset_desktop(&mut state, None, &mut missing).unwrap();
-        assert_eq!(retry.as_ref().unwrap().len(), 1);
+        let mut reset = DesktopReset::default();
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, false, &mut missing).unwrap(),
+            ResetOutcome::RetryAfterDelay
+        );
+        assert_eq!(reset.retry.as_ref().unwrap().len(), 1);
         assert_eq!(commands.try_recv().unwrap()["msg"]["Type"], 5);
         assert!(commands.try_recv().is_err());
-        assert!(
-            reset_desktop(&mut state, retry, |_, _| Ok(()))
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, true, |_, _| Ok(())).unwrap(),
+            ResetOutcome::Restored
         );
+        assert!(!reset.has_retry());
+        assert!(reset.parked.is_none());
         assert!(commands.try_recv().unwrap().get("create").is_some());
-        let again = reset_desktop(&mut state, None, &mut missing).unwrap();
-        assert!(reset_desktop(&mut state, again, &mut missing).is_err());
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, false, &mut missing).unwrap(),
+            ResetOutcome::RetryAfterDelay
+        );
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, true, &mut missing).unwrap(),
+            ResetOutcome::Parked
+        );
+        assert!(!reset.has_retry());
+        assert_eq!(reset.parked.as_ref().unwrap().len(), 1);
         assert_eq!(attempts, 3);
     }
 
@@ -2650,7 +2837,7 @@ mod tests {
 
     #[test]
     fn second_explorer_crash_warns_closes_every_wallpaper_and_resets() {
-        use lively_desktop::{contract::DesktopEvent, layer::ExplorerEvents};
+        use lively_desktop::layer::ExplorerEvents;
         use std::time::Duration;
 
         let root = tempfile::tempdir().unwrap();
@@ -2685,17 +2872,16 @@ mod tests {
                 .set(&state.paths, &state.settings, &folder, id, true)
                 .unwrap();
         }
-        let running: Vec<_> = wallpapers.running.keys().cloned().collect();
-        assert_eq!(running.len(), 2);
+        assert_eq!(wallpapers.running.len(), 2);
         state.wallpapers = Some(wallpapers);
         state.sync_layouts().unwrap();
         while messages.try_recv().is_ok() {}
 
         let mut explorer = ExplorerEvents::default();
+        let mut reset = DesktopReset::default();
         let mut boxes = Vec::new();
-        let resets = std::cell::RefCell::new(Vec::new());
-        let mut closes = Vec::new();
-        let mut event = |state: &mut State, pid, seconds| {
+        let rebuilds = std::cell::Cell::new(0usize);
+        let mut event = |state: &mut State, reset: &mut DesktopReset, pid, seconds| {
             let actions = explorer.taskbar_created(
                 pid,
                 Duration::from_secs(seconds),
@@ -2703,32 +2889,229 @@ mod tests {
             );
             handle_explorer_actions(
                 state,
+                reset,
                 actions,
                 |title, message| boxes.push((title, message)),
-                |_, reattach| {
-                    resets.borrow_mut().push(reattach);
-                    while let Ok(message) = messages.try_recv() {
-                        assert_eq!(message["msg"]["Type"], 5);
-                        closes.push(message["id"].as_str().unwrap().to_owned());
-                    }
-                    DesktopEvent::LayerReset { lost: vec![] }
+                |_, _| {
+                    rebuilds.set(rebuilds.get() + 1);
+                    Ok(())
                 },
             )
             .unwrap()
         };
-        assert!(!event(&mut state, 100, 0));
-        assert!(!event(&mut state, 101, 1));
-        assert_eq!(*resets.borrow(), [true]);
-        assert!(!event(&mut state, 101, 2));
-        // DESK-12: the same Explorer pid (a DPI change) restarts nothing.
-        assert_eq!(*resets.borrow(), [true], "same pid must not rebuild");
+        assert!(!event(&mut state, &mut reset, 100, 0).unstable);
+        let first = event(&mut state, &mut reset, 101, 1);
+        assert!(!first.unstable && first.rebuilt);
+        assert_eq!(rebuilds.get(), 1);
         assert_eq!(state.wallpapers.as_ref().unwrap().running.len(), 2);
-        assert!(event(&mut state, 102, 30));
-        assert_eq!(*resets.borrow(), [true, false]);
-        assert_eq!(closes, running);
+        let first_running: Vec<_> = state
+            .wallpapers
+            .as_ref()
+            .unwrap()
+            .running
+            .keys()
+            .cloned()
+            .collect();
+        while messages.try_recv().is_ok() {}
+
+        let same_pid = event(&mut state, &mut reset, 101, 2);
+        // DESK-12: the same Explorer pid (a DPI change) restarts nothing.
+        assert!(!same_pid.unstable && !same_pid.rebuilt);
+        assert_eq!(rebuilds.get(), 1, "same pid must not rebuild");
+        assert_eq!(state.wallpapers.as_ref().unwrap().running.len(), 2);
+
+        let second = event(&mut state, &mut reset, 102, 30);
+        assert!(second.unstable && second.rebuilt);
+        assert_eq!(rebuilds.get(), 2);
+        let mut closes = Vec::new();
+        while let Ok(message) = messages.try_recv() {
+            assert_eq!(message["msg"]["Type"], 5);
+            closes.push(message["id"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(closes, first_running);
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].0, "Lively Wallpaper - Error");
         assert!(boxes[0].1.contains("Windows Explorer restarted twice"));
+        assert!(state.wallpapers.as_ref().unwrap().running.is_empty());
+        let saved: Vec<lively_models::WallpaperLayoutModel> =
+            lively_common::JsonStorage::load(&state.paths.wallpaper_layout_path).unwrap();
+        assert!(saved.is_empty());
+    }
+
+    #[test]
+    // DESK-11: Explorer restart slower than the 500 ms WorkerW retry timer parks the
+    // captured layout and restores every monitor once TaskbarCreated arrives, including
+    // when TaskbarCreated itself hits a transient NoDesktopLayer.
+    fn slow_explorer_restart_restores_parked_layout_on_taskbar_created() {
+        use lively_desktop::{contract::LayerError, layer::ExplorerEvents};
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("LivelyInfo.json"),
+            r#"{"Type":1,"FileName":"index.html"}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.settings.wallpaper_arrangement = lively_models::WallpaperArrangement::per;
+        state.resources = crate::resources::Resources::active("en-US").unwrap();
+        let displays = ["left", "right"].into_iter().enumerate().map(|(i, id)| {
+            lively_models::DisplayMonitor {
+                device_id: Some(id.into()),
+                index: i as i32 + 1,
+                is_primary: i == 0,
+                bounds: lively_models::Rectangle::new(i as i32 * 320, 0, 320, 240),
+                ..Default::default()
+            }
+        });
+        let (web, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = crate::wallpapers::Wallpapers::new(
+            displays.collect(),
+            Box::new(crate::wallpapers::WindowLayer),
+            web,
+        );
+        for id in ["left", "right"] {
+            wallpapers
+                .set(&state.paths, &state.settings, &folder, id, true)
+                .unwrap();
+        }
+        state.wallpapers = Some(wallpapers);
+        while messages.try_recv().is_ok() {}
+
+        let mut explorer = ExplorerEvents::default();
+        let _ = explorer.taskbar_created(100, Duration::from_secs(0), Duration::from_secs(60));
+        let mut reset = DesktopReset::default();
+
+        // 1. Explorer dies -> WM_APP + 2 closes wallpapers and schedules the 500 ms retry.
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, false, |_, _| {
+                Err(LayerError::NoDesktopLayer)
+            })
+            .unwrap(),
+            ResetOutcome::RetryAfterDelay
+        );
+        assert!(state.wallpapers.as_ref().unwrap().running.is_empty());
+
+        // 2. 500 ms retry fires while Explorer is still absent -> layout is parked, not lost.
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, true, |_, _| {
+                Err(LayerError::NoDesktopLayer)
+            })
+            .unwrap(),
+            ResetOutcome::Parked
+        );
+        assert!(!reset.has_retry());
+        assert_eq!(reset.parked.as_ref().unwrap().len(), 2);
+
+        // 3. TaskbarCreated arrives with a new Explorer PID, hits a transient NoDesktopLayer,
+        //    and re-arms one 500 ms retry preserving the parked 2-monitor layout.
+        let actions =
+            explorer.taskbar_created(200, Duration::from_secs(2), Duration::from_secs(60));
+        let recovery = handle_explorer_actions(
+            &mut state,
+            &mut reset,
+            actions,
+            |_, _| panic!("single Explorer restart must not show crash warning"),
+            |_, _| Err(LayerError::NoDesktopLayer),
+        )
+        .unwrap();
+        assert!(!recovery.unstable);
+        assert!(recovery.schedule_retry_timer);
+        assert_eq!(reset.retry.as_ref().unwrap().len(), 2);
+        assert!(reset.parked.is_none());
+
+        // 4. Retry succeeds once WorkerW is ready and restores both wallpapers.
+        while messages.try_recv().is_ok() {}
+        assert_eq!(
+            reset_desktop(&mut state, &mut reset, true, |_, _| Ok(())).unwrap(),
+            ResetOutcome::Restored
+        );
+        assert_eq!(state.wallpapers.as_ref().unwrap().running.len(), 2);
+        let mut created = 0;
+        while let Ok(message) = messages.try_recv() {
+            if message.get("create").is_some() {
+                created += 1;
+            }
+        }
+        assert_eq!(created, 2);
+    }
+
+    #[test]
+    // DESK-13: a second Explorer crash inside TaskbarCrashTimeOutDelay discards any
+    // pending or parked layout so wallpapers stay closed and the saved layout is empty.
+    fn second_explorer_crash_discards_pending_and_parked_reset_layout() {
+        use lively_desktop::{contract::LayerError, layer::ExplorerEvents};
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("wallpaper");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("LivelyInfo.json"),
+            r#"{"Type":1,"FileName":"index.html"}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<html></html>").unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.resources = crate::resources::Resources::active("en-US").unwrap();
+        let display = lively_models::DisplayMonitor {
+            device_id: Some("primary".into()),
+            index: 1,
+            is_primary: true,
+            bounds: lively_models::Rectangle::new(0, 0, 320, 240),
+            ..Default::default()
+        };
+        let (web, _messages) = tokio::sync::mpsc::unbounded_channel();
+        let mut wallpapers = crate::wallpapers::Wallpapers::new(
+            vec![display],
+            Box::new(crate::wallpapers::WindowLayer),
+            web,
+        );
+        wallpapers
+            .set(&state.paths, &state.settings, &folder, "primary", true)
+            .unwrap();
+        state.wallpapers = Some(wallpapers);
+        state.sync_layouts().unwrap();
+
+        let mut explorer = ExplorerEvents::default();
+        let mut reset = DesktopReset::default();
+        let _ = explorer.taskbar_created(100, Duration::from_secs(0), Duration::from_secs(60));
+        // First restart arms a pending retry (Explorer still stabilizing).
+        let first_actions =
+            explorer.taskbar_created(101, Duration::from_secs(1), Duration::from_secs(60));
+        let first = handle_explorer_actions(
+            &mut state,
+            &mut reset,
+            first_actions,
+            |_, _| panic!("first restart must not show crash warning"),
+            |_, _| Err(LayerError::NoDesktopLayer),
+        )
+        .unwrap();
+        assert!(first.schedule_retry_timer);
+        assert!(reset.has_retry());
+
+        // Second restart inside timeout must cancel the pending retry, discard the saved
+        // layout, warn the user, keep wallpapers closed, and persist an empty layout.
+        let mut warned = false;
+        let second_actions =
+            explorer.taskbar_created(102, Duration::from_secs(10), Duration::from_secs(60));
+        let second = handle_explorer_actions(
+            &mut state,
+            &mut reset,
+            second_actions,
+            |_, _| warned = true,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert!(second.unstable);
+        assert!(second.cancel_retry_timer);
+        assert!(!second.schedule_retry_timer);
+        assert!(warned);
+        assert!(!reset.has_retry());
+        assert!(reset.parked.is_none());
         assert!(state.wallpapers.as_ref().unwrap().running.is_empty());
         let saved: Vec<lively_models::WallpaperLayoutModel> =
             lively_common::JsonStorage::load(&state.paths.wallpaper_layout_path).unwrap();

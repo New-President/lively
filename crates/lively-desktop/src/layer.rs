@@ -148,6 +148,11 @@ impl WinDesktopLayer {
         self.worker.is_invalid() || unsafe { IsWindow(Some(self.worker)) }.as_bool()
     }
 
+    /// Handle of the WorkerW currently watched for destruction, if any.
+    pub fn watched_worker(&self) -> Option<usize> {
+        self.watch.window()
+    }
+
     pub fn refresh_desktop(&self) -> Result<(), LayerError> {
         if self.raised {
             return Ok(());

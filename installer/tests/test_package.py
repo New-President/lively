@@ -1,4 +1,4 @@
-import ctypes,hashlib,json,os,re,shutil,subprocess,tempfile,tomllib,unittest
+import ctypes,hashlib,json,lzma,os,re,shutil,struct,subprocess,tempfile,tomllib,unittest,zlib
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 SCRIPT=ROOT/'scripts/package.ps1'
@@ -197,6 +197,77 @@ class Installer(unittest.TestCase):
     capture_output=True,text=True,timeout=60)
    self.assertNotEqual(result.returncode,0)
    self.assertIn('Supply the Evergreen WebView2 bootstrapper',result.stdout+result.stderr)
+ def _iscc(self):
+  compiler=shutil.which('ISCC.exe')
+  if not compiler and os.environ.get('LOCALAPPDATA'):
+   candidate=Path(os.environ['LOCALAPPDATA'])/'Programs/Inno Setup 6/ISCC.exe'
+   if candidate.is_file():compiler=str(candidate)
+  return compiler
+ def _decompress_inno_setup_header(self,exe_bytes):
+  idx=exe_bytes.rfind(b'Inno Setup Setup Data (')
+  self.assertNotEqual(idx,-1,'compiled setup header banner missing')
+  # Inno Setup 6.7 header block: CRC32 + 4096-byte chunks starting at +130, carrying LZMA1.
+  p=idx+130;raw=bytearray()
+  while p+4<len(exe_bytes):
+   want=struct.unpack_from('<I',exe_bytes,p)[0]
+   chunk=exe_bytes[p+4:p+4+4096]
+   if (zlib.crc32(chunk)&0xffffffff)==want:
+    raw.extend(chunk);p+=4+len(chunk)
+   else:
+    for rem in range(1,min(4096,len(exe_bytes)-p-4)+1):
+     if (zlib.crc32(exe_bytes[p+4:p+4+rem])&0xffffffff)==want:
+      raw.extend(exe_bytes[p+4:p+4+rem]);p+=4+rem;break
+    break
+  self.assertGreater(len(raw),5,'empty Inno Setup header stream')
+  dec=lzma.LZMADecompressor(format=lzma.FORMAT_RAW,filters=[lzma._decode_filter_properties(lzma.FILTER_LZMA1,bytes(raw[:5]))])
+  return dec.decompress(bytes(raw[5:]))
+ def test_compiled_min_version_enforces_10_0_18362(self):
+  """INST-02: compiled setup metadata encodes MinVersion=10.0.18362."""
+  compiler=self._iscc()
+  if not compiler:self.skipTest('Inno Setup compiler is unavailable')
+  with tempfile.TemporaryDirectory(prefix='lively-inno-minver-') as temp:
+   t=Path(temp);stage=t/'stage';out=t/'out';out2=t/'out2'
+   for d in [stage,out,out2]:d.mkdir()
+   (stage/'Lively.identity').write_text('upstream',encoding='ascii')
+   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebview2Setup.exe']:
+    (stage/name).write_bytes(b'stub')
+   r=subprocess.run([compiler,'/Q','/O'+str(out),'/DRelease',
+    '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(ROOT/'installer/lively.iss')],
+    capture_output=True,text=True,timeout=60)
+   self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+   exe=out/'lively_installer.exe';self.assertTrue(exe.is_file())
+   hdr=self._decompress_inno_setup_header(exe.read_bytes())
+   self.assertIn('Lively Wallpaper'.encode('utf-16-le'),hdr)
+   packed_18362=struct.pack('<I',(10<<24)|(0<<16)|18362)
+   offset=hdr.find(packed_18362)
+   self.assertNotEqual(offset,-1,'packed MinVersion 10.0.18362 missing from compiled header')
+   # Prove this exact offset is TSetupHeader.MinVersion by compiling a temporary copy with 10.0.19041.
+   mutated=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig').replace('MinVersion=10.0.18362','MinVersion=10.0.19041')
+   tmp_iss=t/'mutated.iss'
+   tmp_iss.write_text(mutated.replace('..\\src\\installer\\',str(ROOT/'src/installer')+'\\'),encoding='utf-8-sig')
+   r2=subprocess.run([compiler,'/Q','/O'+str(out2),'/DRelease',
+    '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(tmp_iss)],
+    capture_output=True,text=True,timeout=60)
+   self.assertEqual(r2.returncode,0,r2.stdout+r2.stderr)
+   hdr2=self._decompress_inno_setup_header((out2/'lively_installer.exe').read_bytes())
+   packed_19041=struct.pack('<I',(10<<24)|(0<<16)|19041)
+   self.assertEqual(hdr2[offset:offset+4],packed_19041)
+ def test_compiled_output_filename_matches_core_updater(self):
+  """INST-12: ISCC produces exactly the updater's supported installer filename."""
+  compiler=self._iscc()
+  if not compiler:self.skipTest('Inno Setup compiler is unavailable')
+  with tempfile.TemporaryDirectory(prefix='lively-inno-name-') as temp:
+   t=Path(temp);stage=t/'stage';out=t/'out'
+   stage.mkdir();out.mkdir()
+   (stage/'Lively.identity').write_text('upstream',encoding='ascii')
+   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebview2Setup.exe']:
+    (stage/name).write_bytes(b'stub')
+   r=subprocess.run([compiler,'/Q','/O'+str(out),'/DRelease',
+    '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(ROOT/'installer/lively.iss')],
+    capture_output=True,text=True,timeout=60)
+   self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+   produced=[p.name for p in out.iterdir() if p.is_file()]
+   self.assertEqual(produced,['lively_installer.exe'])
  def test_webview_bootstrapper_only_when_missing(self):
   s=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig')
   files=s.split('[Files]')[1].split('[Icons]')[0]

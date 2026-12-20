@@ -1,5 +1,30 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Automated parity follow-up
+
+Fifteen rows passed their acceptance checks. The ledger has 594 of 789 rows
+verified. The 195 open rows include 66 host-automated, 80 VM/Sandbox-automated,
+and 49 manual checks. See the [automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-automated-parity-follow-up).
+
+- An isolated export passed formatting, strict Clippy, and 881 Rust tests. The
+  three focused opt-in startup and preview tests, 35 benchmark-harness tests,
+  and 21 installer and packaging tests also passed.
+- Explorer recovery preserves the wallpaper layout while the desktop layer is
+  unavailable and restores it after the shell restarts. The Sandbox also
+  confirmed that `TaskbarCreated` with the same shell PID leaves the player in
+  place.
+- The screensaver tab refreshes running wallpaper previews when the display
+  list changes. The window test exercised that event without a wallpaper event.
+- The staged release and its installer passed 12 Windows Sandbox groups on the
+  repeat run. Silent install and uninstall matched 654 payload hashes and kept
+  the seeded profile. The desktop shortcut followed the selected setup task.
+- A separate Sandbox upgraded upstream Lively 2.2.1.0 under the same installer
+  identity. Setup removed 52 obsolete files and preserved five seeded profile
+  files byte for byte. The upgraded core restored the green fixture, confirmed
+  by its screenshot, and uninstall kept the profile. FIRST-25 still needs
+  confirmation that the preserved app rule takes effect.
+
 ## Checkpoint 2026-12-20 — Windows Sandbox verification
 
 The Sandbox results close nine parity rows. The ledger now has 579 of 789 rows verified, with 210 open — split into 161 automated checks ([AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md): 78 host-automated, 83 VM/Sandbox-automated) and 49 manual checks ([MANUAL_CHECKS.md](MANUAL_CHECKS.md)). See [reviewed parity evidence](PARITY_VERIFIED.md#2026-12-20-windows-sandbox).

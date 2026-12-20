@@ -25,7 +25,7 @@ pub fn apply(app: &App, ui: &MainWindow, event: CoreEvent) {
         CoreEvent::Wallpapers if minimized => app.state().stale_wallpapers = true,
         CoreEvent::Displays if minimized => app.state().stale_displays = true,
         CoreEvent::Wallpapers => wallpapers_changed(app),
-        CoreEvent::Displays => app.send(Command::SettingsUi),
+        CoreEvent::Displays => displays_changed(app),
         CoreEvent::Update => update_status(app),
         CoreEvent::Error { category: 8, .. } => ui.set_webview_missing(true),
         CoreEvent::Error { category, message } => {
@@ -33,6 +33,18 @@ pub fn apply(app: &App, ui: &MainWindow, event: CoreEvent) {
         }
         CoreEvent::Disconnected => ui.set_notification(NO_CORE.into()),
     }
+}
+
+fn displays_changed(app: &App) {
+    app.send_then(Command::SettingsUi, |app, ui, succeeded| {
+        // A display event can arrive on its own, with a new wallpaper-to-display mapping.
+        if succeeded
+            && ui.get_page() == "Control panel"
+            && app.state().settings.screensaver_type == lively_models::ScreensaverType::wallpaper
+        {
+            app.send(Command::Running);
+        }
+    });
 }
 
 /// Read what runs now; a dynamic theme follows it (THEME-19).
@@ -75,7 +87,11 @@ fn restored(app: &App) {
         )
     };
     if displays {
-        app.send(Command::SettingsUi);
+        if wallpapers {
+            app.send(Command::SettingsUi);
+        } else {
+            displays_changed(app);
+        }
     }
     if wallpapers {
         wallpapers_changed(app);

@@ -1,5 +1,36 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Automated parity follow-up
+
+The checks below exercised the Rust code from an isolated source export and a
+Windows 11 Sandbox on build 28000. The host and guest backlogs list the
+remaining acceptance checks.
+
+| Row | Evidence |
+|---|---|
+| FIRST-01 | `first_run_shows_and_closes_splash_while_installing_bundle` launched the core with an empty private profile and a staged bundle. It observed the splash, checked that it was destroyed before the core handled RPCs, and verified the extracted bundle and saved version. `first_run_plan_follows_first_run_update_and_profile_isolation` checked the first-run and update decisions. |
+| RPC-14 | `wallpaper_preview_centers_on_ui_or_work_area` sent `PreviewWallpaper` over the private pipe. It checked the native preview bounds against distinct expected rectangles with the UI hidden and visible. |
+| CLI-40 | `preview_in_the_screensaver_dialog` sent the preview command to an isolated core. The preview filled its parent HWND, disappeared with the parent, and was skipped with two configured displays. |
+| LIB-24 | `window_follows_the_core` applied the core's library preview command, checked the two-level folder tree in the window, and verified that the confirm callback did not send an acceptance before project confirmation. `project_tree_lists_two_levels_only_for_folders_with_more_than_one_entry` checked the depth limit on disk. |
+| UI-16 | `the_first_close_explains_the_tray_icon_and_ends_the_first_run` dispatched the close event. The tray hint appeared, the core persisted `IsFirstRun=false`, and the window hid after the delay. The next close hid it immediately. |
+| UI-18 | `library_menu_events_and_drops` dispatched Close while the delete confirmation was open and verified that the window and confirmation stayed visible. |
+| UI-52 | `debugger_and_log_export` used the save dialog's suggested filename generator and the export worker against a temporary profile. The ZIP name matched `lively_log_yyyyMMdd_HHmmss.zip` and the extracted log matched the fixture. |
+| UI-66 | `window_follows_the_core` drove the preview edit callback with oversized Unicode input and checked the 100-character title and author limits and the 5,000-character description limit. |
+| L10N-04 | `window_follows_the_core` changed the language to Japanese and back to English through the settings callback. The open General page, its navigation label, the search placeholder and the language label updated together. |
+| SCR-32 | `screensaver_tab_follows_the_core` exercised the Slint window, worker and private RPC subscriptions. Wallpaper events added and removed previews, and a display event on its own refreshed the previews across three displays. The latter assertion reproduced the stale mapping before the event handler was fixed. |
+| INST-02 | Inno Setup 6.7 compiled the setup metadata with minimum Windows version `10.0.18362`. Compiling a temporary script with `10.0.19041` changed the same decoded header field. |
+| INST-12 | Inno Setup compiled exactly `lively_installer.exe`. `compiled_installer_filename_matches_updater_asset` showed the x64 updater selecting it from a fake release with a similarly named signature asset. |
+| DESK-11 | The Sandbox harness stopped Explorer and verified a new shell PID and an attached wallpaper player under the new desktop layer. The core log showed that it kept the layout when the first retry found no layer. `slow_explorer_restart_restores_parked_layout_on_taskbar_created` also restored two monitors through the core recovery handler. |
+| DESK-12 | A `TaskbarCreated` message sent to the staged core's window in Sandbox left the Explorer PID and the attached player PID unchanged. The core's Explorer event test confirmed that the same PID requests no desktop reset. |
+| INST-08 | Silent installs with and without the desktop icon task both created the Start menu shortcut. Only the first created the desktop shortcut. The test uninstalled between the two cases and checked that both shortcuts were removed. |
+
+The release guest passed all 12 harness groups on the repeat run. One earlier
+WMF screenshot command reached its RPC deadline with a host-mapped output
+path. The harness now captures to the guest disk and copies the validated JPEG
+to the mapped results folder. The standalone screensaver launch, watchdog
+process cleanup and orderly shutdown results cover portions of SCR2-09,
+WDOG-06 and START-25. Those rows still require their remaining assertions.
+
 ## 2026-12-20 Windows Sandbox
 
 These nine rows passed with the release build from `c26eb6de` on Windows 11

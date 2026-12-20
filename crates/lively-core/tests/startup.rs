@@ -288,3 +288,160 @@ fn existing_property_copies_are_picked_up() {
             .contains(r#""value":1"#)
     );
 }
+
+#[test]
+#[ignore = "starts the core; build lively-watchdog first"]
+// FIRST-01: on first run with an empty data directory and staged bundle, the splash window
+// opens while bundled content is installed and closes once installation completes.
+fn first_run_shows_and_closes_splash_while_installing_bundle() {
+    use std::time::Instant;
+    use windows::{
+        Win32::{Foundation::*, UI::WindowsAndMessaging::*},
+        core::BOOL,
+    };
+
+    fn splash_windows_for(pid: u32) -> Vec<HWND> {
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: pointer to `(u32, Vec<HWND>)` lives for the EnumWindows call.
+            let state = unsafe { &mut *(lparam.0 as *mut (u32, Vec<HWND>)) };
+            let mut owner = 0u32;
+            // SAFETY: plain window metadata queries.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut owner));
+                if owner == state.0 && IsWindowVisible(hwnd).as_bool() {
+                    let mut buf = [0u16; 256];
+                    let len = GetWindowTextW(hwnd, &mut buf) as usize;
+                    let text = String::from_utf16_lossy(&buf[..len]);
+                    if text.contains("Installing wallpapers...") {
+                        state.1.push(hwnd);
+                    }
+                }
+            }
+            BOOL(1)
+        }
+        let mut state = (pid, Vec::new());
+        // SAFETY: callback only accesses `state` during this synchronous enumeration.
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut state as *mut _ as isize));
+        }
+        state.1
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("empty-data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    // Stage a minimal valid wallpaper bundle under `<bundle_root>/bundle/wallpapers/1.zip`.
+    let bundle_root = root.path().join("staged-app");
+    let source = root.path().join("bundle-src");
+    std::fs::create_dir_all(source.join("sample_wp")).unwrap();
+    std::fs::write(
+        source.join("sample_wp/LivelyInfo.json"),
+        r#"{"Title":"Bundled Sample","Type":1,"FileName":"index.html"}"#,
+    )
+    .unwrap();
+    std::fs::write(source.join("sample_wp/index.html"), "<html></html>").unwrap();
+    let wp_bundle_dir = bundle_root.join("bundle/wallpapers");
+    std::fs::create_dir_all(&wp_bundle_dir).unwrap();
+    lively_common::archive::create_from_folders(&wp_bundle_dir.join("1.zip"), &[source]).unwrap();
+
+    let displays_file = root.path().join("displays.json");
+    lively_common::JsonStorage::store(
+        &displays_file,
+        &vec![lively_models::DisplayMonitor {
+            device_id: Some("virtual-1".into()),
+            index: 1,
+            is_primary: true,
+            bounds: lively_models::Rectangle::new(0, 0, 320, 240),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+
+    let pipe = format!(r"\\.\pipe\LivelyRust.FirstRunSplash.{}", std::process::id());
+    let executable = Path::new(env!("CARGO_BIN_EXE_Lively"));
+    let mut cmd = std::process::Command::new(executable);
+    if let Some(watchdog) = support::harness::find_watchdog() {
+        cmd.env("LIVELY_WATCHDOG", watchdog);
+    }
+    cmd.env("LIVELY_TEST_BUNDLE_DIR", &bundle_root)
+        .env("LIVELY_TEST_SPLASH", "600")
+        .args(["--no-desktop", "--ipc-pipe", &pipe, "--data-dir"])
+        .arg(&data_dir)
+        .arg("--virtual-displays")
+        .arg(&displays_file);
+
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Observe the splash window while bundle extraction is active.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen_splash = None;
+        while Instant::now() < deadline {
+            if let Some(&hwnd) = splash_windows_for(pid).first() {
+                seen_splash = Some(hwnd);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let splash_hwnd =
+            seen_splash.expect("splash window did not open while installing first-run bundle");
+
+        // Once the core finishes first-run installation, its RPC pipe accepts calls and the
+        // splash window must already be closed.
+        lively_ipc::runtime().unwrap().block_on(async {
+            let channel = lively_ipc::connect(&pipe, Duration::from_secs(20))
+                .await
+                .unwrap();
+            let mut desktop = lively_ipc::WinDesktopCoreClient::new(channel.clone());
+            // Round-trip an RPC call to guarantee the main loop has passed first_run_or_update.
+            let stats = desktop.get_core_stats(()).await.unwrap().into_inner();
+            assert!(stats.is_core_initialized);
+            assert!(
+                splash_windows_for(pid).is_empty(),
+                "splash window remained visible after installation completed"
+            );
+            // SAFETY: read-only handle validity check.
+            let splash_alive = unsafe { IsWindow(Some(splash_hwnd)) }.as_bool();
+            assert!(
+                !splash_alive,
+                "splash HWND was not destroyed after installation completed"
+            );
+            let mut commands = lively_ipc::CommandsClient::new(channel);
+            let _ = commands.shut_down(()).await;
+        });
+
+        let saved: lively_models::SettingsModel =
+            lively_common::JsonStorage::load(data_dir.join("Settings.json")).unwrap();
+        assert_eq!(saved.wallpaper_bundle_version, 1);
+        assert!(
+            data_dir
+                .join("Library/wallpapers")
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_some(),
+            "bundled wallpaper was not extracted"
+        );
+    }));
+
+    if let Err(payload) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(payload);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "core shut down with {status}");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("core did not shut down after bundle installation");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
