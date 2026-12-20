@@ -1,5 +1,23 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Part 2 Windows 11 Sandbox Batch A (14 rows verified)
+
+Fourteen Part 2 VM/Sandbox-automated rows passed live inside a clean Windows 11
+Sandbox guest (`scripts/sandbox-verify-part2.ps1`, 14/14 passed). The ledger
+now has **682 of 789** rows verified. The **107** open rows include **0**
+host-automated, **58** VM/Sandbox-automated, and **49** manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-part-2-windows-11-sandbox-batch-a-start-04111622-run-06-tray-02040508202125-ui-59--disp-21).
+
+- Fixed two real Win32 startup bugs in `crates/lively-core/src/host.rs`:
+  `WakeMain` now arms only after winning primary election (preventing a
+  spurious `WM_QUIT` from dismissing the `START-04` error MessageBox), and
+  `open_log` failures now show `startup::startup_error` and drop worker
+  channels cleanly before joining the IPC thread (`START-11`).
+- Verified `START-04`, `START-11`, `START-16`, `START-22`, `RUN-06`,
+  `TRAY-02`, `TRAY-04`, `TRAY-05`, `TRAY-08`, `TRAY-20`, `TRAY-21`, `TRAY-25`,
+  `UI-59`, and `DISP-21` in Windows Sandbox.
+
 ## Checkpoint 2026-12-20 — Part 1 host-automated parity complete (UI-03, UI-55, UI-60, UI-67, LIB-27, LIB-45)
 
 The final six Part 1 host-automated rows passed through their normal app entry

@@ -13,6 +13,7 @@ param(
     [Parameter(Mandatory)][string]$PackageDirectory,
     [string]$InstallerPath,
     [string]$OutputDirectory,
+    [string]$VerifyScript = 'sandbox-verify.ps1',
     [int]$TimeoutSeconds = 300,
     [switch]$Plan
 )
@@ -22,10 +23,10 @@ Set-StrictMode -Version Latest
 
 $repo = Split-Path -Parent $PSScriptRoot
 $PackageDirectory = [IO.Path]::GetFullPath($PackageDirectory)
-$verifyScript = Join-Path $PSScriptRoot 'sandbox-verify.ps1'
+$verifyScriptPath = Join-Path $PSScriptRoot $VerifyScript
 
-if (-not (Test-Path -LiteralPath $verifyScript -PathType Leaf)) {
-    throw "Missing guest verification script: $verifyScript"
+if (-not (Test-Path -LiteralPath $verifyScriptPath -PathType Leaf)) {
+    throw "Missing guest verification script: $verifyScriptPath"
 }
 if ($InstallerPath) {
     $InstallerPath = [IO.Path]::GetFullPath($InstallerPath)
@@ -69,7 +70,7 @@ function New-WsbXml {
         $installerArg = " -InstallerPath `"C:\LivelySandbox\installer\$InstallerLeaf`""
     }
 
-    $logonCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"C:\LivelySandbox\scripts\sandbox-verify.ps1`" -PackageDirectory `"C:\LivelySandbox\package`" -OutputDirectory `"C:\LivelySandbox\out`"$installerArg"
+    $logonCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"C:\LivelySandbox\scripts\$VerifyScript`" -PackageDirectory `"C:\LivelySandbox\package`" -OutputDirectory `"C:\LivelySandbox\out`"$installerArg"
 
     return @"
 <Configuration>

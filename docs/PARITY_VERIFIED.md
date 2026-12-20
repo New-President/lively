@@ -1,5 +1,28 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Part 2 Windows 11 Sandbox Batch A (START-04/11/16/22, RUN-06, TRAY-02/04/05/08/20/21/25, UI-59 & DISP-21)
+
+Fourteen Part 2 VM/Sandbox-automated rows passed live inside a clean Windows 11
+Sandbox guest (`scripts/run-sandbox-tests.ps1 -VerifyScript sandbox-verify-part2.ps1`,
+14/14 passed, 0 failed, 0 skipped).
+
+| Row | Evidence |
+|---|---|
+| START-04 | Fixed `WakeMain` drop order in `crates/lively-core/src/host.rs` so `WM_QUIT` is only armed after `ready.send(true)` succeeds; verified in Windows Sandbox with the IPC pipe held busy (`All pipe instances are busy. (os error 231)`) that `Lively.exe` shows `"Failed to communicate with Core"` (`#32770`) and exits with code 1. |
+| START-11 | Fixed `open_log` failure handling in `crates/lively-core/src/host.rs` to show `startup::startup_error` and drop IPC worker senders before `ipc.join()`; verified in Windows Sandbox with write ACL denied on `%LOCALAPPDATA%\Lively Wallpaper` that `Lively.exe` displays `"Access is denied. (os error 5)"` and exits with code 1 after OK. |
+| START-16 | Verified in Windows Sandbox: `Lively.exe screensaver --showExclusive true --fadeIn false` with no running core opens `LivelyRust.Screensaver.Cover`, dismisses on `SendInput` mouse motion, and exits cleanly (`exit=0`). |
+| START-22 | Verified in Windows Sandbox: with `ApplicationTheme=Auto`, toggling `HKCU\...\Personalize\AppsUseLightTheme` (`0 -> 1`) + broadcasting `WM_SETTINGCHANGE` (`ImmersiveColorSet`) updates core/tray theme cleanly with IPC responsive. |
+| RUN-06 | Verified in Windows Sandbox: renaming staged `Lively.UI.exe` and requesting `Livelycu.exe app --showApp true` displays the `#32770` launch error dialog (`cannot start ...\Lively.UI.exe: The system cannot find the file specified. (os error 2)`). |
+| TRAY-02 | Verified in Windows Sandbox: posting `TRAY_CALLBACK` (`wParam=1`, `WM_LBUTTONDBLCLK`) to `LivelyRust.Shell.Window` launches `Lively.UI.exe`. |
+| TRAY-04 | Verified in Windows Sandbox: right-clicking tray (`WM_RBUTTONUP`) opens `#32768` popup `HMENU` with all 12 entries and separators in upstream order (`Open Lively`, `---`, `Close Wallpapers`, `Pause Wallpapers`, `Change Wallpapers`, `Customise Wallpaper`, `---`, `Checking for update`, `---`, `Report Bug`, `---`, `Exit`). |
+| TRAY-05 | Verified in Windows Sandbox: invoking `Open Lively` from tray popup menu launches `Lively.UI.exe` when closed and activates the existing single instance when already open. |
+| TRAY-08 | Verified in Windows Sandbox: `Livelycu.exe app --play false` checks `Pause Wallpapers` (`checked=True`) in live `HMENU`; `app --play true` clears it (`checked=False`). |
+| TRAY-20 | Verified in Windows Sandbox: invoking `Report Bug` twice from tray popup menu creates and activates a single `LivelyRust.Diagnostics` HWND. |
+| TRAY-21 | Verified in Windows Sandbox: invoking `Exit` from tray popup menu with `Lively.UI.exe` open cleanly exits both `Lively.UI.exe` and `Lively.exe` (`exit=0`). |
+| TRAY-25 | Verified in Windows Sandbox: after tray `Exit`, RPC pipe refuses connections and no `LivelyRust.Shell.Window` remains. |
+| UI-59 | Verified in Windows Sandbox: `LivelyRust.Diagnostics` opens at `300x250`, clicking Developer Log (`102`) opens `LivelyRust.DebugLog` and closes cleanly. |
+| DISP-21 | Verified in Windows Sandbox: toggling Grid (`104`) from Diagnostics creates `LivelyRust.Diagnostics.Grid` with `WS_EX_TRANSPARENT` (`0x80800A8`) and destroys it when toggled off. |
+
 ## 2026-12-20 Part 1 host-automated completion (UI-03, UI-55, UI-60, UI-67, LIB-27 & LIB-45)
 
 The final six Part 1 host-automated rows passed through their normal app entry

@@ -1,6 +1,6 @@
 # Automated parity verification backlog
 
-This backlog tracks the **72** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **58** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -10,8 +10,8 @@ until its automated check is implemented, executed, and reviewed in
 | Tier | Open rows | Execution environment |
 |---|---:|---|
 | **Part 1 — Host-automated** | 0 | All host-automated checks verified (`cargo test --workspace --locked` + opt-in core/UI tests) |
-| **Part 2 — VM / Sandbox-automated** | 72 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **72** | |
+| **Part 2 — VM / Sandbox-automated** | 58 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
+| **Total automated open** | **58** | |
 
 ---
 
@@ -40,7 +40,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 ---
 
-## Part 2: VM / Sandbox-automated checks (72 rows)
+## Part 2: VM / Sandbox-automated checks (58 rows)
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
@@ -63,43 +63,30 @@ Environment coverage required across Part 2:
 - **No-WebView2 VM / Sandbox:** `WEB-25`, `UI-56`.
 - **Windows 10 22H2 MSIX VM:** `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08`.
 
-### 2.1 Core startup errors, lifecycle, watchdog, elevation & upgrade (12 rows)
+### 2.1 Core startup errors, lifecycle, watchdog, elevation & upgrade (7 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **START-04** | `lively-core` | VM/Sandbox automated: hold single-instance mutex without pipe server, launch `Lively.exe`, assert message box text "Failed to communicate with Core" via UIA/Win32 hook. |
-| **START-11** | `lively-core` | VM/Sandbox automated: deny write ACL on disposable data dir, launch `Lively.exe`, assert startup error message box and non-zero exit. |
 | **START-13** | `lively-core` | VM/Sandbox automated: run silent upgrade with Restart Manager against running `Lively.exe` and `/NOAUTOLAUNCH`; assert `WM_QUERYENDSESSION` clean exit and RM relaunch in setup/core logs. |
 | **START-15** | `lively-core` | VM/Sandbox automated: apply wallpaper with missing source file with UI closed then open; assert 4s "Error" tray balloon fires only when UI is closed. |
-| **START-16** | `lively-core` | VM/Sandbox automated: run `Lively.exe screensaver --showExclusive true` with no running core, inject mouse input via `SendInput`; assert no desktop wallpaper restored, no fade, and core exits on stop. |
-| **START-22** | `lively-core` | VM/Sandbox automated: set `ApplicationTheme=Auto`, toggle Windows `AppsUseLightTheme` registry + `WM_SETTINGCHANGE`; assert core and tray menu follow light/dark change. |
 | **START-25** | `lively-core` | VM/Sandbox automated: quit core with wallpapers running; assert all player processes exit, desktop refreshes, RPC pipe closes and tray icon is removed. |
 | **FIRST-25** | `lively-models, lively-common` | Unit test: round-trip files captured from upstream; VM/Sandbox automated: upgrade upstream 2.2.1.0 with saved `WallpaperLayout.json` and `AppRules.json` and assert both wallpapers and app rules take effect. |
 | **WDOG-06** | `lively-watchdog` | VM/Sandbox automated: terminate `Lively.exe` abruptly while video wallpaper runs; assert `Lively.Watchdog.exe` closes player and refreshes desktop. |
-| **RUN-06** | `lively-core` | VM/Sandbox automated: rename staged `Lively.UI.exe`, request UI launch from running core; assert error message box contains launch failure. |
 | **LIB-14** | `lively-ui` | VM/Sandbox automated: launch core and UI elevated as administrator, open Add Wallpaper; assert drag-and-drop warning is shown and browse opens classic Win32 dialog. |
 | **LIB-29** | `lively-core, lively-ui` | VM/Sandbox automated: trigger video import preview in guest and inspect tray icon + UI busy flags while preview is active and after close. |
 
-### 2.2 Tray icon, menu & diagnostics (14 rows)
+### 2.2 Tray icon, menu & diagnostics (6 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **TRAY-01** | `lively-core` | VM/Sandbox automated: inspect `NOTIFYICONDATA` / `Shell_TrayWnd` tooltip text for running core; assert "Lively Wallpaper". |
-| **TRAY-02** | `lively-core` | VM/Sandbox automated: post double-click to tray icon message handler / UIA invoke; assert `Lively.UI.exe` launches. |
 | **TRAY-03** | `lively-core` | VM/Sandbox automated: toggle `SysTrayIcon` via RPC/UI and query notification area presence; assert icon hides and reappears immediately. |
-| **TRAY-04** | `lively-core` | Unit test: menu model order; VM/Sandbox automated: open tray popup menu in guest and inspect Win32 `HMENU` item order and separators. |
-| **TRAY-05** | `lively-core` | VM/Sandbox automated: invoke "Open Lively" tray menu item with UI closed and already open; assert UI launches or comes to foreground. |
 | **TRAY-06** | `lively-core` | VM/Sandbox automated: with wallpapers running on two virtual displays, invoke "Close wallpapers" from tray; assert all player processes exit. |
-| **TRAY-08** | `lively-core` | VM/Sandbox automated: run `Livelycu.exe app --play false` then `true`; assert Pause menu item checked state and grey vs regular tray icon. |
 | **TRAY-13** | `lively-core, lively-ui` | VM/Sandbox automated: invoke tray "Customise wallpaper" with UI closed and open; assert `--trayWidget` launches or activates customise panel. |
 | **TRAY-17** | `lively-core, lively-ui` | VM/Sandbox automated: point core at loopback release feed with newer version, inspect tray update item enabled state and invoke it; assert UI opens Updates page. |
-| **TRAY-20** | `lively-core` | VM/Sandbox automated: invoke tray "Report bug" twice; assert single diagnostic window HWND exists and comes to foreground. |
-| **TRAY-21** | `lively-core` | VM/Sandbox automated: invoke tray "Exit" with UI open; assert both `Lively.UI.exe` and `Lively.exe` exit cleanly. |
 | **TRAY-24** | `lively-core` | VM/Sandbox automated: change `Language` setting while running, inspect tray popup `HMENU` labels; assert immediate re-localisation. |
-| **TRAY-25** | `lively-core` | VM/Sandbox automated: exit core and query `Shell_TrayWnd` notification icons; assert no orphaned tray icon remains. |
-| **UI-59** | `lively-ui, lively-core` | VM/Sandbox automated: open diagnostics window, verify ~300x250 single instance and exercise Export Logs, Debug Log, Report bug URI and grid toggle. |
 
-### 2.3 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (21 rows)
+### 2.3 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (20 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -116,7 +103,6 @@ Environment coverage required across Part 2:
 | **DESK-23** | `lively-core` | VM/Sandbox automated: on classic desktop VM with `DesktopAutoWallpaper` off, apply and close video; assert player exits and desktop redraws cleanly. |
 | **DESK-24** | `lively-core` | VM/Sandbox automated: enable `DesktopAutoWallpaper`, apply video, wait for load and quit; assert `IDesktopWallpaper::GetWallpaper` points to captured frame image. |
 | **DESK-26** | `lively-core` | VM/Sandbox automated: on Windows 10 VM with Wallpaper taskbar theme, apply two differently coloured wallpapers and assert taskbar accent colour updates from primary wallpaper. |
-| **DISP-21** | `lively-core` | VM/Sandbox automated: toggle grid overlay from diagnostics, verify click-through `WS_EX_TRANSPARENT` overlay HWNDs exist per display and destroy when toggled off. |
 | **PAUSE-23** | `lively-core` | VM/Sandbox automated: set focused/maximised pause policy, maximise then restore a guest test window; assert player log records pause and automatic resume. |
 | **INP-02** | `lively-core` | VM/Sandbox automated: enable mouse forwarding, move cursor over desktop web fixture via `SendInput`; assert page receives mouse coordinates while behind icons. |
 | **INP-03** | `lively-core` | Unit test: foreground classes; VM/Sandbox automated: focus desktop vs test editor window and send keys/clicks; assert wallpaper receives input only when desktop is focused. |

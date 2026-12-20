@@ -167,7 +167,6 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
             }
-            let _wake = WakeMain(thread);
             tokio::task::LocalSet::new().block_on(&lively_ipc::runtime()?, async move {
                 let instance =
                     lively_ipc::become_or_forward(pipe, args, std::time::Duration::from_secs(5))
@@ -200,6 +199,7 @@ pub fn run() -> anyhow::Result<()> {
                         )
                         .with_browser_log(browser_log);
                         let _ = ready.send(true);
+                        let _wake = WakeMain(thread);
                         let server = lively_ipc::ServerBuilder {
                             commands: bridge.clone(),
                             display: bridge.clone(),
@@ -241,7 +241,20 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     // Only the primary instance creates logs and directories.
-    let _log = open_log(&profile.paths())?;
+    let _log = match open_log(&profile.paths()) {
+        Ok(log) => log,
+        Err(error) => {
+            if !private_profile {
+                startup::startup_error(&mut system::ErrorBox, &error);
+            }
+            drop(native_sender);
+            drop(web_sender);
+            drop(watchdog_commands);
+            let _ = shutdown.send(());
+            let _ = ipc.join();
+            return Err(error);
+        }
+    };
     let shutdown = std::rc::Rc::new(std::cell::RefCell::new(Some(shutdown)));
     let mut started = false;
     let mut temp_profiles: Vec<PathBuf> = Vec::new();
