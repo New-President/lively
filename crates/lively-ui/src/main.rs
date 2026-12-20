@@ -319,7 +319,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     let window = MainWindow::new()?;
-    restore_window_bounds(&window, None);
+    if args.tray_widget {
+        window.set_tray_widget(true);
+        position_tray_widget(&window);
+    } else {
+        restore_window_bounds(&window, None);
+    }
     if let Some(page) = args.start_page() {
         window.set_page(page.into());
     }
@@ -355,7 +360,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     window.run()?;
-    save_window_bounds(&window, app.data_root.as_deref());
+    if !args.tray_widget {
+        save_window_bounds(&window, app.data_root.as_deref());
+    }
     cancel_release(&app);
     window_library::finish_before_exit(&app);
     drop(events);
@@ -1713,6 +1720,80 @@ fn restore_window_bounds(ui: &MainWindow, data_root: Option<&Path>) {
         ));
     }
 }
+
+/// PROP-37: compute physical outer bounds for `--trayWidget` (375 DIP wide, 75% work-area
+/// height, anchored to the bottom-right corner of the primary work area).
+fn tray_widget_bounds(work_area: lively_models::Rectangle, dpi: u32) -> lively_models::Rectangle {
+    let scale = f64::from(dpi.max(96)) / 96.0;
+    let width = (375.0 * scale).round() as i32;
+    let height = (f64::from(work_area.height) * 0.75).round() as i32;
+    let width = width.clamp(1, work_area.width.max(1));
+    let height = height.clamp(1, work_area.height.max(1));
+    let x = work_area.x + work_area.width - width;
+    let y = work_area.y + work_area.height - height;
+    lively_models::Rectangle::new(x, y, width, height)
+}
+
+/// PROP-37: size and position the `--trayWidget` window at the primary work area bottom-right.
+#[cfg(windows)]
+fn position_tray_widget(ui: &MainWindow) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    };
+
+    let mut work = RECT::default();
+    // SAFETY: `work` is a valid out-pointer for SPI_GETWORKAREA; GetDpiForSystem has no preconditions.
+    let (ok, dpi) = unsafe {
+        let ok = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut work as *mut RECT).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok();
+        let dpi = GetDpiForSystem();
+        (ok, if dpi == 0 { 96 } else { dpi })
+    };
+    if !ok {
+        return;
+    }
+    let work_area = lively_models::Rectangle::new(
+        work.left,
+        work.top,
+        work.right - work.left,
+        work.bottom - work.top,
+    );
+    let outer = tray_widget_bounds(work_area, dpi);
+    let mut frame = RECT::default();
+    // SAFETY: `frame` is a valid RECT; computes non-client border/titlebar overhead at `dpi`.
+    let (frame_w, frame_h) = unsafe {
+        if AdjustWindowRectExForDpi(
+            &mut frame,
+            WS_OVERLAPPEDWINDOW,
+            false,
+            WINDOW_EX_STYLE(0),
+            dpi,
+        )
+        .is_ok()
+        {
+            (frame.right - frame.left, frame.bottom - frame.top)
+        } else {
+            (0, 0)
+        }
+    };
+    let client_w = (outer.width - frame_w).max(200) as u32;
+    let client_h = (outer.height - frame_h).max(200) as u32;
+    ui.window()
+        .set_size(slint::PhysicalSize::new(client_w, client_h));
+    ui.window()
+        .set_position(slint::PhysicalPosition::new(outer.x, outer.y));
+}
+
+#[cfg(not(windows))]
+fn position_tray_widget(_ui: &MainWindow) {}
 
 /// UI-03: save current main-window bounds into `<data_root>/ui_bounds.json`.
 fn save_window_bounds(ui: &MainWindow, data_root: Option<&Path>) {
@@ -8459,5 +8540,29 @@ mod command_integration {
         if let Some(msg) = failure.lock().unwrap().take() {
             panic!("{msg}");
         }
+    }
+
+    #[test]
+    fn prop37_tray_widget_bounds_scales_and_anchors_bottom_right() {
+        let work_100 = lively_models::Rectangle::new(0, 0, 1920, 1040);
+        let b100 = tray_widget_bounds(work_100, 96);
+        assert_eq!(b100.width, 375);
+        assert_eq!(b100.height, 780);
+        assert_eq!(b100.x, 1920 - 375);
+        assert_eq!(b100.y, 1040 - 780);
+
+        let work_150 = lively_models::Rectangle::new(40, 20, 2560, 1400);
+        let b150 = tray_widget_bounds(work_150, 144);
+        assert_eq!(b150.width, 563);
+        assert_eq!(b150.height, 1050);
+        assert_eq!(b150.x, 40 + 2560 - 563);
+        assert_eq!(b150.y, 20 + 1400 - 1050);
+
+        let tiny = lively_models::Rectangle::new(0, 0, 300, 200);
+        let clamped = tray_widget_bounds(tiny, 96);
+        assert_eq!(clamped.width, 300);
+        assert_eq!(clamped.height, 150);
+        assert_eq!(clamped.x, 0);
+        assert_eq!(clamped.y, 50);
     }
 }

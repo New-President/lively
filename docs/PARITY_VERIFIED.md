@@ -1,5 +1,26 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Part 2 Windows 11 Sandbox Batch B (START-25, WDOG-06, TRAY-01/13, WEB-25, DESK-10/17, SCR-17/18 & PROP-37)
+
+Ten Part 2 VM/Sandbox-automated rows passed live inside a clean Windows 11
+Sandbox guest (`scripts/run-sandbox-tests.ps1 -VerifyScript sandbox-verify-part2-b.ps1`,
+12/16 passed in run; 10 verified here while `DESK-24`, `SET-57`, `PAUSE-23`,
+`INP-02`, `INP-03`, and `INP-09` remain open pending desktop capture and input
+forwarding investigation).
+
+| Row | Evidence |
+|---|---|
+| START-25 | Verified in Windows Sandbox: quitting core with a live wallpaper running exited core (`code=0`), exited the player process, closed the RPC pipe, and removed the tray icon. |
+| WDOG-06 | Verified in Windows Sandbox: terminating `Lively.exe` abruptly while a wallpaper ran caused `Lively.Watchdog.exe` to terminate the player process and exit cleanly. |
+| TRAY-01 | Verified in Windows Sandbox: `Shell_NotifyIconGetRect` succeeded and UIA reported the tray icon tooltip `'Lively Wallpaper'`. |
+| TRAY-13 | Verified in Windows Sandbox: invoking tray "Customise wallpaper" launched `--trayWidget` when UI was closed and reused/activated the existing UI process when UI was open. |
+| WEB-25 | Verified in Windows Sandbox without WebView2 Runtime: `setwp` returned `"WebView2NotFound: WebView2 not found"`. |
+| DESK-10 | Verified in Windows Sandbox: triggering `SPI_SETDESKWALLPAPER` while a wallpaper ran kept the player alive and core responsive. |
+| DESK-17 | Added `is_high_contrast()` in `crates/lively-desktop/src/layer.rs` and startup warning in `crates/lively-core/src/host.rs`; verified in Windows Sandbox with Windows High Contrast enabled that the high-contrast warning is logged and the wallpaper still applies. |
+| SCR-17 | Verified in Windows Sandbox: idle screensaver fade-in cancelled cleanly on mouse move, mouse click, and key press on separate runs. |
+| SCR-18 | Verified in Windows Sandbox: starting screensaver moved the cursor off-screen from center to `(1519,0)` on a `1520x823` display. |
+| PROP-37 | Added `tray-widget` sizing in `crates/lively-ui/ui/main.slint` and `tray_widget_bounds` / `position_tray_widget` in `crates/lively-ui/src/main.rs` (plus unit test `command_integration::prop37_tray_widget_bounds_scales_and_anchors_bottom_right` for 100%/150% DPI scaling); verified in Windows Sandbox that `--trayWidget` opens at `375x581` anchored at primary work area bottom-right (`rightDiff=0, bottomDiff=0`) and exits cleanly on close. |
+
 ## 2026-12-20 Part 2 Windows 11 Sandbox Batch A (START-04/11/16/22, RUN-06, TRAY-02/04/05/08/20/21/25, UI-59 & DISP-21)
 
 Fourteen Part 2 VM/Sandbox-automated rows passed live inside a clean Windows 11

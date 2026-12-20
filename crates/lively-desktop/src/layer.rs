@@ -85,6 +85,26 @@ pub(crate) fn is_raised(progman: HWND) -> bool {
     lively_common::platform::extended_style(progman) & WS_EX_NOREDIRECTIONBITMAP.0 as isize != 0
 }
 
+/// Reports whether Windows High Contrast mode is active (`DESK-17`).
+pub fn is_high_contrast() -> bool {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    let mut hc = HIGHCONTRASTW {
+        cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Read-only query of Windows High Contrast state into a sized HIGHCONTRASTW struct.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some((&mut hc as *mut HIGHCONTRASTW).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0
+    }
+}
+
 /// Raised: the WorkerW child of Progman. Classic: the WorkerW that follows the
 /// window containing the shell view (`host`).
 pub(crate) fn find_worker(progman: HWND, host: HWND, raised: bool) -> Result<HWND, LayerError> {

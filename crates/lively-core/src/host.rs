@@ -308,6 +308,11 @@ pub fn run() -> anyhow::Result<()> {
                 .collect::<Vec<_>>()
         };
         let (real_layer, core_initialized) = setup_desktop_layer(no_desktop, exclusive, || {
+            if lively_desktop::layer::is_high_contrast() {
+                tracing::warn!(
+                    "High contrast mode is enabled; desktop wallpaper may not display properly"
+                );
+            }
             lively_desktop::layer::WinDesktopLayer::initialize(
                 displays.clone(),
                 state.settings.is_worker_w_parent,

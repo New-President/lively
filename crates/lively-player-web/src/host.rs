@@ -567,7 +567,9 @@ impl Player {
             if path.is_empty() {
                 return Ok(());
             }
-            let properties = serde_json::from_slice(&std::fs::read(path)?)?;
+            let raw = std::fs::read(path)?;
+            let bytes = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+            let properties = serde_json::from_slice(bytes)?;
             let mut scripts = Vec::new();
             lively_common::properties::apply_properties(&properties, self.root(), |key, value| {
                 scripts.push(script("livelyPropertyListener", &[json!(key), value]));

@@ -68,10 +68,12 @@ export component MainWindow inherits Window {
     changed theme => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
     init => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
     // UI-01: opens at 875x875 and cannot be made smaller than 700x700 (`MainWindow.xaml:18-24`).
-    preferred-width: 875px;
-    preferred-height: 875px;
-    min-width: 700px;
-    min-height: 700px;
+    // PROP-37: when launched as a tray widget (`--trayWidget`), allow 375 DIP width and 75% work-area height.
+    in-out property <bool> tray-widget: false;
+    preferred-width: root.tray-widget ? 375px : 875px;
+    preferred-height: root.tray-widget ? 580px : 875px;
+    min-width: root.tray-widget ? 320px : 700px;
+    min-height: root.tray-widget ? 400px : 700px;
     background: Palette.background;
 
     in-out property <string> page: "Library";
