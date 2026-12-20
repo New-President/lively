@@ -88,6 +88,10 @@ export component MainWindow inherits Window {
     in property <bool> release-switching: false;
     in property <int> wallpaper-count;
     in property <bool> update-available;
+    in property <string> update-version-text;
+    in property <string> update-status-text;
+    in property <bool> update-can-install: false;
+    in property <bool> update-downloading: false;
     in property <string> details-description;
     in property <string> details-kind;
     in property <string> details-author;
@@ -709,10 +713,14 @@ export component MainWindow inherits Window {
                 if root.page == "Updates": VerticalBox {
                     padding: 0;
                     alignment: start;
+                    spacing: 8px;
+                    if root.update-version-text != "": Text { text: root.update-version-text; font-size: 16px; font-weight: 600; }
+                    if root.update-status-text != "": Text { text: root.update-status-text; wrap: word-wrap; }
+                    if root.update-downloading: ProgressIndicator { indeterminate: true; }
                     HorizontalLayout {
                         spacing: 8px;
-                        Button { text: root.text.check-update; clicked => { root.action("check-update", ""); } }
-                        Button { text: root.text.install-update; clicked => { root.action("start-update", ""); } }
+                        Button { text: root.text.check-update; enabled: !root.update-downloading; clicked => { root.action("check-update", ""); } }
+                        Button { text: root.text.install-update; enabled: root.update-can-install && !root.update-downloading; clicked => { root.action("start-update", ""); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
                 }

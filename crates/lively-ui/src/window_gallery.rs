@@ -263,7 +263,8 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
         g::Update::SignInFailed(text) => {
             state.gallery.busy = false;
             state.gallery.interactive = false;
-            state.gallery.error = text;
+            state.gallery.error = text.clone();
+            ui.set_error_message(text.into());
         }
         g::Update::Collection {
             reset,

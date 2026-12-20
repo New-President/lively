@@ -71,6 +71,6 @@ export component LibraryPreviewPage inherits VerticalBox {
         padding: 0;
         Rectangle { horizontal-stretch: 1; }
         Button { text: root.text.save; primary: true; enabled: !root.pending && (root.source-folder == "" || root.project-confirmed); clicked => { root.decide(true); } }
-        Button { text: root.text.cancel; clicked => { root.decide(false); } }
+        Button { text: root.text.cancel; enabled: !root.pending; clicked => { root.decide(false); } }
     }
 }

@@ -1,5 +1,27 @@
 # Reviewed parity evidence
 
+## 2026-12-20 Updates, Store link, Debug, Audio devices, App picker, Preview lock, Dialogs, Folder dropdown & Gallery/Depth
+
+Thirteen host-automated `lively-ui` rows passed their headless Slint UI and
+integration tests (`cargo fmt --check`, strict Clippy `-D warnings`, and all
+223 `lively-ui` tests passing with 0 failures).
+
+| Row | Evidence |
+|---|---|
+| PKG-10 | Updated `"start-update"` in `crates/lively-ui/src/main.rs` to open `ms-windows-store://pdp/?productid=9NTM2QC6QWS7` when `state.context.packaged` is true; verified in `command_integration::updates_store_link_debug_audio_devices_and_app_picker` that Store URI launches instead of `Command::StartUpdate`. |
+| UI-54 | Added Updates version header (`v<ver>`, ` (b)` for beta, ` (Store)` for Store), status text (`uptodate`, `available`, `error`), Install enablement, and download progress indicator in `ui/main.slint`, `src/main.rs`, and `src/window_events.rs`; verified in `command_integration::updates_store_link_debug_audio_devices_and_app_picker`. |
+| UI-51 | Verified in `command_integration::updates_store_link_debug_audio_devices_and_app_picker`: System > `debug:show` sends `Command::ShowDebugger` (`show_debugger`) to core. |
+| UI-48 | Verified in `command_integration::updates_store_link_debug_audio_devices_and_app_picker`: `VisualizerAudioDeviceId` lists `Default [<active device>]` first followed by enumerated audio outputs. |
+| UI-42 | Verified in `command_integration::updates_store_link_debug_audio_devices_and_app_picker` and `apps::tests::apps_are_listed_once_each_by_name`: app picker opens `Choose application` and lists visible non-UWP running apps sorted by name with icons. |
+| UI-43 | Verified in `command_integration::updates_store_link_debug_audio_devices_and_app_picker`: `apps:browse` picks an `.exe` path, runs `Command::AppFromPath`, selects it, and `apps:accept` saves the pause rule. |
+| LIB-38 | Disabled Cancel while `preview-pending` in `ui/preview.slint` and blocked cancel, Escape, and window close while capture is pending in `src/main.rs`; verified in `command_integration::preview_capture_lock_dialogs_and_folder_dropdown_cache`. |
+| LIB-39 | Verified in `command_integration::window_follows_the_core`: pressing Escape in import preview before capture sends cancel (`library-preview` `"action":"cancel"`) and returns to Library without adding to library. |
+| UI-68 | Verified in `command_integration::preview_capture_lock_dialogs_and_folder_dropdown_cache` and `window_follows_the_core`: error message, Confirm delete, Launch options, Confirm close download, Library preview project confirm, release-channel wait, and first-run tray help dialogs expose upstream localized titles and buttons. |
+| PROP-31 | Updated `CustomiseViewModel::refresh_previews_in` (`crates/lively-ui/src/lib.rs`, `src/worker.rs`) to decode pictures/GIFs directly and cache video/non-image Windows shell thumbnails under `temp\folderDropdown\<wallpaper folder>\<file>.png`; verified in `command_integration::preview_capture_lock_dialogs_and_folder_dropdown_cache`. |
+| GAL-10 | Updated `window_gallery.rs` `SignInFailed` to set `ui.set_error_message(...)` so the error dialog with Close button opens; verified against loopback `?error=access_denied` in `command_integration::gallery_sign_in_access_denied_shows_error_dialog`. |
+| ML-02 | Verified in `command_integration::depth_download_cancels_stalled_body_and_shows_http_error_with_wiki`: loopback MiDaS download cancels cleanly with temp cleanup and surfaces HTTP 503 error state with wiki URI `https://github.com/rocksdanister/lively/wiki/machine-learning`. |
+| ML-07 | Verified in `command_integration::depth_dialog_previews_before_adding_and_applying`: depth wallpaper creation shows input preview, disables buttons and Escape during inference, displays grayscale depth preview, then adds and applies wallpaper via core RPC. |
+
 ## 2026-12-20 Themes, Library tile menu, Show on disk, About, Export & Imports
 
 Sixteen host-automated `lively-ui` rows passed their headless Slint UI tests

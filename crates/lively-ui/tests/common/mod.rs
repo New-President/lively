@@ -283,7 +283,8 @@ impl settings::settings_service_server::SettingsService for Fake {
 #[tonic::async_trait]
 impl update::update_service_server::UpdateService for Fake {
     async fn check_update(&self, _: Request<()>) -> Result<Response<()>, Status> {
-        unused()
+        self.record("check-update");
+        ok(())
     }
     async fn get_update_status(
         &self,

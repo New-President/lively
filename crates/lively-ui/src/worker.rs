@@ -1177,7 +1177,7 @@ impl Session {
                 // The language may have changed since the last read.
                 self.read_settings(clients).await?;
                 vm.localize(&localization, &self.culture());
-                vm.refresh_previews();
+                vm.refresh_previews_in(self.paths().ok().as_ref().map(|p| p.temp_dir.as_path()));
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1195,7 +1195,7 @@ impl Session {
                 }
                 std::fs::remove_file(&path).map_err(internal)?;
                 vm.refresh_folder_items().map_err(ui)?;
-                vm.refresh_previews();
+                vm.refresh_previews_in(self.paths().ok().as_ref().map(|p| p.temp_dir.as_path()));
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1227,7 +1227,7 @@ impl Session {
                     }
                 }
                 vm.copy_path = path;
-                vm.refresh_previews();
+                vm.refresh_previews_in(self.paths().ok().as_ref().map(|p| p.temp_dir.as_path()));
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1245,7 +1245,7 @@ impl Session {
                     .ok_or_else(|| internal("reset produced no message"))?;
                 send_property(clients, vm.wallpaper.clone(), vm.display.clone(), &message).await?;
                 vm.copy_path = path;
-                vm.refresh_previews();
+                vm.refresh_previews_in(self.paths().ok().as_ref().map(|p| p.temp_dir.as_path()));
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }
@@ -1260,7 +1260,7 @@ impl Session {
                             .await?;
                     }
                 }
-                vm.refresh_previews();
+                vm.refresh_previews_in(self.paths().ok().as_ref().map(|p| p.temp_dir.as_path()));
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }

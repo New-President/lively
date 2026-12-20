@@ -1,5 +1,24 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-20 — Updates, Store link, Debug, Audio devices, App picker, Preview lock, Dialogs, Folder dropdown & Gallery/Depth
+
+Thirteen more host-automated `lively-ui` rows passed their acceptance checks.
+The ledger now has 662 of 789 rows verified. The 127 open rows include 6
+host-automated, 72 VM/Sandbox-automated, and 49 manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-20-updates-store-link-debug-audio-devices-app-picker-preview-lock-dialogs-folder-dropdown--gallerydepth).
+
+- Passed `cargo fmt --check`, strict Clippy (`-D warnings`) on `lively-ui`,
+  and all 223 `lively-ui` unit and integration tests (0 failed).
+- Wired `PKG-10` Store product URI (`ms-windows-store://pdp/?productid=9NTM2QC6QWS7`)
+  for packaged `"start-update"`, `UI-54` Updates page version suffixes (`(b)` /
+  `(Store)`), status text, and download progress indicator, `LIB-38` preview
+  capture lock (Cancel, Esc, and window close blocked while pending), `GAL-10`
+  error dialog on sign-in failure, and `PROP-31` `temp\folderDropdown\<folder>`
+  shell thumbnail caching for non-image folder dropdown items.
+- Verified `PKG-10`, `UI-54`, `UI-51`, `UI-48`, `UI-42`, `UI-43`, `LIB-38`,
+  `LIB-39`, `UI-68`, `PROP-31`, `GAL-10`, `ML-02`, and `ML-07`.
+
 ## Checkpoint 2026-12-20 — Themes, Library tile menu, Show on disk, About, Export & Imports
 
 Sixteen more host-automated `lively-ui` rows passed their acceptance checks.

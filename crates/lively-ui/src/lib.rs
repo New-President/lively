@@ -291,15 +291,27 @@ impl CustomiseViewModel {
         }
         Ok(())
     }
-    /// Shell pictures of the selected files (PROP-31). A file without one
-    /// shows none.
+    /// Shell pictures of the selected files (PROP-31). Pictures and GIFs are
+    /// decoded directly; other files (such as videos) load a shell thumbnail
+    /// and cache it under `temp\folderDropdown\<wallpaper folder>` when a temp
+    /// directory is provided. A file without a preview shows none.
     pub fn refresh_previews(&mut self) {
+        self.refresh_previews_in(None);
+    }
+    pub fn refresh_previews_in(&mut self, temp_dir: Option<&Path>) {
+        let wallpaper_folder = self
+            .copy_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty());
         self.folder_previews = self
             .controls
             .keys()
             .filter_map(|name| {
                 let (path, _) = self.selected_file(name).ok()?;
-                let picture = shell_image::load(&path, 96, false).ok()?;
+                let picture = folder_entry_preview(&path, temp_dir, wallpaper_folder)?;
                 Some((name.clone(), picture))
             })
             .collect();
@@ -736,6 +748,52 @@ pub fn resource_directory() -> Result<std::path::PathBuf, UiError> {
         "Missing resource directory: {}",
         directory.display()
     )))
+}
+
+/// PROP-31: folder dropdown preview — pictures/GIFs decode directly; other files
+/// (such as videos) load a Windows shell thumbnail and cache it under
+/// `temp\folderDropdown\<wallpaper folder>\<file>.png`.
+fn folder_entry_preview(
+    path: &Path,
+    temp_dir: Option<&Path>,
+    wallpaper_folder: Option<&str>,
+) -> Option<thumbnails::Thumbnail> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let is_image = matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "ico" | "tif" | "tiff")
+    );
+    if is_image {
+        return thumbnails::decode(path, 96, 96)
+            .ok()
+            .or_else(|| shell_image::load(path, 96, false).ok());
+    }
+    let cache_path = temp_dir.zip(wallpaper_folder).and_then(|(temp, folder)| {
+        let name = path.file_name()?.to_str()?;
+        Some(
+            temp.join("folderDropdown")
+                .join(folder)
+                .join(format!("{name}.png")),
+        )
+    });
+    if let Some(cached) = cache_path.as_deref().filter(|p| p.is_file())
+        && let Ok(thumb) = thumbnails::decode(cached, 96, 96)
+    {
+        return Some(thumb);
+    }
+    let thumb = shell_image::load(path, 96, false).ok()?;
+    if let Some(dest) = cache_path
+        && let Some(parent) = dest.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+        && let Some(img) =
+            image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.rgba.to_vec())
+    {
+        let _ = img.save(&dest);
+    }
+    Some(thumb)
 }
 
 /// UI-26: customise dialog title cut to 35 characters with ellipsis (`DialogService.cs:149`).

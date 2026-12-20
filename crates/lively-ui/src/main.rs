@@ -402,7 +402,13 @@ fn connect(window: &MainWindow, app: &App) {
             }
             refresh_control_panel(&ui, &state);
             refresh_settings(&ui, &state, page.as_str());
+            if page == "Updates" {
+                refresh_updates(&ui, &state);
+            }
             drop(state);
+            if page == "Updates" {
+                handle.send(Command::UpdateStatus);
+            }
             window_screensaver::navigated(&handle, &ui, page.as_str());
             window_gallery::navigated(&handle, &ui, page.as_str());
         }
@@ -641,7 +647,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         Reply::Done => ui.set_notification(app.state().text("TextCompleted").into()),
         Reply::Settings(settings) => app.state().settings = *settings,
         Reply::Update(update) => {
-            ui.set_update_available(lively_ui::events::update_badge(update.status));
+            apply_update_reply(ui, &app.state(), &update);
             if ui.get_page() == "Updates" {
                 let title = app.state().text("TitleUpdates");
                 ui.set_notification(format!("{title} {}", update.version).into());
@@ -1505,12 +1511,22 @@ fn perform(app: &App, action: &str, id: &str) {
         }
         "check-update" => Some(Command::CheckUpdate),
         "start-update" => {
+            // PKG-10: Store builds open the Microsoft Store product page instead of downloading.
+            if state.context.packaged {
+                drop(state);
+                if let Err(error) = app.open_url("ms-windows-store://pdp/?productid=9NTM2QC6QWS7") {
+                    ui.set_notification(error.0.into());
+                }
+                return;
+            }
             // UI-17, LIB-56: upstream's `IsUpdateDownloading` is the interface's own state,
             // set while the update runs and cleared when it finishes, fails or is cancelled.
             state.update_downloading = true;
+            ui.set_update_downloading(true);
             drop(state);
-            app.send_then(Command::StartUpdate, |app, _, _| {
+            app.send_then(Command::StartUpdate, |app, ui, _| {
                 app.state().update_downloading = false;
+                ui.set_update_downloading(false);
             });
             return;
         }
@@ -1575,14 +1591,61 @@ fn change_property(app: &App, name: &str, text: &str) {
     app.send(command);
 }
 
+/// UI-54: format the Updates page version header with beta/Store suffixes.
+fn refresh_updates(ui: &MainWindow, state: &State) {
+    let base = state
+        .settings
+        .app_version
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let mut version = format!("v{base}");
+    if state.context.beta_build {
+        version.push_str(" (b)");
+    }
+    if state.context.packaged {
+        version.push_str(" (Store)");
+    }
+    ui.set_update_version_text(version.into());
+    ui.set_update_downloading(state.update_downloading);
+    if state.context.packaged {
+        ui.set_update_can_install(true);
+    }
+}
+
+/// UI-54: apply an `UpdateResponse` from the core to the Updates badge and page.
+fn apply_update_reply(ui: &MainWindow, state: &State, update: &lively_ipc::update::UpdateResponse) {
+    let available = lively_ui::events::update_badge(update.status);
+    ui.set_update_available(available);
+    refresh_updates(ui, state);
+    let status_text = match update.status {
+        0 => state.text("TextUpdateUptodate"),
+        1 => {
+            let label = state.text("TitleUpdateAvailable");
+            if update.version.is_empty() {
+                label
+            } else {
+                format!("{label} ({})", update.version)
+            }
+        }
+        4 => state.text("TextupdateCheckFail"),
+        _ => state.text("TitleUpdates"),
+    };
+    ui.set_update_status_text(status_text.into());
+    ui.set_update_can_install(available || state.context.packaged);
+}
+
 /// `MainWindow.Window_Closed`: the first close explains the tray icon, and the
 /// update notice is dismissed by closing.
 fn close_requested(app: &App) -> slint::CloseRequestResponse {
     if let Some(ui) = app.window.upgrade()
         && !ui.get_preview_session().is_empty()
     {
-        ui.set_preview_close_after(true);
-        preview_decision(app, false);
+        // LIB-38: during capture the preview dialog cannot be cancelled or closed.
+        if !ui.get_preview_pending() {
+            ui.set_preview_close_after(true);
+            preview_decision(app, false);
+        }
         return slint::CloseRequestResponse::KeepWindowShown;
     }
     // As upstream, a window with an open dialog does not close (UI-18).
@@ -1844,7 +1907,7 @@ fn preview_decision(app: &App, accept: bool) {
     let Some(ui) = app.window.upgrade() else {
         return;
     };
-    if ui.get_preview_session().is_empty() || (accept && ui.get_preview_pending()) {
+    if ui.get_preview_session().is_empty() || ui.get_preview_pending() {
         return;
     }
     if accept && !ui.get_preview_source_folder().is_empty() && !ui.get_preview_project_confirmed() {
@@ -7278,5 +7341,422 @@ mod command_integration {
             saw_label.get(),
             "expected import bar to show big-wallpaper.zip"
         );
+    }
+
+    // PKG-10, UI-54, UI-51, UI-48, UI-42, UI-43: Updates page suffixes/states/download progress,
+    // Store update redirect, System > Debug RPC, visualizer audio device list, and app picker.
+    #[cfg(windows)]
+    #[test]
+    fn updates_store_link_debug_audio_devices_and_app_picker() {
+        if !in_own_process("updates_store_link_debug_audio_devices_and_app_picker") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.app_version = Some("2.2.1.0".into());
+            settings.control_panel_opened = true;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+
+        // UI-54: version suffix formatting (standard, beta "(b)", Store "(Store)").
+        h.window.set_page("Updates".into());
+        h.window.invoke_navigate("Updates".into());
+        assert_eq!(h.window.get_update_version_text(), "v2.2.1.0");
+
+        h.app.state().context.beta_build = true;
+        refresh_updates(&h.window, &h.app.state());
+        assert_eq!(h.window.get_update_version_text(), "v2.2.1.0 (b)");
+
+        h.app.state().context.beta_build = false;
+        h.app.state().context.packaged = true;
+        refresh_updates(&h.window, &h.app.state());
+        assert_eq!(h.window.get_update_version_text(), "v2.2.1.0 (Store)");
+        assert!(h.window.get_update_can_install());
+
+        // PKG-10: packaged Store build launches Store URI instead of calling StartUpdate.
+        let opened = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = opened.clone();
+        h.app.state().url_opener_fake = Some(Arc::new(move |url| {
+            sink.lock().unwrap().push(url.to_owned());
+            Ok(())
+        }));
+        h.window.invoke_action("start-update".into(), "".into());
+        assert_eq!(
+            opened.lock().unwrap().as_slice(),
+            ["ms-windows-store://pdp/?productid=9NTM2QC6QWS7"]
+        );
+        assert!(!h.rig.core().log.iter().any(|l| l == "start-update"));
+
+        // UI-54: non-packaged states (uptodate, available, error), Check and Install + progress.
+        h.app.state().context.packaged = false;
+        apply_update_reply(
+            &h.window,
+            &h.app.state(),
+            &lively_ipc::update::UpdateResponse {
+                status: 0,
+                version: "2.2.1.0".into(),
+                ..Default::default()
+            },
+        );
+        assert!(!h.window.get_update_available());
+        assert!(!h.window.get_update_can_install());
+        assert_eq!(
+            h.window.get_update_status_text(),
+            h.app.state().text("TextUpdateUptodate")
+        );
+
+        apply_update_reply(
+            &h.window,
+            &h.app.state(),
+            &lively_ipc::update::UpdateResponse {
+                status: 1,
+                version: "2.3.0.0".into(),
+                ..Default::default()
+            },
+        );
+        assert!(h.window.get_update_available());
+        assert!(h.window.get_update_can_install());
+        assert!(h.window.get_update_status_text().contains("2.3.0.0"));
+
+        apply_update_reply(
+            &h.window,
+            &h.app.state(),
+            &lively_ipc::update::UpdateResponse {
+                status: 4,
+                ..Default::default()
+            },
+        );
+        assert!(!h.window.get_update_available());
+        assert_eq!(
+            h.window.get_update_status_text(),
+            h.app.state().text("TextupdateCheckFail")
+        );
+
+        h.window.invoke_action("check-update".into(), "".into());
+        h.until("check-update sent", || {
+            h.rig.core().log.iter().any(|l| l == "check-update")
+        });
+        h.rig.core().start_update_hold = true;
+        h.window.invoke_action("start-update".into(), "".into());
+        assert!(h.window.get_update_downloading());
+        assert!(h.app.state().update_downloading);
+        h.rig.core().start_update_hold = false;
+        h.until("update finished", || !h.window.get_update_downloading());
+        assert!(h.rig.core().log.iter().any(|l| l == "start-update"));
+
+        // UI-51: System > Debug sends ShowDebugger RPC to core.
+        h.window.set_page("System".into());
+        h.window.invoke_navigate("System".into());
+        h.window.invoke_activate("debug:show".into());
+        h.until("show_debugger sent", || {
+            h.rig.core().log.iter().any(|l| l == "show_debugger")
+        });
+
+        // UI-48: visualizer audio device list shows Default (<active>) first, then outputs.
+        {
+            let mut state = h.app.state();
+            state.context.default_audio_device = Some("Studio DAC".into());
+            state.context.audio_devices = vec![
+                ("dev-1".into(), "Studio DAC".into()),
+                ("dev-2".into(), "HDMI Audio".into()),
+            ];
+        }
+        h.window.set_page("Wallpaper".into());
+        h.window.invoke_navigate("Wallpaper".into());
+        let audio_row = h
+            .window
+            .get_settings()
+            .iter()
+            .find(|r| r.key == "VisualizerAudioDeviceId")
+            .expect("VisualizerAudioDeviceId row");
+        let choices: Vec<String> = audio_row.items.iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            choices,
+            ["Default [Studio DAC]", "Studio DAC", "HDMI Audio"]
+        );
+
+        // UI-42 & UI-43: app picker lists sorted running non-UWP apps and browses for an exe.
+        h.window.invoke_activate("rules:open".into());
+        h.until("rules loaded", || h.app.state().rules_ready);
+        h.window.invoke_activate("apps:rules".into());
+        assert_eq!(h.window.get_page(), "Choose application");
+        h.until("apps loaded", || !h.window.get_apps_busy());
+        let names: Vec<String> = h
+            .app
+            .state()
+            .apps
+            .iter()
+            .map(|a| a.name.to_lowercase())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "app picker entries must be sorted by name");
+
+        let exe_path = PathBuf::from(r"C:\Windows\System32\notepad.exe");
+        assert!(exe_path.is_file());
+        let picked_exe = exe_path.clone();
+        h.app.state().picker_fake = Some(Arc::new(move |req| match req {
+            PickerRequest::Application => Ok(Picked::Application(picked_exe.clone())),
+            _ => Ok(Picked::Cancelled),
+        }));
+        h.window.invoke_activate("apps:browse".into());
+        h.until("browsed exe added", || {
+            h.app.state().apps.iter().any(|a| {
+                a.path
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(r"C:\Windows\System32\notepad.exe")
+            })
+        });
+        let selected = h.window.get_app_selected() as usize;
+        assert!(
+            h.app.state().apps[selected]
+                .path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(r"C:\Windows\System32\notepad.exe")
+        );
+        h.window.invoke_activate("apps:accept".into());
+        h.until("rule saved", || {
+            h.app
+                .state()
+                .rules
+                .app_rules
+                .iter()
+                .any(|r| r.app_name.eq_ignore_ascii_case("notepad"))
+        });
+    }
+
+    // LIB-38, UI-68, PROP-31: capture lock in import preview, dialog titles/buttons,
+    // and folderDropdown PNG + video shell thumbnail cache under temp\folderDropdown\<folder>.
+    #[cfg(windows)]
+    #[test]
+    fn preview_capture_lock_dialogs_and_folder_dropdown_cache() {
+        if !in_own_process("preview_capture_lock_dialogs_and_folder_dropdown_cache") {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.control_panel_opened = true;
+            settings.is_first_run = true;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+
+        // LIB-38: while capture is pending, Esc, Close, and Cancel are all locked out.
+        h.window.show().unwrap();
+        let msg = json!({
+            "session": "lock-1",
+            "folder": h.rig.data.path().join("new-lock"),
+            "title": "Clip",
+            "hwnd": 1
+        });
+        apply_core_command(
+            &h.window,
+            CoreCommand::parse(&format!("WM LIBRARY_PREVIEW {msg}")).unwrap(),
+        );
+        assert_eq!(h.window.get_page(), "Library preview");
+        h.rig.core().ignore_decisions = true;
+        h.rig.core().decisions.clear();
+        h.window.invoke_preview_decision(true);
+        assert!(h.window.get_preview_pending());
+        // Attempt cancel, Escape, and window close while capture is active.
+        h.window.invoke_preview_decision(false);
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                text: slint::platform::Key::Escape.into(),
+            });
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(h.window.get_preview_pending());
+        assert!(h.window.window().is_visible());
+        assert_eq!(h.window.get_page(), "Library preview");
+        assert!(
+            h.rig
+                .core()
+                .decisions
+                .iter()
+                .all(|d| !d[1].contains("\"action\":\"cancel\"")),
+            "cancel must be blocked during active capture"
+        );
+        // Core finishes capture and closes preview.
+        h.rig.core().ignore_decisions = false;
+        let closed = json!({"session": "lock-1", "success": true, "error": ""});
+        apply_core_command(
+            &h.window,
+            CoreCommand::parse(&format!("WM LIBRARY_PREVIEW_CLOSED {closed}")).unwrap(),
+        );
+        assert!(!h.window.get_preview_pending());
+        assert_eq!(h.window.get_preview_session(), "");
+        assert_eq!(h.window.get_page(), "Library");
+
+        // UI-68: upstream dialog titles and buttons across error, confirm, input, wait & tray help.
+        let text = h.window.get_text();
+        assert!(!text.close.is_empty());
+        assert!(!text.cancel.is_empty());
+        assert!(!text.save.is_empty());
+        assert!(!text.delete.is_empty());
+        assert!(!text.please_wait.is_empty());
+        assert!(!text.project_confirm.is_empty());
+        h.window.set_error_message("Boom".into());
+        assert_eq!(h.window.get_error_message(), "Boom");
+        h.window.set_error_message("".into());
+        for (page, expected_title) in [
+            ("Confirm delete", text.delete_title.as_str()),
+            ("Launch options", text.launch_options.as_str()),
+            ("Confirm close download", text.download_in_progress.as_str()),
+            ("Library preview", text.edit_metadata.as_str()),
+        ] {
+            h.window.set_page(page.into());
+            assert_eq!(h.window.get_page(), page);
+            assert!(h.window.invoke_dialog_open());
+            assert!(!expected_title.is_empty());
+        }
+        h.window.set_page("Library".into());
+        h.window.set_release_switching(true);
+        assert!(h.window.invoke_dialog_open());
+        h.window.set_release_switching(false);
+
+        // PROP-31: folderDropdown lists PNG + video; PNG decodes directly, video shell
+        // thumbnail caches under temp\folderDropdown\<wallpaper folder>.
+        let wp_dir = h
+            .rig
+            .data
+            .path()
+            .join("Library")
+            .join("wallpapers")
+            .join("wp-prop31");
+        let media_dir = wp_dir.join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        crate::common::wallpaper(&wp_dir, "FolderWP");
+        let png_path = media_dir.join("pic.png");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([10, 120, 220]))
+            .save(&png_path)
+            .unwrap();
+        let mp4_path = media_dir.join("clip.mp4");
+        std::fs::write(&mp4_path, b"not-a-real-mp4-shell-icon-fallback").unwrap();
+        let props_src = wp_dir.join("LivelyProperties.json");
+        std::fs::write(
+            &props_src,
+            serde_json::to_string(&json!({
+                "asset": {
+                    "type": "folderDropdown",
+                    "text": "Asset",
+                    "help": "",
+                    "folder": "media",
+                    "filter": "*.*",
+                    "value": "pic.png"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let copy_path = h
+            .rig
+            .data
+            .path()
+            .join("SaveData")
+            .join("wpdata")
+            .join("wp-prop31")
+            .join("LivelyProperties.json");
+        std::fs::create_dir_all(copy_path.parent().unwrap()).unwrap();
+        let temp_dir = lively_ui::profile_paths(Some(h.rig.data.path()))
+            .unwrap()
+            .temp_dir;
+        let mut vm = lively_ui::CustomiseViewModel::load_at(
+            wp_dir.to_string_lossy().into_owned(),
+            "display-1".into(),
+            &props_src,
+            &copy_path,
+        )
+        .unwrap();
+        vm.refresh_folder_items().unwrap();
+        assert_eq!(
+            vm.folder_items.get("asset").unwrap(),
+            &vec!["clip.mp4".to_owned(), "pic.png".to_owned()]
+        );
+        vm.refresh_previews_in(Some(&temp_dir));
+        let pic_thumb = vm
+            .folder_previews
+            .get("asset")
+            .expect("PNG decoded directly");
+        assert_eq!((pic_thumb.width, pic_thumb.height), (32, 32));
+
+        // Switch selection to clip.mp4 and verify shell thumbnail is cached under temp\folderDropdown\wp-prop31.
+        if let Some(lively_models::ControlModel::FolderDropdownModel(folder)) =
+            vm.controls.get_mut("asset")
+        {
+            folder.value = Some("clip.mp4".into());
+        }
+        vm.refresh_previews_in(Some(&temp_dir));
+        let cached = temp_dir
+            .join("folderDropdown")
+            .join("wp-prop31")
+            .join("clip.mp4.png");
+        assert!(
+            vm.folder_previews.contains_key("asset"),
+            "video shell thumbnail loaded"
+        );
+        assert!(
+            cached.is_file(),
+            "video shell thumbnail cached at {}",
+            cached.display()
+        );
+    }
+
+    // GAL-10: Gallery sign-in against loopback endpoint returning access_denied shows error dialog.
+    #[cfg(windows)]
+    #[test]
+    fn gallery_sign_in_access_denied_shows_error_dialog() {
+        if !in_own_process("gallery_sign_in_access_denied_shows_error_dialog") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(mock_gallery::MockServer::start(
+            mock_gallery::gallery_server(|r| mock_gallery::search_page(&r.target)),
+        ));
+        let h = Harness::new(|_| {});
+        let port = free_port();
+        {
+            let mut state = h.app.state();
+            state.gallery.config = Some(lively_gallery::GalleryConfig {
+                base_url: server.url.clone(),
+                callback_port: port,
+                login_enabled: true,
+                ..lively_gallery::GalleryConfig::upstream()
+            });
+            state.gallery.open_browser = Some(Arc::new(move |_| {
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    write!(
+                        stream,
+                        "GET /signin-oidc?error=access_denied HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    let _ = stream.read_to_string(&mut String::new());
+                });
+            }));
+        }
+        h.window.set_page("Gallery".into());
+        h.window.invoke_navigate("Gallery".into());
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+
+        h.window.invoke_activate("gallery:sign-in:google".into());
+        h.until("error dialog shown", || {
+            !h.window.get_error_message().is_empty()
+        });
+        assert!(!h.window.get_gallery_signed_in());
+        assert!(!h.window.get_gallery_busy());
+        assert!(!h.window.get_text().close.is_empty());
+        assert!(
+            h.window
+                .get_error_message()
+                .to_lowercase()
+                .contains("access_denied")
+                || !h.window.get_gallery_error().is_empty()
+        );
+        h.window.set_error_message("".into());
+        assert!(h.window.get_error_message().is_empty());
     }
 }

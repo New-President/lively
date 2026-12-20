@@ -1,6 +1,6 @@
 // What the core and Windows tell the window. Included by the window binary.
 use super::*;
-use lively_ui::events::{CoreEvent, error_text, update_badge};
+use lively_ui::events::{CoreEvent, error_text};
 use slint::winit_030::{EventResult, winit::event::WindowEvent};
 
 /// Shown when no core answers, as upstream words it.
@@ -66,13 +66,14 @@ fn wallpapers_changed(app: &App) {
     });
 }
 
-/// The badge of the Updates item. A core that cannot say shows none.
+/// The badge and status of the Updates page. A core that cannot say shows none.
 pub fn update_status(app: &App) {
+    let handle = app.clone();
     let window = app.window.clone();
     let _ = app.queue.send(Command::UpdateStatus, move |result| {
         if let Ok(Reply::Update(update)) = result {
             let _ = window.upgrade_in_event_loop(move |ui| {
-                ui.set_update_available(update_badge(update.status));
+                apply_update_reply(&ui, &handle.state(), &update);
             });
         }
     });
