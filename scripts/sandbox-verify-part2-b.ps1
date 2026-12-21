@@ -11,11 +11,13 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$InstallerPath,
     [string]$WebView2Path,
+    [string[]]$Only = @(),
     [switch]$AllowNonSandbox
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 $null = New-Item -ItemType Directory -Path $OutputDirectory -Force
 $transcriptPath = Join-Path $OutputDirectory 'transcript.log'
@@ -36,6 +38,7 @@ function Add-Result {
 
 function Invoke-Check {
     param([string]$Row, [scriptblock]$Body)
+    if ($Only.Count -gt 0 -and ($Only -notcontains $Row)) { return }
     try {
         $detail = & $Body
         Add-Result -Row $Row -Status 'PASS' -Detail ([string]$detail)
@@ -118,6 +121,7 @@ public static class Part2BWin32 {
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point pt);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, StringBuilder sb, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder sb, int max);
@@ -153,6 +157,15 @@ public static class Part2BWin32 {
         var sb = new StringBuilder(512);
         GetWindowTextW(hwnd, sb, sb.Capacity);
         return sb.ToString();
+    }
+    public static string[] ChildClasses(IntPtr parent) {
+        var list = new List<string>();
+        EnumChildWindows(parent, (h, _) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            list.Add(h.ToString() + ":" + ClassOf(h) + "(pid=" + p + ")");
+            return true;
+        }, IntPtr.Zero);
+        return list.ToArray();
     }
     public static IntPtr[] WindowsByPid(uint pid, string className) {
         var list = new List<IntPtr>();
@@ -192,12 +205,25 @@ public static class Part2BWin32 {
         void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
         [return: MarshalAs(UnmanagedType.LPWStr)]
         string GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
+        [return: MarshalAs(UnmanagedType.LPWStr)]
+        string GetMonitorDevicePathAt(uint monitorIndex);
+        uint GetMonitorDevicePathCount();
     }
     public static string GetDesktopWallpaperCom() {
         var type = Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD"));
         var inst = (IDesktopWallpaper)Activator.CreateInstance(type);
         try {
-            return inst.GetWallpaper(null) ?? string.Empty;
+            string all = inst.GetWallpaper(null);
+            if (!string.IsNullOrEmpty(all)) return all;
+            uint count = inst.GetMonitorDevicePathCount();
+            for (uint i = 0; i < count; i++) {
+                string mid = inst.GetMonitorDevicePathAt(i);
+                if (!string.IsNullOrEmpty(mid) && !mid.StartsWith("legacy_monitor_")) {
+                    string wp = inst.GetWallpaper(mid);
+                    if (!string.IsNullOrEmpty(wp)) return wp;
+                }
+            }
+            return count > 0 ? (inst.GetWallpaper(inst.GetMonitorDevicePathAt(0)) ?? string.Empty) : string.Empty;
         } finally {
             Marshal.ReleaseComObject(inst);
         }
@@ -303,6 +329,7 @@ function Seed-Settings {
         InputForward = 0
         AppFocusPause = 1
         AppFullscreenPause = 1
+        RemoteDesktopPause = 1
         DisplayPauseSettings = 0
     }
     foreach ($k in $Overrides.Keys) { $obj[$k] = $Overrides[$k] }
@@ -433,7 +460,7 @@ $null = New-Item -ItemType Directory -Path $fixtureDir -Force
   "Contact": "",
   "Type": 1,
   "FileName": "index.html",
-  "Arguments": "",
+  "Arguments": "--pause-event true",
   "IsAbsolutePath": false
 }
 "@ | Set-Content -LiteralPath (Join-Path $fixtureDir 'LivelyInfo.json') -Encoding UTF8
@@ -461,7 +488,11 @@ $null = New-Item -ItemType Directory -Path $fixtureDir -Force
 <h1>Sandbox Web Fixture</h1>
 <script>
 const base = 'http://127.0.0.1:$evPort/ev?';
-function ping(q) { const i = new Image(); i.src = base + q + '&ts=' + Date.now(); }
+function ping(q) {
+  const url = base + q + '&ts=' + Date.now();
+  try { const x = new XMLHttpRequest(); x.open('GET', url, false); x.send(); return; } catch {}
+  const i = new Image(); i.src = url;
+}
 ping('kind=loaded');
 let lastMove = 0;
 window.addEventListener('mousemove', (e) => {
@@ -810,12 +841,18 @@ try {
         $null = Wait-Cond 'web fixture loaded for DesktopAutoWallpaper' {
             @(Get-WebEvents | Where-Object { $_ -like '*kind=loaded*' }).Count -gt 0
         } -Seconds 25
-        $captured = Wait-Cond 'Windows wallpaper updated to Lively captured frame' {
-            $cur = ''
-            try { $cur = [Part2BWin32]::GetDesktopWallpaperCom() } catch {}
-            if ($cur -and $cur -ne $bmpPath -and $cur -like '*Lively Wallpaper*' -and (Test-Path $cur)) { return $cur }
-            return $null
-        } -Seconds 20 -PollMs 500
+        $lastCur = ''
+        $lastErr = ''
+        try {
+            $captured = Wait-Cond 'Windows wallpaper updated to Lively captured frame' {
+                try { $lastCur = [Part2BWin32]::GetDesktopWallpaperCom() } catch { $lastErr = $_.Exception.Message }
+                if ($lastCur -and $lastCur -ne $bmpPath -and $lastCur -like '*Lively Wallpaper*' -and (Test-Path $lastCur)) { return $lastCur }
+                return $null
+            } -Seconds 20 -PollMs 500
+        } catch {
+            $shots = @(Get-ChildItem -Path (Join-Path $dataDir 'Screenshots') -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ','
+            throw "$($_.Exception.Message) (lastCur='$lastCur' lastErr='$lastErr' shots=[$shots])"
+        }
         Invoke-Cli @('app', '--shutdown', 'true')
         $null = Wait-Cond 'core exited after DesktopAutoWallpaper' { $coreProc.HasExited } -Seconds 15
         $afterQuit = [Part2BWin32]::GetDesktopWallpaperCom()
@@ -866,6 +903,7 @@ try {
     }
 
     # 11. INP-02, INP-09, INP-03: Mouse forwarding, wheel suppression, and desktop-only focus gating
+    if ($Only.Count -eq 0 -or ($Only -contains 'INP-02') -or ($Only -contains 'INP-09') -or ($Only -contains 'INP-03')) {
     Stop-AllLively
     $conHwnd = [Part2BWin32]::GetConsoleWindow()
     if ($conHwnd -ne [IntPtr]::Zero) { [Part2BWin32]::ShowWindow($conHwnd, 6) | Out-Null } # SW_MINIMIZE
@@ -877,6 +915,14 @@ try {
         @(Get-WebEvents | Where-Object { $_ -like '*kind=loaded*' }).Count -gt 0
     } -Seconds 25
     Start-Sleep -Milliseconds 1000
+
+    # Diagnostic: inspect Lively.Player.Web window & child HWND tree (including reparented under Progman/WorkerW)
+    $wpProc = Get-Process -Name 'Lively.Player.Web' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $progmanH = [Part2BWin32]::FindWindowW('Progman', $null)
+    if ($wpProc -and $progmanH -ne [IntPtr]::Zero) {
+        $allKids = [Part2BWin32]::ChildClasses($progmanH) | Where-Object { $_ -match 'LivelyRustWeb|Chrome_' }
+        Write-Host "INP Progman web descendants: [$($allKids -join ', ')]"
+    }
 
     # Click empty desktop space so Progman/WorkerW is the foreground window
     [Part2BWin32]::MinimizeConsoles()
@@ -895,12 +941,28 @@ try {
             [Part2BWin32]::SendMouseMove(15, 10)
             Start-Sleep -Milliseconds 120
         }
-        $moves = Wait-Cond 'mousemove events on web fixture' {
-            $m = @(Get-WebEvents | Where-Object { $_ -like '*kind=move*' })
-            if ($m.Count -gt 0) { return $m }
-            return $null
-        } -Seconds 10
-        return "Received $($moves.Count) mousemove events behind desktop icons (first: $($moves[0]))"
+        try {
+            $moves = Wait-Cond 'mousemove events on web fixture' {
+                $m = @(Get-WebEvents | Where-Object { $_ -like '*kind=move*' })
+                if ($m.Count -gt 0) { return $m }
+                return $null
+            } -Seconds 10
+            return "Received $($moves.Count) mousemove events behind desktop icons (first: $($moves[0]))"
+        } catch {
+            # Diagnostic: test direct PostMessageW(WM_MOUSEMOVE) to each Chrome_* child under Progman
+            $pm = [Part2BWin32]::FindWindowW('Progman', $null)
+            foreach ($entry in ([Part2BWin32]::ChildClasses($pm) | Where-Object { $_ -match 'Chrome_' })) {
+                if ($entry -match '^(\d+):([^(\s]+)') {
+                    $ch = [IntPtr]([long]$Matches[1]); $cn = $Matches[2]
+                    Clear-WebEvents
+                    [Part2BWin32]::PostMessageW($ch, 0x0200, [IntPtr]0, [IntPtr]((222 -shl 16) -bor 333)) | Out-Null
+                    Start-Sleep -Milliseconds 250
+                    $got = @(Get-WebEvents | Where-Object { $_ -like '*kind=move*' }).Count
+                    Write-Host "INP-02 direct post to $ch ($cn) -> moves=$got"
+                }
+            }
+            throw
+        }
     }
 
     Invoke-Check 'INP-09' {
@@ -937,11 +999,13 @@ try {
         if ($leaked.Count -gt 0) {
             throw "Wallpaper received key while test app was focused: $($leaked -join ', ')"
         }
-        # Click empty desktop space and send 'B' (0x42) -> fixture MUST receive it
+        # Click empty desktop space to focus Progman, then click again so Lively forwards the click to WebView2, then send 'B' (0x42)
         [Part2BWin32]::MinimizeConsoles()
         Start-Sleep -Milliseconds 200
         [Part2BWin32]::ClickAt(200, 200)
-        Start-Sleep -Milliseconds 400
+        Start-Sleep -Milliseconds 350
+        [Part2BWin32]::ClickAt(200, 200)
+        Start-Sleep -Milliseconds 300
         Clear-WebEvents
         [Part2BWin32]::SendKey(0x42) # 'B'
         $keys = Wait-Cond 'keydown event when desktop focused' {
@@ -949,7 +1013,8 @@ try {
             if ($k.Count -gt 0) { return $k }
             return $null
         } -Seconds 10
-        return "Non-desktop focused leaked 0 keys; desktop focused delivered $($keys[0])"
+        return "Non-desktop focused leaked 0 keys; desktop focused delivered $(@($keys)[0])"
+    }
     }
 
     Stop-AllLively

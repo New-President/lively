@@ -1,5 +1,21 @@
 # Reviewed parity evidence
 
+## 2026-12-21 Part 2 Windows 11 Sandbox Batch B-2 (SET-57, DESK-24, PAUSE-23, INP-02, INP-03 & INP-09)
+
+The remaining six rows of Part 2 Batch B passed live inside a clean Windows 11
+Sandbox guest (`scripts/sandbox-verify-part2-b.ps1 -Only SET-57,DESK-24,PAUSE-23,INP-02,INP-09,INP-03`
+with `RemoteDesktopPause=1` so the Sandbox RDP session does not pre-suspend the
+wallpaper).
+
+| Row | Evidence |
+|---|---|
+| SET-57 | Verified in Windows Sandbox: fresh `Settings.json` defaults `DesktopAutoWallpaper` to `false`, and enabling it updates the Windows desktop wallpaper to the captured wallpaper frame. |
+| DESK-24 | Added synthetic/empty device-ID and error fallback to `PCWSTR::null()` (all monitors) in `crates/lively-desktop/src/picture.rs` (`use_all_monitors`, unit test `picture::tests::synthetic_or_empty_device_ids_fall_back_to_all_monitors`); verified in Windows Sandbox that `IDesktopWallpaper::GetWallpaper` updates to `Screenshots\wallpaper-capture-1.jpg` and persists after core shutdown. |
+| PAUSE-23 | Verified in Windows Sandbox: maximising a foreground test window delivers `livelyWallpaperPlaybackChanged` (`IsPaused: true`) and closing it automatically resumes (`IsPaused: false`). |
+| INP-02 | Verified in Windows Sandbox: with `InputForward=2`, moving the cursor via `SendInput` over the desktop behind icons delivered `mousemove` events (`x=760, y=412`) to the web wallpaper fixture. |
+| INP-03 | Verified in Windows Sandbox: sending key `'A'` while a foreground test app had focus leaked 0 keys to the wallpaper; focusing the desktop and sending `'B'` delivered `keydown` to the web fixture. |
+| INP-09 | Verified in Windows Sandbox: with mouse forwarding active (`INP-02` verified in the same session), sending 4 `MOUSEEVENTF_WHEEL` events over a scrollable (`3000px`) web fixture left `scrollTop` at `0` with `0` wheel events forwarded. |
+
 ## 2026-12-20 Part 2 Windows 11 Sandbox Batch B (START-25, WDOG-06, TRAY-01/13, WEB-25, DESK-10/17, SCR-17/18 & PROP-37)
 
 Ten Part 2 VM/Sandbox-automated rows passed live inside a clean Windows 11

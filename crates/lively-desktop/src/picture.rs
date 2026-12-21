@@ -35,19 +35,29 @@ impl PictureWallpaper {
         let id = wide(device);
         let path = wide(path);
         let position = position(arrangement, scaler);
-        // SAFETY: Explicit setter passes valid NUL-terminated strings. Null monitor means all monitors for span mode.
+        // SAFETY: Explicit setter passes valid NUL-terminated strings. Null monitor means all monitors
+        // for span mode or when the display uses a synthetic fallback device ID (e.g. RDP/Sandbox).
         unsafe {
             self.desktop.SetPosition(position)?;
-            self.desktop.SetWallpaper(
-                if arrangement == WallpaperArrangement::span {
-                    PCWSTR::null()
-                } else {
-                    PCWSTR(id.as_ptr())
-                },
-                PCWSTR(path.as_ptr()),
-            )
+            if use_all_monitors(device, arrangement) {
+                self.desktop
+                    .SetWallpaper(PCWSTR::null(), PCWSTR(path.as_ptr()))
+            } else {
+                self.desktop
+                    .SetWallpaper(PCWSTR(id.as_ptr()), PCWSTR(path.as_ptr()))
+                    .or_else(|_| {
+                        self.desktop
+                            .SetWallpaper(PCWSTR::null(), PCWSTR(path.as_ptr()))
+                    })
+            }
         }
     }
+}
+fn use_all_monitors(device: &str, arrangement: WallpaperArrangement) -> bool {
+    arrangement == WallpaperArrangement::span
+        || device.trim().is_empty()
+        || device.starts_with("\\\\?\\DISPLAY#REMOTEDISPLAY#")
+        || device.starts_with("\\\\?\\DISPLAY#LOCALDISPLAY#")
 }
 /// The Windows wallpaper position for the video scaler and arrangement
 /// (`WinDesktopCore.SetDesktopPictureOrLockscreen`, `PictureWinAPI` constructor).
@@ -78,5 +88,31 @@ impl Drop for ComString {
         unsafe {
             CoTaskMemFree(Some(self.0.0.cast()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_or_empty_device_ids_fall_back_to_all_monitors() {
+        assert!(use_all_monitors("", WallpaperArrangement::per));
+        assert!(use_all_monitors(
+            "\\\\?\\DISPLAY#REMOTEDISPLAY#abcdef0123456789",
+            WallpaperArrangement::per
+        ));
+        assert!(use_all_monitors(
+            "\\\\?\\DISPLAY#LOCALDISPLAY#abcdef0123456789",
+            WallpaperArrangement::per
+        ));
+        assert!(use_all_monitors(
+            "\\\\?\\DISPLAY#GSM5B09#5&1234&0&UID12345#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+            WallpaperArrangement::span
+        ));
+        assert!(!use_all_monitors(
+            "\\\\?\\DISPLAY#GSM5B09#5&1234&0&UID12345#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+            WallpaperArrangement::per
+        ));
     }
 }

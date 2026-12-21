@@ -1,5 +1,26 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-21 — Part 2 Windows 11 Sandbox Batch B-2 (6 rows verified)
+
+The remaining six rows of Part 2 Batch B passed live inside a clean Windows 11
+Sandbox guest (`scripts/sandbox-verify-part2-b.ps1`). The ledger now has
+**698 of 789** rows verified. The **91** open rows include **0** host-automated,
+**42** VM/Sandbox-automated, and **49** manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-21-part-2-windows-11-sandbox-batch-b-2-set-57-desk-24-pause-23-inp-02-inp-03--inp-09).
+
+- Added `use_all_monitors()` and `PCWSTR::null()` fallback in
+  `crates/lively-desktop/src/picture.rs` so `DesktopAutoWallpaper` applies even
+  when display enumeration returns a synthetic/fallback device ID (such as
+  `REMOTEDISPLAY` / `LOCALDISPLAY` under RDP/Windows Sandbox), with unit test
+  `picture::tests::synthetic_or_empty_device_ids_fall_back_to_all_monitors` (`DESK-24`).
+- Updated `scripts/sandbox-verify-part2-b.ps1` to set `RemoteDesktopPause=1`
+  (preventing Sandbox's RDP session from pre-suspending the wallpaper), pass
+  `--pause-event true` with synchronous XHR in the web fixture, and support
+  `-Only` subset runs.
+- Verified `SET-57`, `DESK-24`, `PAUSE-23`, `INP-02`, `INP-03`, and `INP-09`
+  live in Windows Sandbox (completing all 16/16 Batch B rows).
+
 ## Checkpoint 2026-12-20 — Part 2 Windows 11 Sandbox Batch B (10 rows verified)
 
 Ten more Part 2 VM/Sandbox-automated rows passed live inside a clean Windows 11
