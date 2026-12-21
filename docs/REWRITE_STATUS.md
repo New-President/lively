@@ -1,5 +1,21 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-21 — Part 2 Windows 11 Sandbox Batch C (6 rows verified)
+
+All six rows of Part 2 Batch C passed live inside a clean Windows 11 Sandbox
+guest (`scripts/sandbox-verify-part2-c.ps1`, 6/6 passed). The ledger now has
+**704 of 789** rows verified. The **85** open rows include **0** host-automated,
+**36** VM/Sandbox-automated, and **49** manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-21-part-2-windows-11-sandbox-batch-c-inst-01-inst-03-inst-11-start-13-first-25--web-13).
+
+- Added `scripts/sandbox-verify-part2-c.ps1` verifying silent per-user/all-users
+  install and uninstall (`INST-01`), single-instance mutex blocking on setup and
+  uninstall (`INST-03`), silent upgrade waiting for core exit (`INST-11`),
+  Windows Restart Manager close and relaunch (`START-13`), upstream 2.2.1.0
+  `WallpaperLayout.json` and `AppRules.json` migration (`FIRST-25`), and
+  desktop web wallpaper `target=_blank` external browser launch (`WEB-13`).
+
 ## Checkpoint 2026-12-21 — Part 2 Windows 11 Sandbox Batch B-2 (6 rows verified)
 
 The remaining six rows of Part 2 Batch B passed live inside a clean Windows 11

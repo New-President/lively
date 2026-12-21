@@ -1,5 +1,19 @@
 # Reviewed parity evidence
 
+## 2026-12-21 Part 2 Windows 11 Sandbox Batch C (INST-01, INST-03, INST-11, START-13, FIRST-25 & WEB-13)
+
+All six rows of Part 2 Batch C passed live inside a clean Windows 11 Sandbox
+guest (`scripts/sandbox-verify-part2-c.ps1`, 6/6 passed, 0 failed, 0 skipped).
+
+| Row | Evidence |
+|---|---|
+| INST-01 | Verified in Windows Sandbox: `lively_installer.exe` silently installed and uninstalled in both `/CURRENTUSER` (`AppData\Local\Programs\Lively Wallpaper`) and `/ALLUSERS` (`Program Files\Lively Wallpaper`) modes. |
+| INST-03 | Verified in Windows Sandbox: holding the `LIVELY:DESKTOPWALLPAPERSYSTEM` mutex caused both silent setup (`exit=1`) and silent uninstall (`exit=1`) to refuse to proceed. |
+| INST-11 | Verified in Windows Sandbox: silent upgrade waited while installed `Lively.exe` ran, then completed `exit=0` without prompts once the core shut down cleanly. |
+| START-13 | Verified in Windows Sandbox: Windows Restart Manager (`RmStartSession`/`RmRegisterResources`/`RmShutdown`/`RmRestart`, `shutRc=0`, `restRc=0`) closed the running `Lively.exe` and relaunched a new `Lively.exe` PID that became RPC-ready. |
+| FIRST-25 | Verified in Windows Sandbox: upstream 2.2.1.0 `WallpaperLayout.json` restored the web wallpaper fixture at startup and upstream `AppRules.json` (`Rule=0`) paused the wallpaper (`paused=true`) when the target app received focus. |
+| WEB-13 | Verified in Windows Sandbox: with mouse forwarding enabled, clicking a `target=_blank` link on a desktop web wallpaper opened the default browser to the loopback URL (`/web13-opened`). |
+
 ## 2026-12-21 Part 2 Windows 11 Sandbox Batch B-2 (SET-57, DESK-24, PAUSE-23, INP-02, INP-03 & INP-09)
 
 The remaining six rows of Part 2 Batch B passed live inside a clean Windows 11
