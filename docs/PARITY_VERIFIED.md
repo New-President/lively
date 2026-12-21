@@ -1,5 +1,20 @@
 # Reviewed parity evidence
 
+## 2026-12-21 Part 2 Windows 11 Sandbox Batch D-1 (SET-42, TRAY-03, TRAY-24, SET-03, THEME-03, SET-55 & L10N-05)
+
+All seven rows of Part 2 Batch D-1 passed live inside a clean Windows 11 Sandbox
+guest (`scripts/sandbox-verify-part2-d.ps1`, 7/7 passed, 0 failed, 0 skipped).
+
+| Row | Evidence |
+|---|---|
+| SET-42 | Verified in Windows Sandbox: fresh `Settings.json` defaults `SysTrayIcon` to `true` and the tray icon is visible in the notification area (`Shell_NotifyIconGetRect` succeeds). |
+| TRAY-03 | Verified in Windows Sandbox: toggling `SysTrayIcon` `false` -> `true` via live gRPC (`settings.set_settings`) immediately removed and restored the notification area icon. |
+| TRAY-24 | Verified in Windows Sandbox: switching `Language` from `en-US` to `de-DE` via live gRPC immediately re-localised the tray popup `HMENU` labels (`Open Lively`..`Exit` -> `Lively öffnen`..`Beenden`). |
+| SET-03 | Verified in Windows Sandbox: switching `Language` `de-DE` -> `en-US` updated `Settings.json`, tray `HMENU` labels, and the rendered Slint UI immediately. |
+| THEME-03 | Verified in Windows Sandbox: switching `ApplicationTheme` Dark -> Light -> Dark with `Lively.UI.exe` open restarted `Lively.UI.exe` cleanly with a new PID each time. |
+| SET-55 | Verified in Windows Sandbox: web wallpaper `prefers-color-scheme: dark` matched Dark (`1`), Light (`0`), Auto + Windows Dark (`1`), and Auto + Windows Light (`0`) across `AppsUseLightTheme` + `WM_SETTINGCHANGE`. |
+| L10N-05 | Verified in Windows Sandbox: with `Language=""` and regional format `LocaleName="fr-FR"`, core and tray resolved the Windows UI language (`en-US`) rather than the regional format. |
+
 ## 2026-12-21 Part 2 Windows 11 Sandbox Batch C (INST-01, INST-03, INST-11, START-13, FIRST-25 & WEB-13)
 
 All six rows of Part 2 Batch C passed live inside a clean Windows 11 Sandbox

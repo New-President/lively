@@ -1,5 +1,19 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-21 — Part 2 Windows 11 Sandbox Batch D-1 (7 rows verified)
+
+All seven rows of Part 2 Batch D-1 passed live inside a clean Windows 11 Sandbox
+guest (`scripts/sandbox-verify-part2-d.ps1`, 7/7 passed). The ledger now has
+**711 of 789** rows verified. The **78** open rows include **0** host-automated,
+**29** VM/Sandbox-automated, and **49** manual checks. See the
+[automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-21-part-2-windows-11-sandbox-batch-d-1-set-42-tray-03-tray-24-set-03-theme-03-set-55--l10n-05).
+
+- Added `crates/lively-core/examples/sandbox_rpc.rs` (gRPC helper for live
+  guest settings/wallpaper calls) and `scripts/sandbox-verify-part2-d.ps1`.
+- Verified `SET-42`, `TRAY-03`, `TRAY-24`, `SET-03`, `THEME-03`, `SET-55`, and
+  `L10N-05` live in Windows Sandbox.
+
 ## Checkpoint 2026-12-21 — Part 2 Windows 11 Sandbox Batch C (6 rows verified)
 
 All six rows of Part 2 Batch C passed live inside a clean Windows 11 Sandbox

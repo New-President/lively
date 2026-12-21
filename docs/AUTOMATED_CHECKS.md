@@ -1,6 +1,6 @@
-# Automated parity verification backlog
+﻿# Automated parity verification backlog
 
-This backlog tracks the **36** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **29** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -10,8 +10,8 @@ until its automated check is implemented, executed, and reviewed in
 | Tier | Open rows | Execution environment |
 |---|---:|---|
 | **Part 1 — Host-automated** | 0 | All host-automated checks verified (`cargo test --workspace --locked` + opt-in core/UI tests) |
-| **Part 2 — VM / Sandbox-automated** | 36 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **36** | |
+| **Part 2 — VM / Sandbox-automated** | 29 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
+| **Total automated open** | **29** | |
 
 ---
 
@@ -40,7 +40,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 ---
 
-## Part 2: VM / Sandbox-automated checks (36 rows)
+## Part 2: VM / Sandbox-automated checks (29 rows)
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
@@ -71,14 +71,12 @@ Environment coverage required across Part 2:
 | **LIB-14** | `lively-ui` | VM/Sandbox automated: launch core and UI elevated as administrator, open Add Wallpaper; assert drag-and-drop warning is shown and browse opens classic Win32 dialog. |
 | **LIB-29** | `lively-core, lively-ui` | VM/Sandbox automated: trigger video import preview in guest and inspect tray icon + UI busy flags while preview is active and after close. |
 
-### 2.2 Tray icon, menu & diagnostics (4 rows)
+### 2.2 Tray icon, menu & diagnostics (2 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **TRAY-03** | `lively-core` | VM/Sandbox automated: toggle `SysTrayIcon` via RPC/UI and query notification area presence; assert icon hides and reappears immediately. |
 | **TRAY-06** | `lively-core` | VM/Sandbox automated: with wallpapers running on two virtual displays, invoke "Close wallpapers" from tray; assert all player processes exit. |
 | **TRAY-17** | `lively-core, lively-ui` | VM/Sandbox automated: point core at loopback release feed with newer version, inspect tray update item enabled state and invoke it; assert UI opens Updates page. |
-| **TRAY-24** | `lively-core` | VM/Sandbox automated: change `Language` setting while running, inspect tray popup `HMENU` labels; assert immediate re-localisation. |
 
 ### 2.3 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (11 rows)
 
@@ -106,17 +104,12 @@ Environment coverage required across Part 2:
 | **SCR2-08** | `lively-screensaver` | VM/Sandbox automated: in MSIX VM with no Inno install, run `Lively.scr` with package stopped then running; assert activation of `12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App` only when running. |
 | **SCR2-09** | `lively-screensaver` | VM/Sandbox automated: copy standalone `Lively.scr` to `System32` on clean VM, verify file size (few KiB target) and invoke `/p` without missing-runtime error. |
 
-### 2.5 Settings, theme, taskbar, localisation, fallback UI & tray widget in guest (8 rows)
+### 2.5 Settings, theme, taskbar, localisation, fallback UI & tray widget in guest (3 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **SET-03** | `lively-core, lively-ui` | VM/Sandbox automated: switch `Language` via UI/RPC and verify UI strings, tray `HMENU` labels and translated wallpaper metadata update at once. |
-| **SET-42** | `lively-core, lively-ui` | VM/Sandbox automated: verify `SysTrayIcon` defaults to true and toggling updates live tray icon presence. |
-| **SET-55** | `lively-core, lively-ui, lively-player-web` | VM/Sandbox automated: set `ApplicationTheme` to Dark, Light and Auto while toggling Windows theme; assert UI palette, tray theme and web `prefers-color-scheme` match. |
-| **THEME-03** | `lively-core, lively-ui` | Integration test: send the changed setting and assert a restart command; VM/Sandbox automated: switch Light/Dark with UI open and assert new UI PID launches with updated theme. |
 | **TASK-11** | `lively-core` | VM/Sandbox automated: on 2-monitor Windows 10 VM, assert accent policy applies to `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` and re-applies on 500 ms timer after Start opens/closes. |
 | **TASK-12** | `lively-core` | VM/Sandbox automated: on Windows 10 VM, set `SystemTaskbarTheme` to None and quit core; assert `WM_DWMCOMPOSITIONCHANGED` restores normal taskbar accent. |
-| **L10N-05** | `lively-core` | Unit test: injected language list; VM/Sandbox automated: set preferred Windows UI language distinct from regional format with empty `Language` setting; assert core/tray resolve UI language. |
 | **UI-56** | `lively-ui` | VM/Sandbox automated: on VM without WebView2 Runtime, open Updates page; assert fallback message and install-runtime button render. |
 
 ### 2.6 MSIX packaged VM automation (4 rows)
@@ -133,3 +126,4 @@ Environment coverage required across Part 2:
 | ID | Target crate | Automated check |
 |---|---|---|
 | **INST-13** | `installer (no crate)` | VM/Sandbox automated: on clean Windows 10 1903 VM without manual downloads, run silent setup and apply one sample wallpaper of each supported type. |
+
