@@ -757,6 +757,12 @@ pub fn run() -> anyhow::Result<()> {
                                 &state.layouts,
                                 &state.paths,
                                 &state.settings,
+                                || {
+                                    if let Some(layer) = real_layer.as_ref() {
+                                        layer.borrow().refresh_desktop()?;
+                                    }
+                                    Ok(())
+                                },
                             ) {
                                 notify_bytes(
                                     &mut subscribers,

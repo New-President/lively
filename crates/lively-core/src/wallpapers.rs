@@ -989,12 +989,15 @@ impl Wallpapers {
             })
             .collect()
     }
+    /// Follow a change of the displays. `refresh` repaints the desktop that moved wallpapers no
+    /// longer cover (`WinDesktopCore.UpdateWallpaperRect`).
     pub fn update_displays(
         &mut self,
         next: Vec<DisplayMonitor>,
         desired: &[WallpaperLayoutModel],
         paths: &lively_common::CommonPaths,
         settings: &SettingsModel,
+        refresh: impl FnOnce() -> anyhow::Result<()>,
     ) -> Vec<String> {
         if self.displays == next {
             return vec![];
@@ -1059,6 +1062,9 @@ impl Wallpapers {
             if let Err(error) = self.layer.attach(surface, arrangement) {
                 errors.push(error.to_string());
             }
+        }
+        if let Err(error) = refresh() {
+            tracing::warn!(%error, "cannot refresh the desktop");
         }
         let wanted: Vec<(String, String)> = if arrangement == WallpaperArrangement::per {
             desired
@@ -1899,14 +1905,21 @@ mod tests {
             );
             while receiver.try_recv().is_ok() {}
             placed.borrow_mut().clear();
+            let refreshed_after = std::cell::Cell::new(None);
             // The second display is replaced by a wider one at another place.
             let errors = wallpapers.update_displays(
                 vec![wide(1, 400, 0), wide(2, 700, 500)],
                 &[],
                 &paths,
                 &settings,
+                || {
+                    refreshed_after.set(Some(placed.borrow().len()));
+                    Ok(())
+                },
             );
             assert!(errors.is_empty(), "{errors:?}");
+            // The desktop is repainted once every window has its new place.
+            assert_eq!(refreshed_after.get(), Some(ids.len()));
             assert!(
                 wallpapers
                     .running

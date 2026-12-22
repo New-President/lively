@@ -880,6 +880,7 @@ mod tests {
             &core.state.layouts,
             &core.state.paths,
             &core.state.settings,
+            || Ok(()),
         );
         assert!(errors.is_empty(), "{errors:?}");
         core.state.sync_layouts().unwrap();
