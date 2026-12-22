@@ -226,8 +226,10 @@ fn crash_loop_and_load_failure_end() {
         core.expect_error("PlayerRestartLimit").await;
         // Delays of 1, 2 and 4 seconds separate the three restarts.
         assert!(started.elapsed() >= Duration::from_secs(7));
-        core.wait_running(0).await;
+        core.wait_running(1).await;
         assert!(core.players(PLAYER).is_empty());
+        core.close(1).await.unwrap();
+        core.wait_running(0).await;
 
         let failure = core.set(&failing, 1).await.unwrap_err();
         assert!(failure.contains("PlayerLoadFailed"), "{failure}");
