@@ -1204,7 +1204,19 @@ fn is_online(kind: WallpaperType) -> bool {
 /// by this engine's web wallpapers so they use one browser. The startup cleanup empties the
 /// folder it lives in.
 fn temporary_profile(paths: &lively_common::CommonPaths) -> PathBuf {
-    let base = packaged_path(&paths.cef_root_cache_dir);
+    // PKG-05: Windows need not virtualise `%TEMP%` for a package. Its own folder goes with it.
+    let base = if matches!(
+        lively_common::platform::system::package_full_name(),
+        Ok(Some(_))
+    ) {
+        let directory = paths.temp_dir.join("CEF");
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            tracing::error!(%error, "cannot create the folder for temporary browser data");
+        }
+        packaged_path(&directory)
+    } else {
+        paths.cef_root_cache_dir.clone()
+    };
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());

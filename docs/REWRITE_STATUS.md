@@ -18,6 +18,7 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - Rows that need a Windows 10, two-display or MSIX virtual machine:
   [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md). The scripts are in `scripts/vm/`.
 - Rows that need a person or real hardware: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
+- An own video player that replaces mpv is in work, for a smaller package and less load.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
   proven. The collector rejected all three upstream runs of the last whole-app comparison. See
   [RESULTS.md](../bench/RESULTS.md).
@@ -32,8 +33,9 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - Taskbar themes work only below Windows build 22621.1343.
 - Depth wallpapers are computed on the CPU. DirectML gave results that differ too much from
   upstream's.
-- Gallery sign-in exists only in debug builds, as in upstream. The gallery server and its
-  sign-in registrations belong to upstream.
+- The gallery is empty: upstream's server name no longer exists (checked 2026-12-22), so
+  upstream's gallery is empty too. Its tests use a local server. Sign-in exists only in debug
+  builds, as in upstream.
 - The app updates itself only if the build names an update repository. Store builds never do.
 - Only upstream's publisher can sign an MSIX package that updates the Store app.
 - `HW-05`, `INST-05` and `INST-15` were checked once and have no check that can be repeated.

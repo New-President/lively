@@ -441,9 +441,6 @@ try {
         Add-Result -Row 'INST-01..16' -Status 'SKIP' -Detail 'No -InstallerPath supplied'
     }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\vcruntime140.dll') -PathType Leaf)) {
-        throw 'Guest lacks the Visual C++ x64 runtime. Supply the installer or provision the runtime in the guest.'
-    }
     # Launch real core (attached to real Sandbox desktop).
     $coreProc = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
     $null = Wait-GuestCondition 'core IPC readiness' {

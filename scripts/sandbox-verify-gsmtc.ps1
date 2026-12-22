@@ -174,7 +174,6 @@ function Start-Core {
 }
 
 try {
-    # A clean guest has no VC++ runtime; Setup supplies it.
     $setup = Start-Process -FilePath $InstallerPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
     if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
     Stop-AllLively

@@ -1,4 +1,4 @@
-﻿# Feature parity checklist
+# Feature parity checklist
 
 The rewrite reaches parity when every row below is verified. The C# in `src/`
 defines the behaviour; `docs/ARCHITECTURE.md` defines the target layout.
@@ -884,7 +884,7 @@ Upstream shows "Coming soon" instead of the sign-in buttons in release builds, s
 | ID | Behaviour | Upstream source | Target crate | How to verify | Status |
 |---|---|---|---|---|---|
 | GAL-01 | The gallery page shows "Coming soon" in release builds; the Google and GitHub buttons exist only in debug builds. | `Lively.UI.Shared/ViewModels/Gallery/GalleryLoginViewModel.cs:28-31` `Lively.UI.WinUI/Views/Pages/Gallery/GalleryLoginView.xaml:49-71` | lively-gallery, lively-ui | Manual: open the page in a release build. | verified |
-| GAL-02 | The API base is `http://api.livelywallpaper.net/api/`. | `Lively.UI.WinUI/App.xaml.cs:148-151` | lively-gallery | Unit test: configuration. | verified |
+| GAL-02 | The API base is `api.livelywallpaper.net/api/`: `http` upstream, `https` here. | `Lively.UI.WinUI/App.xaml.cs:148-151` | lively-gallery | Unit test: configuration. | verified |
 | GAL-03 | Sign-in opens the provider page in the browser and receives the code on `127.0.0.1:43821` (`signin-oidc`, `signin-oidc-github`), answering that the window can be closed. | `Lively.Gallery.Client/GalleryClient.cs:74-123` `Lively.Gallery.Client/GalleryClient.cs:385-406` `Lively.UI.WinUI/App.xaml.cs:148-151` | lively-gallery | Integration test: fake callback. | verified |
 | GAL-04 | The code is exchanged at `auth/google-token?code=&provider=` for access and refresh tokens. | `Lively.Gallery.Client/GalleryClient.cs:124-152` | lively-gallery | Integration test: mock server. | verified |
 | GAL-05 | Tokens are stored in `Tokens.dat`, DPAPI-protected for the current user with the app's unique name as entropy, and existing files are reused. | `Lively.Gallery.Client/JsonTokenStore.cs` `Lively.Common/Helpers/EncryptUtil.cs:12-30` `Lively.Gallery.Client/Interfaces/ITokenStore.cs` | lively-gallery, lively-common | Integration test: decrypt a fixture written by upstream's method. | verified |
@@ -1049,7 +1049,7 @@ Settings effects are in SET rows, library actions in LIB rows and property contr
 | UI-59 | The diagnostics window (300x250, one instance) has export logs, debug log, report bug (opens the Common Problems wiki) and a grid overlay toggle. | `Lively/Views/DiagnosticMenu.xaml` `Lively/ViewModels/DiagnosticViewModel.cs` `Lively/Services/WindowService.cs:39-46` | lively-ui, lively-core | VM/Sandbox automated: open diagnostics window, verify ~300x250 single instance and exercise Export Logs, Debug Log, Report bug URI and grid toggle. | verified |
 | UI-60 | The log viewer window shows the last 1000 log lines live and only one can be open. | `Lively/Views/DebugLog.xaml:9-19` `Lively/Services/WindowService.cs:29-37` | lively-ui, lively-core | Integration test: trigger Debug log viewer twice against core with >1000 log lines; assert single instance, 1000-line cap, and live append. | verified |
 | UI-61 | The grid overlay draws click-through tiles of `ProcessMonitorGridTileSize` over every display, red where a window covers them, refreshed every `ProcessTimerInterval`. | `Lively/Views/WindowCoverageDebugOverlay.xaml.cs:27-57` `Lively/Views/WindowCoverageDebugOverlay.xaml.cs:64-120` `Lively/Services/WindowService.cs:88-112` | lively-core | Manual: toggle it and move a window. | todo |
-| UI-62 | The install splash is a 300x300 topmost window without a taskbar button, with a busy bar, fading in and out over 200 ms. | `Lively/Views/SplashWindow.xaml` `Lively/Views/SplashWindow.xaml.cs:23-51` | lively-ui, lively-core | Manual: fresh profile. | todo |
+| UI-62 | The install splash is a 300x300 topmost window without a taskbar button, with a busy bar; it appears at once and fades out over 500 ms. | `Lively/Views/SplashWindow.xaml` `Lively/Views/SplashWindow.xaml.cs:23-51` `Lively/AppInitializer.cs:88` | lively-ui, lively-core | Manual: fresh profile. | todo |
 | UI-63 | The wallpaper preview window opens at about 1280x720, shows "please wait" while loading and cannot be closed until loading ends. | `Lively/Views/WallpaperPreview.xaml` `Lively/Views/WallpaperPreview.xaml.cs:48-77` `Lively/Views/WallpaperPreview.xaml.cs:103-108` | lively-core, lively-ui | Manual: preview a heavy web wallpaper. | verified |
 | UI-64 | Resizing the preview window resizes the wallpaper and titles the window "WxH - title". | `Lively/Views/WallpaperPreview.xaml.cs:89-101` | lively-core, lively-ui | Manual: resize. | verified |
 | UI-65 | Closing the preview window closes its player. | `Lively/Views/WallpaperPreview.xaml.cs:103-118` | lively-core | Integration test: fake player disposed. | verified |

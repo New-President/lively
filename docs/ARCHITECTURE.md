@@ -245,8 +245,10 @@ repeat them, except to give a missing reason.
 | A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |
 | The chosen idle delay is stored in minutes. Upstream stores the position in the list. | In upstream, a choice of 10 minutes became 5. |
 | The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
+| The gallery address uses HTTPS. The server's name no longer exists (2026-12-22), so the gallery finds nothing in upstream either. | Sign-in tokens must not travel unencrypted. |
 | Web wallpapers get one frame of zeros when the sound stops. | Visualizers would otherwise stand still at the last values. |
 | Forwarded keys carry their real extended-key bit. Upstream marks every key as extended. | Pages would get an empty `KeyboardEvent.code` for letters. |
+| A packaged app keeps temporary WebView2 data in its own `temp\CEF`, not in `%TEMP%`. | Windows 10 does not redirect `%TEMP%`, so uninstalling the package would leave it behind. |
 | The wallpaper colour picker offers the 2D colour field, hue slider and `#RRGGBB` input, without separate R/G/B channel boxes. | Keeps the flyout compact and fast in Slint while still allowing direct hex RGB entry. |
 
 Reasons for differences named above:

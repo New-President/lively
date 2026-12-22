@@ -228,9 +228,9 @@ function Click-TrayItem {
 
 try {
     if ($InstallerPath -and (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
-        Write-Host "Installing VC++ runtime via $InstallerPath..."
+        Write-Host "Running $InstallerPath silently..."
         $ip = Start-Process -FilePath $InstallerPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOAUTOLAUNCH') -Wait -PassThru
-        Write-Host "Installer finished with exit code $($ip.ExitCode)"
+        Write-Host "Setup exit= $($ip.ExitCode)"
     }
     if (Test-Path -LiteralPath $workPkg) { Remove-Item -LiteralPath $workPkg -Recurse -Force }
     $null = New-Item -ItemType Directory -Path $workPkg -Force

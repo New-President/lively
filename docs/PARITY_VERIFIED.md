@@ -150,7 +150,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | FIRST-26 | `common/tests/compatibility.rs`: `lively_info_json_round_trips_relative_absolute_and_url_with_bom_and_edits`; `common/tests/upstream_metadata.rs`: `bundled_upstream_wallpaper_metadata_round_trips`\* | Needs a copy of upstream's bundled wallpapers. |
 | FIRST-27 | `core/tests/startup.rs`: `existing_property_copies_are_picked_up`\* | |
 | GAL-01 | `ui/src/main.rs`: `gallery_page_without_login_says_coming_soon` | |
-| GAL-02 | `gallery/tests/pages.rs`: `upstream_configuration` | Plain HTTP, as upstream. |
+| GAL-02 | `gallery/tests/pages.rs`: `upstream_configuration` | Difference: HTTPS, so that tokens are encrypted. On 2026-12-22 the server name no longer existed. |
 | GAL-03 | `gallery/tests/client.rs`: `sign_in_through_the_browser_redirect`; `gallery/src/login.rs`: `reads_the_code_from_the_redirect` | |
 | GAL-04 | `gallery/tests/client.rs`: `sign_in_through_the_browser_redirect` | |
 | GAL-05 | `gallery/src/token_store.rs`: `file_round_trip_is_encrypted`, `interoperates_with_dotnet_protected_data`; `gallery/tests/pages.rs`: `tokens_live_in_tokens_dat_of_the_data_directory` | |

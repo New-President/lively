@@ -289,13 +289,12 @@ public static class Part2BWin32 {
 
 [Part2BWin32]::SetProcessDPIAware() | Out-Null
 
-# Install VC++ runtime via silent setup if InstallerPath is provided
 $workRoot = Join-Path $env:TEMP 'lively-part2-b'
 if (Test-Path $workRoot) { Remove-Item -Recurse -Force $workRoot }
 $null = New-Item -ItemType Directory -Path $workRoot -Force
 
 if ($InstallerPath -and (Test-Path $InstallerPath)) {
-    Write-Host "Installing runtime prerequisites via silent setup..."
+    Write-Host "Installing silently..."
     $setupProc = Start-Process -FilePath $InstallerPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
     Write-Host "Silent setup exit=$($setupProc.ExitCode)"
 }

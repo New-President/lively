@@ -133,7 +133,7 @@ python -m unittest discover -s installer/tests -p "test_*.py" -v
 
 The [automated backlog](docs/AUTOMATED_CHECKS.md) lists the open checks and their
 required environments. The Windows Sandbox harness runs a subset of those
-checks. On a clean guest, supply the installer to provision the VC++ runtime.
+checks.
 
 ```powershell
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>' -InstallerPath 'dist\installer\lively_installer.exe'

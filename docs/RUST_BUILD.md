@@ -6,8 +6,8 @@
 
 Build on Windows x64 with the stable Rust MSVC toolchain, Visual Studio C++ build
 tools and Windows SDK, and PowerShell 7.2 or later. Web wallpapers require the
-Evergreen WebView2 Runtime. The executables need the Microsoft Visual C++ x64
-runtime and UCRT. The web loader is statically linked; no WebView2Loader.dll is
+Evergreen WebView2 Runtime. The executables need no separate Visual C++ runtime;
+a release package carries the DLLs that mpv and ONNX Runtime need. The web loader is statically linked; no WebView2Loader.dll is
 required. UI locale files are external and must stay beside the UI in `resources/`.
 A release package also needs mpv, ONNX Runtime and their notices in one
 folder, passed as `-RuntimeDirectory`; the script names every file that is missing.

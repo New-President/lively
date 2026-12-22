@@ -52,13 +52,15 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 ```
 
 This harness runs the available staged Windows 11 checks and writes per-group
-results. Setup supplies the VC++ runtime on a clean guest. All single-display
-Windows 11 Sandbox-automatable Part 2 checks are now verified; the remaining
-**8** rows require specialized VM guests (`DESK-06`
-for Windows 7 was dropped by project decision):
+results. Every check that one Windows 11 display can prove is verified. The remaining
+**8** rows need special VM guests (`DESK-06` for Windows 7 was dropped):
 
 - **Windows 10 1903 without the C++ runtime:** `INST-13`, `SCR2-09` (2 rows, `scripts/vm/verify-clean-setup.ps1`).
 - **Windows 10 22H2 MSIX VM:** `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08` (6 rows, `scripts/vm/verify-msix.ps1`).
+
+`scripts/vm/verify-installer.ps1` repeats the installer checks (`INST-05`, `INST-15`): upgrades
+from the original and from an earlier rewrite, and uninstalling while a wallpaper runs. It needs
+the original's installer as `upstream.exe`.
 
 ### 2.2 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (1 row)
 

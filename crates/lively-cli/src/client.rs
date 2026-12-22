@@ -18,7 +18,8 @@ pub const EXIT_IPC: u8 = 3;
 pub const NOT_RUNNING_WARNING: &str = "\nWARNING: Lively core is currently not running!";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+// Longer than the core waits for a player to start, so that its own answer arrives.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether a core is listening on `pipe`. Does not connect or wait for it.
 pub fn core_running(pipe: &str) -> bool {

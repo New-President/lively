@@ -57,7 +57,7 @@ fn ok(data: &str) -> Response {
 #[test]
 fn upstream_configuration() {
     let config = GalleryConfig::upstream();
-    assert_eq!(config.base_url, "http://api.livelywallpaper.net/api/");
+    assert_eq!(config.base_url, "https://api.livelywallpaper.net/api/");
     assert_eq!(config.callback_port, 43821);
     assert!(
         config

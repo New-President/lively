@@ -43,7 +43,7 @@ picture, a dark picture, a customisable web wallpaper with a colour control, and
 three displays (or virtual layout with negative coordinates) where noted.
 
 1. **UI-02** Drag, minimise, maximise, and close using the custom title bar. Confirm the custom title bar and Mica backdrop render cleanly and every window action works.
-2. **UI-62** Launch a fresh isolated profile with bundled content staged. Confirm the topmost 300 × 300 splash has no taskbar button, shows a busy bar, and smoothly fades in and out (~200 ms each).
+2. **UI-62** Launch a fresh isolated profile with bundled content staged. Confirm the topmost 300 × 300 splash has no taskbar button, shows a busy bar, appears at once and fades out in about half a second.
 3. **UI-10** Apply a wallpaper for the first time on the fresh profile, then apply another and reopen the UI. Confirm the teaching tip visibly points at the Control Panel button once and never returns.
 4. **UI-09** Apply and close wallpapers across Per Display, Span, and Duplicate arrangements and hover the Control Panel button. Confirm the active count, `"N active wallpapers"` tooltip, and short bounce animation (suppressed in Duplicate mode).
 5. **UI-32** Open Control Panel > Wallpaper with three monitors positioned above and left of primary. Confirm the display map visually matches the physical arrangement with numbers, previews, primary pin, and hover tooltips.
@@ -51,7 +51,7 @@ three displays (or virtual layout with negative coordinates) where noted.
 7. **THEME-02** Switch `ApplicationTheme` across System, Light, and Dark while toggling Windows Light/Dark mode. Confirm the window palette visually matches each setting and follows Windows in System mode.
 8. **THEME-14, THEME-15** In Appearance, select Default, then add and select the bright and dark custom pictures in turn. Confirm Default shows plain Mica with no image, and each custom picture sits behind a translucent overlay keeping text readable.
 9. **L10N-08** Select Arabic, Persian, and Hebrew in turn and inspect every main and Settings page. Confirm letters join properly, mixed-direction text reads in the right order, and the window keeps its unmirrored layout.
-10. **PROP-28, PROP-29** Open a colour control in Customise. Confirm the picker exposes spectrum, sliders, channel values, and hex input with no alpha control. Use the eyedropper over another application: confirm the cursor readout shows `rgb(r, g, b)`, left-click selects, and cancelling leaves both the colour and the underlying window untouched.
+10. **PROP-28, PROP-29** Open a colour control in Customise. Confirm the picker has a colour field, a hue slider and hex input, with no alpha control. Use the eyedropper over another application: confirm the cursor readout shows `rgb(r, g, b)`, left-click selects, and cancelling leaves both the colour and the underlying window untouched.
 
 ---
 
@@ -128,4 +128,4 @@ VM for `PKG-06`).
 
 1. **INST-06, INST-07** Walk the interactive Inno Setup wizard in English and a second listed language. Confirm the chosen language renders cleanly, branding and Welcome appear, there is no program-group page, and English displays the licence page.
 2. **INST-16** Uninstall interactively (and silently) across English, Russian, Spanish, Chinese, and Korean installer selections with sample data present. Confirm the delete-data prompt appears in the chosen language, defaults to No, and preserves sample data when declined.
-3. **PKG-06** On an MSIX VM with no Inno installation, inspect `AppStartup` (starts disabled), enable startup in Lively to trigger Windows' interactive consent prompt, then disable it in Windows Startup Apps and retry to confirm Windows' disable is respected.
+3. **PKG-06** On an MSIX VM with no Inno installation, inspect `AppStartup` (starts disabled), enable startup in Lively (Windows shows no consent prompt to packaged desktop programs), then disable it in Windows Startup Apps and retry to confirm Windows' disable is respected.

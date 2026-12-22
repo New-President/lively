@@ -250,7 +250,7 @@ try {
     Stop-AllLively
     if ($InstallerPath -and (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
         $ip = Start-Process -FilePath $InstallerPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOAUTOLAUNCH') -Wait -PassThru
-        Write-Host "VC++ runtime installer exit=$($ip.ExitCode)"
+        Write-Host "Setup exit=$($ip.ExitCode)"
     }
     if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force }
     $null = New-Item -ItemType Directory -Path $workPkg -Force
