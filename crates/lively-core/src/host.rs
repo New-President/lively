@@ -689,11 +689,7 @@ pub fn run() -> anyhow::Result<()> {
                 && let Some(wallpapers) = state.wallpapers.as_mut()
             {
                 playback.tick(&state.settings, wallpapers)?;
-                telemetry.refresh_many(
-                    [&*wallpapers, preview.players()]
-                        .into_iter()
-                        .chain(viewers.players()),
-                );
+                telemetry.refresh_many(telemetry_players(&state, &preview, &viewers));
             }
             if msg.message == WM_TIMER && msg.hwnd == window.handle() {
                 if msg.wParam.0 == crate::screensaver::IDLE_TIMER {
@@ -782,11 +778,6 @@ pub fn run() -> anyhow::Result<()> {
                                     .encode_to_vec(),
                                 );
                             }
-                            telemetry.refresh_many(
-                                [&*wallpapers, preview.players()]
-                                    .into_iter()
-                                    .chain(viewers.players()),
-                            );
                             playback.monitor.state.displays = wallpapers
                                 .displays
                                 .iter()
@@ -1184,13 +1175,7 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
                 loads = keep;
-                if let Some(wallpapers) = state.wallpapers.as_ref() {
-                    telemetry.refresh_many(
-                        [wallpapers, preview.players()]
-                            .into_iter()
-                            .chain(viewers.players()),
-                    );
-                }
+                telemetry.refresh_many(telemetry_players(&state, &preview, &viewers));
                 if let Some(glue) = glue.as_mut() {
                     if call.method == "__player.event" {
                         match &response {
@@ -1329,14 +1314,7 @@ pub fn run() -> anyhow::Result<()> {
             subscribers.retain(subscriber_connected);
             preview.tick(&mut state);
             viewers.tick();
-            telemetry.refresh_many(
-                state
-                    .wallpapers
-                    .iter()
-                    .chain(std::iter::once(preview.players()))
-                    .chain(viewers.players())
-                    .chain(state.screensaver.iter().map(|s| &s.players)),
-            );
+            telemetry.refresh_many(telemetry_players(&state, &preview, &viewers));
             if let Some(glue) = glue.as_mut() {
                 glue.sync(&mut state)?;
             }
@@ -1630,6 +1608,19 @@ fn handle_explorer_actions(
         tracing::warn!(%error, "cannot save the layout after Explorer restarted");
     }
     Ok(outcome)
+}
+
+pub(crate) fn telemetry_players<'a>(
+    state: &'a State,
+    preview: &'a crate::preview::Preview,
+    viewers: &'a crate::viewer::Viewers,
+) -> impl Iterator<Item = &'a crate::wallpapers::Wallpapers> {
+    state
+        .wallpapers
+        .iter()
+        .chain(std::iter::once(preview.players()))
+        .chain(viewers.players())
+        .chain(state.screensaver.iter().map(|s| &s.players))
 }
 
 /// The displays as Windows reports them now, or `None` when the wallpapers already have them.

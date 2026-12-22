@@ -370,6 +370,60 @@ mod tests {
     }
 
     #[test]
+    fn rpc_refresh_keeps_screensaver_only_subscriptions() {
+        use crate::{
+            host::telemetry_players, preview::Preview, screensaver::Screensaver, state::State,
+            viewer::Viewers,
+        };
+        use windows::Win32::Foundation::HWND;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        let (web, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (native, _native_commands) = tokio::sync::mpsc::unbounded_channel();
+        let mut screensaver = Screensaver::new(HWND::default(), web.clone(), native.clone(), true);
+        screensaver.players.running.insert(
+            "saver".into(),
+            Running {
+                backend: crate::plugins::Backend::Web,
+                pid: None,
+                volume: 100,
+                id: lively_desktop::contract::WallpaperId(1),
+                model: Default::default(),
+                display: Default::default(),
+                property: String::new(),
+                exited: false,
+                ready: true,
+                paused: false,
+                hardware: false,
+                audio: true,
+                now_playing: false,
+                window: None,
+                muted: false,
+                input: Default::default(),
+                created: None,
+            },
+        );
+        state.screensaver = Some(screensaver);
+        let preview = Preview::new(HWND::default(), web.clone(), native.clone());
+        let viewers = Viewers::new(web.clone(), native);
+        let mut telemetry = Telemetry::new(&state.settings, web);
+        let (started, starts) = std::sync::mpsc::channel();
+        telemetry.audio = EventSource::new(move |_, _| started.send(()).unwrap());
+
+        telemetry.refresh(&state.screensaver.as_ref().unwrap().players);
+        starts.recv_timeout(Duration::from_secs(2)).unwrap();
+        telemetry.refresh_many(telemetry_players(&state, &preview, &viewers));
+        assert!(telemetry.audio_subscription.is_some());
+        assert_eq!(telemetry.targets.read().unwrap().audio, ["saver"]);
+
+        state.screensaver = None;
+        telemetry.refresh_many(telemetry_players(&state, &preview, &viewers));
+        assert!(telemetry.audio_subscription.is_none());
+        assert!(starts.try_recv().is_err());
+    }
+
+    #[test]
     // The main loop refreshes on every message: unchanged demand must not rebuild the target
     // lists, and a changed one must.
     fn unchanged_demand_leaves_the_targets_alone() {
