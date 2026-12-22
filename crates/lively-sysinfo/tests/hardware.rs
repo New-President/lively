@@ -46,6 +46,27 @@ fn samples_arrive_about_once_a_second_with_cpu_in_percent() {
 }
 
 #[test]
+// HW-05: the names are those of Windows' first processor and first video controller.
+fn device_names_match_windows() {
+    let sample = HardwareSampler::new().unwrap().sample().unwrap();
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(
+            r"[Console]::OutputEncoding = [Text.Encoding]::UTF8
+            (Get-ItemProperty HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0).ProcessorNameString
+            @(Get-CimInstance Win32_VideoController)[0].Name",
+        )
+        .output()
+        .unwrap();
+    let output = String::from_utf8(output.stdout).unwrap();
+    let names: Vec<_> = output.lines().map(str::trim).collect();
+    assert_eq!(names.len(), 2, "{output}");
+    assert!(!names[0].is_empty() && !names[1].is_empty(), "{output}");
+    assert_eq!(sample.name_cpu.as_deref().map(str::trim), Some(names[0]));
+    assert_eq!(sample.name_gpu.as_deref().map(str::trim), Some(names[1]));
+}
+
+#[test]
 // HW-03: available memory in MB and installed memory in MB.
 fn memory_matches_windows() {
     let mut sampler = HardwareSampler::new().unwrap();

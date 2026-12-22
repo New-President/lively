@@ -38,7 +38,7 @@ if ($PfxPath) { $PfxPath = [IO.Path]::GetFullPath($PfxPath) }
 . (Join-Path $repo 'installer/AppLocalCrt.ps1')
 # The screensaver stays at the root so its Inno sibling lookup cannot find Build\Lively.exe.
 # With no Inno installation, it then uses the App AUMID when the core is running.
-$rootFiles = @('Lively.UI.exe', 'Lively.scr', 'Lively.identity', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')
+$rootFiles = @('Lively.UI.exe', 'Lively.scr', 'Lively.identity')
 $assetNames = @('StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen')
 $assets = Join-Path $repo 'src/Lively/Lively.UI.WinUI/Assets'
 if ($Plan) {
@@ -60,8 +60,7 @@ $stage = Get-Content -Raw -LiteralPath (Join-Path $PackageDirectory 'package.jso
 if ($stage.profile -ne 'release' -or $stage.identity -ne 'Upstream') {
     throw 'Stage a release with package.ps1 -Identity Upstream.'
 }
-$required = $rootFiles | Where-Object { $_ -ne 'onnxruntime_providers_shared.dll' }
-$required += @('Lively.exe', 'Lively.Player.Web.exe', 'Lively.Player.Media.exe', 'Lively.Watchdog.exe', 'Livelycu.exe',
+$required = $rootFiles + @('Lively.exe', 'Lively.Player.Web.exe', 'Lively.Player.Media.exe', 'Lively.Watchdog.exe', 'Livelycu.exe',
     'resources\en-US.json', 'plugins\mpv\mpv.exe')
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDirectory $file) -PathType Leaf)) {

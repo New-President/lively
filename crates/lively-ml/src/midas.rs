@@ -1,95 +1,49 @@
-//! `MiDaS.cs` on ONNX Runtime, loaded when first needed.
+//! `MiDaS.cs` on RTen, a model runtime in Rust that is part of the program.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use image::RgbImage;
-use ort::environment::Environment;
-use ort::session::Session;
-use ort::value::{Tensor, ValueType};
+use rten::{Dimension, Model};
+use rten_tensor::NdTensor;
+use rten_tensor::prelude::*;
 
-use crate::{DepthEstimator, DepthMap, MlError, preprocess};
-
-/// Set once the library is loaded; ONNX Runtime allows one per process.
-static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
+use crate::{DepthEstimator, DepthMap, MlError, onnx, preprocess};
 
 fn runtime_error(error: impl std::fmt::Display) -> MlError {
     MlError::Runtime(error.to_string())
 }
 
-/// `ORT_DYLIB_PATH` if set, else `onnxruntime.dll` beside the executable.
-///
-/// The bare name is never searched for: Windows would find its own, older
-/// copy in System32.
-pub fn default_runtime_path() -> Result<PathBuf, MlError> {
-    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) {
-        return Ok(path.into());
-    }
-    let mut path = std::env::current_exe()?;
-    path.set_file_name("onnxruntime.dll");
-    Ok(path)
-}
-
-/// Loads ONNX Runtime (1.17 or later) from an absolute path.
-///
-/// Later calls keep the library that is already loaded.
-pub fn load_runtime(library: &Path) -> Result<(), MlError> {
-    let mut environment = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
-    if environment.is_some() {
-        return Ok(());
-    }
-    // `ort` panics on a bad library in some paths, so check first.
-    if !library.is_absolute() || !library.is_file() {
-        return Err(MlError::RuntimeNotFound(library.into()));
-    }
-    let built = ort::init_from(library)
-        .map_err(runtime_error)?
-        .with_telemetry(false)
-        .build()
-        .map_err(runtime_error)?;
-    *environment = Some(built);
-    Ok(())
-}
-
 /// A loaded MiDaS model.
 pub struct MiDaS {
-    session: Session,
+    model: Model,
     model_path: PathBuf,
-    input_name: String,
     width: u32,
     height: u32,
 }
 
 impl MiDaS {
-    /// Loads a model; [`load_runtime`] must have succeeded before.
     pub fn load(model_path: &Path) -> Result<Self, MlError> {
         if !model_path.is_file() {
             return Err(MlError::NotFound(model_path.into()));
         }
-        let environment = ENVIRONMENT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or(MlError::RuntimeNotLoaded)?;
-        // Match the upstream CPU depth maps even with a DirectML-capable runtime.
-        let session = Session::builder(&environment)
-            .map_err(runtime_error)?
-            .commit_from_file(model_path)
-            .map_err(runtime_error)?;
-
-        let input = session
-            .inputs()
-            .first()
-            .ok_or_else(|| MlError::Model("it has no input".into()))?;
-        let ValueType::Tensor { shape, .. } = input.dtype() else {
-            return Err(MlError::Model("the input is not a tensor".into()));
-        };
-        let (width, height) = input_size(shape)?;
-        let input_name = input.name().to_string();
+        let mut file = std::fs::read(model_path)?;
+        if let Some(upgraded) = onnx::upgrade_resize(&file) {
+            file = upgraded;
+        }
+        let model = Model::load(file).map_err(runtime_error)?;
+        let shape: Vec<i64> = model
+            .input_shape(0)
+            .ok_or_else(|| MlError::Model("it has no input with a known shape".into()))?
+            .iter()
+            .map(|dimension| match dimension {
+                Dimension::Fixed(size) => i64::try_from(*size).unwrap_or(-1),
+                Dimension::Symbolic(_) => -1,
+            })
+            .collect();
+        let (width, height) = input_size(&shape)?;
         Ok(Self {
-            session,
+            model,
             model_path: model_path.into(),
-            input_name,
             width,
             height,
         })
@@ -150,18 +104,14 @@ fn estimate_with(
 impl DepthEstimator for MiDaS {
     fn estimate(&mut self, image: &RgbImage) -> Result<DepthMap, MlError> {
         estimate_with(image, (self.width, self.height), |shape, data| {
-            let tensor = Tensor::from_array((shape, data)).map_err(runtime_error)?;
-            let outputs = self
-                .session
-                .run(ort::inputs![self.input_name.as_str() => tensor])
+            let input = NdTensor::from_data(shape, data);
+            let output = self
+                .model
+                .run_one(input.view().into(), None)
                 .map_err(runtime_error)?;
-            if outputs.len() == 0 {
-                return Err(MlError::Model("it has no output".into()));
-            }
-            let (out_shape, values) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(runtime_error)?;
-            Ok((out_shape.iter().copied().collect(), values.to_vec()))
+            let output: rten_tensor::Tensor<f32> = output.try_into().map_err(runtime_error)?;
+            let out_shape = output.shape().iter().map(|&size| size as i64).collect();
+            Ok((out_shape, output.into_data()))
         })
     }
 }
@@ -186,16 +136,6 @@ mod tests {
         assert_eq!(output_size(&[4, 8]).unwrap(), (8, 4));
         assert!(output_size(&[2, 4, 8]).is_err());
         assert!(output_size(&[8]).is_err());
-    }
-
-    #[test]
-    fn a_relative_or_missing_runtime_is_an_error_not_a_panic() {
-        for path in ["onnxruntime.dll", r"C:\no\such\onnxruntime.dll"] {
-            assert!(matches!(
-                load_runtime(Path::new(path)),
-                Err(MlError::RuntimeNotFound(_))
-            ));
-        }
     }
 
     #[test]

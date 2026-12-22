@@ -43,7 +43,7 @@ The Rust rewrite builds on Windows x64. Feature parity, performance validation, 
 * **Single shared WebView2 host:** One `Lively.Player.Web.exe` process hosts all web wallpapers with `--process-per-site` same-origin renderer sharing, with distinct wallpapers isolated and independent pause, resume, and screenshots.
 * **Centralized telemetry:** One PDH hardware sampler, WASAPI audio visualizer, and GSMTC now-playing service in `Lively.exe`—zero polling when no active wallpaper subscribes.
 * **Smart playback & pause rules:** Automatic pause on fullscreen apps, foreground app rules, battery power, power saver, or Remote Desktop sessions, plus multi-monitor `Per Display`, `Span`, and `Duplicate` layouts.
-* **Screensavers, depth wallpapers, and media:** Lightweight native `Lively.scr` stub, ONNX Runtime MiDaS depth-map generation on CPU, hardware-accelerated video decoding (`mpv`/`libVLC`/WMF), and D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports (with automatic software encode and pure-Rust WebP decode fallbacks).
+* **Screensavers, depth wallpapers, and media:** Lightweight native `Lively.scr` stub, MiDaS depth-map generation on CPU, hardware-accelerated video decoding (`mpv`/`libVLC`/WMF), and D3D11 GPU `BGRA → NV12` + hardware Media Foundation H.264 transcoding for animated WebP imports (with automatic software encode and pure-Rust WebP decode fallbacks).
 * **Drop-in upstream data & API compatibility:** Loads and saves upstream `Settings.json`, `WallpaperLayout.json`, `ScreenSaverLayout.json`, `AppRules.json`, `LivelyInfo.json`, `LivelyProperties.json`, and `.zip` packages while preserving unknown JSON fields. Supports upstream CLI verbs (`Livelycu.exe`), gRPC named-pipe services, and all JavaScript callbacks (`livelyPropertyListener`, `livelySystemInformation`, `livelyAudioListener`, `livelyCurrentTrack`, `livelyWallpaperPlaybackChanged`).
 
 ---
@@ -81,7 +81,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full process and IPC de
 | `lively-sysinfo` | Centralized PDH hardware usage, WASAPI FFT audio visualizer, and GSMTC now-playing monitor |
 | `lively-shell` | System tray icon/menu, taskbar accent theming, startup registration |
 | `lively-gallery` | Gallery API client, cache, and wallpaper downloads |
-| `lively-ml` | ONNX Runtime MiDaS depth inference and depth-wallpaper packaging |
+| `lively-ml` | MiDaS depth inference with RTen and depth-wallpaper packaging |
 | `lively-core` | Main service host orchestrating players, RPC, preview staging, updater, and screensaver |
 | `lively-ui` | Slint Fluent GUI application |
 | `lively-player-web` | Shared WebView2 wallpaper host |

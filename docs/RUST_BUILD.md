@@ -9,7 +9,7 @@ tools and Windows SDK, and PowerShell 7.2 or later. Web wallpapers require the
 Evergreen WebView2 Runtime. The executables need no separate Visual C++ runtime;
 a release package carries the DLLs that mpv and ONNX Runtime need. The web loader is statically linked; no WebView2Loader.dll is
 required. UI locale files are external and must stay beside the UI in `resources/`.
-A release package also needs mpv, ONNX Runtime and their notices in one
+A release package also needs mpv and its notices in one
 folder, passed as `-RuntimeDirectory`; the script names every file that is missing.
 The same folder holds upstream's themes in `bundle/themes` and, in `bundle/wallpapers`, the
 `0.zip` and `download.json` that `scripts/build-wallpaper-packs.py` makes from upstream's

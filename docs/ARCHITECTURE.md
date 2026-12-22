@@ -155,10 +155,11 @@ can be read by upstream.
 
 ### lively-ml
 
-Depth estimation with ONNX Runtime 1.17 or later, loaded only when needed. It is
-loaded by full path (`ORT_DYLIB_PATH`, or beside the program), because System32
-holds an older copy. The model comes from upstream's `lively-ml-models` releases,
-which publish no separate checksum.
+Depth estimation with RTen, a model runtime in Rust that is part of the interface
+program. Its depth values differ from ONNX Runtime's by at most 0.000002 of the full
+range. RTen does not read the `Resize` nodes of the model's old file version, so
+`onnx.rs` updates them in memory. The model comes from upstream's `lively-ml-models`
+releases, which publish no separate checksum.
 
 ### lively-player-media
 
@@ -268,7 +269,6 @@ Reasons for differences named above:
 | `LIVELY_DATA_DIR` | data folder |
 | `LIVELY_WEB_PLAYER`, `LIVELY_MEDIA_PLAYER`, `LIVELY_WATCHDOG`, `LIVELY_UI` | path of that program |
 | `LIVELY_MPV`, `LIVELY_VLC`, `LIVELY_LIBVLC_DIR` | mpv, VLC and the libVLC folder; default is under `plugins/` |
-| `ORT_DYLIB_PATH` | ONNX Runtime library |
 | `LIVELY_MEDIA_CONVERT_FORCE_CPU` | `1` converts animated pictures without the GPU |
 | `LIVELY_UI_TEST_PIPE` | pipe the UI connects to; the core sets it for its own UI |
 | `LIVELY_UPDATE_LOOPBACK_URL` | local update server; needs the feature `test-loopback-updater` |
@@ -292,7 +292,7 @@ cargo test -p lively-core --test rpc -- --ignored --test-threads=1
 | lively-core `web_real`, `web_e2e`, `web_close`, `web_input` | `LIVELY_WEB_PLAYER` and the WebView2 runtime |
 | lively-core `native_media` | the media player, `LIVELY_MPV`, `LIVELY_LIBVLC_DIR` |
 | lively-player-media `native_players` | `LIVELY_TEST_MPV_EXE`, `LIVELY_TEST_LIBVLC_DIR` |
-| lively-ml `inference` | `ORT_DYLIB_PATH`, `LIVELY_MIDAS_MODEL`; files from `tests/fetch-midas-reference.ps1` |
+| lively-ml `inference` | `LIVELY_MIDAS_MODEL`; files from `tests/fetch-midas-reference.ps1` |
 | lively-common `upstream_metadata` | `LIVELY_UPSTREAM_DATA_SAMPLES`, `LIVELY_UPSTREAM_WALLPAPER_BUNDLES` |
 | lively-sysinfo `hardware`, `audio` | a GPU, a network connection, an audio output; plays a quiet tone |
 | lively-desktop `supervised_create_real_workerw` | a throwaway Windows session, because it changes the real desktop layer |

@@ -13,8 +13,7 @@ The application is GPL-3.0-only (root LICENSE and Cargo.toml). Distribute the ex
 | VLC executable and plugins | GPL-2.0-or-later for VLC; plugin/codec licences vary | Exact source, build scripts, notices and licence texts; unconfirmed until payload selected |
 | mpv executable | GPL-2.0-or-later normally; some builds use LGPL configuration, FFmpeg/codec licences vary | Audit selected build; provide matching source/build configuration and notices; unconfirmed until payload selected |
 | libmpv | Not used: Rust media uses mpv.exe JSON IPC, no libmpv import/link | Do not bundle an unused libmpv DLL |
-| ONNX Runtime | MIT upstream | Copyright, licence and ThirdPartyNotices for exact build; no general source offer; selected build not supplied |
-| Depth model weights | Separate model licences, not covered by ONNX Runtime's MIT licence | Not automatically bundled; obtain and audit exact model licence before redistribution |
+| Depth model weights | Separate model licences | Not automatically bundled; obtain and audit exact model licence before redistribution |
 | Wallpapers/themes | Release staging requires `bundle/wallpapers` and `bundle/themes` in the runtime payload. `scripts/build-wallpaper-packs.py` splits upstream's wallpapers into the shipped `0.zip` and the downloaded packs | Each wallpaper keeps its licence file. Matrix Rain has none in upstream either; its source is in its `LivelyInfo.json` |
 
 Release staging requires THIRD_PARTY_NOTICES.txt in the caller-supplied runtime tree. Its existence is checked, its legal completeness is not. Native libraries are not downloaded by the packager.
@@ -289,7 +288,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | lazy_static 1.5.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | libc 0.2.191 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | libloading 0.8.9 | ISC | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| libloading 0.9.1 | ISC | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | libm 0.2.16 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | libredox 0.1.25 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | libseat 0.2.4 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -314,7 +312,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | lyon_geom 1.0.20 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | lyon_path 1.0.19 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | matchit 0.8.4 | MIT AND BSD-3-Clause | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| matrixmultiply 0.3.11 | MIT/Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | memchr 2.8.4 | Unlicense OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | memmap2 0.9.12 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | memoffset 0.9.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -334,7 +331,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | naga-types 30.0.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | native-tls 0.2.18 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | natord 1.0.9 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| ndarray 0.17.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ndk 0.9.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ndk-context 0.1.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ndk-sys 0.6.0+11769913 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -344,6 +340,7 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | num-complex 0.4.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num-integer 0.1.47 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num-traits 0.2.19 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| num_cpus 1.17.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num_enum 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num_enum_derive 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | objc-sys 0.3.5 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -382,8 +379,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | orbclient 0.3.55 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ordered-float 5.5.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ordered-stream 0.2.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| ort 2.0.0-rc.15 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| ort-sys 2.0.0-rc.15 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | owned_ttf_parser 0.25.3 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | parking 2.2.1 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | parking_lot 0.12.5 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -439,7 +434,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | range-alloc 0.1.5 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | raw-window-metal 1.1.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| rawpointer 0.2.1 | MIT/Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rayon 1.12.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rayon-core 1.13.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | read-fonts 0.41.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -458,6 +452,15 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | rowan 0.17.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | roxmltree 0.21.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rspolib 0.1.2 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-base 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-gemm 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-onnx 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-parallel 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-shape-inference 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-simd 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-tensor 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| rten-vecmath 0.28.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustc-hash 1.1.0 | Apache-2.0/MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustc-hash 2.1.5 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustc_version 0.4.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -575,6 +578,7 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | try-lock 0.2.5 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ttf-parser 0.25.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | typed-index-collections 3.5.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| typeid 1.0.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | typenum 1.20.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | udev 0.9.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | uds_windows 1.2.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |

@@ -174,7 +174,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | HW-02 | `sysinfo/tests/hardware.rs`: `active_gpu_load_matches_the_wildcard_query`\* | |
 | HW-03 | `sysinfo/tests/hardware.rs`: `memory_matches_windows` | |
 | HW-04 | `sysinfo/tests/hardware.rs`: `network_card_carries_the_route_and_reads_pdh_rates`, `active_network_download_matches_byte_rates`\* | Difference: the card with the default route is used. |
-| HW-05 | None today | Compared once by hand with the devices that Windows lists. |
+| HW-05 | `sysinfo/tests/hardware.rs`: `device_names_match_windows` | |
 | INP-01 | `desktop/src/tests.rs`: `input_modes` | |
 | INP-02 | `scripts/sandbox-verify-part2-b.ps1`: `INP-02` | |
 | INP-03 | `scripts/sandbox-verify-part2-b.ps1`: `INP-03` | |
@@ -299,7 +299,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | ML-05 | `ml/tests/wallpaper.rs`: `writes_the_files_the_template_expects` | |
 | ML-06 | `ml/tests/wallpaper.rs`: `thumbnail_fills_the_frame_with_a_centred_crop`; `ui/src/main.rs`: `depth_wallpaper_receives_localized_description_and_core_version` | |
 | ML-07 | `ui/src/main.rs`: `depth_dialog_previews_before_adding_and_applying` | |
-| ML-08 | `ml/tests/inference.rs`: `a_corrupt_onnx_model_returns_the_runtime_error_without_a_wallpaper`\*; `ml/tests/wallpaper.rs`: `a_failure_removes_the_unfinished_folder` | |
+| ML-08 | `ml/tests/inference.rs`: `a_corrupt_onnx_model_returns_the_runtime_error_without_a_wallpaper`; `ml/tests/wallpaper.rs`: `a_failure_removes_the_unfinished_folder` | |
 | MPV-01 | `player-media/tests/contracts.rs`: `mpv_arguments_match_upstream_and_preserve_preview_gif_color_space_settings` | |
 | MPV-02 | `player-media/tests/mpv_player.rs`: `commands_reach_mpv_and_close_quits`, `every_player_has_its_own_pipe` | |
 | MPV-03 | `player-media/tests/contracts.rs`: `mpv_arguments_match_upstream_and_preserve_preview_gif_color_space_settings` | |

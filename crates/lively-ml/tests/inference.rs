@@ -6,10 +6,7 @@
 use std::path::Path;
 
 use image::{Rgb, RgbImage};
-use lively_ml::{
-    DepthEstimator, DepthWallpaper, MiDaS, MlError, create_depth_wallpaper, default_runtime_path,
-    load_runtime,
-};
+use lively_ml::{DepthEstimator, DepthWallpaper, MiDaS, MlError, create_depth_wallpaper};
 
 /// Protocol buffers, just enough of them for ONNX.
 mod pb {
@@ -73,9 +70,7 @@ fn mean_model(height: u64, width: u64) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "needs ONNX Runtime 1.17+: set ORT_DYLIB_PATH to onnxruntime.dll and run with --ignored"]
 fn runs_a_non_square_model() {
-    load_runtime(&default_runtime_path().unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mean.onnx");
     std::fs::write(&path, mean_model(2, 4)).unwrap();
@@ -104,12 +99,14 @@ fn runs_a_non_square_model() {
 }
 
 #[test]
-#[ignore = r#"Windows x64, pwsh 7.4+; with $midas set to a fresh folder, fetch with `pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination $midas`, then run `$env:LIVELY_MIDAS_MODEL = Join-Path $midas 'model.onnx'; $env:ORT_DYLIB_PATH = Join-Path $midas 'onnxruntime.dll'; cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1`"#]
+#[ignore = r#"Windows x64, pwsh 7.4+; with $midas set to a fresh folder, fetch with `pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination $midas`, then run `$env:LIVELY_MIDAS_MODEL = Join-Path $midas 'model.onnx'; cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1`"#]
 fn midas_depth_matches_upstream() {
-    let runtime = default_runtime_path().unwrap();
-    load_runtime(&runtime).unwrap();
+    // The original runtime's files lie beside the model.
     let model_path = std::env::var_os("LIVELY_MIDAS_MODEL").unwrap();
-    let mut model = MiDaS::load(Path::new(&model_path)).unwrap();
+    let model_path = Path::new(&model_path);
+    let started = std::time::Instant::now();
+    let mut model = MiDaS::load(model_path).unwrap();
+    println!("load {:?}", started.elapsed());
     assert_eq!(model.input_size(), (256, 256));
 
     let reference = tempfile::tempdir().unwrap();
@@ -143,8 +140,8 @@ fn midas_depth_matches_upstream() {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/midas-reference.ps1"
         ))
-        .arg(&model_path)
-        .arg(runtime.parent().unwrap())
+        .arg(model_path)
+        .arg(model_path.parent().unwrap())
         .arg(reference.path())
         .output()
         .unwrap();
@@ -161,7 +158,9 @@ fn midas_depth_matches_upstream() {
             .unwrap()
             .into_rgb8();
         assert_eq!(image.dimensions(), (width, height));
+        let started = std::time::Instant::now();
         let map = model.estimate(&image).unwrap();
+        println!("{fixture}: {:?}", started.elapsed());
         assert_eq!((map.width, map.height), (256, 256));
         assert_eq!((map.original_width, map.original_height), (width, height));
         let expected =
@@ -184,9 +183,7 @@ fn midas_depth_matches_upstream() {
 }
 
 #[test]
-#[ignore = "needs ONNX Runtime 1.17+: set ORT_DYLIB_PATH to onnxruntime.dll and run with --ignored"]
 fn a_corrupt_onnx_model_returns_the_runtime_error_without_a_wallpaper() {
-    load_runtime(&default_runtime_path().unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.onnx");
     std::fs::write(&model, b"invalid ONNX protobuf").unwrap();
@@ -213,4 +210,71 @@ fn a_corrupt_onnx_model_returns_the_runtime_error_without_a_wallpaper() {
     });
     assert!(matches!(result, Err(MlError::Runtime(message)) if !message.is_empty()));
     assert!(!destination.exists());
+}
+
+/// `Resize` as in the MiDaS file: operator set 10, twice the size, linear.
+fn resize_10_model() -> Vec<u8> {
+    let axes = [pb::bytes(1, b"axes"), pb::int(8, 1), pb::int(20, 7)].concat();
+    let mean = [
+        pb::bytes(1, b"image"),
+        pb::bytes(2, b"grey"),
+        pb::bytes(4, b"ReduceMean"),
+        pb::bytes(5, &axes),
+    ]
+    .concat();
+    let mode = [
+        pb::bytes(1, b"mode"),
+        pb::bytes(4, b"linear"),
+        pb::int(20, 3),
+    ]
+    .concat();
+    let resize = [
+        pb::bytes(1, b"grey"),
+        pb::bytes(1, b"scales"),
+        pb::bytes(2, b"depth"),
+        pb::bytes(4, b"Resize"),
+        pb::bytes(5, &mode),
+    ]
+    .concat();
+    // TensorProto: dims, data_type (1 = float), name, raw_data.
+    let scales: Vec<u8> = [1f32, 1., 2., 2.]
+        .iter()
+        .flat_map(|scale| scale.to_le_bytes())
+        .collect();
+    let scales = [
+        pb::int(1, 4),
+        pb::int(2, 1),
+        pb::bytes(8, b"scales"),
+        pb::bytes(9, &scales),
+    ]
+    .concat();
+    let graph = [
+        pb::bytes(1, &mean),
+        pb::bytes(1, &resize),
+        pb::bytes(2, b"resize"),
+        pb::bytes(5, &scales),
+        pb::bytes(11, &value_info("image", &[1, 3, 1, 2])),
+        pb::bytes(12, &value_info("depth", &[1, 1, 2, 4])),
+    ]
+    .concat();
+    [
+        pb::int(1, 5),
+        pb::bytes(7, &graph),
+        pb::bytes(8, &pb::int(2, 10)),
+    ]
+    .concat()
+}
+
+#[test]
+fn an_old_resize_keeps_its_own_coordinate_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resize.onnx");
+    std::fs::write(&path, resize_10_model()).unwrap();
+    let image = RgbImage::from_fn(2, 1, |x, _| Rgb([x as u8 * 200; 3]));
+    let map = MiDaS::load(&path).unwrap().estimate(&image).unwrap();
+    assert_eq!((map.width, map.height), (4, 2));
+    // Version 11's default rule would give 0, 0.25, 0.75, 1.
+    for (depth, expected) in map.depth.iter().zip([0., 0.5, 1., 1., 0., 0.5, 1., 1.]) {
+        assert!((depth - expected).abs() < 1e-6, "{:?}", map.depth);
+    }
 }

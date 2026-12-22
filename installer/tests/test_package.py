@@ -51,7 +51,7 @@ class Packaging(unittest.TestCase):
    before=(out/'package.json').read_bytes();r=self.invoke(*args)
    self.assertNotEqual(r.returncode,0);self.assertIn('Output already exists',r.stderr);self.assertEqual(before,(out/'package.json').read_bytes())
    r=self.invoke('-TargetDirectory',target,'-OutputDirectory',t/'release')
-   self.assertNotEqual(r.returncode,0);self.assertIn('release',r.stderr);self.assertIn('onnxruntime.dll',r.stderr);self.assertFalse((t/'release').exists())
+   self.assertNotEqual(r.returncode,0);self.assertIn('release',r.stderr);self.assertIn('plugins/mpv/mpv.exe',r.stderr);self.assertFalse((t/'release').exists())
  def test_identity_marker_in_packages(self):
   src=identity_source()
   self.assertIn('pub const MARKER_FILE: &str = "Lively.identity";',src)
@@ -83,7 +83,7 @@ class Packaging(unittest.TestCase):
    t=Path(temp);target=t/'target';(target/'release').mkdir(parents=True);runtime=t/'runtime'
    fixture=Path(os.environ['SystemRoot'])/'System32/where.exe'
    for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:shutil.copyfile(fixture,target/'release'/n)
-   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','libvlc/win-x64/libvlc.dll','libvlc/win-x64/libvlccore.dll','libvlc/win-x64/plugins/p.dll','onnxruntime.dll','THIRD_PARTY_NOTICES.txt']:
+   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','libvlc/win-x64/libvlc.dll','libvlc/win-x64/libvlccore.dll','libvlc/win-x64/plugins/p.dll','THIRD_PARTY_NOTICES.txt']:
     (runtime/n).parent.mkdir(parents=True,exist_ok=True)
     if n.endswith('.txt'):(runtime/n).write_bytes(b'fixture')
     else:shutil.copyfile(fixture,runtime/n)
@@ -99,21 +99,20 @@ class Packaging(unittest.TestCase):
    redist=max((vc/'VC/Redist/MSVC').glob('*/x64/Microsoft.VC*.CRT'),
     key=lambda p:tuple(map(int,p.parent.parent.name.split('.'))))
    # The 140_1 DLL imports msvcp140.dll, which in turn imports vcruntime140_1.dll.
-   shutil.copyfile(redist/'msvcp140_1.dll',runtime/'onnxruntime.dll')
    shutil.copyfile(redist/'msvcp140_1.dll',runtime/'plugins/mpv/mpv.exe')
    r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
    for n in ['bundle/wallpapers/1.zip','bundle/themes/1.zip']:self.assertEqual((t/'out'/n).read_bytes(),b'z')
-   for directory in [t/'out',t/'out/plugins/mpv']:
-    for n in ['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll']:
-     self.assertEqual((directory/n).read_bytes(),(redist/n).read_bytes())
-    self.assertFalse((directory/'msvcp140_1.dll').exists())
+   for n in ['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll']:
+    self.assertEqual((t/'out/plugins/mpv'/n).read_bytes(),(redist/n).read_bytes())
+    self.assertFalse((t/'out'/n).exists())
+   self.assertFalse((t/'out/plugins/mpv/msvcp140_1.dll').exists())
    self.assertFalse((t/'out/plugins/vlc/vcruntime140.dll').exists())
    self.assertTrue(json.loads((t/'out/package.json').read_text(encoding='utf-8-sig'))['appLocalCrt'])
  def test_vlc_is_optional_and_shared(self):
   with tempfile.TemporaryDirectory(prefix='lively-installer-test-') as temp:
    t=Path(temp);target=t/'target';(target/'debug').mkdir(parents=True);runtime=t/'runtime'
    for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:(target/'debug'/n).write_bytes(b'x')
-   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','onnxruntime.dll','THIRD_PARTY_NOTICES.txt','libvlc/NOTICE.txt']:
+   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','THIRD_PARTY_NOTICES.txt','libvlc/NOTICE.txt']:
     (runtime/n).parent.mkdir(parents=True,exist_ok=True);(runtime/n).write_bytes(n.encode())
    for root in ['plugins/vlc','libvlc/win-x64']:
     for n in ['libvlc.dll','libvlccore.dll','plugins/p.dll']:

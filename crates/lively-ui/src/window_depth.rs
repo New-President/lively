@@ -227,17 +227,6 @@ fn show_progress(ui: &MainWindow, bytes: u64, total: Option<u64>) {
 }
 
 fn load_estimator(model: &Path) -> Result<Box<dyn DepthEstimator>, MlError> {
-    if !model.is_file() {
-        return Err(MlError::NotFound(model.into()));
-    }
-    load_estimator_from(model, &lively_ml::default_runtime_path()?)
-}
-
-pub(super) fn load_estimator_from(
-    model: &Path,
-    runtime: &Path,
-) -> Result<Box<dyn DepthEstimator>, MlError> {
-    lively_ml::load_runtime(runtime)?;
     Ok(Box::new(lively_ml::MiDaS::load(model)?))
 }
 

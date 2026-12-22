@@ -68,7 +68,7 @@ if ($Plan) {
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
 $required = @($files.Source) + @((Join-Path $resources 'en-US.json'), (Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
-$runtimeRequired = @('plugins/mpv/mpv.exe', 'onnxruntime.dll')
+$runtimeRequired = @('plugins/mpv/mpv.exe')
 if ($IncludeVlc) { $runtimeRequired += @('plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'libvlc/win-x64/plugins') }
 # The core unpacks the bundled wallpapers and themes from these zip folders on first run.
 $bundleRequired = @('bundle/wallpapers', 'bundle/themes')
@@ -80,7 +80,7 @@ if ($RuntimeDirectory) {
     if ($Profile -eq 'release') { $required += @($bundleRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ }) }
     # Refuse collisions: optional payload may never replace app binaries/resources.
     foreach ($entry in Get-ChildItem -LiteralPath $RuntimeDirectory -ErrorAction SilentlyContinue) {
-        if ($entry.Name -notin @('plugins','libvlc','onnxruntime.dll','onnxruntime_providers_shared.dll','THIRD_PARTY_NOTICES.txt','bundle','licenses')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
+        if ($entry.Name -notin @('plugins','libvlc','THIRD_PARTY_NOTICES.txt','bundle','licenses')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
     }
 }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })

@@ -3721,25 +3721,19 @@ mod command_integration {
 
     #[cfg(windows)]
     #[test]
-    fn depth_dialog_reports_a_missing_runtime_without_publishing() {
-        if !in_own_process("depth_dialog_reports_a_missing_runtime_without_publishing") {
+    fn depth_dialog_reports_an_unusable_model_without_publishing() {
+        if !in_own_process("depth_dialog_reports_an_unusable_model_without_publishing") {
             return;
         }
         let h = depth_harness();
         install_depth_fixture(&h);
-        h.app.state().depth.estimator = Some(|model| {
-            window_depth::load_estimator_from(
-                model,
-                &model.with_file_name("absent-onnxruntime.dll"),
-            )
-        });
+        // The fixture's model is no ONNX file, so the real loader refuses it.
+        h.app.state().depth.estimator = None;
         open_depth(&h);
         assert!(h.window.get_depth_error().is_empty());
         h.window.invoke_action("depth-run".into(), "".into());
-        h.until("runtime error", || {
-            h.window
-                .get_depth_error()
-                .contains("ONNX Runtime not found")
+        h.until("model error", || {
+            h.window.get_depth_error().contains("depth model: ")
         });
         assert!(!h.window.get_depth_busy());
         assert_eq!(h.window.get_page(), "Depth wallpaper");
