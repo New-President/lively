@@ -1,0 +1,23 @@
+name: FFmpeg for the video player
+
+on:
+  push:
+    branches: [video-player]
+    paths: ['scripts/ffmpeg/**', '.github/workflows/ffmpeg.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy gcc-mingw-w64-x86-64 nasm meson ninja-build pkg-config
+      - run: bash scripts/ffmpeg/build.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg
+          path: out
