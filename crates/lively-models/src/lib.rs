@@ -67,19 +67,11 @@ macro_rules! numeric_enum {
     }
 }
 
-numeric_enum! { WallpaperCreateType { none = 0, depthmap = 1 } }
-
 numeric_enum! { AppRules { pause = 0, ignore = 1, kill = 2 } }
 
 numeric_enum! { AppTheme { Auto = 0, Light = 1, Dark = 2 } }
 
 numeric_enum! { AppThemeBackground { default_mica = 0, default_acrylic = 1, dynamic = 2, custom = 3 } }
-
-numeric_enum! { AudioPauseAlgorithm { none = 0, cursor = 1, primaryscreen = 2 } }
-
-numeric_enum! { ContentPageType { library = 0, gallery = 1, appupdate = 2, settingsGeneral = 3, settingsPerformance = 4, settingsWallpaper = 5, settingsScreensaver = 6, settingsSystem = 7 } }
-
-numeric_enum! { DialogPageType { controlPanelWallpaper = 0, controlPanelScreensaver = 1, controlPanelCustomise = 2 } }
 
 numeric_enum! { DisplayAudioMode { selection = 0, all = 1 } }
 
@@ -99,8 +91,6 @@ numeric_enum! { LivelyPicturePlayer { picture = 0, winApi = 1, mpv = 2, wmf = 3 
 
 numeric_enum! { LivelyWebBrowser { cef = 0, webview2 = 1 } }
 
-numeric_enum! { PlaybackPolicy { automatic = 0, alwaysPaused = 1 } }
-
 numeric_enum! { ProcessMonitorAlgorithm { foreground = 0, all = 1, gamemode = 2, grid = 3 } }
 
 numeric_enum! { ScreensaverIdleTime { none = 0, min1 = 1, min2 = 2, min3 = 3, min5 = 5, min10 = 10, min15 = 15, min20 = 20, min25 = 25, min30 = 30, min45 = 45, min60 = 60, min120 = 120 } }
@@ -113,23 +103,13 @@ numeric_enum! { TargetColorspaceHintMode { target = 0, source = 1, sourceDynamic
 
 numeric_enum! { TaskbarTheme { none = 0, clear = 1, blur = 2, fluent = 3, color = 4, wallpaper = 5, wallpaperFluent = 6 } }
 
-numeric_enum! { UpdateWallpaperType { changed = 0, remove = 1, done = 2 } }
-
 numeric_enum! { WallpaperArrangement { per = 0, span = 1, duplicate = 2 } }
 
 numeric_enum! { WallpaperScaler { none = 0, fill = 1, uniform = 2, uniformFill = 3, auto = 4 } }
 
 numeric_enum! { WallpaperType { app = 0, web = 1, webaudio = 2, url = 3, bizhawk = 4, unity = 5, godot = 6, video = 7, gif = 8, unityaudio = 9, videostream = 10, picture = 11 } }
 
-numeric_enum! { WebContentType { none = 0, shadertoy = 1, youtube = 2, generic = 3 } }
-
-numeric_enum! { WebPageType { online = 0, local = 1 } }
-
-numeric_enum! { ReportType { Other = 0, WrongGenre = 1, NudityViolence = 2, CopyrightViolation = 3, Spam = 4 } }
-
 numeric_enum! { SortingType { AllTimeTop = 0, Newest = 1, Trending = 2 } }
-
-numeric_enum! { VoteType { Downvote = 0, Upvote = 1 } }
 
 numeric_enum! { ConsoleMessageType { log = 0, error = 1, console = 2 } }
 
@@ -140,8 +120,6 @@ numeric_enum! { ScreenshotFormat { jpeg = 0, png = 1, webp = 2, bmp = 3 } }
 numeric_enum! { AppUpdateStatus { uptodate = 0, available = 1, invalid = 2, notchecked = 3, error = 4 } }
 
 numeric_enum! { ThemeType { picture = 0, shader = 1 } }
-
-numeric_enum! { ExplorerItemType { Folder = 0, File = 1 } }
 
 model! { SettingsModel {
     app_version: Option<String> => "AppVersion" = Some(default_app_version()),
@@ -235,8 +213,6 @@ model! { SettingsModel {
 /// The Rust product's folder below `%LOCALAPPDATA%` (`lively_common::Identity::Rust`).
 /// A default must never point at an installed upstream Lively.
 pub const RUST_DATA_FOLDER: &str = "Lively Wallpaper Rust";
-/// Upstream's folder, for a fixture or a deliberate replacement install only.
-pub const UPSTREAM_DATA_FOLDER: &str = "Lively Wallpaper";
 
 fn default_wallpaper_dir() -> String {
     std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
@@ -245,38 +221,6 @@ fn default_wallpaper_dir() -> String {
         .to_string_lossy()
         .into_owned()
 }
-impl SettingsModel {
-    /// Supply host assembly version and local application-data root explicitly, with
-    /// upstream's data folder: the layout of a legacy fixture. A real default profile uses
-    /// [`Self::for_data_folder`] with [`RUST_DATA_FOLDER`].
-    pub fn for_environment(
-        version: impl Into<String>,
-        local_app_data: impl AsRef<std::path::Path>,
-    ) -> Self {
-        Self::for_data_folder(version, local_app_data, UPSTREAM_DATA_FOLDER)
-    }
-    /// As [`Self::for_environment`], naming the data folder below the local application-data
-    /// root.
-    pub fn for_data_folder(
-        version: impl Into<String>,
-        local_app_data: impl AsRef<std::path::Path>,
-        folder: &str,
-    ) -> Self {
-        Self {
-            app_version: Some(version.into()),
-            wallpaper_dir: Some(
-                local_app_data
-                    .as_ref()
-                    .join(folder)
-                    .join("Library")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            ..Self::default()
-        }
-    }
-}
-
 model! { LivelyInfoModel {
     app_version: Option<String> => "AppVersion" = Some(default_app_version()),
     title: Option<String> => "Title" = None,
@@ -356,20 +300,6 @@ model! { LibraryModel {
     title: Option<String> => "Title" = None,
     author: Option<String> => "Author" = None,
     desc: Option<String> => "Desc" = None,
-} }
-
-model! { LanguageModel {
-    display_name: Option<String> => "DisplayName" = None,
-    code: Option<String> => "Code" = None,
-} }
-
-model! { ScreenLayoutModel {
-    screen: Option<DisplayMonitor> => "Screen" = None,
-    normalized_bounds: Rectangle => "NormalizedBounds" = Default::default(),
-    is_selected: bool => "IsSelected" = Default::default(),
-    screen_image_path: Option<String> => "ScreenImagePath" = None,
-    lively_property_path: Option<String> => "LivelyPropertyPath" = None,
-    screen_title: Option<String> => "ScreenTitle" = None,
 } }
 
 model! { HardwareUsageEventArgs {
@@ -851,25 +781,6 @@ impl DisplayMonitor {
     pub fn same_device(&self, other: &Self) -> bool {
         self.device_id == other.device_id
     }
-}
-impl LibraryModel {
-    /// Set the display title, replacing blank or null text with upstream's placeholder.
-    pub fn set_title(&mut self, value: Option<String>) {
-        self.title = Some(library_text(value))
-    }
-    /// Set the displayed author, replacing blank or null text with a placeholder.
-    pub fn set_author(&mut self, value: Option<String>) {
-        self.author = Some(library_text(value))
-    }
-    /// Set the displayed description, replacing blank or null text with a placeholder.
-    pub fn set_desc(&mut self, value: Option<String>) {
-        self.desc = Some(library_text(value))
-    }
-}
-fn library_text(value: Option<String>) -> String {
-    value
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "---".into())
 }
 
 /// Numeric assembly version understood by upstream System.Version consumers.

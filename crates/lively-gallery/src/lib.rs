@@ -25,8 +25,8 @@ pub use error::GalleryError;
 pub use install::{Downloads, IDLE_PROGRESS_TEXT, InstallDirs, Installed, progress_text, unpack};
 pub use login::AuthProvider;
 pub use models::{
-    ApiResponse, HealthInfo, HealthResult, Page, ProfileDto, ReportModel, ReportType, SortingType,
-    TokensModel, VoteType, WallpaperDto, WallpaperType, api_errors,
+    ApiResponse, Page, ProfileDto, SortingType, TokensModel, WallpaperDto, WallpaperType,
+    api_errors,
 };
 pub use search::{SearchQuery, SearchQueryBuilder};
 pub use session::{

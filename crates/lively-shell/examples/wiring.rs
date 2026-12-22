@@ -30,7 +30,7 @@ fn start_up(paths: &CommonPaths) -> std::io::Result<logging::RunLog> {
     }
     // The real core then calls, unless it runs without a desktop:
     // native::system::apply_windows_startup(
-    //     startup::RUN_VALUE_NAME, settings.startup, &std::env::current_exe()?)
+    //     identity.run_value(), settings.startup, &std::env::current_exe()?)
     Ok(log)
 }
 

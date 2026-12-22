@@ -1,6 +1,5 @@
 //! URL sanitation and embedded web content identification.
 use crate::{Error, Result};
-use lively_models::WebContentType;
 use sha1::{Digest, Sha1};
 use std::path::Path;
 use url::Url;
@@ -173,19 +172,6 @@ pub fn shadertoy_id(address: &str) -> Option<String> {
     segments
         .find(|segment| !segment.is_empty())
         .map(str::to_owned)
-}
-/// Identify an embedded shader, YouTube video, generic URL, or empty input.
-pub fn content_type(address: &str) -> (WebContentType, Option<String>) {
-    if address.is_empty() {
-        return (WebContentType::none, None);
-    }
-    if let Some(id) = shadertoy_id(address) {
-        return (WebContentType::shadertoy, Some(id));
-    }
-    if let Some(id) = youtube_id(address) {
-        return (WebContentType::youtube, Some(id));
-    }
-    (WebContentType::generic, None)
 }
 
 /// Recognize supported YouTube and Bilibili stream URLs.

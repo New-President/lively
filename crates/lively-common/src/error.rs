@@ -15,8 +15,6 @@ pub enum Error {
     Cancelled,
     #[error("HTTP error: {0}")]
     Http(String),
-    #[error("screen not found: {0}")]
-    ScreenNotFound(String),
     #[error("invalid wallpaper file: {0}")]
     WallpaperFile(String),
     #[error("wallpaper not allowed: {0}")]
@@ -25,12 +23,6 @@ pub enum Error {
     WallpaperNotFound(String),
     #[error("wallpaper plugin failure: {0}")]
     WallpaperPlugin(String),
-    #[error("media codec missing: {0}")]
-    WallpaperPluginMediaCodec(String),
-    #[error("wallpaper plugin missing: {0}")]
-    WallpaperPluginNotFound(String),
-    #[error("WebView2 missing: {0}")]
-    WallpaperWebView2NotFound(String),
     #[error("WorkerW unavailable: {0}")]
     WorkerW(String),
     #[cfg(windows)]

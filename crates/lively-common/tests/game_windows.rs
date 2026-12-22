@@ -1,15 +1,15 @@
 //! APP-03 and APP-04: Godot `Engine` window-class lookup and Unity `"Play!"` dialog dismissal.
 #![cfg(windows)]
 
-use lively_common::platform::system::wait_for_process_or_game_window;
+use lively_common::platform::system::probe_process_or_game_window;
 use lively_models::WallpaperType;
 use std::{
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicBool, AtomicIsize, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{Foundation::*, UI::WindowsAndMessaging::*},
@@ -17,6 +17,19 @@ use windows::{
 };
 
 static WINDOW_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Probe this process as the core's player loop does, until a window turns up.
+fn poll_for_window(kind: WallpaperType, timeout: Duration) -> Option<HWND> {
+    let deadline = Instant::now() + timeout;
+    let mut dismissed = None;
+    loop {
+        let found = probe_process_or_game_window(std::process::id(), kind, &mut dismissed).unwrap();
+        if found.is_some() || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 #[test]
 // APP-03: Godot window discovery selects the process's `Engine` class window over other windows.
@@ -105,14 +118,7 @@ fn godot_lookup_selects_engine_window_class() {
     });
 
     let (decoy, engine) = ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let cancel = AtomicBool::new(false);
-    let found = wait_for_process_or_game_window(
-        std::process::id(),
-        WallpaperType::godot,
-        Duration::from_secs(3),
-        &cancel,
-    )
-    .unwrap();
+    let found = poll_for_window(WallpaperType::godot, Duration::from_secs(3));
     let _ = stop_tx.send(());
     // SAFETY: posts scalar quit message to the test thread's owned window.
     unsafe {
@@ -257,14 +263,7 @@ fn unity_play_dialog_is_clicked_and_game_window_is_returned() {
     });
 
     let dialog = ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let found = wait_for_process_or_game_window(
-        std::process::id(),
-        WallpaperType::unity,
-        Duration::from_secs(5),
-        &cancel,
-    )
-    .unwrap();
+    let found = poll_for_window(WallpaperType::unity, Duration::from_secs(5));
     let _ = done_tx.send(());
     // SAFETY: posts scalar quit message to the test thread's dialog window.
     unsafe {
@@ -292,9 +291,7 @@ fn unity_play_dialog_is_clicked_and_game_window_is_returned() {
 // lively-core player loop runs on one current_thread runtime), and the hung dialog is neither
 // returned as the game window nor clicked a second time.
 fn unity_play_click_does_not_block_a_hung_dialog() {
-    use lively_common::platform::system::probe_process_or_game_window;
     use std::sync::atomic::AtomicU32;
-    use std::time::Instant;
 
     let _serial = WINDOW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     static CLICKS: AtomicU32 = AtomicU32::new(0);

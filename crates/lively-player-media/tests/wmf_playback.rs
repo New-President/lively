@@ -214,7 +214,7 @@ fn failed_decode_and_missing_file_send_distinct_errors_and_never_report_success(
             })
             .expect("no error report");
         assert_eq!(
-            launch::codec_error(error).is_some(),
+            error.starts_with(launch::CODEC_ERROR_PREFIX),
             missing_codec,
             "{error}"
         );

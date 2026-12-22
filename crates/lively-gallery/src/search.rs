@@ -6,22 +6,12 @@ use crate::{GalleryError, SortingType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
-    tags: Vec<String>,
-    name: Option<String>,
     page: u32,
     limit: u32,
     sorting: SortingType,
 }
 
 impl SearchQuery {
-    pub fn tags(&self) -> &[String] {
-        &self.tags
-    }
-
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-
     pub fn page(&self) -> u32 {
         self.page
     }
@@ -35,30 +25,17 @@ impl SearchQuery {
     }
 
     /// The request path relative to the API root.
-    ///
-    /// Upstream pastes the name and tags in unescaped, so an `&` or `#` in a
-    /// search cut it short; they are percent-encoded here.
     pub fn to_path(&self) -> String {
-        let mut path = format!(
+        format!(
             "gallery/search?sortBy={}&page={}&perPage={}",
             self.sorting.as_str(),
             self.page,
             self.limit
-        );
-        if let Some(name) = &self.name {
-            path.push_str("&query=");
-            path.push_str(&encode(name));
-        }
-        if !self.tags.is_empty() {
-            let tags: Vec<String> = self.tags.iter().map(|t| encode(t)).collect();
-            path.push_str("&tags=");
-            path.push_str(&tags.join(","));
-        }
-        path
+        )
     }
 }
 
-/// Defaults: trending, page 0, 25 per page, no name, no tags.
+/// Defaults: trending, page 0, 25 per page.
 #[derive(Debug, Clone)]
 pub struct SearchQueryBuilder(SearchQuery);
 
@@ -71,8 +48,6 @@ impl Default for SearchQueryBuilder {
 impl SearchQueryBuilder {
     pub fn new() -> Self {
         Self(SearchQuery {
-            tags: Vec::new(),
-            name: None,
             page: 0,
             limit: 25,
             sorting: SortingType::Trending,
@@ -81,16 +56,6 @@ impl SearchQueryBuilder {
 
     pub fn sort_by(mut self, sorting: SortingType) -> Self {
         self.0.sorting = sorting;
-        self
-    }
-
-    /// Adds to the tags already set.
-    pub fn with_tags<I, S>(mut self, tags: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.0.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
@@ -105,12 +70,6 @@ impl SearchQueryBuilder {
         }
         self.0.limit = limit;
         Ok(self)
-    }
-
-    /// Search by name.
-    pub fn with_search_query(mut self, name: impl Into<String>) -> Self {
-        self.0.name = Some(name.into());
-        self
     }
 
     pub fn build(self) -> SearchQuery {
@@ -151,13 +110,10 @@ mod tests {
             .page(3)
             .limit(10)
             .unwrap()
-            .with_search_query("rain & snow #1")
-            .with_tags(["a b", "c,d"])
-            .with_tags(["é"])
             .build();
         assert_eq!(
             query.to_path(),
-            "gallery/search?sortBy=AllTimeTop&page=3&perPage=10&query=rain%20%26%20snow%20%231&tags=a%20b,c%2Cd,%C3%A9"
+            "gallery/search?sortBy=AllTimeTop&page=3&perPage=10"
         );
     }
 

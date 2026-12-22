@@ -1,11 +1,7 @@
 //! DPI, power, package and process adapters.
-use crate::{Error, Result};
+use crate::Result;
 use lively_models::{AppTheme, ApplicationModel};
-use std::{
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
-};
+use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
         Foundation::*,
@@ -32,23 +28,10 @@ pub fn power_status() -> Result<SYSTEM_POWER_STATUS> {
 pub fn is_on_battery_status(status: Option<SYSTEM_POWER_STATUS>) -> bool {
     status.is_some_and(|s| s.ACLineStatus == 0)
 }
-/// Whether this machine is currently running on battery power (`PowerUtil.GetACPowerStatus`).
-pub fn is_on_battery() -> bool {
-    is_on_battery_status(power_status().ok())
-}
 /// Read the DPI awareness of the calling thread.
 pub fn thread_dpi_awareness() -> DPI_AWARENESS {
     // SAFETY: Both APIs inspect only the calling thread.
     unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) }
-}
-/// Read window scaling only in a per-monitor-aware thread.
-pub fn window_scale(hwnd: HWND) -> Option<f64> {
-    if thread_dpi_awareness() != DPI_AWARENESS_PER_MONITOR_AWARE {
-        return None;
-    }
-    // SAFETY: GetDpiForWindow accepts an arbitrary borrowed HWND and returns zero on failure.
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    (dpi != 0).then(|| f64::from(dpi) / 96.)
 }
 /// Read effective monitor scaling only in a per-monitor-aware thread.
 pub fn display_scale(monitor: HMONITOR) -> Result<Option<f64>> {
@@ -95,23 +78,10 @@ fn windows_theme_with(read: impl FnOnce() -> (WIN32_ERROR, u32)) -> AppTheme {
 }
 /// Return package identity, distinguishing unpackaged from unexpected API failures.
 pub fn package_full_name() -> Result<Option<String>> {
-    package_name(false)
-}
-/// Read the package family identity, or None for unpackaged processes.
-pub fn package_family_name() -> Result<Option<String>> {
-    package_name(true)
-}
-fn package_name(family: bool) -> Result<Option<String>> {
     package_name_with(|size, buffer| {
         let ptr = buffer.map(|buf| PWSTR(buf.as_mut_ptr()));
         // SAFETY: `ptr` is either None for a size query or points to `*size` writable UTF-16 units.
-        unsafe {
-            if family {
-                GetCurrentPackageFamilyName(size, ptr)
-            } else {
-                GetCurrentPackageFullName(size, ptr)
-            }
-        }
+        unsafe { GetCurrentPackageFullName(size, ptr) }
     })
 }
 fn package_name_with(
@@ -130,14 +100,6 @@ fn package_name_with(
     Ok(Some(String::from_utf16_lossy(
         &buffer[..size.saturating_sub(1) as usize],
     )))
-}
-/// Resolve the packaged LocalCache path below the supplied local-data root.
-pub fn packaged_local_app_data(local: &Path) -> Result<PathBuf> {
-    let name = package_family_name()?.ok_or_else(|| Error::InvalidInput("not packaged".into()))?;
-    Ok(local
-        .join("Packages")
-        .join(name)
-        .join("LocalCache/Local/Lively Wallpaper"))
 }
 /// Resolve filesystem virtualization; canonicalize handles Windows reparse points correctly.
 pub fn validate_and_resolve_path(path: &Path) -> Result<PathBuf> {
@@ -187,27 +149,6 @@ pub fn application_from_pid(pid: u32) -> Result<ApplicationModel> {
     let path = PathBuf::from(String::from_utf16_lossy(&path[..size as usize]));
     Ok(crate::factories::ApplicationsFactory::create_app(&path))
 }
-/// Wait with an actual deadline and cancellation; never blocks indefinitely in WaitForInputIdle.
-pub fn wait_for_process_window(
-    pid: u32,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<Option<HWND>> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let found = super::native_window::process_window(pid)?;
-        if found.is_some() {
-            return Ok(found);
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
 
 /// Open an explicit filesystem location in Explorer, selecting it when it is a file.
 pub fn open_folder(path: &Path) -> Result<()> {
@@ -222,66 +163,6 @@ pub fn open_folder(path: &Path) -> Result<()> {
     }
     command.spawn()?;
     Ok(())
-}
-
-/// SHA-256 using the Windows CNG provider, streamed in bounded chunks.
-pub fn checksum_sha256(path: &Path) -> Result<String> {
-    use std::io::Read;
-    use windows::{Win32::Security::Cryptography::*, core::PCWSTR};
-    struct Algorithm(BCRYPT_ALG_HANDLE);
-    impl Drop for Algorithm {
-        fn drop(&mut self) {
-            // SAFETY: This guard exclusively owns the handle returned by BCryptOpenAlgorithmProvider.
-            unsafe {
-                let _ = BCryptCloseAlgorithmProvider(self.0, 0);
-            }
-        }
-    }
-    struct Hash(BCRYPT_HASH_HANDLE);
-    impl Drop for Hash {
-        fn drop(&mut self) {
-            // SAFETY: This hash is destroyed before its provider; BCrypt allocated its object buffer.
-            unsafe {
-                let _ = BCryptDestroyHash(self.0);
-            }
-        }
-    }
-    let mut handle = BCRYPT_ALG_HANDLE::default();
-    // SAFETY: handle is writable; the algorithm name is a static null-terminated string.
-    unsafe {
-        BCryptOpenAlgorithmProvider(
-            &mut handle,
-            BCRYPT_SHA256_ALGORITHM,
-            PCWSTR::null(),
-            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-        )
-        .ok()?;
-    }
-    let provider = Algorithm(handle);
-    let mut handle = BCRYPT_HASH_HANDLE::default();
-    // SAFETY: provider remains alive until after the hash guard, and CNG allocates its own object buffer.
-    unsafe {
-        BCryptCreateHash(provider.0, &mut handle, None, None, 0).ok()?;
-    }
-    let hash = Hash(handle);
-    let mut file = std::fs::File::open(path)?;
-    let mut buffer = [0u8; 16384];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        // SAFETY: hash is live and the input slice remains valid for the synchronous call.
-        unsafe {
-            BCryptHashData(hash.0, &buffer[..n], 0).ok()?;
-        }
-    }
-    let mut digest = [0u8; 32];
-    // SAFETY: SHA-256 produces exactly 32 bytes; digest is writable and appropriately sized.
-    unsafe {
-        BCryptFinishHash(hash.0, &mut digest, 0).ok()?;
-    }
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Single non-blocking poll for a process-owned program or game window (`ProcessExtensions.cs`).
@@ -347,33 +228,10 @@ pub fn probe_process_or_game_window(
     Ok(None)
 }
 
-/// Wait for a process-owned game window, handling Godot and legacy Unity's Play dialog.
-/// Godot lookup verifies the PID, fixing upstream's global Engine-class search.
-pub fn wait_for_process_or_game_window(
-    pid: u32,
-    kind: lively_models::WallpaperType,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<Option<HWND>> {
-    let deadline = Instant::now() + timeout;
-    let mut dismissed_dialog = None;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if let Some(hwnd) = probe_process_or_game_window(pid, kind, &mut dismissed_dialog)? {
-            return Ok(Some(hwnd));
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
 
     #[test]
     // PARITY: THEME-04 (missing AppsUseLightTheme -> Light, >0 -> Light, 0 -> Dark, read error -> Dark).
@@ -451,8 +309,6 @@ mod tests {
         }
         // GetSystemPowerStatus failure defaults to Online (not on battery), matching PowerUtil.cs:27.
         assert!(!is_on_battery_status(None));
-        // Live read succeeds without panicking.
-        let _ = is_on_battery();
     }
 
     #[test]

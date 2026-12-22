@@ -11,10 +11,6 @@ use std::{
 use lively_common::{CommonPaths, constants};
 use lively_models::AppTheme;
 
-/// Upstream's Run value: the core assembly name. An installed upstream Lively
-/// uses the same value, so test builds should pass another name.
-pub const RUN_VALUE_NAME: &str = "Lively";
-
 /// `screensaver --showExclusive true` on the first launch: only the screensaver
 /// runs, and the process exits with it. Never in a packaged build.
 pub fn exclusive_screensaver_mode(show_exclusive: Option<bool>, packaged: bool) -> bool {
@@ -377,9 +373,9 @@ mod tests {
     fn run_value_is_named_lively_and_quoted() {
         let mut run = Run::default();
         let exe = Path::new(r"C:\Program Files\Lively\Lively.exe");
-        register_startup(&mut run, RUN_VALUE_NAME, true, exe).unwrap();
-        register_startup(&mut run, RUN_VALUE_NAME, false, exe).unwrap();
-        assert!(register_startup(&mut run, RUN_VALUE_NAME, true, Path::new("a\"b")).is_err());
+        register_startup(&mut run, "Lively", true, exe).unwrap();
+        register_startup(&mut run, "Lively", false, exe).unwrap();
+        assert!(register_startup(&mut run, "Lively", true, Path::new("a\"b")).is_err());
         assert_eq!(
             run.0,
             [

@@ -438,11 +438,6 @@ fn ipc_handles_bom_crlf_malformed_input_eof_and_output_wire_fields() {
         eof,
         vec![ipc::Input::Message(Box::new(original)), ipc::Input::Closed]
     );
-    assert_eq!(
-        launch::codec_error("MediaCodecMissing: detail"),
-        Some("detail")
-    );
-    assert_eq!(launch::codec_error("other error"), None);
     assert!(matches!(
         mpv::MpvError::from_exit_code(Some(1)),
         mpv::MpvError::Plugin

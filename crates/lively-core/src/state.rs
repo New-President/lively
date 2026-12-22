@@ -5,8 +5,6 @@ use lively_common::{
 use lively_models::{ApplicationRulesModel, SettingsModel, WallpaperLayoutModel};
 use std::path::Path;
 
-pub const WINDOW_CLASS: &str = "LivelyRust.Core.MessageWindow";
-
 pub struct State {
     /// Where the data lives and which product this is. The only source of the Run value.
     pub profile: Profile,

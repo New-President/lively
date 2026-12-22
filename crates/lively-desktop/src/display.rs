@@ -182,14 +182,6 @@ impl DisplayManager {
         self.displays = next;
         Ok(changed)
     }
-    /// Called by the core's message window. Includes work-area and DPI changes.
-    pub fn on_message(&mut self, message: u32) -> windows::core::Result<bool> {
-        if matches!(message, WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED) {
-            self.refresh()
-        } else {
-            Ok(false)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -218,22 +210,6 @@ mod device_tests {
         let id = attached_device(devices.into_iter()).map(|d| string(&d.DeviceID));
         assert_eq!(id.as_deref(), Some("c"));
         assert!(attached_device(std::iter::once(devices[0])).is_none());
-    }
-
-    #[test]
-    // DISP-01: the display list is rebuilt from the system on WM_DISPLAYCHANGE
-    // (read-only enumeration) and by no unrelated message.
-    fn a_display_change_message_refreshes_the_list() {
-        use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_NULL, WM_SIZE};
-        let mut manager = DisplayManager::default();
-        for message in [WM_NULL, WM_SIZE] {
-            assert!(!manager.on_message(message).unwrap());
-            assert!(manager.displays.is_empty());
-        }
-        assert!(manager.on_message(WM_DISPLAYCHANGE).unwrap());
-        assert!(!manager.displays.is_empty());
-        // Nothing changed, so the next notification reports no change.
-        assert!(!manager.on_message(WM_DISPLAYCHANGE).unwrap());
     }
 
     #[test]

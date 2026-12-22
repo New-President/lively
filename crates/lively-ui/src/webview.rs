@@ -69,34 +69,6 @@ pub fn handle_new_window(
     true
 }
 
-/// Fetch the changelog HTML for the Updates page. Loopback `http://` is permitted for local test
-/// servers; all other origins require HTTPS.
-pub fn fetch_changelog_html(url: &str) -> Result<String, UiError> {
-    let is_loopback = url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
-    let error = |e: &dyn std::fmt::Display| UiError(e.to_string());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| error(&e))?;
-    runtime
-        .block_on(async {
-            let mut builder =
-                reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
-            if !is_loopback {
-                builder = builder.https_only(true);
-            }
-            builder
-                .build()?
-                .get(url)
-                .send()
-                .await?
-                .error_for_status()?
-                .text()
-                .await
-        })
-        .map_err(|e| error(&e))
-}
-
 /// Where the bootstrapper is saved, in the temporary folder.
 pub const INSTALLER: &str = "MicrosoftEdgeWebview2Setup.exe";
 

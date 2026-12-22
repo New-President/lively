@@ -13,17 +13,7 @@ use serde_json::Value;
 
 /// Error codes the server sends (`ApiErrors.cs`).
 pub mod api_errors {
-    pub const NOT_FOUND: &str = "NOT_FOUND";
-    pub const CODE_CANNOT_BE_NULL_OR_EMPTY: &str = "CODE_CANNOT_BE_NULL_OR_EMPTY";
-    pub const INVALID_ACCESS_TOKEN: &str = "INVALID_ACCESS_TOKEN";
-    pub const REFRESH_TOKENS_DOESNT_MATCH: &str = "REFRESH_TOKENS_DOESNT_MATCH";
-    pub const INVALID_SORTING_TYPE: &str = "INVALID_SORTING_TYPE";
-    pub const INVALID_PAGE_INDEX: &str = "INVALID_PAGE_INDEX";
-    pub const INVALID_CONTENT_TYPE: &str = "INVALID_CONTENT_TYPE";
-    pub const MALFORMED_ARCHIVE: &str = "MALFORMED_WALLPAPER_ARCHIVE";
     pub const ALREADY_SUBSCRIBED_TO_WALLPAPER: &str = "ALREADY_SUBSCRIBED_TO_WALLPAPER";
-    pub const NOT_SUBSCRIBED_TO_WALLPAPER: &str = "NOT_SUBSCRIBED_TO_WALLPAPER";
-    pub const TOKENS_EXPIRED: &str = "TOKENS_EXPIRED";
 }
 
 /// Parses JSON, matching property names without regard to case.
@@ -247,64 +237,6 @@ impl SortingType {
             Self::Trending => "Trending",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VoteType {
-    Downvote = 0,
-    Upvote = 1,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ReportType {
-    #[default]
-    Other = 0,
-    WrongGenre = 1,
-    NudityViolence = 2,
-    CopyrightViolation = 3,
-    Spam = 4,
-}
-
-/// A wallpaper report. Upstream declares it but has no endpoint for it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReportModel {
-    pub report: ReportType,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct HealthInfo {
-    #[serde(rename(serialize = "Key", deserialize = "key"), default)]
-    pub key: Option<String>,
-    #[serde(
-        rename(serialize = "Description", deserialize = "description"),
-        default
-    )]
-    pub description: Option<String>,
-    /// A .NET `TimeSpan`, such as `00:00:00.0123456`.
-    #[serde(rename(serialize = "Duration", deserialize = "duration"), default)]
-    pub duration: Option<String>,
-    #[serde(rename(serialize = "Status", deserialize = "status"), default)]
-    pub status: Option<String>,
-    #[serde(rename(serialize = "Error", deserialize = "error"), default)]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct HealthResult {
-    #[serde(rename(serialize = "Name", deserialize = "name"), default)]
-    pub name: Option<String>,
-    #[serde(rename(serialize = "Status", deserialize = "status"), default)]
-    pub status: Option<String>,
-    /// A .NET `TimeSpan`.
-    #[serde(rename(serialize = "Duration", deserialize = "duration"), default)]
-    pub duration: Option<String>,
-    #[serde(
-        rename(serialize = "Info", deserialize = "info"),
-        default,
-        deserialize_with = "null_default"
-    )]
-    pub info: Vec<HealthInfo>,
 }
 
 /// `DateTime.MinValue` as Newtonsoft writes it.

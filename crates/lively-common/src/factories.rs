@@ -407,28 +407,6 @@ impl WallpaperLibraryFactory {
 
 #[cfg(windows)]
 impl ApplicationsFactory {
-    /// Extract a Shell icon into the injected cache. Icon errors are returned to the caller.
-    pub fn create_app_with_icon(path: &Path, paths: &CommonPaths) -> Result<ApplicationModel> {
-        let mut app = Self::create_app(path);
-        let cache = paths.temp_dir.join("icons");
-        std::fs::create_dir_all(&cache)?;
-        let icon = cache.join(format!(
-            "{}-{}.bmp",
-            links::stable_host_name(path),
-            file_util::safe_filename(app.app_name.as_deref().unwrap_or("application"))
-        ));
-        if !icon.is_file() {
-            crate::platform::thumbnail::get_thumbnail(
-                path,
-                64,
-                64,
-                windows::Win32::UI::Shell::SIIGBF_ICONONLY,
-            )?
-            .save_bmp(&icon)?;
-        }
-        app.app_icon = Some(text(&icon));
-        Ok(app)
-    }
     /// Query the process image belonging to a borrowed top-level HWND.
     pub fn create_app_from_window(
         hwnd: windows::Win32::Foundation::HWND,

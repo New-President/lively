@@ -1,6 +1,5 @@
 //! Windows-specific adapters. Functions never run implicitly on crate load.
 pub mod desktop;
-pub mod encrypt;
 #[path = "windows.rs"]
 pub mod native_window;
 pub mod system;

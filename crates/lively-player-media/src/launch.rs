@@ -22,11 +22,6 @@ pub const EXIT_FAILURE: i32 = 1;
 /// turns this into `WallpaperPluginMediaCodecException`.
 pub const CODEC_ERROR_PREFIX: &str = "MediaCodecMissing: ";
 
-/// The reason, if `message` is the missing-codec report.
-pub fn codec_error(message: &str) -> Option<&str> {
-    message.strip_prefix(CODEC_ERROR_PREFIX)
-}
-
 fn strings<const N: usize>(items: [&str; N]) -> Vec<String> {
     items.into_iter().map(str::to_owned).collect()
 }

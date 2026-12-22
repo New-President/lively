@@ -156,6 +156,9 @@ fn all_cultures_load_and_fallback() {
     let english = Resources::load(&path, "en-US").unwrap();
     assert_eq!(english.get("Startup.Header"), "Start with Windows");
     assert_eq!(english.get("Language.Header"), "Language");
+    let text = std::fs::read_to_string(path.join("en-US.json")).unwrap();
+    let keys: std::collections::BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
+    assert!(!keys.is_empty());
     let mut count = 0;
     for entry in std::fs::read_dir(&path).unwrap() {
         let entry = entry.unwrap();
@@ -167,14 +170,14 @@ fn all_cultures_load_and_fallback() {
             .unwrap()
             .to_owned();
         let resource = Resources::load(&path, &code).unwrap();
-        for key in english.english_keys() {
+        for key in keys.keys() {
             assert!(!resource.get(key).is_empty());
         }
         count += 1;
     }
     assert_eq!(count, 47);
     let missing = Resources::load(&path, "xx-XX").unwrap();
-    for key in english.english_keys() {
+    for key in keys.keys() {
         assert_eq!(missing.get(key), english.get(key));
     }
     assert_eq!(missing.get("unknown-key"), "unknown-key");

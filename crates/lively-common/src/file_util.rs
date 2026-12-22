@@ -6,18 +6,6 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-/// Replace Windows-invalid filename characters with underscores.
-pub fn safe_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c < ' ' || "<>:\"/\\|?*".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect()
-}
 /// Find `name (n).ext`; the caller must still use create_new to reserve it.
 pub fn next_available_filename(path: &Path) -> PathBuf {
     if !path.exists() {
@@ -75,22 +63,6 @@ pub fn files(directory: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     result.sort();
     Ok(result)
 }
-/// Match upstream's pipe-separated file glob patterns.
-pub fn matching_files(directory: &Path, patterns: &str, recursive: bool) -> Result<Vec<PathBuf>> {
-    let patterns: Vec<_> = patterns
-        .split('|')
-        .map(glob::Pattern::new)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|e| Error::InvalidInput(e.to_string()))?;
-    Ok(files(directory, recursive)?
-        .into_iter()
-        .filter(|p| {
-            patterns
-                .iter()
-                .any(|pat| pat.matches_path(p.file_name().map(Path::new).unwrap_or(p)))
-        })
-        .collect())
-}
 /// Copy without overwriting, rejecting a destination nested beneath the source.
 pub fn directory_copy(source: &Path, destination: &Path, recursive: bool) -> Result<()> {
     let source = source.canonicalize()?;
@@ -126,32 +98,6 @@ pub fn copy_new(source: &Path, destination: &Path) -> Result<u64> {
     let n = std::io::copy(&mut input, &mut out)?;
     out.flush()?;
     Ok(n)
-}
-/// Sum regular file sizes recursively without following filesystem links.
-pub fn directory_size(path: &Path) -> Result<u64> {
-    files(path, true)?
-        .iter()
-        .try_fold(0u64, |n, p| Ok(n.saturating_add(fs::metadata(p)?.len())))
-}
-/// Return false if a file is missing or cannot be inspected.
-pub fn is_file_greater(path: &Path, bytes: u64) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.len() > bytes)
-}
-/// Format a binary file size using upstream's 1000 rounding cutoff.
-pub fn size_suffix(value: i64, places: usize) -> String {
-    let units = ["bytes", "KB", "MB", "GB", "TB", "PB", "EB"];
-    let mut n = value.unsigned_abs() as f64;
-    let mut i = 0;
-    let power = 10f64.powi(places.min(15) as i32);
-    while i < units.len() - 1 && (n * power).round() / power >= 1000. {
-        n /= 1024.;
-        i += 1;
-    }
-    format!(
-        "{}{n:.places$} {}",
-        if value < 0 { "-" } else { "" },
-        units[i]
-    )
 }
 /// Determine wallpaper type by extension (first matching upstream format).
 pub fn file_type(path: &Path) -> WallpaperType {
@@ -213,11 +159,4 @@ pub fn delete_directory_with_retry(
             Ok(())
         }
     }
-}
-
-/// SHA-256 checksum, using Windows' built-in CNG implementation.
-#[cfg(windows)]
-/// Compute a lowercase SHA-256 checksum of a file.
-pub fn checksum_sha256(path: &Path) -> Result<String> {
-    crate::platform::system::checksum_sha256(path)
 }

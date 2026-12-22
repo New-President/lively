@@ -97,12 +97,3 @@ impl Drop for WorkerWatch {
         }
     }
 }
-pub fn taskbar_created_message() -> windows::core::Result<u32> {
-    // SAFETY: Static NUL-terminated string registers the Explorer broadcast identifier.
-    let message = unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) };
-    if message == 0 {
-        Err(windows::core::Error::from_thread())
-    } else {
-        Ok(message)
-    }
-}

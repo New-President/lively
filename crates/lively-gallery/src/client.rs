@@ -15,8 +15,8 @@ use crate::login::{self, AuthProvider};
 use crate::models::from_json;
 use crate::search::encode;
 use crate::{
-    ApiResponse, GalleryConfig, GalleryError, HealthResult, Page, ProfileDto, SearchQuery,
-    TokenStore, TokensModel, WallpaperDto, api_errors,
+    ApiResponse, GalleryConfig, GalleryError, Page, ProfileDto, SearchQuery, TokenStore,
+    TokensModel, WallpaperDto, api_errors,
 };
 
 /// The events `GalleryClient` raises.
@@ -480,26 +480,6 @@ impl GalleryClient {
         let response = self.call::<IgnoredAny>(&call, true).await?;
         self.emit(GalleryEvent::WallpaperUnsubscribed(id.into()));
         Ok(response.success)
-    }
-
-    // Other
-
-    /// `None` when the server answers with an unsuccessful status.
-    pub async fn backend_health(&self) -> Result<Option<HealthResult>, GalleryError> {
-        let response = self
-            .execute(&Call::new(Method::GET, "health"), None, true)
-            .await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Ok(None);
-        }
-        let body = response.bytes().await?;
-        from_json(&body)
-            .map(Some)
-            .map_err(|e| GalleryError::Decode {
-                status: status.as_u16(),
-                message: e.to_string(),
-            })
     }
 
     // Internals

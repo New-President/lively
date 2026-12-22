@@ -147,8 +147,8 @@ impl PackagedStartup for WinStartupTask {
 }
 
 /// Re-apply "start with Windows" for the running build (`TrySetStartup`).
-/// Writes the real Run key or startup task. `name` is normally
-/// [`crate::startup::RUN_VALUE_NAME`]; a packaged build ignores it.
+/// Writes the real Run key or startup task. `name` is the
+/// identity's Run value; a packaged build ignores it.
 pub fn apply_windows_startup(name: &str, enabled: bool, executable: &Path) -> io::Result<()> {
     if packaged() {
         register_packaged_startup(&mut WinStartupTask::open()?, enabled).map(|_| ())

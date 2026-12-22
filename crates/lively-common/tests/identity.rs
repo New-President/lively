@@ -139,13 +139,6 @@ fn a_test_binary_without_a_marker_is_the_rust_identity() {
         lively_common::identity::current_identity().unwrap(),
         Identity::Rust
     );
-    let paths = lively_common::CommonPaths::for_current_user().unwrap();
-    assert!(paths.app_data_dir.ends_with("Lively Wallpaper Rust"));
-    assert!(
-        paths
-            .theme_cache_dir
-            .ends_with("Lively Wallpaper Rust/themes")
-    );
 }
 
 #[test]
@@ -154,10 +147,7 @@ fn identity_folders_match_the_models_defaults() {
         Identity::Rust.data_folder(),
         lively_models::RUST_DATA_FOLDER
     );
-    assert_eq!(
-        Identity::Upstream.data_folder(),
-        lively_models::UPSTREAM_DATA_FOLDER
-    );
+    assert_eq!(Identity::Upstream.data_folder(), "Lively Wallpaper");
 }
 
 // PARITY: FIRST-23 (production Profile::paths -> CommonPaths::for_identity matches every Constants.CommonPaths and Constants.MachineLearning path).

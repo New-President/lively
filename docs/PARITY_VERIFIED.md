@@ -153,7 +153,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | GAL-02 | `gallery/tests/pages.rs`: `upstream_configuration` | Plain HTTP, as upstream. |
 | GAL-03 | `gallery/tests/client.rs`: `sign_in_through_the_browser_redirect`; `gallery/src/login.rs`: `reads_the_code_from_the_redirect` | |
 | GAL-04 | `gallery/tests/client.rs`: `sign_in_through_the_browser_redirect` | |
-| GAL-05 | `gallery/src/token_store.rs`: `interoperates_with_dotnet_protected_data`; `gallery/tests/pages.rs`: `tokens_live_in_tokens_dat_of_the_data_directory` | |
+| GAL-05 | `gallery/src/token_store.rs`: `file_round_trip_is_encrypted`, `interoperates_with_dotnet_protected_data`; `gallery/tests/pages.rs`: `tokens_live_in_tokens_dat_of_the_data_directory` | |
 | GAL-06 | `ui/tests/gallery.rs`: `a_stored_session_is_restored_at_start_and_the_avatar_cached`, `a_refused_session_is_skipped_quietly` | |
 | GAL-07 | `gallery/tests/client.rs`: `concurrent_401s_refresh_once`, `a_second_401_means_expired` | |
 | GAL-08 | `gallery/tests/client.rs`: `logout_clears_tokens_but_not_when_the_server_is_down` | |

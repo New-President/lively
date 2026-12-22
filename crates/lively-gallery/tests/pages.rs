@@ -491,9 +491,7 @@ async fn cancel_all_stops_every_download_and_one_id_runs_once() {
         async {
             tokio::time::sleep(Duration::from_millis(400)).await;
             let again = downloads.install(&client, "w1", &dirs, |_| {}).await;
-            let mut running = downloads.downloading_ids();
-            running.sort();
-            assert_eq!(running, ["w1", "w2"]);
+            assert!(["w1", "w2"].iter().all(|id| downloads.is_downloading(id)));
             downloads.cancel_all();
             again
         }
@@ -501,7 +499,7 @@ async fn cancel_all_stops_every_download_and_one_id_runs_once() {
     assert!(matches!(c, Err(GalleryError::AlreadyDownloading(id)) if id == "w1"));
     assert!(matches!(a, Err(GalleryError::Cancelled)), "{a:?}");
     assert!(matches!(b, Err(GalleryError::Cancelled)), "{b:?}");
-    assert!(downloads.downloading_ids().is_empty());
+    assert!(!["w1", "w2"].iter().any(|id| downloads.is_downloading(id)));
 }
 
 #[tokio::test]

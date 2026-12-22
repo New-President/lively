@@ -102,17 +102,6 @@ pub fn localize_controls(
 pub fn get_controls(path: &Path) -> Result<LivelyProperties> {
     crate::JsonStorage::load(path)
 }
-/// Load and apply a property file; missing files are normal for noncustomizable wallpapers.
-pub fn load_property(
-    path: &Path,
-    root: &Path,
-    execute: impl FnMut(&str, Value) -> Result<()>,
-) -> Result<()> {
-    if !path.is_file() {
-        return Ok(());
-    }
-    apply_properties(&get_controls(path)?, root, execute)
-}
 
 /// Load and apply property translations, ignoring missing/corrupt files as upstream does.
 /// A warning records failures instead of hiding the diagnostic.

@@ -25,10 +25,11 @@ fn constructor_defaults_every_field() {
             .to_string_lossy()
     );
     expected["AppVersion"] = json!("fixture-version");
-    let actual = serde_json::to_value(SettingsModel::for_environment(
-        "fixture-version",
-        "fixture-local",
-    ))
+    let actual = serde_json::to_value(SettingsModel {
+        app_version: Some("fixture-version".into()),
+        wallpaper_dir: expected["WallpaperDir"].as_str().map(str::to_owned),
+        ..Default::default()
+    })
     .unwrap();
     assert_eq!(actual.as_object().unwrap().len(), 86);
     for (name, value) in expected.as_object().unwrap() {
@@ -323,26 +324,6 @@ fn default_wallpaper_dir_is_the_rust_product_folder_never_upstream() {
     let library = dir.parent().unwrap().file_name().unwrap();
     assert_eq!(library, lively_models::RUST_DATA_FOLDER);
     assert_eq!(dir.file_name().unwrap(), "Library");
-    assert_ne!(
-        lively_models::RUST_DATA_FOLDER,
-        lively_models::UPSTREAM_DATA_FOLDER
-    );
-    let rust =
-        SettingsModel::for_data_folder("v", "fixture-local", lively_models::RUST_DATA_FOLDER);
-    assert_eq!(
-        std::path::Path::new(rust.wallpaper_dir.as_deref().unwrap()),
-        std::path::Path::new("fixture-local")
-            .join("Lively Wallpaper Rust")
-            .join("Library")
-    );
-    // The legacy fixture mapping is unchanged.
-    let legacy = SettingsModel::for_environment("v", "fixture-local");
-    assert_eq!(
-        std::path::Path::new(legacy.wallpaper_dir.as_deref().unwrap()),
-        std::path::Path::new("fixture-local")
-            .join("Lively Wallpaper")
-            .join("Library")
-    );
 }
 
 // PARITY: JS-07 JS-08 (IpcMessage deserialization and JSON serialization of HardwareUsageEventArgs

@@ -1,7 +1,6 @@
 //! Injectable paths corresponding to upstream Constants.
 use std::path::{Path, PathBuf};
 pub const APPLICATION_NAME: &str = "Lively Wallpaper";
-pub const UNIQUE_APP_NAME: &str = "LIVELY:DESKTOPWALLPAPERSYSTEM";
 pub const WALLPAPER_INSTALL_DIR: &str = "wallpapers";
 pub const WALLPAPER_INSTALL_TEMP_DIR: &str = "SaveData/wptmp";
 pub const WALLPAPER_SETTINGS_DIR: &str = "SaveData/wpdata";
@@ -70,29 +69,9 @@ impl CommonPaths {
             midas_dir: a.join("ML/Midas"),
         }
     }
-    /// The default profile of the running package's identity, without touching disk: the
-    /// Rust product's own folders, or upstream's only for a marked replacement package.
-    /// Neither `--data-dir` nor `LIVELY_DATA_DIR` is consulted; use
-    /// [`crate::identity::Profile::resolve`] for the full precedence.
-    pub fn for_current_user() -> std::io::Result<Self> {
-        let identity = crate::identity::current_identity()?;
-        let environment = crate::identity::Environment {
-            data_dir: None,
-            ..crate::identity::Environment::current()
-        };
-        Ok(crate::identity::Profile::resolve_with(None, identity, &environment)?.paths())
-    }
-}
-/// The named-pipe name retained for Lively 1.9+ clients.
-pub fn grpc_pipe_name(username: &str) -> String {
-    format!("Grpc_{UNIQUE_APP_NAME}{username}")
 }
 /// Paths relative to the core installation.
 pub mod player_paths {
-    pub const MPV: &str = "plugins/mpv/mpv.exe";
     pub const CEF: &str = "plugins/cef/Lively.Player.CefSharp.exe";
-    pub const WEBVIEW2: &str = "plugins/webview2/Lively.Player.WebView2.exe";
-    pub const WMF: &str = "plugins/wmf/Lively.PlayerWmf.exe";
     pub const VLC: &str = "plugins/vlc/vlc.exe";
-    pub const LIBVLC: &str = "plugins/libvlc/Lively.Player.Vlc.exe";
 }

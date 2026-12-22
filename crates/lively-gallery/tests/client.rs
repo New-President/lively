@@ -55,17 +55,14 @@ async fn search_sends_the_query_and_fills_links() {
     })
     .await;
     let (client, _) = client(&server, Some("good"));
-    let query = SearchQueryBuilder::new()
-        .page(2)
-        .with_search_query("a b&c")
-        .build();
+    let query = SearchQueryBuilder::new().page(2).build();
     let page = client.search_wallpapers(&query).await.unwrap();
 
     let request = &server.requests()[0];
     assert_eq!(request.method, "GET");
     assert_eq!(
         request.target,
-        "/api/gallery/search?sortBy=Trending&page=2&perPage=25&query=a%20b%26c"
+        "/api/gallery/search?sortBy=Trending&page=2&perPage=25"
     );
     assert_eq!(bearer(request), "Bearer good");
     assert!(page.next_page_available);
@@ -88,9 +85,6 @@ async fn every_endpoint_uses_the_upstream_method_and_path() {
         "/api/users/@me/wallpapers" => ok(r#"[{"id":"w1"}]"#),
         "/api/gallery/w1" => ok(r#"{"id":"w1","isPreviewAvailable":true}"#),
         "/api/users/@me" if r.method == "GET" => Response::ok(ME),
-        "/api/health" => Response::ok(
-            r#"{"name":"api","status":"Healthy","duration":"00:00:00.01","info":[{"key":"db","status":"Healthy"}]}"#,
-        ),
         _ => Response::ok(r#"{"success":true}"#),
     })
     .await;
@@ -107,8 +101,6 @@ async fn every_endpoint_uses_the_upstream_method_and_path() {
     );
     assert!(client.subscribe_to_wallpaper("w1").await.unwrap());
     assert!(client.unsubscribe_from_wallpaper("w1").await.unwrap());
-    let health = client.backend_health().await.unwrap().unwrap();
-    assert_eq!(health.info[0].key.as_deref(), Some("db"));
     client.delete_account().await.unwrap();
 
     let seen: Vec<String> = server
@@ -124,12 +116,10 @@ async fn every_endpoint_uses_the_upstream_method_and_path() {
             "GET /api/gallery/w1",
             "PUT /api/users/@me/wallpapers/w1",
             "DELETE /api/users/@me/wallpapers/w1",
-            "GET /api/health",
             "DELETE /api/users/@me",
         ]
     );
-    // Health is anonymous, and deleting the account forgets the tokens.
-    assert_eq!(server.requests()[5].authorization, None);
+    // Deleting the account forgets the tokens.
     assert_eq!(client.tokens(), Some(TokensModel::default()));
 }
 
@@ -220,7 +210,7 @@ async fn a_failed_refresh_is_shared_and_retried_later() {
     for call in calls {
         let error = call.await.unwrap().unwrap_err();
         assert!(
-            error.has_api_error(api_errors::REFRESH_TOKENS_DOESNT_MATCH),
+            error.has_api_error("REFRESH_TOKENS_DOESNT_MATCH"),
             "{error}"
         );
     }
@@ -266,7 +256,7 @@ async fn errors_are_mapped() {
         info("missing")
             .await
             .unwrap_err()
-            .has_api_error(api_errors::NOT_FOUND)
+            .has_api_error("NOT_FOUND")
     );
     assert!(matches!(
         info("broken").await.unwrap_err(),
@@ -286,7 +276,6 @@ async fn errors_are_mapped() {
         GalleryError::Status(503)
     ));
     assert_eq!(store.get(), Some(tokens("good")));
-    assert_eq!(client.backend_health().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -434,7 +423,7 @@ async fn failed_download_keeps_the_old_file() {
         .download_wallpaper("w1", &file, &CancellationToken::new(), |_| {})
         .await
         .unwrap_err();
-    assert!(error.has_api_error(api_errors::NOT_FOUND));
+    assert!(error.has_api_error("NOT_FOUND"));
     assert_eq!(std::fs::read(&file).unwrap(), b"previous");
 }
 

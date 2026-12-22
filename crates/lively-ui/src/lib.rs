@@ -50,12 +50,6 @@ pub trait CoreConnection {
     fn save_settings(&mut self, value: &SettingsModel) -> Result<(), UiError>;
     fn property(&mut self, wallpaper: &str, display: &str, message: Value) -> Result<(), UiError>;
 }
-/// Gallery authentication and network requests belong to the gallery adapter.
-pub trait GalleryConnection {
-    fn search(&mut self, query: &str, page: u32) -> Result<Vec<LibraryEntry>, UiError>;
-    fn login(&mut self) -> Result<(), UiError>;
-    fn logout(&mut self) -> Result<(), UiError>;
-}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryEntry {
     pub id: String,
@@ -296,9 +290,6 @@ impl CustomiseViewModel {
     /// decoded directly; other files (such as videos) load a shell thumbnail
     /// and cache it under `temp\folderDropdown\<key>\<file>.png` keyed by both
     /// wallpaper and source file path when a temp directory is provided.
-    pub fn refresh_previews(&mut self) {
-        self.refresh_previews_in(None);
-    }
     pub fn refresh_previews_in(&mut self, temp_dir: Option<&Path>) {
         let wallpaper = self.wallpaper.as_str();
         self.folder_previews = self
@@ -622,9 +613,6 @@ impl Resources {
     }
     pub fn contains(&self, key: &str) -> bool {
         self.english.contains_key(key)
-    }
-    pub fn english_keys(&self) -> impl Iterator<Item = &str> {
-        self.english.keys().map(String::as_str)
     }
 }
 #[derive(Debug, Default, PartialEq, Eq)]

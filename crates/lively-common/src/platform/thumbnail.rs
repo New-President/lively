@@ -1,6 +1,6 @@
 //! Shell thumbnails with owned GDI handles and BGRA pixels.
 use crate::{Error, Result};
-use std::{io::Write, path::Path};
+use std::path::Path;
 use windows::{
     Win32::{
         Foundation::SIZE,
@@ -33,33 +33,6 @@ pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
-}
-impl Thumbnail {
-    /// Save without an additional image codec dependency.
-    pub fn save_bmp(&self, path: &Path) -> Result<()> {
-        let bytes = u32::try_from(self.bgra.len())
-            .map_err(|_| Error::InvalidInput("bitmap too large".into()))?;
-        let mut output = std::fs::File::create(path)?;
-        output.write_all(b"BM")?;
-        output.write_all(
-            &(54u32
-                .checked_add(bytes)
-                .ok_or_else(|| Error::InvalidInput("bitmap too large".into()))?)
-            .to_le_bytes(),
-        )?;
-        output.write_all(&[0; 4])?;
-        output.write_all(&54u32.to_le_bytes())?;
-        output.write_all(&40u32.to_le_bytes())?;
-        output.write_all(&(self.width as i32).to_le_bytes())?;
-        output.write_all(&(-(self.height as i32)).to_le_bytes())?;
-        output.write_all(&1u16.to_le_bytes())?;
-        output.write_all(&32u16.to_le_bytes())?;
-        output.write_all(&[0; 4])?;
-        output.write_all(&bytes.to_le_bytes())?;
-        output.write_all(&[0; 16])?;
-        output.write_all(&self.bgra)?;
-        Ok(())
-    }
 }
 /// The NUL-terminated absolute form of `path` that the shell parses. The shell
 /// refuses the `\\?\` form which `canonicalize` returns.

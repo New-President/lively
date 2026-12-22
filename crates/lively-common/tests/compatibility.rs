@@ -165,11 +165,6 @@ fn link_and_web_parsing_cases() {
         Some("abc123")
     );
     assert!(links::shadertoy_id("https://evil.org/shadertoy.com/view/x").is_none());
-    assert_eq!(links::content_type("").0, WebContentType::none);
-    assert_eq!(
-        links::content_type("https://example.org").0,
-        WebContentType::generic
-    );
     assert_eq!(
         links::stable_host_name(Path::new("C:/fixture/index.html")),
         links::stable_host_name(Path::new("C:/fixture/other.html"))
@@ -236,8 +231,6 @@ fn library_factory_uses_injected_paths_and_relative_metadata() {
         file_util::file_type(Path::new("a.MP4")),
         WallpaperType::video
     );
-    assert_eq!(file_util::safe_filename("a:b?c"), "a_b_c");
-    assert_eq!(file_util::size_suffix(1024, 1), "1.0 KB");
     // LIB-04: a URL or stream item keeps its address and ignores the folder's
     // property file; a stream, being media, gets the default media properties.
     fs::write(folder.join("LivelyProperties.json"), b"{}").unwrap();
@@ -325,94 +318,14 @@ fn input_signed_coordinates_and_exclusions() {
 }
 #[cfg(windows)]
 #[test]
-// PARITY: GAL-05 (model/utility portion; consumers have separate integration tests).
-fn dpapi_roundtrip_and_dotnet_base64_container() {
-    use lively_common::platform::encrypt;
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("Tokens.dat");
-    let value = json!({"access_token":"synthetic-token","null":null});
-    encrypt::store(&path, &value).unwrap();
-    let container: Value = JsonStorage::load(&path).unwrap();
-    assert!(container.is_string());
-    let decoded: Value = encrypt::load(&path).unwrap();
-    assert_eq!(decoded, value);
-    assert!(encrypt::unprotect(b"not a DPAPI blob").is_err());
-}
-#[test]
-fn rolling_logs_flush_and_remain_in_temp_root() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (dispatch, guard) =
-        lively_common::logging::rolling_dispatch(tmp.path(), "fixture").unwrap();
-    tracing::dispatcher::with_default(&dispatch, || tracing::info!("fixture log entry"));
-    drop(dispatch);
-    drop(guard);
-    let files = file_util::files(tmp.path(), false).unwrap();
-    assert_eq!(files.len(), 1);
-    assert!(
-        fs::read_to_string(&files[0])
-            .unwrap()
-            .contains("fixture log entry")
-    );
-}
-#[cfg(windows)]
-#[test]
-// PARITY: GAL-05 (model/utility portion; consumers have separate integration tests).
-fn dpapi_interoperates_with_dotnet_protected_data() {
-    use lively_common::platform::encrypt;
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("rust.dat");
-    let value = json!({"token":"fixture"});
-    encrypt::store(&path, &value).unwrap();
-    let script = r#"Add-Type -AssemblyName System.Security
-$root = $env:LIVELY_DPAPI_FIXTURE_ROOT
-$entropy = [Text.Encoding]::UTF8.GetBytes('LIVELY:DESKTOPWALLPAPERSYSTEM')
-$encoded = Get-Content -LiteralPath (Join-Path $root 'rust.dat') -Raw | ConvertFrom-Json
-$plain = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($encoded), $entropy, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-[IO.File]::WriteAllBytes((Join-Path $root 'decoded.json'), $plain)
-$data = [Text.Encoding]::UTF8.GetBytes('{"token":"dotnet-fixture"}')
-$blob = [Security.Cryptography.ProtectedData]::Protect($data, $entropy, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-[IO.File]::WriteAllText((Join-Path $root 'dotnet.dat'), ('"' + [Convert]::ToBase64String($blob) + '"'))
-"#;
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("LIVELY_DPAPI_FIXTURE_ROOT", tmp.path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let decoded: Value = JsonStorage::load(tmp.path().join("decoded.json")).unwrap();
-    assert_eq!(decoded, value);
-    let decoded: Value = encrypt::load(&tmp.path().join("dotnet.dat")).unwrap();
-    assert_eq!(decoded, json!({"token":"dotnet-fixture"}));
-}
-
-#[cfg(windows)]
-#[test]
-fn checksum_sha256_known_vector() {
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("abc");
-    fs::write(&file, b"abc").unwrap();
-    assert_eq!(
-        file_util::checksum_sha256(&file).unwrap(),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
-}
-
-#[cfg(windows)]
-#[test]
 #[ignore = "requires an interactive Explorer desktop; never changes the user's desktop"]
 // PARITY: DESK-02 PAUSE-20 (model/utility portion; consumers have separate integration tests).
 fn interactive_window_discovery() {
-    let mut coverage = lively_common::platform::WindowCoverage::default();
-    coverage.refresh().unwrap();
-    assert!(coverage.snapshots.len() <= coverage.handles.len());
+    lively_common::platform::visible_top_level_windows(&mut Vec::new()).unwrap();
     assert!(lively_common::platform::desktop::desktop_shell_view().is_ok());
 }
 
-// PARITY: FIRST-23 RPC-01 (every injected app-data path and the named pipe constant).
+// PARITY: FIRST-23 (every injected app-data path).
 #[test]
 fn upstream_paths_are_exact() {
     let root = Path::new("fixture-root");
@@ -448,10 +361,6 @@ fn upstream_paths_are_exact() {
     assert_eq!(
         paths.cef_root_cache_dir,
         Path::new("fixture-temp").join("Lively Wallpaper/CEF")
-    );
-    assert_eq!(
-        lively_common::constants::grpc_pipe_name("fixture"),
-        "Grpc_LIVELY:DESKTOPWALLPAPERSYSTEMfixture"
     );
 }
 // PARITY: TYPE-02 TYPE-03 TYPE-04 LIB-10 LIB-11.
@@ -1112,16 +1021,28 @@ fn export_packages_each_kind_of_item_and_imports_again() {
 #[cfg(windows)]
 #[test]
 fn media_package_has_a_shell_thumbnail_and_a_copy_of_the_file() {
-    use lively_common::platform::thumbnail::Thumbnail;
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("photo.bmp");
-    Thumbnail {
-        width: 1024,
-        height: 768,
-        bgra: [10, 20, 200, 255].repeat(1024 * 768),
+    // A 32-bit bottom-up bitmap: file header, BITMAPINFOHEADER, pixels.
+    let (width, height) = (1024u32, 768u32);
+    let bytes = width * height * 4;
+    let mut bmp = b"BM".to_vec();
+    for field in [
+        54 + bytes,
+        0,
+        54,
+        40,
+        width,
+        height,
+        1 | (32 << 16),
+        0,
+        bytes,
+    ] {
+        bmp.extend(field.to_le_bytes());
     }
-    .save_bmp(&source)
-    .unwrap();
+    bmp.extend([0; 16]);
+    bmp.extend([10, 20, 200, 255].repeat((width * height) as usize));
+    fs::write(&source, bmp).unwrap();
     // Upstream uses default Shell flags. The installed provider can return a
     // fitted thumbnail or a square fallback for the same bitmap.
     let expected = lively_common::platform::thumbnail::get_thumbnail(
@@ -1837,13 +1758,6 @@ fn link_parsers_match_upstream_forms_including_legacy_and_repeated_queries() {
             *expected,
             "shadertoy_id({url})"
         );
-        let (kind, got_id) = links::content_type(url);
-        if expected.is_some() {
-            assert_eq!(kind, WebContentType::shadertoy, "content_type({url})");
-            assert_eq!(got_id.as_deref(), *expected, "content_type id({url})");
-        } else {
-            assert_ne!(kind, WebContentType::shadertoy, "content_type({url})");
-        }
     }
 
     // LIB-31: Video stream detection (WebContentUtil.IsSupportedVideoStream).

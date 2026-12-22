@@ -1,8 +1,5 @@
 //! Borrowed HWND operations and reusable enumeration buffers.
-use crate::{
-    Result,
-    window::{CoverageGrid, WindowSnapshot},
-};
+use crate::Result;
 use lively_models::Rectangle;
 use windows::{
     Win32::{Foundation::*, Graphics::Dwm::*, UI::WindowsAndMessaging::*},
@@ -93,50 +90,6 @@ pub fn visible_top_level_windows(out: &mut Vec<HWND>) -> Result<()> {
         EnumWindows(Some(collect), LPARAM(out as *mut _ as isize))?;
     }
     Ok(())
-}
-/// Reuse both HWND and snapshot buffers; no allocations after sufficient capacity is reached.
-pub fn snapshot_windows(handles: &[HWND], out: &mut Vec<WindowSnapshot>) {
-    out.clear();
-    for &hwnd in handles {
-        if let Ok(bounds) = window_rect(hwnd) {
-            // SAFETY: IsZoomed inspects a borrowed HWND and does not retain it.
-            let maximized = unsafe { IsZoomed(hwnd).as_bool() };
-            out.push(WindowSnapshot { bounds, maximized })
-        }
-    }
-}
-/// Check individual borrowed windows against the requested display bounds.
-pub fn is_display_covered_by_any_window(
-    handles: &[HWND],
-    screen: Rectangle,
-    threshold: f64,
-) -> bool {
-    handles.iter().any(|&h| {
-        // SAFETY: IsZoomed is read-only and validates a borrowed HWND.
-        (unsafe { IsZoomed(h).as_bool() })
-            || window_rect(h)
-                .is_ok_and(|r| crate::window::is_window_covering_target(r, screen, threshold))
-    })
-}
-/// Complete playback coverage workspace, reusable for any number of displays.
-#[derive(Default)]
-pub struct WindowCoverage {
-    pub handles: Vec<HWND>,
-    pub snapshots: Vec<WindowSnapshot>,
-    pub grid: CoverageGrid,
-}
-impl WindowCoverage {
-    /// Refresh reusable window-handle and geometry buffers once per playback pass.
-    pub fn refresh(&mut self) -> Result<()> {
-        visible_top_level_windows(&mut self.handles)?;
-        snapshot_windows(&self.handles, &mut self.snapshots);
-        Ok(())
-    }
-    /// Evaluate one display using the already collected snapshots.
-    pub fn covered(&mut self, screen: Rectangle, tile_size: i32, threshold: f64) -> bool {
-        self.grid
-            .is_display_covered_by_window_grid(&self.snapshots, screen, tile_size, threshold)
-    }
 }
 unsafe extern "system" fn process_callback(hwnd: HWND, param: LPARAM) -> BOOL {
     // SAFETY: process_window passes a live exclusive (pid, result) pair to synchronous EnumWindows.
@@ -331,33 +284,6 @@ pub fn open_browser(url: &url::Url) -> Result<()> {
 /// Whether the borrowed window is a Windows UWP application frame.
 pub fn is_uwp_app(hwnd: HWND) -> bool {
     has_class(hwnd, "ApplicationFrameWindow")
-}
-/// Match upstream's layered-or-transparent extended-style exclusion.
-pub fn is_transparent_window(hwnd: HWND) -> bool {
-    extended_style(hwnd) as u32 & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) != 0
-}
-/// Whether the borrowed window has WS_EX_TOOLWINDOW.
-pub fn is_tool_window(hwnd: HWND) -> bool {
-    extended_style(hwnd) as u32 & WS_EX_TOOLWINDOW.0 != 0
-}
-/// Whether the borrowed window has WS_EX_APPWINDOW.
-pub fn is_app_window(hwnd: HWND) -> bool {
-    extended_style(hwnd) as u32 & WS_EX_APPWINDOW.0 != 0
-}
-/// Whether the borrowed window has WS_EX_NOACTIVATE.
-pub fn is_no_activate_window(hwnd: HWND) -> bool {
-    extended_style(hwnd) as u32 & WS_EX_NOACTIVATE.0 != 0
-}
-/// Match the current window's class against the static desktop exclusions.
-pub fn is_excluded_desktop_window_class(hwnd: HWND) -> bool {
-    crate::window::is_excluded_desktop_class(&class_name(hwnd))
-}
-/// Inspect a single window using the same maximized shortcut as the upstream helper.
-pub fn is_display_covered_by_window(hwnd: HWND, screen: Rectangle, threshold: f64) -> bool {
-    // SAFETY: IsZoomed only queries the borrowed window.
-    (unsafe { IsZoomed(hwnd).as_bool() })
-        || window_rect(hwnd)
-            .is_ok_and(|r| crate::window::is_window_covering_target(r, screen, threshold))
 }
 unsafe extern "system" fn last_child_callback(hwnd: HWND, param: LPARAM) -> BOOL {
     // SAFETY: last_child_window passes a live exclusive Option<HWND> to synchronous enumeration.

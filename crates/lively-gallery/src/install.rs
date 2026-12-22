@@ -111,11 +111,6 @@ impl Downloads {
         self.lock_active().contains_key(id)
     }
 
-    /// Ids of the downloads that are running now.
-    pub fn downloading_ids(&self) -> Vec<String> {
-        self.lock_active().keys().cloned().collect()
-    }
-
     /// Subscribes to the wallpaper, downloads it and unpacks it into the library.
     ///
     /// A failed subscription is logged and the download goes on, as upstream.
