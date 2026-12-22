@@ -2,6 +2,8 @@
 //! the frames to the desktop compositor through its own swap chain, so this process does
 //! nothing for each frame.
 
+mod source;
+
 use crate::args::NativeArgs;
 use crate::window::{Event, HostWindow};
 use crate::wmf::{BACKGROUND, MediaFoundation, common, console, report_load_error, scaler_of};
@@ -18,7 +20,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::core::{BSTR, HSTRING, Interface};
+use windows::core::{BSTR, Interface};
 
 #[windows_core::implement(IMFMediaEngineNotify)]
 struct Notify(crate::window::Queue);
@@ -45,6 +47,8 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
 
 struct Player {
     engine: IMFMediaEngineEx,
+    extension: windows_core::ComObject<source::Extension>,
+    endless: std::cell::RefCell<Option<source::Endless>>,
     composition: IDCompositionDevice,
     visual: IDCompositionVisual,
     _target: IDCompositionTarget,
@@ -109,13 +113,19 @@ impl Player {
             manager.ResetDevice(&device, token)?;
 
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 3)?;
+            MFCreateAttributes(&mut attributes, 4)?;
             let attributes = attributes.ok_or_else(windows::core::Error::from_thread)?;
             let notify: IMFMediaEngineNotify = Notify(host.queue()).into();
             attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
             attributes.SetUINT32(
                 &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
                 DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            )?;
+            let extension =
+                windows_core::ComObject::new(source::Extension(std::sync::Mutex::new(None)));
+            attributes.SetUnknown(
+                &MF_MEDIA_ENGINE_EXTENSION,
+                &extension.to_interface::<IMFMediaEngineExtension>(),
             )?;
             // Without the device the engine decodes on the processor.
             if options.hardware_decoding {
@@ -134,6 +144,8 @@ impl Player {
             target.SetRoot(&visual)?;
             Ok(Self {
                 engine,
+                extension,
+                endless: Default::default(),
                 composition,
                 visual,
                 _target: target,
@@ -148,15 +160,10 @@ impl Player {
             if path.contains("://") {
                 return self.engine.SetSource(&BSTR::from(path));
             }
-            // A byte stream keeps '#' and '%' in file names as they are.
-            let stream = MFCreateFile(
-                MF_ACCESSMODE_READ,
-                MF_OPENMODE_FAIL_IF_NOT_EXIST,
-                MF_FILEFLAGS_NONE,
-                &HSTRING::from(path),
-            )?;
-            self.engine
-                .SetSourceFromByteStream(&stream, &BSTR::from(path))
+            let endless = source::Endless::new(std::sync::Arc::new(source::Native::open(path)?))?;
+            *self.extension.0.lock().unwrap() = Some(endless.source().clone());
+            *self.endless.borrow_mut() = Some(endless);
+            self.engine.SetSource(&BSTR::from("lively://file"))
         }
     }
 

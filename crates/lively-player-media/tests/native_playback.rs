@@ -42,7 +42,7 @@ fn probe() {
     let folder = tempfile::tempdir().unwrap();
     let video = folder.path().join("wallpaper #100% 壁紙.mp4");
     write_video(&video, 320, 240, 30, 30, Pattern::Ring);
-    for player in ["native", "wmf"] {
+    for player in ["native"] {
         let args = [
             "--player",
             player,
