@@ -13,6 +13,9 @@ recognized command onto Slint's event loop. It has no timer or polling loop.
 | `LM SHOWCUSTOMISEPANEL` | Navigate to the display Control panel, matching upstream's dialog target. |
 | `LM SHOWAPPUPDATEPAGE` | Navigate to Updates. |
 | `LM RELOADSETTINGS` | Rust extension: read the settings from the core again. |
+| `LM RELOADLIBRARY` | Rust extension: built-in wallpapers were added; read the library again. |
+| `LM DOWNLOAD <0-100>` | Rust extension: per cent of the built-in wallpapers downloaded, shown as a bar in the library. |
+| `LM DOWNLOADEND` | Rust extension: hide that bar. |
 | `WM LIBRARY_PREVIEW <json>` | Rust extension: open the Create or Edit dialog. |
 | `WM LIBRARY_PREVIEW_CLOSED <json>` | Rust extension: that dialog's session has ended. |
 | `WM RECT <x> <y> <width> <height>` | Rust extension: restore the window rectangle in physical pixels. x/y are signed i32, width/height positive u32. |

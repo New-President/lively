@@ -393,6 +393,16 @@ fn follow_core_commands(
             }
             return window.upgrade_in_event_loop(|_| {}).is_ok();
         }
+        if command == CoreCommand::ReloadLibrary {
+            if let Some(app) = app {
+                let root = app.state().library_root.clone();
+                // Without a root the library has not been read yet.
+                if let Some(root) = root {
+                    app.send(Command::Library { root });
+                }
+            }
+            return window.upgrade_in_event_loop(|_| {}).is_ok();
+        }
         window
             .upgrade_in_event_loop(move |ui| apply_core_command(&ui, command))
             .is_ok()
@@ -2329,7 +2339,10 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
             ui.set_page(page.into());
             ui.invoke_navigate(page.into());
         }
-        CoreCommand::ReloadSettings => {}
+        CoreCommand::Download(percent) => {
+            ui.set_core_download(percent.map_or(-1, i32::from));
+        }
+        CoreCommand::ReloadSettings | CoreCommand::ReloadLibrary => {}
     }
 }
 
@@ -2868,7 +2881,9 @@ mod command_integration {
                         }
                         CoreCommand::LibraryPreview(_)
                         | CoreCommand::LibraryPreviewClosed(_)
-                        | CoreCommand::ReloadSettings => {}
+                        | CoreCommand::ReloadSettings
+                        | CoreCommand::ReloadLibrary
+                        | CoreCommand::Download(_) => {}
                         CoreCommand::Rect { width, height, .. } => {
                             assert_eq!(ui.window().size(), slint::PhysicalSize::new(width, height))
                         }
@@ -5956,6 +5971,10 @@ mod command_integration {
         h.until("busy shown", || h.window.get_core_busy());
         send("lm hidebusy\r\n");
         h.until("busy hidden", || !h.window.get_core_busy());
+        send("LM DOWNLOAD 101\nLM DOWNLOAD 35\n");
+        h.until("download shown", || h.window.get_core_download() == 35);
+        send("LM DOWNLOADEND\n");
+        h.until("download hidden", || h.window.get_core_download() == -1);
 
         h.window.set_page("Library".into());
         send("LM SHOWCUSTOMISEPANEL\n");

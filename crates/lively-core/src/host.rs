@@ -442,6 +442,24 @@ pub fn run() -> anyhow::Result<()> {
         {
             tracing::error!(%error, "cannot show the UI on first run");
         }
+        // The other built-in wallpapers. A private profile only fetches what a test gives it.
+        let mut packs = if exclusive
+            || (state.private_profile && std::env::var_os("LIVELY_TEST_BUNDLE_DIR").is_none())
+        {
+            None
+        } else {
+            let main = window.handle().0 as isize;
+            crate::packs::Packs::start(&state, &bundle_root, move || {
+                // SAFETY: a message without pointers; a window that is gone only makes it fail.
+                let _ = unsafe {
+                    PostMessageW(Some(HWND(main as *mut _)), WM_APP, WPARAM(0), LPARAM(0))
+                };
+            })
+            .unwrap_or_else(|error| {
+                tracing::warn!("cannot fetch the other wallpapers: {error:#}");
+                None
+            })
+        };
         started = true;
         let mut quit = if initial_args.is_empty() {
             false
@@ -510,6 +528,13 @@ pub fn run() -> anyhow::Result<()> {
                     Ok(None) => {}
                     Err(error) => tracing::warn!(%error, "cannot read raw input"),
                 }
+            }
+            // Looked at with every message, as a menu's own loop may have taken the wake-up.
+            if packs
+                .as_mut()
+                .is_some_and(|packs| packs.advance(&mut state))
+            {
+                packs = None;
             }
             if msg.message == crate::input::FLUSH
                 && let Some(wallpapers) = state.wallpapers.as_ref()
@@ -1986,6 +2011,9 @@ fn handle_with(
         "settings.get_settings" => Ok(settings_to_wire(&state.settings).encode_to_vec()),
         "settings.set_settings" => {
             let mut next = settings_from_wire(decode(&call.payload)?, &state.settings)?;
+            // The core's own count: the UI may still have the one from before a download.
+            next.wallpaper_bundle_version = state.settings.wallpaper_bundle_version;
+            next.theme_bundle_version = state.settings.theme_bundle_version;
             if let Some(wallpapers) = state.wallpapers.as_ref() {
                 next.selected_display =
                     resolve_display(next.selected_display.as_ref(), &wallpapers.displays);

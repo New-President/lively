@@ -162,6 +162,7 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("project_confirm", "DescriptionConfirmProjectDirectory.Text"),
     ("all_files", "TextAllFiles"),
     ("restoring", "DescriptionRestoringWallpaper"),
+    ("downloading", "TitleDownloadProgress.Text"),
     ("search", "SearchBox.PlaceholderText"),
     ("add_wallpaper", "AddWallpaperDrop.Text"),
     ("control_panel", "ControlPanel.Title"),

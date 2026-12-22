@@ -56,6 +56,13 @@ fn end_after(pid: u32, limit_ms: u32) -> anyhow::Result<std::thread::JoinHandle<
     }))
 }
 
+fn download_line(percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => format!("LM DOWNLOAD {percent}"),
+        None => "LM DOWNLOADEND".into(),
+    }
+}
+
 /// Whether this process runs as administrator, which the UI may not survive.
 pub fn elevated() -> bool {
     use windows::Win32::Security::{
@@ -101,6 +108,8 @@ pub struct Runner {
     pub displays: Vec<DisplayMonitor>,
     /// A private profile: a failure is only returned, no message box.
     pub quiet: bool,
+    /// Per cent of the built-in wallpapers fetched, while that goes on.
+    download: Option<u8>,
 }
 impl Runner {
     pub fn new(pipe: String, data: Option<PathBuf>) -> Self {
@@ -112,6 +121,14 @@ impl Runner {
             rectangle: None,
             displays: Vec::new(),
             quiet: false,
+            download: None,
+        }
+    }
+    /// Tell the UI, also one that is opened later.
+    pub fn set_download(&mut self, percent: Option<u8>) {
+        if self.download != percent {
+            self.download = percent;
+            let _ = self.send(&download_line(percent));
         }
     }
     pub fn pid(&self) -> Option<u32> {
@@ -192,6 +209,9 @@ impl Runner {
                 "WM RECT {} {} {} {}",
                 rectangle.x, rectangle.y, rectangle.width, rectangle.height
             ))?;
+        }
+        if self.download.is_some() {
+            self.send(&download_line(self.download))?;
         }
         Ok(())
     }

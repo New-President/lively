@@ -87,6 +87,8 @@ export component MainWindow inherits Window {
     in-out property <int> display-index;
     in property <string> notification;
     in property <bool> core-busy: false;
+    // Per cent of the built-in wallpapers fetched, or -1.
+    in property <int> core-download: -1;
     in property <bool> release-switching: false;
     in property <int> wallpaper-count;
     in property <bool> update-available;
@@ -336,6 +338,12 @@ export component MainWindow inherits Window {
                     cancel: root.text.cancel;
                     can-cancel: root.import-cancellable;
                     cancelled() => { root.import-cancel(); }
+                }
+
+                if root.page == "Library" && root.core-download >= 0: ImportBar {
+                    max-height: self.preferred-height;
+                    label: root.text.downloading;
+                    fraction: root.core-download / 100;
                 }
 
                 if root.page == "Library": LibraryPage {

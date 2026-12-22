@@ -11,6 +11,9 @@ runtime and UCRT. The web loader is statically linked; no WebView2Loader.dll is
 required. UI locale files are external and must stay beside the UI in `resources/`.
 A release package also needs mpv, ONNX Runtime and their notices in one
 folder, passed as `-RuntimeDirectory`; the script names every file that is missing.
+The same folder holds upstream's themes in `bundle/themes` and, in `bundle/wallpapers`, the
+`0.zip` and `download.json` that `scripts/build-wallpaper-packs.py` makes from upstream's
+wallpapers. Publish the script's other files at the address given to it, as a prerelease.
 
 The script never builds. From the repository root, build first, then package:
 

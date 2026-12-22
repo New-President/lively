@@ -50,6 +50,7 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         project_confirm: get("project_confirm"),
         all_files: get("all_files"),
         restoring: get("restoring"),
+        downloading: get("downloading"),
         search: get("search"),
         add_wallpaper: get("add_wallpaper"),
         control_panel: get("control_panel"),

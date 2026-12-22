@@ -80,6 +80,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | CLI-42 | `cli/tests/grammar.rs`: `argument_table`; `core/tests/screensaver.rs`: `exclusive_mode`\* | |
 | CLI-43 | `core/tests/cli_verbs.rs`: `command_line_verbs`\* | The extension check is case-sensitive, as upstream: `a.JPG` becomes `a.JPG.jpg`. |
 | CLI-44 | `core/tests/cli_verbs.rs`: `command_line_verbs`\* | |
+| DESK-02 | `scripts/vm/verify-win10.ps1`: `DESK-02` | |
 | DESK-03 | `desktop/src/tests.rs`: `the_raised_desktop_is_detected_by_the_no_redirection_style` | |
 | DESK-04 | `scripts/sandbox-verify.ps1`: `DESK-04` | |
 | DESK-05 | `scripts/sandbox-verify.ps1`: `DESK-05` | |
@@ -96,8 +97,12 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | DESK-18 | `core/src/host.rs`: `exclusive_screensaver_skips_desktop_initialization` | |
 | DESK-19 | `core/tests/playback.rs`: `simultaneous_sets_wait_for_the_first_load_before_replacing_it`\* | |
 | DESK-20 | `core/src/wallpapers.rs`: `web_wallpaper_reloads_after_it_is_attached` | |
+| DESK-21 | `scripts/vm/verify-win10.ps1`: `DESK-21` | |
+| DESK-22 | `scripts/vm/verify-win10.ps1`: `DESK-22` | |
+| DESK-23 | `scripts/vm/verify-win10.ps1`: `DESK-23` | |
 | DESK-24 | `scripts/sandbox-verify-part2-b.ps1`: `DESK-24` | |
 | DESK-25 | `desktop/src/tests.rs`: `windows_wallpaper_position_follows_scaler_and_span` | |
+| DESK-26 | `scripts/vm/verify-win10.ps1`: `DESK-26` | |
 | DESK-27 | `core/src/wallpapers.rs`: `dispose_closes_every_wallpaper_before_refreshing` | |
 | DISP-02 | `desktop/src/tests.rs`: `stable_display_identity` | |
 | DISP-03 | `desktop/src/tests.rs`: `stable_display_identity`; `desktop/src/display.rs`: `skips_detached_and_mirroring_devices` | |
@@ -118,7 +123,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | DISP-20 | `core/tests/rpc.rs`: `every_close_variant_closes_only_what_it_names`\* | |
 | DISP-21 | `scripts/sandbox-verify-part2.ps1`: `DISP-21` | |
 | FIRST-01 | `core/tests/startup.rs`: `first_run_shows_and_closes_splash_while_installing_bundle`\* | |
-| FIRST-02 | `core/src/initializer.rs`: `bundles_are_installed_once` | |
+| FIRST-02 | `core/src/initializer.rs`: `bundles_are_installed_once`; `core/src/packs.rs`: `missing_packs_are_fetched_in_order_and_only_once`; `core/tests/packs.rs`: `the_core_downloads_the_other_wallpapers_while_it_runs`* | Difference: packs 1 to 5 are downloaded. |
 | FIRST-03 | `core/src/initializer.rs`: `bundles_are_installed_once` | |
 | FIRST-04 | `core/src/initializer.rs`: `default_properties_seed_profile_and_preserve_existing_until_update` | |
 | FIRST-05 | `core/src/state.rs`: `version_change_and_language` | |
@@ -175,6 +180,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | INP-03 | `scripts/sandbox-verify-part2-b.ps1`: `INP-03` | |
 | INP-04 | `core/src/input.rs`: `background_mouse_movement_follows_the_setting` | |
 | INP-05 | `desktop/src/tests.rs`: `only_the_primary_button_is_forwarded` | |
+| INP-06 | `scripts/vm/verify-win10.ps1`: `INP-06` | Difference: web pages get the focus without a click. |
 | INP-07 | `desktop/src/tests.rs`: `input_negative_mapping` | |
 | INP-08 | `common/tests/compatibility.rs`: `device_input_is_allowed_per_wallpaper_type` | |
 | INP-09 | `scripts/sandbox-verify-part2-b.ps1`: `INP-09` | |
@@ -434,6 +440,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | SCR-09 | `scripts/sandbox-verify.ps1`: `SCR-09` | |
 | SCR-10 | `core/tests/screensaver.rs`: `per_display_entries_with_a_broken_and_a_missing_one`\* | |
 | SCR-11 | `core/tests/screensaver.rs`: `per_display_entries_with_a_broken_and_a_missing_one`\* | |
+| SCR-12 | `scripts/vm/verify-win10.ps1`: `SCR-12` | |
+| SCR-13 | `scripts/vm/verify-win10.ps1`: `SCR-13` | |
 | SCR-14 | `core/tests/screensaver.rs`: `screensaver_windows_cover_each_display_rectangle_exactly`\*; `core/src/screensaver.rs`: `cover_windows_are_topmost_except_in_a_private_profile` | |
 | SCR-15 | `core/src/screensaver.rs`: `screensaver_plan_follows_the_arrangement` | |
 | SCR-17 | `scripts/sandbox-verify-part2-b.ps1`: `SCR-17` | |
@@ -575,6 +583,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | TASK-03 | `ui/src/main.rs`: `settings_pages_persistence_links_and_taskbar_modes` | |
 | TASK-07 | `shell/src/taskbar.rs`: `color_keeps_the_previous_accent` | |
 | TASK-10 | `shell/src/taskbar.rs`: `average_colour_is_the_mean_of_the_image` | |
+| TASK-11 | `scripts/vm/verify-win10.ps1`: `TASK-11` | |
+| TASK-12 | `scripts/vm/verify-win10.ps1`: `TASK-12` | |
 | TASK-14 | `shell/src/taskbar.rs`: `another_taskbar_tool_disables_the_service`; `shell/src/native/taskbar.rs`: `other_tools_are_detected_by_mutex_and_process` | |
 | TASK-15 | `shell/src/taskbar.rs`: `a_failed_apply_stops_the_service` | |
 | THEME-01 | `ui/src/main.rs`: `theme_persistence_menu_actions_and_dynamic_events` | |
@@ -598,6 +608,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | TRAY-03 | `scripts/sandbox-verify-part2-d.ps1`: `TRAY-03` | |
 | TRAY-04 | `scripts/sandbox-verify-part2.ps1`: `TRAY-04` | |
 | TRAY-05 | `scripts/sandbox-verify-part2.ps1`: `TRAY-05` | |
+| TRAY-06 | `scripts/vm/verify-win10.ps1`: `TRAY-06` | |
 | TRAY-07 | `core/src/shell.rs`: `tray_pause_toggles_between_always_paused_and_automatic` | |
 | TRAY-08 | `scripts/sandbox-verify-part2.ps1`: `TRAY-08` | |
 | TRAY-09 | `shell/src/tray.rs`: `per_display_gives_different_wallpapers_and_repeats_the_first` | |

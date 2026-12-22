@@ -22,6 +22,10 @@ pub enum CoreCommand {
     ControlPanel,
     Updates,
     ReloadSettings,
+    /// Rust extension: built-in wallpapers were added to the library.
+    ReloadLibrary,
+    /// Rust extension: per cent of the built-in wallpapers fetched, `None` when that has ended.
+    Download(Option<u8>),
 }
 
 impl CoreCommand {
@@ -54,6 +58,13 @@ impl CoreCommand {
             };
             return words.next().is_none().then_some(rect);
         }
+        if group.eq_ignore_ascii_case("LM") && command.eq_ignore_ascii_case("DOWNLOAD") {
+            let percent = words.next()?.parse().ok().filter(|value| *value <= 100)?;
+            return words
+                .next()
+                .is_none()
+                .then_some(Self::Download(Some(percent)));
+        }
         if words.next().is_some() {
             return None;
         }
@@ -73,6 +84,10 @@ impl CoreCommand {
             Some(Self::Updates)
         } else if command.eq_ignore_ascii_case("RELOADSETTINGS") {
             Some(Self::ReloadSettings)
+        } else if command.eq_ignore_ascii_case("RELOADLIBRARY") {
+            Some(Self::ReloadLibrary)
+        } else if command.eq_ignore_ascii_case("DOWNLOADEND") {
+            Some(Self::Download(None))
         } else {
             None
         }

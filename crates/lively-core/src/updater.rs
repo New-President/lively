@@ -164,6 +164,8 @@ impl Updater {
                     .get("draft")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
+                    // Not every release is an app: the wallpaper packs have one too.
+                    && r.tag_name.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit())
                     && (channel == Channel::Beta
                         || !r
                             .extra
@@ -640,15 +642,23 @@ mod tests {
         impl Transport for ChannelTransport {
             fn releases(&self, repository: &str) -> anyhow::Result<Vec<Release>> {
                 self.repos.borrow_mut().push(repository.to_owned());
-                Ok(vec![serde_json::from_value(serde_json::json!({
-                    "tag_name": "v3.1.0-beta.1",
-                    "prerelease": true,
-                    "assets": [{
-                        "name": "lively_setup_x64_full.cmd",
-                        "browser_download_url": "https://example.invalid/beta.cmd",
-                        "digest": format!("sha256:{:x}", Sha256::digest(SCRIPT)),
-                    }]
-                }))?])
+                Ok(vec![
+                    // The newest release may be one without an app.
+                    serde_json::from_value(serde_json::json!({
+                        "tag_name": "wallpaper-packs-1",
+                        "prerelease": true,
+                        "assets": [],
+                    }))?,
+                    serde_json::from_value(serde_json::json!({
+                        "tag_name": "v3.1.0-beta.1",
+                        "prerelease": true,
+                        "assets": [{
+                            "name": "lively_setup_x64_full.cmd",
+                            "browser_download_url": "https://example.invalid/beta.cmd",
+                            "digest": format!("sha256:{:x}", Sha256::digest(SCRIPT)),
+                        }]
+                    }))?,
+                ])
             }
             fn download(&self, _: &str, path: &Path) -> anyhow::Result<()> {
                 std::fs::write(path, SCRIPT)?;
