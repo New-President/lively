@@ -312,7 +312,7 @@ fn first_run_shows_and_closes_splash_while_installing_bundle() {
                     let mut buf = [0u16; 256];
                     let len = GetWindowTextW(hwnd, &mut buf) as usize;
                     let text = String::from_utf16_lossy(&buf[..len]);
-                    if text.contains("Installing wallpapers...") {
+                    if text == "SplashWindow" {
                         state.1.push(hwnd);
                     }
                 }
@@ -387,9 +387,20 @@ fn first_run_shows_and_closes_splash_while_installing_bundle() {
         }
         let splash_hwnd =
             seen_splash.expect("splash window did not open while installing first-run bundle");
+        // UI-62: as large as upstream's on this display, above other windows, no taskbar button.
+        // SAFETY: read-only queries of a window that stays for at least the installation.
+        unsafe {
+            let style = GetWindowLongPtrW(splash_hwnd, GWL_EXSTYLE) as u32;
+            let wanted = WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            assert_eq!(style & wanted.0, wanted.0);
+            let mut area = RECT::default();
+            GetWindowRect(splash_hwnd, &mut area).unwrap();
+            assert_eq!(area.right - area.left, area.bottom - area.top);
+            assert!(area.right - area.left >= 300, "{area:?}");
+        }
 
         // Once the core finishes first-run installation, its RPC pipe accepts calls and the
-        // splash window must already be closed.
+        // splash window fades out.
         lively_ipc::runtime().unwrap().block_on(async {
             let channel = lively_ipc::connect(&pipe, Duration::from_secs(20))
                 .await
@@ -398,10 +409,10 @@ fn first_run_shows_and_closes_splash_while_installing_bundle() {
             // Round-trip an RPC call to guarantee the main loop has passed first_run_or_update.
             let stats = desktop.get_core_stats(()).await.unwrap().into_inner();
             assert!(stats.is_core_initialized);
-            assert!(
-                splash_windows_for(pid).is_empty(),
-                "splash window remained visible after installation completed"
-            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !splash_windows_for(pid).is_empty() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             // SAFETY: read-only handle validity check.
             let splash_alive = unsafe { IsWindow(Some(splash_hwnd)) }.as_bool();
             assert!(

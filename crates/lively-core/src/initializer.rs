@@ -212,7 +212,7 @@ pub fn first_run_or_update(state: &mut State, application: &Path) -> anyhow::Res
     let show_splash =
         plan.splash || (state.private_profile && std::env::var_os("LIVELY_TEST_SPLASH").is_some());
     #[cfg(windows)]
-    let _splash = show_splash.then(Splash::show);
+    let _splash = show_splash.then(crate::splash::Splash::show);
     install_bundles(state, application)?;
     #[cfg(windows)]
     if state.private_profile
@@ -243,62 +243,6 @@ pub(crate) fn first_run_plan(
         install_bundles,
         splash: install_bundles && !private,
         show_ui: settings.is_first_run && (!private || explicit_ui),
-    }
-}
-
-/// The window shown while bundled content is installed. It only paints once: the thread
-/// is busy extracting until it goes.
-#[cfg(windows)]
-struct Splash(Option<windows::Win32::Foundation::HWND>);
-
-#[cfg(windows)]
-impl Splash {
-    fn show() -> Self {
-        use windows::{
-            Win32::{Graphics::Gdi::UpdateWindow, UI::WindowsAndMessaging::*},
-            core::w,
-        };
-        const SIZE: (i32, i32) = (360, 100);
-        const SS_CENTER: u32 = 1;
-        // SAFETY: a system control class with static strings, painted before it is left.
-        let window = unsafe {
-            CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                w!("STATIC"),
-                w!("\r\nLively Wallpaper\r\n\r\nInstalling wallpapers..."),
-                WS_POPUP | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(SS_CENTER),
-                (GetSystemMetrics(SM_CXSCREEN) - SIZE.0) / 2,
-                (GetSystemMetrics(SM_CYSCREEN) - SIZE.1) / 2,
-                SIZE.0,
-                SIZE.1,
-                None,
-                None,
-                None,
-                None,
-            )
-        };
-        let window = window
-            .inspect_err(|error| tracing::warn!(%error, "splash window"))
-            .ok();
-        if let Some(window) = window {
-            // SAFETY: the window just created on this thread.
-            unsafe {
-                let _ = UpdateWindow(window);
-            }
-        }
-        Self(window)
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Splash {
-    fn drop(&mut self) {
-        if let Some(window) = self.0 {
-            // SAFETY: created on this thread and destroyed once.
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window);
-            }
-        }
     }
 }
 

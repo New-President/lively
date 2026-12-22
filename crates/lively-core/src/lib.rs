@@ -12,6 +12,8 @@ pub mod host;
 pub mod initializer;
 #[cfg(windows)]
 pub mod input;
+#[cfg(windows)]
+mod layered;
 pub mod layouts;
 #[cfg(windows)]
 mod message_window;
@@ -39,6 +41,8 @@ pub mod screensaver;
 pub mod session_end;
 #[cfg(windows)]
 mod shell;
+#[cfg(windows)]
+mod splash;
 pub mod state;
 #[cfg(windows)]
 pub mod telemetry;
