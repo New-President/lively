@@ -2031,13 +2031,13 @@ fn handle_with(
                 ));
             }
             // A private profile records the choice and registers nothing.
-            if next.startup != state.settings.startup && !state.private_profile {
-                apply_startup(
-                    state.run_value(),
-                    next.startup,
-                    &std::env::current_exe().map_err(internal)?,
-                )
-                .map_err(internal)?;
+            // As upstream, a failed registration does not keep the settings from being saved.
+            if next.startup != state.settings.startup
+                && !state.private_profile
+                && let Err(error) = std::env::current_exe()
+                    .and_then(|exe| apply_startup(state.run_value(), next.startup, &exe))
+            {
+                tracing::error!(%error, "cannot update the startup registration");
             }
             let old = std::mem::replace(&mut state.settings, next);
             if let Err(e) = state.save_settings() {
@@ -3655,6 +3655,36 @@ mod tests {
             .unwrap();
             assert_eq!(restarts, expected_restarts);
         }
+    }
+
+    #[test]
+    // PKG-06: Windows refusing the startup registration does not lose the other settings.
+    fn settings_are_saved_when_startup_registration_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.private_profile = false;
+        state.settings.startup = false;
+        let mut settings = settings_to_wire(&state.settings);
+        settings.startup = true;
+        settings.audio_volume_global = 34;
+        let (reply, _) = tokio::sync::oneshot::channel();
+        handle_with(
+            &mut state,
+            &Call {
+                method: "settings.set_settings",
+                payload: settings.encode_to_vec(),
+                reply,
+                events: None,
+            },
+            &mut false,
+            |_, _, _| Err(std::io::ErrorKind::PermissionDenied.into()),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let saved: lively_models::SettingsModel =
+            lively_common::JsonStorage::load(&state.paths.user_settings_path).unwrap();
+        assert!(saved.startup);
+        assert_eq!(saved.audio_volume_global, 34);
     }
 
     #[test]
