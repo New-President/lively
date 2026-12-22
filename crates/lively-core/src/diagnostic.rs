@@ -1,6 +1,7 @@
 //! `Views/DiagnosticMenu`, `ViewModels/DiagnosticViewModel.cs` and the grid overlay of
 //! `Views/WindowCoverageDebugOverlay`. The window has its own thread, so its modal save
 //! dialog never stops the core's loop. Nothing exists until it is opened.
+use crate::layered;
 use lively_common::{CommonPaths, platform};
 use lively_models::{DisplayMonitor, Rectangle};
 use std::{
@@ -21,7 +22,7 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
         },
-        UI::{Controls::Dialogs::*, WindowsAndMessaging::*},
+        UI::{Controls::Dialogs::*, HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
     },
     core::{HSTRING, PCWSTR, PWSTR, w},
 };
@@ -218,9 +219,23 @@ impl Drop for LogWatcher {
     }
 }
 
+/// The grid over one display.
+struct Overlay {
+    window: HWND,
+    area: Rectangle,
+    drawn: Option<(u32, Vec<bool>)>,
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        // SAFETY: the window belongs to this thread.
+        let _ = unsafe { DestroyWindow(self.window) };
+    }
+}
+
 struct Open {
     context: Context,
-    overlays: Vec<(isize, Rectangle)>,
+    overlays: Vec<Overlay>,
     log_window: Option<isize>,
     log_watcher: Option<LogWatcher>,
     log_text: String,
@@ -663,12 +678,7 @@ fn overlay(window: HWND, on: bool) {
             .map(|open| std::mem::take(&mut open.overlays))
             .unwrap_or_default()
     });
-    for (handle, _) in old {
-        // SAFETY: an overlay created by this thread.
-        unsafe {
-            let _ = DestroyWindow(HWND(handle as *mut _));
-        }
-    }
+    drop(old);
     let Some(context) = context() else {
         return;
     };
@@ -677,10 +687,14 @@ fn overlay(window: HWND, on: bool) {
     }
     let mut overlays = Vec::new();
     for display in &context.displays {
-        match overlay_window(display.working_area) {
-            Ok(handle) => overlays.push((handle.0 as isize, display.working_area)),
+        match Overlay::new(display.working_area) {
+            Ok(Some(overlay)) => overlays.push(overlay),
+            Ok(None) => {}
             Err(error) => tracing::warn!(%error, "grid overlay"),
         }
+    }
+    if overlays.is_empty() {
+        return;
     }
     OPEN.with(|open| {
         if let Some(open) = open.borrow_mut().as_mut() {
@@ -704,80 +718,167 @@ unsafe extern "system" fn overlay_procedure(
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-/// Black is transparent in these windows.
-fn overlay_window(area: Rectangle) -> windows::core::Result<HWND> {
-    let class = HSTRING::from(OVERLAY_CLASS);
-    // SAFETY: static procedure and terminated strings; the window is layered as required by
-    // the attribute call.
-    unsafe {
-        let module = GetModuleHandleW(None)?;
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(overlay_procedure),
-            hInstance: module.into(),
-            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-            lpszClassName: PCWSTR(class.as_ptr()),
-            ..Default::default()
-        });
-        let window = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            &class,
-            w!("Lively grid"),
-            WS_POPUP,
-            area.x,
-            area.y,
-            area.width,
-            area.height,
-            None,
-            None,
-            Some(module.into()),
-            None,
-        )?;
-        SetLayeredWindowAttributes(window, COLORREF(0), 100, LWA_COLORKEY | LWA_ALPHA)?;
-        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-        Ok(window)
+impl Overlay {
+    fn new(area: Rectangle) -> windows::core::Result<Option<Self>> {
+        if area.width <= 0 || area.height <= 0 {
+            return Ok(None);
+        }
+        let class = HSTRING::from(OVERLAY_CLASS);
+        // SAFETY: static procedure and terminated strings.
+        unsafe {
+            let module = GetModuleHandleW(None)?;
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(overlay_procedure),
+                hInstance: module.into(),
+                lpszClassName: PCWSTR(class.as_ptr()),
+                ..Default::default()
+            });
+            let window = CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE,
+                &class,
+                w!("Lively grid"),
+                WS_POPUP,
+                area.x,
+                area.y,
+                area.width,
+                area.height,
+                None,
+                None,
+                Some(module.into()),
+                None,
+            )?;
+            Ok(Some(Self {
+                window,
+                area,
+                drawn: None,
+            }))
+        }
+    }
+
+    fn redraw(
+        &mut self,
+        windows: &[(HMONITOR, Rectangle)],
+        tile: i32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: queries of a window created by this thread.
+        let (monitor, dpi) = unsafe {
+            (
+                MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST),
+                GetDpiForWindow(self.window).max(USER_DEFAULT_SCREEN_DPI),
+            )
+        };
+        let scale = f64::from(dpi) / f64::from(USER_DEFAULT_SCREEN_DPI);
+        // Maximized windows can extend past the edge of their display.
+        let local: Vec<_> = windows
+            .iter()
+            .filter(|(on, _)| *on == monitor)
+            .map(|(_, bounds)| to_dips(*bounds, self.area, scale))
+            .collect();
+        let screen = to_dips(self.area, self.area, scale);
+        let (columns, _, covered) = covered_tiles(&local, screen, tile);
+        if self
+            .drawn
+            .as_ref()
+            .is_some_and(|(last_dpi, last)| *last_dpi == dpi && *last == covered)
+        {
+            return Ok(());
+        }
+        let (width, height) = (self.area.width, self.area.height);
+        layered::draw(self.window, (width, height), 255, |pixels| {
+            paint_grid(pixels, width as usize, columns, &covered, tile, scale);
+        })?;
+        // SAFETY: a window created by this thread with WS_EX_NOACTIVATE.
+        unsafe {
+            let _ = ShowWindow(self.window, SW_SHOWNOACTIVATE);
+        }
+        self.drawn = Some((dpi, covered));
+        Ok(())
     }
 }
 
 fn redraw() {
-    let Some((overlays, tile)) = OPEN.with(|open| {
-        open.borrow()
-            .as_ref()
-            .map(|open| (open.overlays.clone(), open.context.tile.max(1)))
-    }) else {
-        return;
-    };
     let mut handles = Vec::new();
     if platform::visible_top_level_windows(&mut handles).is_err() {
         return;
     }
-    let windows: Vec<Rectangle> = handles
+    let windows: Vec<(HMONITOR, Rectangle)> = handles
         .into_iter()
-        .filter_map(|handle| platform::window_rect(handle).ok())
+        .filter_map(|handle| {
+            // SAFETY: a stale handle only gives the nearest display or no bounds.
+            let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) };
+            Some((monitor, platform::window_rect(handle).ok()?))
+        })
         .collect();
-    for (handle, area) in overlays {
-        let (columns, _, covered) = covered_tiles(&windows, area, tile);
-        let handle = HWND(handle as *mut _);
-        // SAFETY: painting an overlay of this thread; every GDI object created is deleted.
-        unsafe {
-            let context = GetDC(Some(handle));
-            let red = CreateSolidBrush(COLORREF(0x0000_00FF));
-            let grey = CreateSolidBrush(COLORREF(0x0080_8080));
-            let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
-            for (index, covered) in covered.into_iter().enumerate() {
-                let x = (index % columns) as i32 * tile;
-                let y = (index / columns) as i32 * tile;
-                let square = RECT {
-                    left: x,
-                    top: y,
-                    right: x + tile,
-                    bottom: y + tile,
-                };
-                FillRect(context, &square, if covered { red } else { black });
-                FrameRect(context, &square, grey);
+    OPEN.with(|open| {
+        let mut open = open.borrow_mut();
+        let Some(open) = open.as_mut() else {
+            return;
+        };
+        let tile = open.context.tile.max(1);
+        for overlay in &mut open.overlays {
+            if let Err(error) = overlay.redraw(&windows, tile) {
+                tracing::warn!(%error, "grid overlay");
             }
-            let _ = DeleteObject(red.into());
-            let _ = DeleteObject(grey.into());
-            ReleaseDC(Some(handle), context);
+        }
+    });
+}
+
+/// `bounds` relative to `screen`, in the device-independent pixels upstream's tiles have.
+fn to_dips(bounds: Rectangle, screen: Rectangle, scale: f64) -> Rectangle {
+    let dips = |value: i32| (f64::from(value) / scale) as i32;
+    let (left, top) = (bounds.x - screen.x, bounds.y - screen.y);
+    let (x, y) = (dips(left), dips(top));
+    Rectangle::new(
+        x,
+        y,
+        dips(left + bounds.width) - x,
+        dips(top + bounds.height) - y,
+    )
+}
+
+/// Upstream's colours: covered tiles in light red, every tile with a grey line.
+fn paint_grid(
+    pixels: &mut [u32],
+    width: usize,
+    columns: usize,
+    covered: &[bool],
+    tile: i32,
+    scale: f64,
+) {
+    let red = layered::pixel(50, [255, 0, 0]);
+    let grey = layered::pixel(100, [128, 128, 128]);
+    let line = scale.round().max(1.0) as usize;
+    let edge = |index: usize| (index as f64 * f64::from(tile) * scale).round() as usize;
+    // For each position its tile, and whether it is on that tile's line.
+    let positions = |length: usize| {
+        let mut index = 0;
+        (0..length)
+            .map(|at| {
+                if at >= edge(index + 1) {
+                    index += 1;
+                }
+                (
+                    index,
+                    at < edge(index) + line || at + line >= edge(index + 1),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let across = positions(width);
+    let down = positions(pixels.len() / width.max(1));
+    for (row, (tile_y, line_y)) in pixels.chunks_exact_mut(width.max(1)).zip(down) {
+        for (pixel, (tile_x, line_x)) in row.iter_mut().zip(&across) {
+            *pixel = if line_y || *line_x {
+                grey
+            } else if covered.get(tile_y * columns + tile_x) == Some(&true) {
+                red
+            } else {
+                0
+            };
         }
     }
 }
@@ -796,6 +897,77 @@ mod tests {
         let (columns, rows, covered) = covered_tiles(&windows, screen, 100);
         assert_eq!((columns, rows), (3, 1));
         assert_eq!(covered, [true, true, false]);
+    }
+
+    #[test]
+    fn overlay_draws_only_coverage_from_its_display() {
+        assert!(
+            Overlay::new(Rectangle::new(0, 0, 0, 100))
+                .unwrap()
+                .is_none()
+        );
+        // A small test window outside the workspace, with synthetic coverage.
+        let area = Rectangle::new(-30_000, -30_000, 200, 100);
+        let mut overlay = Overlay::new(area).unwrap().unwrap();
+        // SAFETY: this test owns the window.
+        let monitor = unsafe { MonitorFromWindow(overlay.window, MONITOR_DEFAULTTONEAREST) };
+        assert_ne!(monitor, HMONITOR::default());
+        // SAFETY: the test owns the window.
+        let visible = unsafe { IsWindowVisible(overlay.window) };
+        assert!(!visible.as_bool());
+
+        overlay.redraw(&[(HMONITOR::default(), area)], 50).unwrap();
+        // SAFETY: the test owns the window.
+        let visible = unsafe { IsWindowVisible(overlay.window) };
+        assert!(visible.as_bool());
+        assert_eq!(platform::window_rect(overlay.window).unwrap(), area);
+        assert!(
+            overlay
+                .drawn
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .all(|covered| !covered)
+        );
+        let drawn = overlay.drawn.as_ref().unwrap().1.as_ptr();
+        overlay.redraw(&[(HMONITOR::default(), area)], 50).unwrap();
+        assert_eq!(overlay.drawn.as_ref().unwrap().1.as_ptr(), drawn);
+        overlay.redraw(&[(monitor, area)], 50).unwrap();
+        assert!(
+            overlay
+                .drawn
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .all(|covered| *covered)
+        );
+        let window = overlay.window;
+        drop(overlay);
+        // SAFETY: IsWindow accepts the destroyed handle for a validity check.
+        let alive = unsafe { IsWindow(Some(window)) };
+        assert!(!alive.as_bool());
+    }
+
+    #[test]
+    // UI-61: tiles are as large as upstream's on a scaled display, and drawn in its colours.
+    fn overlay_follows_the_scale_and_upstreams_colours() {
+        let screen = Rectangle::new(1000, 0, 600, 300);
+        let bounds = Rectangle::new(1200, 0, 100, 300);
+        let screen_dips = to_dips(screen, screen, 2.0);
+        assert_eq!(screen_dips, Rectangle::new(0, 0, 300, 150));
+        let (columns, rows, covered) =
+            covered_tiles(&[to_dips(bounds, screen, 2.0)], screen_dips, 100);
+        assert_eq!((columns, rows), (3, 2));
+        assert_eq!(covered, [false, true, false, false, true, false]);
+
+        let mut pixels = vec![1; 600 * 300];
+        paint_grid(&mut pixels, 600, columns, &covered, 100, 2.0);
+        assert_eq!(pixels[600 * 100 + 100], 0);
+        assert_eq!(pixels[600 * 100 + 300], 0x3232_0000);
+        assert_eq!(pixels[600 * 100 + 200], 0x6432_3232);
+        assert_eq!(pixels[600 * 250 + 300], 0x3232_0000);
     }
 
     #[test]

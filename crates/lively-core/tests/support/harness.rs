@@ -17,11 +17,13 @@ use windows::{
 use super::{Pinned, descendants};
 
 fn monitor(index: i32) -> DisplayMonitor {
+    let bounds = Rectangle::new((index - 1) * 320, 0, 320, 240);
     DisplayMonitor {
         device_id: Some(format!("virtual-{index}")),
         index,
         is_primary: index == 1,
-        bounds: Rectangle::new((index - 1) * 320, 0, 320, 240),
+        bounds,
+        working_area: bounds,
         ..Default::default()
     }
 }
