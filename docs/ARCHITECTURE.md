@@ -1,7 +1,8 @@
 # Lively in Rust: architecture
 
 The C# code in `src/` is the reference for behaviour. `crates/` replaces it.
-`src/` stays until every row of `docs/PARITY.md` is verified.
+`src/` stays until every row of [PARITY.md](PARITY.md) is verified.
+To build, test or contribute, see [RUST_BUILD.md](RUST_BUILD.md).
 
 ## Processes
 
@@ -10,53 +11,242 @@ The C# code in `src/` is the reference for behaviour. `crates/` replaces it.
 | `Lively.exe` | lively-core | always |
 | `Lively.Watchdog.exe` | lively-watchdog | always, blocked on a pipe read |
 | `Lively.Player.Web.exe` | lively-player-web | only while a web wallpaper is set; one process hosts all of them |
-| `Lively.Player.Media.exe` | lively-player-media | only for WMF / libVLC video |
+| `Lively.Player.Media.exe` | lively-player-media | only for WMF or libVLC video, and pictures |
 | `mpv.exe` | third party, GPL | only for mpv video, controlled over its JSON pipe |
-| `Lively.UI.exe` | lively-ui (Slint, Fluent style) | only while the window is open |
+| `Lively.UI.exe` | lively-ui (Slint) | only while the window is open |
+| `Livelycu.exe` | lively-cli | one command |
+| `Lively.scr` | lively-screensaver | started by Windows |
 
-The core is two crates. `lively-desktop` handles windows and monitors: displays,
-the desktop layer, input forwarding and playback rules. `lively-core` handles
-everything else and drives it through `lively-desktop::contract`.
+Core, UI and command line talk through `lively-ipc`: the upstream `.proto`
+services over a named pipe limited to the current user. Core and players exchange
+one JSON `IpcMessage` per line on stdin and stdout, with upstream's field names
+and enum numbers. The core also sends the UI [text commands](../crates/lively-ui/COMMANDS.md)
+on stdin.
 
-Core and UI talk through `lively-ipc`: the upstream `.proto` services over a
-named pipe limited to the current user. Core and players exchange one JSON
-`IpcMessage` per line on stdin/stdout, with the same field names and enum
-numbers as upstream.
+## Performance rules
 
-## Performance budget
+Target: at least 90% less than the upstream baseline in `bench/results/`, on the
+same wallpaper, monitors and settings. Most of upstream's cost comes from each web
+player running its own hardware sampler, which rebuilds every GPU counter each second.
 
-Target: at least 90% less than the upstream baseline in `bench/results/`,
-on the same wallpaper, monitors and settings.
-
-Measured cause of upstream's cost: every web player runs its own
-`HardwareUsageService`. Each second it lists every instance of the `GPU Engine`
-counter category and builds new counter objects for each, once per monitor.
-
-Rules:
-
-1. One sampler for the machine, owned by the core. It holds one open PDH query
-   with wildcard counters and collects once a second. Players never sample;
-   they receive `lsp_perfcntr`.
-2. No subscriber, no work. Sampler, audio capture and now-playing run only
+1. The core owns the only sampler. It keeps one PDH query open and collects once
+   a second. Players never sample.
+2. No subscriber, no work. The sampler, audio capture and now-playing run only
    while an unpaused wallpaper asks for them.
-3. Web wallpapers share one host process, and one WebView2 environment when
-   their options allow it, so there is one browser and one GPU process.
-4. No polling where Windows has an event. Where upstream polls (playback
+3. Web wallpapers share one host process, and one WebView2 environment when their
+   options allow it.
+4. Do not poll where Windows has an event. Where polling is needed (playback
    rules), do the cheap check first and skip work when nothing changed.
-5. Anything that changes what the user sees (frame cap, mirroring one render to
-   identical monitors) is a setting, off by default, and is benchmarked and
-   reported separately from the default configuration.
+5. Anything that changes the picture, such as a frame cap, is off by default and
+   is measured separately.
 
-Benchmark with `bench/measure.ps1`. Never quote a number that is not in
-`bench/results/`.
+Measure with `bench/measure.ps1`. Do not quote a number that is not in `bench/results/`.
 
 ## Compatibility
 
-Existing users keep their data. These load unchanged and are written in the
-form upstream reads: `Settings.json`, `WallpaperLayout.json`,
-`ScreenSaverLayout.json`, `AppRules.json`, `LivelyInfo.json`,
-`LivelyProperties.json`, `.zip` wallpaper packages. Unknown JSON fields survive
-a load and save. Command line verbs and options match `CommandlineArgs.cs`.
-The JavaScript API (`livelyPropertyListener`, `livelySystemInformation`,
-`livelyAudioListener`, `livelyCurrentTrack`, `livelyWallpaperPlaybackChanged`)
-keeps its names, arguments and JSON field names.
+These files load unchanged and are written in the form upstream reads:
+`Settings.json`, `WallpaperLayout.json`, `ScreenSaverLayout.json`, `AppRules.json`,
+`LivelyInfo.json`, `LivelyProperties.json` and `.zip` wallpaper packages. Unknown
+JSON fields survive a load and save. Command line verbs and options match
+`CommandlineArgs.cs`. The JavaScript API keeps its names, arguments and field names.
+
+The Rust app is a separate product by default, with its own data folder, pipe and
+Run value. [IDENTITY.md](../crates/lively-common/IDENTITY.md) has the rules for
+replacing upstream instead.
+
+## Crates
+
+### lively-common
+
+Files, JSON, archives, HTTP, paths and small Windows helpers.
+
+- JSON is written to a temporary file in the same folder, which then replaces the
+  target. A byte order mark is accepted.
+- Every zip entry is checked before anything is written. Path traversal, alternate
+  data streams, reserved names and links are refused.
+- HTTPS uses Schannel and the Windows certificate store. Redirects from HTTPS to
+  HTTP are refused. Downloads have a read timeout but no total time limit.
+- Animated WebP becomes H.264 `.mp4` through Media Foundation. Upstream makes
+  `.webm` with ffmpeg.
+- The Windows shell refuses `\\?\` paths. Pass them through `shell_path` first.
+
+### lively-models
+
+The shared data types. Enums stored as numbers are wrappers around `i32`, so an
+unknown number survives a save. Unknown controls and messages are kept as raw JSON.
+
+### lively-ipc
+
+The gRPC services over a named pipe. The `.proto` files are compiled by `protox`,
+so `protoc` is not needed. The first instance of the pipe also decides which core
+is the single instance. The pipe name differs from upstream's. See its
+[README](../crates/lively-ipc/README.md).
+
+### lively-cli
+
+Forwards commands to a running core and never starts one. The core gets the
+original words even if local parsing rejects them, as in upstream. Exit codes:
+0 success, 1 usage, 2 core not running, 3 IPC failure.
+`tests/oracle/regenerate.ps1` rebuilds the parser fixtures from upstream's parser.
+
+### lively-core
+
+The main thread owns all state and the Win32 message loop. One other thread runs
+Tokio for the pipe server, the players and the watchdog.
+
+- Players run in jobs that end them with the core. The watchdog does not, because
+  it must outlive a crash.
+- A crashed player is restarted at most three times, with growing delays. Web
+  player exit code 2 means that WebView2 is missing, and is not retried.
+- An unreadable settings file is kept as `*.json.corrupt` and replaced by defaults.
+- With the web disk cache off, all web wallpapers share one temporary browser
+  profile. Upstream uses one per wallpaper. With it on, there is one per display,
+  span or duplicate layout.
+- `WebBrowser=cef` is accepted but runs on WebView2.
+- The updater only uses the repositories compiled in through `LIVELY_UPDATE_REPO`
+  and `LIVELY_UPDATE_REPO_BETA`. It refuses upstream's repository and any release
+  without a SHA-256 digest. Debug and Store builds do not update themselves.
+- Create and Edit use the [preview protocol](../crates/lively-core/PREVIEW_PROTOCOL.md).
+  Files are staged beside the destination, so publishing is a rename.
+- `rpc_generated.rs` and the resources are generated by `crates/lively-core/scripts/`.
+
+Developer switches: `--no-desktop` opens ordinary windows and leaves the tray,
+taskbar and startup entry alone. `--data-dir` and `--ipc-pipe` choose the profile
+and pipe. `--no-desktop` alone still uses the default data folder, so always add
+`--data-dir`. `--virtual-displays <json>` and `--persistent-web-profile` need
+`--no-desktop`.
+
+### lively-desktop
+
+Displays, the desktop layer, input forwarding and playback rules. The core drives
+it through `lively_desktop::contract`.
+
+- Message `0x052C` asks Progman to create the wallpaper layer. On the classic
+  desktop, wallpapers are children of a WorkerW. On the raised desktop (Windows 11
+  24H2) they are layered children of Progman, below the icons. The style
+  `WS_EX_NOREDIRECTIONBITMAP` on Progman tells the two apart.
+- When WorkerW disappears, the raised desktop reattaches the windows. The classic
+  one closes the wallpapers, rebuilds the layer and restores them. The event hook
+  is installed again after each rebuild.
+- `TaskbarCreated` also arrives after a DPI change. It counts as an Explorer
+  restart only when Explorer's process id changed.
+- The audio display setting applies to every pause algorithm. Upstream ignores it
+  in the foreground and game mode algorithms.
+- Raw input is registered only while a wallpaper or screensaver uses it.
+
+### lively-gallery
+
+The online gallery client. Sign-in exists only in debug builds, as in upstream.
+Upstream's API address is plain HTTP. The token file is protected with DPAPI and
+can be read by upstream.
+
+### lively-ml
+
+Depth estimation with ONNX Runtime 1.17 or later, loaded only when needed. It is
+loaded by full path (`ORT_DYLIB_PATH`, or beside the program), because System32
+holds an older copy. The model comes from upstream's `lively-ml-models` releases,
+which publish no separate checksum.
+
+### lively-player-media
+
+Video through Media Foundation or libVLC, and pictures through WIC.
+
+- `d3d11.dll` is pinned in memory. libVLC 3.0.21 unloads it too early and crashes
+  on close.
+- libVLC snapshots use a temporary player with software decoding, because
+  snapshots of hardware-decoded video come out green.
+- Input that ends before any picture appears is reported as a failure.
+- The hardware decoding setting also reaches libVLC, unlike upstream.
+- Exit codes: 87 bad arguments or libVLC failure, 126 plugin missing, 1 other errors.
+
+### lively-player-web
+
+One process hosts all web wallpapers. The [README](../crates/lively-player-web/README.md)
+describes the protocol.
+
+- Wallpapers share an environment if data folder, browser flags and colour scheme
+  match. Others get a subfolder, because WebView2 refuses mixed options.
+- `--process-per-site` lets copies of one wallpaper share a renderer.
+- A paused page is replaced by a still picture, then hidden, muted and suspended.
+- Never give WebView2 a `\\?\` path. The page loads, but its other files fail silently.
+- Only `http`, `https` and `mailto` links open outside the wallpaper. Upstream
+  could start a local program through a `file:` link.
+- DWM thumbnails do not work with child windows, and desktop wallpapers are child
+  windows. The `mirror` operation is therefore only for ordinary test windows.
+
+### lively-screensaver
+
+`Lively.scr`. It has its own entry point and does not use the Rust runtime, which
+keeps the file at about 15 KB. Keep new dependencies out of it.
+
+### lively-shell
+
+Tray icon, menu, taskbar themes, startup entry, logging and system messages.
+
+- The tray window reserves messages `WM_APP+0x150` to `WM_APP+0x160`.
+- Work for `ReleaseInstance` and `EndSession` must finish inside the handler.
+  Windows may end the process right after it.
+- Taskbar themes work only below build 10.0.22621.1343. The UI has a copy of this
+  rule; change both.
+- The dark menu uses undocumented `uxtheme.dll` ordinals 135 and 136.
+- Each run writes its own log, which rolls over at 50 MB. Four older logs are kept.
+- `examples/wiring.rs` shows how the parts fit together.
+
+### lively-sysinfo
+
+Hardware readings, audio capture and now-playing. The network reading uses the
+adapter with the best default route, unlike upstream. A PC without GPU counters
+reports zero GPU use.
+
+### lively-ui
+
+The Slint window. One thread runs requests in order and another receives core
+events; nothing polls.
+
+- Text that upstream does not have is in `localization::TEXTS`, not in the
+  locale files.
+- `settings_wire.rs` is generated by `scripts/generate_settings_wire.py`.
+- The idle delay is minutes in the model and a list index on the wire.
+- Moving the library to an overlapping folder is refused. A failed copy is undone.
+- Slint allows one platform per process, so window tests run in child processes.
+
+### lively-watchdog
+
+Ends leftover players and restores the desktop after the core dies. It keeps
+process handles, because a process id can be reused. It ends only a UI that this
+core started; upstream ends any process with that name. `LIVELY_WATCHDOG_ACK=1`
+makes it answer each command, for tests.
+
+## Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `LIVELY_DATA_DIR` | data folder |
+| `LIVELY_WEB_PLAYER`, `LIVELY_MEDIA_PLAYER`, `LIVELY_WATCHDOG`, `LIVELY_UI` | path of that program |
+| `LIVELY_MPV`, `LIVELY_VLC`, `LIVELY_LIBVLC_DIR` | mpv, VLC and the libVLC folder; default is under `plugins/` |
+| `ORT_DYLIB_PATH` | ONNX Runtime library |
+| `LIVELY_MEDIA_CONVERT_FORCE_CPU` | `1` converts animated pictures without the GPU |
+| `LIVELY_UI_TEST_PIPE` | pipe the UI connects to; the core sets it for its own UI |
+| `LIVELY_UPDATE_LOOPBACK_URL` | local update server; needs the feature `test-loopback-updater` |
+
+`LIVELY_WEB_TEST_*` are fault switches that work only in debug builds of the web player.
+
+## Opt-in tests
+
+Tests that start processes, open windows or need extra files are `#[ignore]`, with
+the reason in the attribute. Build the helpers first, then name the test file:
+
+```powershell
+cargo build --workspace --bins --examples --locked
+cargo test -p lively-core --test rpc -- --ignored --test-threads=1
+```
+
+| Tests | Needs |
+|---|---|
+| lively-core `web_real`, `web_e2e`, `web_close`, `web_input` | `LIVELY_WEB_PLAYER` and the WebView2 runtime |
+| lively-core `native_media` | the media player, `LIVELY_MPV`, `LIVELY_LIBVLC_DIR` |
+| lively-player-media `native_players` | `LIVELY_TEST_MPV_EXE`, `LIVELY_TEST_LIBVLC_DIR` |
+| lively-ml `inference` | `ORT_DYLIB_PATH`, `LIVELY_MIDAS_MODEL`; files from `tests/fetch-midas-reference.ps1` |
+| lively-common `upstream_metadata` | `LIVELY_UPSTREAM_DATA_SAMPLES`, `LIVELY_UPSTREAM_WALLPAPER_BUNDLES` |
+| lively-sysinfo `hardware`, `audio` | a GPU, a network connection, an audio output; plays a quiet tone |
+| lively-desktop `supervised_create_real_workerw` | a throwaway Windows session, because it changes the real desktop layer |

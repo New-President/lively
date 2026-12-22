@@ -45,7 +45,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
-shell must remain `#[ignore]` on host runs per [AGENT_RULES.md](AGENT_RULES.md).
+shell must remain `#[ignore]` on host runs per [RUST_BUILD.md](RUST_BUILD.md#contributing).
 
 ```powershell
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>' -InstallerPath 'dist\installer\lively_installer.exe'

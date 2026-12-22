@@ -62,6 +62,6 @@ coverage=['# Core checkpoint parity evidence','',
  'The orchestrator owns authoritative statuses in docs/PARITY.md. This file does not mark rows verified.','',
  'Specific completed evidence: FIRST-04 profile defaults; RPC-10 real-pipe preservation of fields absent from protobuf; WDOG-04 acknowledged helper/parked non-job child after actual parent crash.','',
  'Additional partial-row evidence: START-01/02/17, RPC-07/11/12/13/15/18/19, UPD-03/05/06, DISP-16/17, HW-01/02, AV-01, NP-01. Tests contain row comments. Partial evidence does not close those rows.','',
- 'All core-assigned IDs below remain open for complete parity review; implementation and native-integration gaps are detailed in PROGRESS.md and CLASS_MAP.md.','']
+ 'All core-assigned IDs below remain open for complete parity review; implementation and native-integration gaps are detailed in CLASS_MAP.md.','']
 for prefix,ids in groups.items():coverage.append(f'**{prefix}:** '+', '.join(ids)+'\n')
 (root/'crates/lively-core/COVERAGE.md').write_text('\n'.join(coverage)+'\n',encoding='utf-8')

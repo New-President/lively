@@ -30,7 +30,7 @@ inspect the mapping without building or writing files. See
 [bench/RESULTS.md](../bench/RESULTS.md) for measured sizes and performance, and
 `.github/workflows/ci.yml` for automated CI checks.
 
-While agents use separate build directories, stage their existing debug binaries:
+If each crate was built into its own `target-<crate>` directory, stage those binaries with:
 
 ```powershell
 pwsh -File scripts/package.ps1 -Profile debug -UseAgentTargets
@@ -40,9 +40,7 @@ All seven executables must exist for the selected profile. Component tests and
 integration checks remain separate from packaging. Do not launch a regular build
 against installed user data while developing.
 
-When the core owner provides a frozen validated executable during other builds,
-add `-CoreExecutable 'D:\path\to\checkpoint\Lively.exe'`.
-The package manifest records each binary input path.
+`-CoreExecutable <path>` takes `Lively.exe` from another place than the rest.
 
 Run a staged build with an empty profile and private pipe, opening ordinary
 wallpaper windows rather than attaching to Explorer:
@@ -55,8 +53,7 @@ The launcher prints the new profile path, leaves it available for inspection, an
 cleans up its own processes when the core exits or the run is interrupted. It
 refuses an existing profile directory. `-Plan` shows the launch configuration
 without starting processes or creating the profile. The test profile starts with
-an empty wallpaper library. The core and UI may still report unavailable actions
-for features that have not been implemented.
+an empty wallpaper library.
 
 The upstream baseline lives in `bench/results/baseline-upstream-*.json`. Web-player
 smoke tests validate rendering and callbacks; short smoke measurements are not
@@ -64,3 +61,28 @@ performance results. The synthetic-feed web comparison measures the player and
 browser processes. A whole-app improvement claim additionally requires the real
 core, telemetry sources and helper processes under the same wallpaper, display
 and rendering settings. Frame caps and mirroring are reported separately.
+
+## Contributing
+
+Read [ARCHITECTURE.md](ARCHITECTURE.md) first.
+
+- The C# code in `src/` defines the behaviour. Read it before you port something,
+  and do not edit it.
+- Port behaviour, not bugs. Say so in the pull request when you differ from
+  upstream on purpose, and add it to ARCHITECTURE.md if a maintainer could trip over it.
+- Tests must not touch an installed Lively, its data folder, the registry Run keys
+  or the real wallpaper. Use temporary folders and private pipes. A test that needs
+  the real desktop is `#[ignore]`, with the reason.
+- Do not leave stubs, silent fallbacks or tests that assert nothing. Leave out what
+  does not work, and say so.
+- Every `unsafe` block has a `// SAFETY:` comment. Handles are closed by `Drop`.
+- Do not build or test while `bench/QUIET` exists: a measurement is running. A file
+  older than 25 minutes is left over and can be ignored.
+
+Before you open a pull request:
+
+```powershell
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
