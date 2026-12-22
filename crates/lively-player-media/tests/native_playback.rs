@@ -224,14 +224,32 @@ fn sound_can_come_and_go_without_a_freeze() {
 }
 
 #[test]
+fn a_video_plays_without_the_graphics_card_decoding_it() {
+    let media = Media::new();
+    let path = media.video(64, Pattern::Ring);
+    let mut player = Player::start(&path, &["--stretch", "3", "--hardware-decoding", "false"]);
+    let seen = player.changes(Duration::from_secs(4));
+    println!("{} pictures, longest {} ms", seen.len(), longest(&seen));
+    assert!(seen.len() > 100, "{seen:?}");
+    assert!(longest(&seen) < 100, "{seen:?}");
+    player.send(suspend(true));
+    player.send(seek(50.5, false));
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(32)) <= 4);
+    assert!(pixel[0].abs_diff(shade(32)) <= 4, "{pixel:?}");
+    player.close();
+}
+
+#[test]
 fn pause_seek_and_speed() {
     let media = Media::new();
     let mut player = Player::start(&media.video(300, Pattern::Ring), &["--stretch", "3"]);
     player.send(suspend(true));
     std::thread::sleep(Duration::from_millis(300));
+    // A capture makes the player work, so measure first.
     let before = cpu_time(player.process.pid());
-    let seen = player.changes(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(1));
     let used = cpu_time(player.process.pid()) - before;
+    let seen = player.changes(Duration::from_secs(1));
     println!(
         "paused: {} ms of processor time in a second",
         used.as_millis()

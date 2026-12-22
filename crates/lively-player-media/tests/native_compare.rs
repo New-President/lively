@@ -2,7 +2,8 @@
 //! Compares the app's own player with mpv on the same generated files. Not a test of its own:
 //! `LIVELY_TEST_MPV_EXE=<mpv.exe> cargo test --release --test native_compare -- --ignored --nocapture`.
 //! `LIVELY_TEST_ONLY=h264-1080p60,vp9-1080p60` picks some of them, and `LIVELY_TEST_MEDIA` can name
-//! more files, separated by `;`.
+//! more files, separated by `;`. `LIVELY_TEST_KEEP=<folder>` keeps the files that were made and
+//! uses them again; `LIVELY_TEST_ROUNDS=0` only makes them.
 mod common;
 use common::*;
 use lively_models::*;
@@ -203,7 +204,10 @@ fn compare() {
     let binary =
         PathBuf::from(std::env::var_os("LIVELY_TEST_MPV_EXE").expect("LIVELY_TEST_MPV_EXE"));
     dpi_aware();
-    let folder = tempfile::tempdir().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let folder = std::env::var_os("LIVELY_TEST_KEEP")
+        .map_or_else(|| temporary.path().to_owned(), PathBuf::from);
+    let rounds = std::env::var("LIVELY_TEST_ROUNDS").map_or(ROUNDS, |n| n.parse().unwrap());
     let mut files = Vec::new();
     for (name, format, size) in [
         ("h264-1080p60", MFVideoFormat_H264, (1920, 1080)),
@@ -216,8 +220,8 @@ fn compare() {
         if !only.is_empty() && !only.split(',').any(|part| part == name) {
             continue;
         }
-        let path = folder.path().join(format!("{name}.mp4"));
-        if write_video_as(&path, format, size, 60) {
+        let path = folder.join(format!("{name}.mp4"));
+        if path.is_file() || write_video_as(&path, format, size, 60) {
             files.push(path);
         } else {
             println!("{name}: no encoder on this PC");
@@ -228,6 +232,9 @@ fn compare() {
             .iter()
             .flat_map(std::env::split_paths),
     );
+    if rounds == 0 {
+        return;
+    }
     println!(
         "| file | player | start ms | CPU % of one core | private MB | video memory MB | threads | dropped | GPU % |"
     );
@@ -235,7 +242,7 @@ fn compare() {
     for file in files {
         let (mut ours, mut others) = (Vec::new(), Vec::new());
         // Turn about, so that whatever else the PC does hits both.
-        for _ in 0..ROUNDS {
+        for _ in 0..rounds {
             ours.push(own(&file));
             others.push(theirs(&binary, &file));
         }
@@ -360,4 +367,193 @@ fn quality() {
             video.0, video.1, window.0, window.1
         );
     }
+}
+
+/// Both players with the same file, side by side but far outside every screen.
+struct Pair {
+    own: PlayerProcess,
+    mpv: mpv::MpvPlayer,
+    windows: [HWND; 2],
+}
+
+impl Pair {
+    fn start(path: &Path, kind: WallpaperType, size: (i32, i32)) -> Self {
+        dpi_aware();
+        let binary =
+            PathBuf::from(std::env::var_os("LIVELY_TEST_MPV_EXE").expect("LIVELY_TEST_MPV_EXE"));
+        let args = ["--player", "native", "--path", path.to_str().unwrap()];
+        let args = args.iter().chain(&["--volume", "0", "--stretch", "3"]);
+        let args: Vec<_> = args.map(|arg| (*arg).to_owned()).collect();
+        let player = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
+        let mut own = PlayerProcess::start(player, &args, None);
+        let first = own.window();
+        place(first, -9999, 0, size.0, size.1);
+        assert!(own.loaded(), "{:?}", own.seen);
+        let options = mpv::MpvOptions::new(binary, path.to_string_lossy(), kind);
+        let mpv = mpv::MpvPlayer::start(options, |_| {}).unwrap();
+        mpv.set_scaler(WallpaperScaler::uniformFill).unwrap();
+        let second = HWND(mpv.hwnd() as *mut _);
+        place(second, -9999, 0, size.0, size.1);
+        // SAFETY: a window of the process started here, far outside every screen.
+        unsafe {
+            let _ = ShowWindow(second, SW_SHOWNOACTIVATE);
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        Self {
+            own,
+            mpv,
+            windows: [first, second],
+        }
+    }
+
+    fn slider(&mut self, name: &str, value: f64) {
+        let message = IpcMessage::LivelySlider(LivelySlider {
+            name: Some(name.into()),
+            value,
+            step: 1.0,
+            ..Default::default()
+        });
+        self.own.send(&message);
+        self.mpv.send_message(&message).unwrap();
+    }
+
+    fn close(mut self) {
+        self.own
+            .send(&IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+        self.mpv.close(Duration::from_secs(5));
+    }
+}
+
+/// How long the picture stands still at most while a short video starts over.
+#[test]
+#[ignore = "a measurement, which needs an mpv.exe"]
+fn loops() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("loop.mp4");
+    write_video(&path, 320, 240, 30, 60, Pattern::Ring);
+    let players = Pair::start(&path, WallpaperType::video, (640, 360));
+    println!("| player | pictures in 9 s of 30 fps | longest still ms, three times |");
+    println!("|---|---|---|");
+    for (name, window) in ["own", "mpv"].iter().zip(players.windows) {
+        let (mut longest, mut pictures) = (Vec::new(), 0);
+        for _ in 0..3 {
+            let started = Instant::now();
+            let (mut last, mut since, mut most) = (None, started, 0);
+            while started.elapsed() < Duration::from_secs(3) {
+                let level = capture(window).pixel(320, 180)[0];
+                if last != Some(level) {
+                    if last.is_some() {
+                        most = most.max(since.elapsed().as_millis());
+                    }
+                    pictures += 1;
+                    (last, since) = (Some(level), Instant::now());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            longest.push(most.to_string());
+        }
+        println!("| {name} | {pictures} | {} |", longest.join(", "));
+    }
+    players.close();
+}
+
+/// The areas of a test picture as luma and the two chroma values.
+const AREAS: [[u8; 3]; 8] = [
+    [60, 128, 128],
+    [180, 128, 128],
+    [90, 100, 190],
+    [120, 80, 100],
+    [70, 190, 110],
+    [170, 60, 140],
+    [130, 150, 170],
+    [100, 170, 90],
+];
+
+fn compare_colours(name: &str, path: &Path, kind: WallpaperType) {
+    let mut players = Pair::start(path, kind, (640, 360));
+    let settings: [&[(&str, f64)]; 11] = [
+        &[],
+        &[("brightness", 20.0)],
+        &[("brightness", -30.0)],
+        &[("contrast", 40.0)],
+        &[("contrast", -40.0)],
+        &[("saturation", 60.0)],
+        &[("saturation", -100.0)],
+        &[("hue", 30.0)],
+        &[("gamma", 40.0)],
+        &[("gamma", -40.0)],
+        &[
+            ("brightness", 10.0),
+            ("contrast", 20.0),
+            ("saturation", 30.0),
+            ("hue", -20.0),
+            ("gamma", 15.0),
+        ],
+    ];
+    for setting in settings {
+        for (property, value) in setting {
+            players.slider(property, *value);
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let shots = players.windows.map(capture);
+        let mut worst = (0, String::new());
+        for area in 0..AREAS.len() as i32 {
+            let (x, y) = (area % 4 * 160 + 80, area / 4 * 180 + 90);
+            let [own, mpv] = [shots[0].pixel(x, y), shots[1].pixel(x, y)];
+            let apart = (0..3).map(|i| own[i].abs_diff(mpv[i])).max().unwrap();
+            if apart >= worst.0 {
+                worst = (apart, format!("area {area}: own {own:?}, mpv {mpv:?}"));
+            }
+        }
+        println!("| {name} | {setting:?} | {} | {} |", worst.0, worst.1);
+        for (property, _) in setting {
+            players.slider(property, 0.0);
+        }
+    }
+    players.close();
+}
+
+/// Whether the colours are mpv's, with every colour property.
+#[test]
+#[ignore = "a measurement, which needs an mpv.exe"]
+fn colours() {
+    let folder = tempfile::tempdir().unwrap();
+    println!("| file | properties | largest difference of 255 | where |");
+    println!("|---|---|---|---|");
+    let area = |x: usize, y: usize, width: usize, height: usize| {
+        AREAS[(y * 2 / height).min(1) * 4 + x * 4 / width]
+    };
+    for (name, (width, height)) in [("video 720p", (1280, 720)), ("video 360p", (640, 360))] {
+        let mut frame = vec![0u8; width * height * 3 / 2];
+        for y in 0..height {
+            for x in 0..width {
+                let [luma, blue, red] = area(x, y, width, height);
+                frame[y * width + x] = luma;
+                let chroma = width * height + y / 2 * width + x / 2 * 2;
+                (frame[chroma], frame[chroma + 1]) = (blue, red);
+            }
+        }
+        let path = folder.path().join(format!("{height}.mp4"));
+        write_frame_as_video(&path, (width as u32, height as u32), &frame);
+        compare_colours(name, &path, WallpaperType::video);
+    }
+    // A picture in RGB, with the same numbers as colours.
+    let (width, height) = (640usize, 360usize);
+    let mut bytes = b"BM".to_vec();
+    let size = (width * height * 3) as u32;
+    for value in [54 + size, 0, 54, 40, width as u32, height as u32] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend([1, 0, 24, 0]);
+    for value in [0, size, 0, 0, 0, 0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    for y in (0..height).rev() {
+        for x in 0..width {
+            bytes.extend(area(x, y, width, height));
+        }
+    }
+    let path = folder.path().join("picture.bmp");
+    std::fs::write(&path, bytes).unwrap();
+    compare_colours("picture", &path, WallpaperType::picture);
 }

@@ -1,7 +1,10 @@
 // The part of FFmpeg that the video player uses, behind an interface that does not change with
 // FFmpeg's structures: one reader decodes one stream of a file. Times are in 100 ns.
+#define COBJMACROS
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
@@ -9,7 +12,7 @@
 #include <libswscale/swscale.h>
 
 #define EXPORT __declspec(dllexport)
-#define VERSION 1
+#define VERSION 2
 
 static const AVRational TICKS = {1, 10000000};
 
@@ -63,7 +66,34 @@ static enum AVPixelFormat pixel_format(int format) {
     return format == P010 ? AV_PIX_FMT_P010 : format == BGRX ? AV_PIX_FMT_BGRA : AV_PIX_FMT_NV12;
 }
 
-static int open_reader(Reader *r, const char *path, int sound, int threads, Info *info) {
+// Decode on the graphics card if it knows the format, else on the processor.
+static enum AVPixelFormat choose_format(AVCodecContext *codec, const enum AVPixelFormat *formats) {
+    (void)codec;
+    enum AVPixelFormat other = AV_PIX_FMT_NONE;
+    for (; *formats != AV_PIX_FMT_NONE; formats++) {
+        if (*formats == AV_PIX_FMT_D3D11) return *formats;
+        const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(*formats);
+        if (other == AV_PIX_FMT_NONE && d && !(d->flags & AV_PIX_FMT_FLAG_HWACCEL)) other = *formats;
+    }
+    return other;
+}
+
+// Without this the codec decodes on the processor, so errors do not matter.
+static void use_device(AVCodecContext *codec, ID3D11Device *device) {
+    AVBufferRef *reference = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+    if (!reference) return;
+    AVD3D11VADeviceContext *context = ((AVHWDeviceContext *)reference->data)->hwctx;
+    ID3D11Device_AddRef(device);
+    context->device = device;
+    if (av_hwdevice_ctx_init(reference) < 0) {
+        av_buffer_unref(&reference);
+        return;
+    }
+    codec->hw_device_ctx = reference;
+    codec->get_format = choose_format;
+}
+
+static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D11Device *device, Info *info) {
     int error = avformat_open_input(&r->file, path, NULL, NULL);
     if (error < 0) return error;
     if ((error = avformat_find_stream_info(r->file, NULL)) < 0) return error;
@@ -78,6 +108,7 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, Info
     if ((error = avcodec_parameters_to_context(r->codec, stream->codecpar)) < 0) return error;
     r->codec->pkt_timebase = stream->time_base;
     r->codec->thread_count = threads;
+    if (device && !sound) use_device(r->codec, device);
     if ((error = avcodec_open2(r->codec, codec, NULL)) < 0) return error;
     r->packet = av_packet_alloc();
     r->frame = av_frame_alloc();
@@ -112,12 +143,12 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, Info
     return 0;
 }
 
-// `path` is UTF-8. Returns NULL and the error if the stream cannot be decoded.
-EXPORT Reader *bridge_open(const char *path, int sound, int threads, Info *info, int *error) {
+// `path` is UTF-8. `device` can be NULL. Returns NULL and the error if the stream cannot be decoded.
+EXPORT Reader *bridge_open(const char *path, int sound, int threads, ID3D11Device *device, Info *info, int *error) {
     memset(info, 0, sizeof *info);
     av_log_set_level(AV_LOG_QUIET);
     Reader *r = av_mallocz(sizeof *r);
-    *error = r ? open_reader(r, path, sound, threads, info) : AVERROR(ENOMEM);
+    *error = r ? open_reader(r, path, sound, threads, device, info) : AVERROR(ENOMEM);
     if (*error < 0) {
         bridge_close(r);
         return NULL;
@@ -158,7 +189,15 @@ EXPORT int bridge_next(Reader *r, int64_t *time, int64_t *duration) {
     return av_image_get_buffer_size(pixel_format(r->format), r->codec->width & even, r->codec->height & even, 1);
 }
 
-// Copy what `bridge_next` decoded, without gaps between rows.
+// The texture array that holds what `bridge_next` decoded and the place in it, or NULL if that is in
+// memory. It is valid until the next call.
+EXPORT ID3D11Texture2D *bridge_texture(Reader *r, int *index) {
+    if (r->frame->format != AV_PIX_FMT_D3D11) return NULL;
+    *index = (int)(intptr_t)r->frame->data[1];
+    return (ID3D11Texture2D *)r->frame->data[0];
+}
+
+// Copy what `bridge_next` decoded into memory, without gaps between rows.
 EXPORT int bridge_copy(Reader *r, uint8_t *target, int size) {
     AVFrame *f = r->frame;
     if (r->codec->codec_type == AVMEDIA_TYPE_AUDIO) {

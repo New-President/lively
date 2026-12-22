@@ -7,13 +7,14 @@ use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, ERROR_MOD_NOT_FOUND};
+use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::core::{Error, HSTRING, PCSTR, Result, s};
+use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 /// Enough for 4K; more threads only cost more memory.
 const THREADS: i32 = 4;
 
@@ -41,13 +42,16 @@ type Next = unsafe extern "C" fn(*mut c_void, *mut i64, *mut i64) -> i32;
 type Copy = unsafe extern "C" fn(*mut c_void, *mut u8, i32) -> i32;
 type Seek = unsafe extern "C" fn(*mut c_void, i64) -> i32;
 type Close = unsafe extern "C" fn(*mut c_void);
-type Open = unsafe extern "C" fn(*const c_char, i32, i32, *mut Info, *mut i32) -> *mut c_void;
+type Texture = unsafe extern "C" fn(*mut c_void, *mut i32) -> *mut c_void;
+type Open =
+    unsafe extern "C" fn(*const c_char, i32, i32, *mut c_void, *mut Info, *mut i32) -> *mut c_void;
 
 /// The functions of the library, which stays loaded.
 struct Bridge {
     open: Open,
     next: Next,
     copy: Copy,
+    texture: Texture,
     seek: Seek,
     close: Close,
 }
@@ -88,6 +92,7 @@ impl Bridge {
                 open: std::mem::transmute::<Any, Open>(find(s!("bridge_open"))?),
                 next: std::mem::transmute::<Any, Next>(find(s!("bridge_next"))?),
                 copy: std::mem::transmute::<Any, Copy>(find(s!("bridge_copy"))?),
+                texture: std::mem::transmute::<Any, Texture>(find(s!("bridge_texture"))?),
                 seek: std::mem::transmute::<Any, Seek>(find(s!("bridge_seek"))?),
                 close: std::mem::transmute::<Any, Close>(find(s!("bridge_close"))?),
             })
@@ -103,10 +108,83 @@ impl Bridge {
     }
 }
 
+/// The graphics card's part of decoding.
+#[derive(Clone)]
+pub struct Graphics {
+    pub device: ID3D11Device,
+    pub manager: IMFDXGIDeviceManager,
+}
+
+/// Textures for the media engine. The decoder's own are few and it uses them again at once.
+struct Textures {
+    allocator: IMFVideoSampleAllocatorEx,
+    context: ID3D11DeviceContext,
+}
+
+/// The engine holds a few pictures; more than this means that it does not give them back.
+const TEXTURES: u32 = 20;
+
+impl Textures {
+    fn new(graphics: &Graphics, kind: &IMFMediaType) -> Result<Self> {
+        // SAFETY: live objects; the allocator keeps what it needs of them.
+        unsafe {
+            let mut allocator = std::ptr::null_mut();
+            MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut allocator)?;
+            let allocator = IMFVideoSampleAllocatorEx::from_raw(allocator);
+            allocator.SetDirectXManager(&graphics.manager)?;
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 1)?;
+            let attributes = attributes.ok_or(E_POINTER)?;
+            // The engine's video processor reads no texture without the second flag.
+            let bind = (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32;
+            attributes.SetUINT32(&MF_SA_D3D11_BINDFLAGS, bind)?;
+            allocator.InitializeSampleAllocatorEx(2, TEXTURES, &attributes, kind)?;
+            Ok(Self {
+                allocator,
+                context: graphics.device.GetImmediateContext()?,
+            })
+        }
+    }
+
+    /// Copy one picture of the decoder.
+    fn copy(&self, from: &ID3D11Texture2D, index: u32, info: &Info) -> Result<IMFSample> {
+        // SAFETY: live objects of one device; the box lies within both textures.
+        unsafe {
+            let sample = loop {
+                match self.allocator.AllocateSample() {
+                    // The engine gives one back within a frame.
+                    Err(error) if error.code() == MF_E_SAMPLEALLOCATOR_EMPTY => {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    other => break other?,
+                }
+            };
+            let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
+            let mut texture = std::ptr::null_mut();
+            buffer.GetResource(&ID3D11Texture2D::IID, &mut texture)?;
+            let texture = ID3D11Texture2D::from_raw(texture);
+            let area = D3D11_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: info.width as u32,
+                bottom: info.height as u32,
+                back: 1,
+            };
+            let place = buffer.GetSubresourceIndex()?;
+            self.context
+                .CopySubresourceRegion(&texture, place, 0, 0, 0, from, index, Some(&area));
+            Ok(sample)
+        }
+    }
+}
+
 struct Reader {
     bridge: &'static Bridge,
     handle: *mut c_void,
     info: Info,
+    graphics: Option<Graphics>,
+    textures: Option<Textures>,
 }
 
 impl Drop for Reader {
@@ -117,12 +195,17 @@ impl Drop for Reader {
 }
 
 impl Reader {
-    fn open(path: &CString, sound: bool) -> Result<Self> {
+    fn open(path: &CString, sound: bool, graphics: Option<Graphics>) -> Result<Self> {
         let bridge = Bridge::get()?;
         let (mut info, mut error) = (Info::default(), 0);
-        // SAFETY: the path ends in a zero and the outputs are writable.
-        let handle =
-            unsafe { (bridge.open)(path.as_ptr(), sound.into(), THREADS, &mut info, &mut error) };
+        let device = graphics
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |g| g.device.as_raw());
+        // SAFETY: the path ends in a zero, the device is live or null, the outputs are writable.
+        let handle = unsafe {
+            let sound = sound.into();
+            (bridge.open)(path.as_ptr(), sound, THREADS, device, &mut info, &mut error)
+        };
         if handle.is_null() {
             return Err(MF_E_INVALIDMEDIATYPE.into());
         }
@@ -130,23 +213,33 @@ impl Reader {
             bridge,
             handle,
             info,
+            graphics,
+            textures: None,
         })
     }
-}
 
-impl Track for Reader {
-    fn read(&mut self) -> Result<Option<IMFSample>> {
-        let (mut time, mut duration) = (0, 0);
+    /// What was decoded on the graphics card.
+    fn texture(&mut self) -> Result<Option<IMFSample>> {
+        let mut index = 0;
+        // SAFETY: a live reader; the texture belongs to it and stays until the next picture.
+        let texture = unsafe { (self.bridge.texture)(self.handle, &mut index) };
+        // SAFETY: as above.
+        let texture = unsafe { ID3D11Texture2D::from_raw_borrowed(&texture) };
+        let (Some(texture), Some(graphics)) = (texture, &self.graphics) else {
+            return Ok(None);
+        };
+        if self.textures.is_none() {
+            self.textures = Some(Textures::new(graphics, &picture_kind(&self.info)?)?);
+        }
+        let textures = self.textures.as_ref().ok_or(E_POINTER)?;
+        textures.copy(texture, index as u32, &self.info).map(Some)
+    }
+
+    /// What was decoded on the processor.
+    fn memory(&mut self, size: i32) -> Result<IMFSample> {
         // SAFETY: a live reader; the buffer has the size that is asked for and is only written
         // while it is locked.
         unsafe {
-            let size = (self.bridge.next)(self.handle, &mut time, &mut duration);
-            if size < 0 {
-                return Err(MF_E_INVALID_FILE_FORMAT.into());
-            }
-            if size == 0 {
-                return Ok(None);
-            }
             let buffer = MFCreateMemoryBuffer(size as u32)?;
             let mut data = std::ptr::null_mut();
             buffer.Lock(&mut data, None, None)?;
@@ -158,6 +251,28 @@ impl Track for Reader {
             buffer.SetCurrentLength(size as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
+            Ok(sample)
+        }
+    }
+}
+
+impl Track for Reader {
+    fn read(&mut self) -> Result<Option<IMFSample>> {
+        let (mut time, mut duration) = (0, 0);
+        // SAFETY: a live reader and writable outputs.
+        let size = unsafe { (self.bridge.next)(self.handle, &mut time, &mut duration) };
+        if size < 0 {
+            return Err(MF_E_INVALID_FILE_FORMAT.into());
+        }
+        if size == 0 {
+            return Ok(None);
+        }
+        let sample = match self.texture()? {
+            Some(sample) => sample,
+            None => self.memory(size)?,
+        };
+        // SAFETY: plain values set on a sample that is used here only.
+        unsafe {
             sample.SetSampleTime(time)?;
             sample.SetSampleDuration(duration)?;
             sample.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
@@ -281,6 +396,7 @@ fn sound_kind(info: &Info) -> Result<IMFMediaType> {
 /// A file FFmpeg reads and decodes.
 pub struct Foreign {
     path: CString,
+    graphics: Option<Graphics>,
     kinds: Vec<IMFMediaType>,
     duration: i64,
 }
@@ -290,17 +406,19 @@ unsafe impl Send for Foreign {}
 unsafe impl Sync for Foreign {}
 
 impl Foreign {
-    pub fn open(path: &str) -> Result<Self> {
+    /// Decodes on the graphics card with `graphics`, if the card knows the format.
+    pub fn open(path: &str, graphics: Option<Graphics>) -> Result<Self> {
         let path = CString::new(path).map_err(|_| E_INVALIDARG)?;
-        let picture = Reader::open(&path, false)?;
+        let picture = Reader::open(&path, false, None)?;
         let mut kinds = vec![picture_kind(&picture.info)?];
-        if let Ok(sound) = Reader::open(&path, true)
+        if let Ok(sound) = Reader::open(&path, true, None)
             && let Ok(kind) = sound_kind(&sound.info)
         {
             kinds.push(kind);
         }
         Ok(Self {
             path,
+            graphics,
             kinds,
             duration: picture.info.duration,
         })
@@ -318,6 +436,10 @@ impl Media for Foreign {
         if index >= self.kinds.len() {
             return Err(E_POINTER.into());
         }
-        Ok(Box::new(Reader::open(&self.path, index == SOUND)?))
+        Ok(Box::new(Reader::open(
+            &self.path,
+            index == SOUND,
+            self.graphics.clone(),
+        )?))
     }
 }

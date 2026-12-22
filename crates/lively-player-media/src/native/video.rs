@@ -3,7 +3,7 @@
 
 use super::colour::{BT601, BT709, BT2020, Luma};
 use super::engine::{Origin, create};
-use super::foreign::Foreign;
+use super::foreign::{Foreign, Graphics};
 use super::source::{Endless, Native, PICTURE, SECOND, Timeline};
 use super::surface::Surface;
 use crate::geometry::{self, Area};
@@ -68,18 +68,6 @@ impl Video {
         hardware_decoding: bool,
         foreign: bool,
     ) -> Result<Self> {
-        let (file, luma) = if path.contains("://") {
-            (None, BT709)
-        } else {
-            let timeline = Timeline::new(if foreign {
-                Box::new(Foreign::open(path)?)
-            } else {
-                Box::new(Native::open(path)?)
-            });
-            let luma = luma(timeline.kind(PICTURE));
-            let endless = Endless::new(timeline.clone(), PICTURE, 0)?;
-            (Some((timeline, endless)), luma)
-        };
         // SAFETY: plain object creation; every interface is kept by the returned value.
         let manager = unsafe {
             let (mut token, mut manager) = (0, None);
@@ -88,12 +76,29 @@ impl Video {
             manager.ResetDevice(device, token)?;
             manager
         };
+        let (file, luma) = if path.contains("://") {
+            (None, BT709)
+        } else {
+            let timeline = Timeline::new(if foreign {
+                Box::new(Foreign::open(
+                    path,
+                    hardware_decoding.then(|| Graphics {
+                        device: device.clone(),
+                        manager: manager.clone(),
+                    }),
+                )?)
+            } else {
+                Box::new(Native::open(path, !hardware_decoding)?)
+            });
+            let luma = luma(timeline.kind(PICTURE));
+            let endless = Endless::new(timeline.clone(), PICTURE, 0)?;
+            (Some((timeline, endless)), luma)
+        };
         let origin = match &file {
             Some((_, endless)) => Origin::Endless(endless),
             None => Origin::Address(path),
         };
-        // Without the device the engine decodes on the processor.
-        let engine = create(&origin, queue, false, hardware_decoding.then_some(&manager))?;
+        let engine = create(&origin, queue, false, Some(&manager))?;
         Ok(Self {
             engine,
             device: device.clone(),

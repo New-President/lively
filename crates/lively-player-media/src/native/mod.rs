@@ -90,6 +90,9 @@ fn open(
     options: &NativeArgs,
     foreign: bool,
 ) -> Result<Video> {
+    // For the tests, which have no other file that both can open.
+    let foreign =
+        foreign || cfg!(debug_assertions) && std::env::var_os("LIVELY_FFMPEG_ALWAYS").is_some();
     let hardware = options.hardware_decoding;
     Video::new(device, host.queue(), &options.path, hardware, foreign)
 }
@@ -260,7 +263,7 @@ impl<'a> Player<'a> {
     fn try_foreign_sound(&mut self) -> Result<()> {
         if let Content::Video { video, .. } = &self.content
             && let Some(timeline) = video.separate_sound()
-            && let Ok(media) = Foreign::open(&self.options.path)
+            && let Ok(media) = Foreign::open(&self.options.path, None)
             && timeline.replace_sound(Box::new(media))
         {
             return self.start_sound(0);

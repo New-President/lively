@@ -804,6 +804,8 @@ pub struct Native {
     /// The stream number in the file of each kind.
     numbers: Vec<u32>,
     duration: i64,
+    /// The format of decoded pictures, if they are to be decoded here, on the processor.
+    decoded: Option<GUID>,
 }
 // SAFETY: media types are free-threaded and are not changed after `open`.
 unsafe impl Send for Native {}
@@ -811,9 +813,11 @@ unsafe impl Send for Native {}
 unsafe impl Sync for Native {}
 
 impl Native {
-    pub fn open(path: &str) -> Result<Self> {
+    /// With `decode` the picture comes decoded, which the processor does. Otherwise the engine
+    /// decodes it on the graphics card.
+    pub fn open(path: &str, decode: bool) -> Result<Self> {
         let path = windows::core::HSTRING::from(path);
-        let reader = reader(&path)?;
+        let reader = reader(&path, decode)?;
         let (mut kinds, mut numbers) = (Vec::new(), Vec::new());
         // SAFETY: queries on a live reader; an unknown index ends the walk.
         let duration = unsafe {
@@ -839,16 +843,46 @@ impl Native {
         if kinds.first().is_none_or(|kind| !is_video(kind)) {
             return Err(MF_E_INVALIDMEDIATYPE.into());
         }
+        let mut decoded = None;
+        if decode {
+            // A decoder offers the first only for more than 8 bits.
+            let format = [MFVideoFormat_P010, MFVideoFormat_NV12]
+                .into_iter()
+                .find(|format| decode_to(&reader, numbers[PICTURE], format).is_ok())
+                .ok_or(MF_E_INVALIDMEDIATYPE)?;
+            let mut track = NativeTrack {
+                reader,
+                number: numbers[PICTURE],
+            };
+            // Only the first picture tells the real size of its memory.
+            track.read()?;
+            // SAFETY: a query on a live reader.
+            kinds[PICTURE] = unsafe { track.reader.GetCurrentMediaType(track.number)? };
+            decoded = Some(format);
+        }
         Ok(Self {
             path,
             kinds,
             numbers,
             duration,
+            decoded,
         })
     }
 }
 
-fn reader(path: &windows::core::HSTRING) -> Result<IMFSourceReader> {
+fn decode_to(reader: &IMFSourceReader, number: u32, format: &GUID) -> Result<()> {
+    // SAFETY: a live reader and a new media type.
+    unsafe {
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, format)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(number, true)?;
+        reader.SetCurrentMediaType(number, None, &kind)
+    }
+}
+
+fn reader(path: &windows::core::HSTRING, decode: bool) -> Result<IMFSourceReader> {
     // SAFETY: plain object creation. A byte stream keeps '#' and '%' in file names as they are.
     unsafe {
         let stream = MFCreateFile(
@@ -864,7 +898,7 @@ fn reader(path: &windows::core::HSTRING) -> Result<IMFSourceReader> {
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
         let attributes = attributes.ok_or(E_POINTER)?;
-        attributes.SetUINT32(&MF_READWRITE_DISABLE_CONVERTERS, 1)?;
+        attributes.SetUINT32(&MF_READWRITE_DISABLE_CONVERTERS, u32::from(!decode))?;
         MFCreateSourceReaderFromByteStream(&stream, &attributes)
     }
 }
@@ -877,8 +911,12 @@ impl Media for Native {
         self.duration
     }
     fn open(&self, index: usize) -> Result<Box<dyn Track>> {
-        let reader = reader(&self.path)?;
+        let decoded = self.decoded.filter(|_| index == PICTURE);
+        let reader = reader(&self.path, decoded.is_some())?;
         let number = self.numbers[index];
+        if let Some(format) = decoded {
+            decode_to(&reader, number, &format)?;
+        }
         // SAFETY: a live reader and a stream number it reported.
         unsafe {
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
