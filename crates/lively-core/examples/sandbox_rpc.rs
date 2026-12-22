@@ -43,6 +43,22 @@ fn main() -> anyhow::Result<()> {
                 s.language = val;
                 client.set_settings(s).await?;
             }
+            "set-number" => {
+                let (Some(name), Some(value)) = (args.get(1), args.get(2)) else {
+                    anyhow::bail!("usage: set-number <setting> <int>");
+                };
+                let value: i32 = value.parse()?;
+                let mut client = lively_ipc::UserSettingsClient::new(ch);
+                let mut s = client.get_settings(()).await?.into_inner();
+                *match name.as_str() {
+                    "taskbar" => &mut s.system_taskbar_theme,
+                    "arrangement" => &mut s.wallpaper_arrangement,
+                    "input" => &mut s.input_forward,
+                    "screensaver-type" => &mut s.screensaver_type,
+                    other => anyhow::bail!("unknown setting: {other}"),
+                } = value;
+                client.set_settings(s).await?;
+            }
             "set-theme" => {
                 let val: i32 = args
                     .get(1)

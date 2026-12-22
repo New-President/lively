@@ -347,7 +347,14 @@ impl Wallpapers {
             };
             let mut options = base_options.clone();
             options.multi = false;
-            options.wallpaper_url = model.file_path.clone();
+            options.wallpaper_url = match &model.file_path {
+                Some(file) if backend == Backend::Web && !is_online(info.kind) => Some(
+                    packaged_path(Path::new(file))
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                file => file.clone(),
+            };
             options.wallpaper_type = if is_online(info.kind) {
                 "online"
             } else {
@@ -1185,27 +1192,27 @@ fn is_online(kind: WallpaperType) -> bool {
 /// by this engine's web wallpapers so they use one browser. The startup cleanup empties the
 /// folder it lives in.
 fn temporary_profile(paths: &lively_common::CommonPaths) -> PathBuf {
-    let base = packaged_dir(&paths.cef_root_cache_dir);
+    let base = packaged_path(&paths.cef_root_cache_dir);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     base.join(format!("{:x}{:x}", std::process::id(), nanos))
 }
 
-/// PKG-04, `WebView2UserDataFactory`: a packaged (MSIX) app hands WebView2 the real path
-/// behind the virtualised one, and keeps the plain path when it cannot be resolved. An
-/// unpackaged process uses the folder as it is.
-fn packaged_dir(dir: &Path) -> PathBuf {
+/// PKG-04, `WebView2UserDataFactory` and `WebWebView2.ResolveFilePath`: a packaged (MSIX) app
+/// hands WebView2 the real path behind the virtualised one, and keeps the plain path when it
+/// cannot be resolved. An unpackaged process uses the path as it is.
+fn packaged_path(path: &Path) -> PathBuf {
     match lively_common::platform::system::package_full_name() {
-        Ok(Some(_)) => lively_common::platform::system::validate_and_resolve_path(dir)
+        Ok(Some(_)) => lively_common::platform::system::validate_and_resolve_path(path)
             .unwrap_or_else(|error| {
-                tracing::error!(%error, folder = %dir.display(), "cannot resolve the packaged path");
-                dir.to_path_buf()
+                tracing::error!(%error, path = %path.display(), "cannot resolve the packaged path");
+                path.to_path_buf()
             }),
-        Ok(None) => dir.to_path_buf(),
+        Ok(None) => path.to_path_buf(),
         Err(error) => {
             tracing::error!(%error, "cannot tell whether the app is packaged");
-            dir.to_path_buf()
+            path.to_path_buf()
         }
     }
 }
@@ -1229,7 +1236,7 @@ fn web_profile(
         WallpaperArrangement::duplicate => PathBuf::from("Duplicate"),
         _ => Path::new("PerScreen").join(format!("Monitor_{display_index}")),
     };
-    packaged_dir(&paths.temp_webview2_dir)
+    packaged_path(&paths.temp_webview2_dir)
         .join("Lively.Player.WebView2")
         .join(sub)
 }
@@ -1609,7 +1616,7 @@ mod tests {
             let profile = Path::new(create["wallpaper_user_data"].as_str().unwrap());
             assert_eq!(
                 profile,
-                packaged_dir(&paths.temp_webview2_dir)
+                packaged_path(&paths.temp_webview2_dir)
                     .join("Lively.Player.WebView2")
                     .join("PerScreen")
                     .join("Monitor_2")
