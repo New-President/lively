@@ -1125,7 +1125,7 @@ mod discovery {
             Some(recorder),
         );
         let progman = make(&class, WS_POPUP, WINDOW_EX_STYLE(0), None);
-        layer::request_worker(progman.0).unwrap();
+        layer::request_worker(progman.0);
         assert_eq!(CALLS.load(SeqCst), 1);
         assert_eq!(MESSAGE.load(SeqCst), 0x052c);
         assert_eq!(WPARAM_SEEN.load(SeqCst), 0xd);
@@ -1133,8 +1133,9 @@ mod discovery {
     }
 
     #[test]
-    // DESK-01: a Progman that does not answer holds the call up for one second.
-    fn an_unresponsive_progman_is_an_error_after_one_second() {
+    // DESK-01: a Progman that does not answer holds the call up for one second only, and a
+    // WorkerW made earlier is still found, as in `WinDesktopCore.cs:180-217`.
+    fn a_slow_progman_holds_the_setup_up_for_one_second_and_keeps_its_worker() {
         unsafe extern "system" fn slow(
             window: HWND,
             message: u32,
@@ -1162,7 +1163,16 @@ mod discovery {
                 Some(slow),
             );
             let window = make(&class, WS_POPUP, WINDOW_EX_STYLE(0), None);
-            sender.send(window.0.0 as isize).unwrap();
+            let worker = make(
+                &register("WorkerW", Some(plain)),
+                WS_CHILD,
+                WINDOW_EX_STYLE(0),
+                Some(window.0),
+            );
+            sender
+                .send((window.0.0 as isize, worker.0.0 as isize))
+                .unwrap();
+            std::mem::forget(worker);
             let mut message = MSG::default();
             // SAFETY: the loop of the thread that owns the window.
             unsafe {
@@ -1173,17 +1183,16 @@ mod discovery {
             }
             std::mem::forget(window);
         });
-        let progman = HWND(receiver.recv().unwrap() as *mut _);
+        let (progman, worker) = receiver.recv().unwrap();
+        let (progman, worker) = (HWND(progman as *mut _), HWND(worker as *mut _));
         let started = Instant::now();
-        assert_eq!(
-            layer::request_worker(progman),
-            Err(LayerError::NoDesktopLayer)
-        );
+        layer::request_worker(progman);
         let waited = started.elapsed();
         assert!(
             waited >= Duration::from_millis(900) && waited < Duration::from_millis(2300),
             "{waited:?}"
         );
+        assert_eq!(layer::find_worker(progman, progman, true), Ok(worker));
         // SAFETY: asks the window of the other thread to close.
         unsafe { PostMessageW(Some(progman), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
         thread.join().unwrap();
