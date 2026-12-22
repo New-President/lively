@@ -2,7 +2,7 @@
 
 ## Checkpoint 2026-12-22 (afternoon) — media sessions, test VM
 
-**720 of 788** active rows are verified (`DESK-06`, Windows 7, is dropped). Open: 19 rows that need
+**720 of 788** active rows are verified (`DESK-06`, Windows 7, is dropped; the owner confirmed this on 2026-12-22). Open: 19 rows that need
 a Windows 10 or two-display VM and 49 manual rows.
 
 - `NP-01`, `NP-03` and `SCR-05` passed in Windows Sandbox through the running app
