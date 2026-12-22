@@ -42,6 +42,10 @@ pub struct NativeArgs {
     pub volume: i32,
     /// `--hardware-decoding [true|false]`, on when absent.
     pub hardware_decoding: bool,
+    /// `--property`: the wallpaper's `LivelyProperties.json` copy.
+    pub property: Option<PathBuf>,
+    /// `--verbose-log`: also report how playback went when the player closes.
+    pub verbose_log: bool,
 }
 
 /// Options of the libVLC player.
@@ -191,6 +195,8 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
         stretch: 0,
         volume: 100,
         hardware_decoding: true,
+        property: None,
+        verbose_log: false,
     };
     while let Some((name, attached)) = options.next_option()? {
         match name.as_str() {
@@ -198,6 +204,8 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
             "stretch" => result.stretch = number(&name, options.value(&name, attached)?)?,
             "volume" => result.volume = number(&name, options.value(&name, attached)?)?,
             "hardware-decoding" => result.hardware_decoding = options.flag(&name, attached)?,
+            "property" => result.property = non_empty(options.value(&name, attached)?),
+            "verbose-log" => result.verbose_log = options.flag(&name, attached)?,
             _ => return Err(ArgError::Unknown(format!("--{name}"))),
         }
     }

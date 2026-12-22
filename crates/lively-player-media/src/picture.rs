@@ -60,7 +60,30 @@ impl Bitmap {
     }
 }
 
-fn factory() -> windows::core::Result<IWICImagingFactory> {
+impl Bitmap {
+    /// Write the image as a JPEG.
+    pub fn save_jpeg(&self, destination: &Path) -> windows::core::Result<()> {
+        let factory = factory()?;
+        // SAFETY: the pixels have the size and stride given; the bitmap copies them.
+        let bitmap = unsafe {
+            factory.CreateBitmapFromMemory(
+                self.width as u32,
+                self.height as u32,
+                &GUID_WICPixelFormat32bppBGR,
+                self.width as u32 * 4,
+                &self.pixels,
+            )?
+        };
+        save_jpeg(&factory, &bitmap.cast()?, destination)
+    }
+}
+
+/// Size of a picture in pixels.
+pub fn size(path: &Path) -> windows::core::Result<(i32, i32)> {
+    size_of_source(&first_frame(&factory()?, path)?)
+}
+
+pub(crate) fn factory() -> windows::core::Result<IWICImagingFactory> {
     // SAFETY: Standard COM activation of an in-process class.
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
@@ -204,7 +227,15 @@ pub fn save_first_frame_jpeg(
             WICBitmapInterpolationModeNearestNeighbor,
         )?;
     }
-    let (width, height) = size_of_source(&frame)?;
+    save_jpeg(&factory, &frame, destination)
+}
+
+fn save_jpeg(
+    factory: &IWICImagingFactory,
+    frame: &IWICBitmapSource,
+    destination: &Path,
+) -> windows::core::Result<()> {
+    let (width, height) = size_of_source(frame)?;
     // SAFETY: Every interface comes from this factory, the path outlives the
     // stream initialisation, and the encoder is committed before it is dropped.
     unsafe {
@@ -219,7 +250,7 @@ pub fn save_first_frame_jpeg(
         target.SetSize(width as u32, height as u32)?;
         let mut format = GUID_WICPixelFormat24bppBGR;
         target.SetPixelFormat(&mut format)?;
-        target.WriteSource(&frame, std::ptr::null())?;
+        target.WriteSource(frame, std::ptr::null())?;
         target.Commit()?;
         encoder.Commit()?;
     }

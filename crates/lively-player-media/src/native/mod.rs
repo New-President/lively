@@ -1,73 +1,48 @@
-//! The app's own video player. Windows' media engine decodes on the graphics card and gives
-//! the frames to the desktop compositor through its own swap chain, so this process does
-//! nothing for each frame.
+//! The app's own player for videos, animated pictures and pictures. The desktop compositor
+//! shows what it makes; between two frames of an animation, and while a picture is shown,
+//! nothing runs.
 
+mod colour;
+mod gif;
 mod source;
+mod surface;
+mod video;
 
 use crate::args::NativeArgs;
 use crate::window::{Event, HostWindow};
-use crate::wmf::{BACKGROUND, MediaFoundation, common, console, report_load_error, scaler_of};
-use crate::{geometry, ipc, launch, window};
-use lively_models::{ConsoleMessageType, IpcMessage, WallpaperScaler};
-use std::path::Path;
-use windows::Win32::Foundation::{HMODULE, RECT};
+use crate::wmf::{MediaFoundation, common, console, report_load_error, scaler_of};
+use crate::{geometry, ipc, launch, picture, window};
+use colour::Colour;
+use gif::{Gif, Ticker};
+use lively_models::{
+    ConsoleMessageType, ControlModel, IpcMessage, LivelyMessageScreenshot, LivelyProperties,
+    WallpaperScaler, WallpaperType,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use surface::Surface;
+use video::Video;
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::DirectComposition::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-};
-use windows::core::{BSTR, Interface};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::core::{Interface, Result};
 
-#[windows_core::implement(IMFMediaEngineNotify)]
-struct Notify(crate::window::Queue);
+/// mpv fills what the picture leaves free with black.
+const BACKGROUND: [u8; 3] = [0; 3];
+/// Narrower animations are enlarged to this width in a screenshot, as upstream does.
+const SCREENSHOT_WIDTH: i32 = 1920;
 
-impl IMFMediaEngineNotify_Impl for Notify_Impl {
-    fn EventNotify(&self, event: u32, first: usize, second: u32) -> windows::core::Result<()> {
-        // The engine also reports its progress several times a second. Nobody needs that.
-        if matches!(
-            MF_MEDIA_ENGINE_EVENT(event as i32),
-            MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA
-                | MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY
-                | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE
-                | MF_MEDIA_ENGINE_EVENT_ERROR
-        ) {
-            self.0.push(Event::Engine {
-                event: event as i32,
-                error: second as i32,
-                kind: first as i32,
-            });
-        }
-        Ok(())
-    }
-}
-
-struct Player {
-    engine: IMFMediaEngineEx,
-    extension: windows_core::ComObject<source::Extension>,
-    endless: std::cell::RefCell<Option<source::Endless>>,
-    composition: IDCompositionDevice,
-    visual: IDCompositionVisual,
-    _target: IDCompositionTarget,
-    _manager: IMFDXGIDeviceManager,
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        // SAFETY: stops the engine and its callbacks before the window goes.
-        unsafe {
-            let _ = self.engine.Shutdown();
-        }
-    }
-}
-
-fn device(hardware: bool) -> windows::core::Result<ID3D11Device> {
+/// Pictures only have to reach the compositor. The software device does that with less memory
+/// than a graphics driver takes, and starts and ends faster.
+fn device(video: bool) -> Result<ID3D11Device> {
+    let hardware = (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+    let software = (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0));
     let mut last = windows::core::Error::empty();
-    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-        if !hardware && driver == D3D_DRIVER_TYPE_HARDWARE {
+    for (driver, flags) in [hardware, software] {
+        if !video && driver == D3D_DRIVER_TYPE_HARDWARE {
             continue;
         }
         let mut device = None;
@@ -77,7 +52,7 @@ fn device(hardware: bool) -> windows::core::Result<ID3D11Device> {
                 None,
                 driver,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -102,142 +77,367 @@ fn device(hardware: bool) -> windows::core::Result<ID3D11Device> {
     Err(last)
 }
 
-impl Player {
-    fn new(host: &HostWindow, options: &NativeArgs) -> windows::core::Result<Self> {
-        let device = device(true)?;
-        // SAFETY: plain object creation; every interface is kept by the returned value.
-        unsafe {
-            let (mut token, mut manager) = (0, None);
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.ok_or_else(windows::core::Error::from_thread)?;
-            manager.ResetDevice(&device, token)?;
+enum Content {
+    Video(Video),
+    Animation { gif: Gif, ticker: Ticker },
+    Picture,
+}
 
-            let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 4)?;
-            let attributes = attributes.ok_or_else(windows::core::Error::from_thread)?;
-            let notify: IMFMediaEngineNotify = Notify(host.queue()).into();
-            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-            attributes.SetUINT32(
-                &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
-                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
-            )?;
-            let extension =
-                windows_core::ComObject::new(source::Extension(std::sync::Mutex::new(None)));
-            attributes.SetUnknown(
-                &MF_MEDIA_ENGINE_EXTENSION,
-                &extension.to_interface::<IMFMediaEngineExtension>(),
-            )?;
-            // Without the device the engine decodes on the processor.
-            if options.hardware_decoding {
-                attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
-            }
-            let factory: IMFMediaEngineClassFactory =
-                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-            let engine: IMFMediaEngineEx = factory.CreateInstance(0, &attributes)?.cast()?;
-            engine.EnableWindowlessSwapchainMode(true)?;
-            engine.SetLoop(true)?;
+struct Player<'a> {
+    host: &'a HostWindow,
+    path: &'a Path,
+    property: Option<PathBuf>,
+    surface: Surface,
+    content: Content,
+    scaler: WallpaperScaler,
+    colour: Colour,
+    speed: f64,
+    volume: i32,
+    mute: bool,
+    paused: bool,
+    size: (i32, i32),
+    /// The first picture is there.
+    shown: bool,
+    /// When the next frame of an animation is due.
+    due: Instant,
+}
 
-            let composition: IDCompositionDevice =
-                DCompositionCreateDevice(&device.cast::<IDXGIDevice>()?)?;
-            let target = composition.CreateTargetForHwnd(host.hwnd(), true)?;
-            let visual = composition.CreateVisual()?;
-            target.SetRoot(&visual)?;
-            Ok(Self {
-                engine,
-                extension,
-                endless: Default::default(),
-                composition,
-                visual,
-                _target: target,
-                _manager: manager,
+impl<'a> Player<'a> {
+    fn new(host: &'a HostWindow, options: &'a NativeArgs) -> Result<Self> {
+        let path = Path::new(&options.path);
+        let kind = lively_common::file_util::file_type(path);
+        let content = if options.path.contains("://") {
+            None
+        } else if kind == WallpaperType::gif {
+            Some(Content::Animation {
+                gif: Gif::open(path)?,
+                ticker: Ticker::new(host.queue()),
             })
+        } else if kind == WallpaperType::picture {
+            Some(Content::Picture)
+        } else {
+            None
+        };
+        let device = device(content.is_none())?;
+        let content = match content {
+            Some(content) => content,
+            None => Content::Video(Video::new(
+                &device,
+                host.queue(),
+                &options.path,
+                options.hardware_decoding,
+                options.volume > 0,
+            )?),
+        };
+        let mut player = Self {
+            host,
+            path,
+            property: options.property.clone(),
+            surface: Surface::new(&device, host.hwnd())?,
+            content,
+            scaler: scaler_of(options.stretch),
+            colour: Colour::default(),
+            speed: 1.0,
+            volume: options.volume,
+            mute: false,
+            paused: false,
+            size: host.size(),
+            shown: false,
+            due: Instant::now(),
+        };
+        player.apply_volume()?;
+        player.apply_properties();
+        player.start()?;
+        Ok(player)
+    }
+
+    fn start(&mut self) -> Result<()> {
+        match &mut self.content {
+            Content::Video(video) => video.pause(false),
+            Content::Animation { .. } => self.next_frame(),
+            Content::Picture => self.place(),
         }
     }
 
-    fn open(&self, path: &str) -> windows::core::Result<()> {
-        // SAFETY: the engine keeps its own references.
-        unsafe {
-            if path.contains("://") {
-                return self.engine.SetSource(&BSTR::from(path));
+    fn apply_volume(&mut self) -> Result<()> {
+        let volume = if self.mute { 0 } else { self.volume };
+        match &mut self.content {
+            Content::Video(video) => video.volume(volume),
+            _ => Ok(()),
+        }
+    }
+
+    fn apply_colour(&self) -> Result<()> {
+        let luma = match &self.content {
+            Content::Video(video) => Some(video.luma()),
+            _ => None,
+        };
+        self.surface.colour(&self.colour, luma)
+    }
+
+    /// Lay the picture out for the window as it is now.
+    fn place(&mut self) -> Result<()> {
+        match &self.content {
+            // The engine's own border is dark grey, so it only gets the size of the picture.
+            Content::Video(video) if self.shown => {
+                let Some((area, scale)) = video.place(self.scaler, self.size)? else {
+                    return Ok(());
+                };
+                let whole = (area.width, area.height) == self.size;
+                self.surface.black((!whole).then_some(self.size))?;
+                self.surface
+                    .place(scale, (area.x as f32, area.y as f32), false)
             }
-            let endless = source::Endless::new(std::sync::Arc::new(source::Native::open(path)?))?;
-            *self.extension.0.lock().unwrap() = Some(endless.source().clone());
-            *self.endless.borrow_mut() = Some(endless);
-            self.engine.SetSource(&BSTR::from("lively://file"))
-        }
-    }
-
-    /// Connect the engine's swap chain, which changes with the format of the video.
-    fn show(&self) -> windows::core::Result<()> {
-        // SAFETY: the handle belongs to the engine; the surface holds what it needs of it.
-        unsafe {
-            let handle = self.engine.GetVideoSwapchainHandle()?;
-            let surface = self.composition.CreateSurfaceFromHandle(handle)?;
-            self.visual.SetContent(&surface)?;
-            self.composition.Commit()
-        }
-    }
-
-    fn place(&self, scaler: WallpaperScaler, size: (i32, i32)) -> windows::core::Result<()> {
-        let (mut width, mut height, mut across, mut down) = (0, 0, 0, 0);
-        // SAFETY: writable outputs, and rectangles that live through the call.
-        unsafe {
-            self.engine
-                .GetNativeVideoSize(Some(&mut width), Some(&mut height))?;
-            self.engine
-                .GetVideoAspectRatio(Some(&mut across), Some(&mut down))?;
-            let mut video = (width as i32, height as i32);
-            // The aspect is a ratio such as 16:9; pixels need not be square.
-            if across > 0 && down > 0 {
-                video.0 = ((u64::from(height) * u64::from(across) + u64::from(down) / 2)
-                    / u64::from(down)) as i32;
+            Content::Video(_) => Ok(()),
+            Content::Animation { gif, .. } => {
+                let Some(layout) = geometry::layout(self.scaler, gif.size(), self.size) else {
+                    return Ok(());
+                };
+                let (source, target) = (layout.source, layout.target);
+                let scale = (
+                    target.width as f32 / source.width as f32,
+                    target.height as f32 / source.height as f32,
+                );
+                let offset = (
+                    target.x as f32 - source.x as f32 * scale.0,
+                    target.y as f32 - source.y as f32 * scale.1,
+                );
+                self.surface.black(Some(self.size))?;
+                self.surface.place(scale, offset, true)
             }
-            let Some(layout) = geometry::layout(scaler, video, size) else {
-                return Ok(());
+            Content::Picture => {
+                let bitmap = picture::render(self.path, self.scaler, self.size, BACKGROUND)?;
+                self.surface.draw(&bitmap)
+            }
+        }
+    }
+
+    /// Show the next frame of an animation and ask to be called for the one after it.
+    fn next_frame(&mut self) -> Result<()> {
+        let Content::Animation { gif, ticker } = &mut self.content else {
+            return Ok(());
+        };
+        let delay = gif.advance()?;
+        self.surface.draw(gif.canvas())?;
+        if gif.is_animated() && !self.paused {
+            let now = Instant::now();
+            let delay = delay.div_f64(self.speed);
+            // After a stop the clock starts again instead of catching up.
+            self.due = (self.due + delay).max(now);
+            ticker.at(self.due);
+        }
+        Ok(())
+    }
+
+    fn pause(&mut self, paused: bool) -> Result<()> {
+        if paused == self.paused {
+            return Ok(());
+        }
+        self.paused = paused;
+        match &mut self.content {
+            Content::Video(video) => video.pause(paused),
+            Content::Animation { ticker, .. } if paused => {
+                ticker.cancel();
+                Ok(())
+            }
+            Content::Animation { ticker, .. } => {
+                self.due = Instant::now();
+                ticker.at(self.due);
+                Ok(())
+            }
+            Content::Picture => Ok(()),
+        }
+    }
+
+    /// Seek by percent. Pictures ignore it.
+    fn seek(&mut self, percent: f64, relative: bool) -> Result<()> {
+        let share = percent / 100.0;
+        match &mut self.content {
+            Content::Video(video) => video.seek(share, relative),
+            Content::Animation { gif, ticker } => {
+                let from = if relative { gif.position() } else { 0.0 };
+                let delay = gif.seek(from + share)?;
+                self.surface.draw(gif.canvas())?;
+                if gif.is_animated() && !self.paused {
+                    self.due = Instant::now() + delay.div_f64(self.speed);
+                    ticker.at(self.due);
+                }
+                Ok(())
+            }
+            Content::Picture => Ok(()),
+        }
+    }
+
+    fn set_scaler(&mut self, scaler: WallpaperScaler) -> Result<()> {
+        if !(0..=3).contains(&scaler.0) {
+            return Ok(());
+        }
+        self.scaler = scaler;
+        self.place()
+    }
+
+    /// Set a property of the wallpaper by its name in mpv.
+    fn set(&mut self, name: &str, value: &Value) -> Result<()> {
+        let number = value.as_f64();
+        match (name, number, value.as_bool()) {
+            ("mute", _, Some(mute)) => {
+                self.mute = mute;
+                self.apply_volume()
+            }
+            ("pause", _, Some(paused)) => self.pause(paused),
+            ("volume", Some(volume), _) => {
+                self.volume = volume as i32;
+                self.apply_volume()
+            }
+            ("speed", Some(speed), _) if speed > 0.0 => {
+                self.speed = speed.clamp(0.01, 100.0);
+                match &self.content {
+                    Content::Video(video) => video.speed(self.speed),
+                    _ => Ok(()),
+                }
+            }
+            (name, Some(value), _) if self.colour.set(name, value) => self.apply_colour(),
+            _ => {
+                console(
+                    ConsoleMessageType::error,
+                    format!("This player has no property '{name}' that can be {value}."),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Apply the saved values of the properties file.
+    fn apply_properties(&mut self) {
+        let Some(path) = self.property.clone().filter(|path| path.is_file()) else {
+            return;
+        };
+        let controls: LivelyProperties = match lively_common::JsonStorage::load(&path) {
+            Ok(controls) => controls,
+            Err(error) => {
+                console(
+                    ConsoleMessageType::error,
+                    format!("{}: {error}", path.display()),
+                );
+                return;
+            }
+        };
+        for (name, control) in &controls {
+            let result = match control {
+                ControlModel::SliderModel(slider) => self.set(name, &slider.value.into()),
+                ControlModel::CheckboxModel(checkbox) => self.set(name, &checkbox.value.into()),
+                ControlModel::ScalerDropdownModel(dropdown) => {
+                    self.set_scaler(WallpaperScaler(dropdown.value))
+                }
+                _ => Ok(()),
             };
-            let (source, target) = (layout.source, layout.target);
-            self.engine.UpdateVideoStream(
-                Some(&MFVideoNormalizedRect {
-                    left: source.x as f32 / video.0 as f32,
-                    top: source.y as f32 / video.1 as f32,
-                    right: (source.x + source.width) as f32 / video.0 as f32,
-                    bottom: (source.y + source.height) as f32 / video.1 as f32,
-                }),
-                Some(&RECT {
-                    left: target.x,
-                    top: target.y,
-                    right: target.x + target.width,
-                    bottom: target.y + target.height,
-                }),
-                Some(&MFARGB {
-                    rgbRed: BACKGROUND[0],
-                    rgbGreen: BACKGROUND[1],
-                    rgbBlue: BACKGROUND[2],
-                    rgbAlpha: 255,
-                }),
-            )
-        }
-    }
-
-    fn volume(&self, value: i32) -> windows::core::Result<()> {
-        // SAFETY: live engine and scalar values.
-        unsafe {
-            self.engine.SetMuted(value <= 0)?;
-            self.engine
-                .SetVolume(f64::from(value.clamp(0, 100)) / 100.0)
-        }
-    }
-
-    fn pause(&self, paused: bool) -> windows::core::Result<()> {
-        // SAFETY: live engine.
-        unsafe {
-            if paused {
-                self.engine.Pause()
-            } else {
-                self.engine.Play()
+            if let Err(error) = result {
+                playback_error(&error);
             }
         }
     }
+
+    /// The current picture as a JPEG in the size of the media.
+    fn screenshot(&self, target: &Path) -> Result<()> {
+        let mut target = target.to_owned();
+        if !target
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg"))
+        {
+            target.as_mut_os_string().push(".jpg");
+        }
+        let (mut bitmap, luma) = match &self.content {
+            Content::Video(video) => (video.picture()?, Some(video.luma())),
+            Content::Animation { .. } => {
+                return picture::save_first_frame_jpeg(self.path, &target, SCREENSHOT_WIDTH);
+            }
+            Content::Picture => {
+                let size = picture::size(self.path)?;
+                let whole = WallpaperScaler::none;
+                (picture::render(self.path, whole, size, BACKGROUND)?, None)
+            }
+        };
+        self.colour.apply(luma, &mut bitmap.pixels);
+        bitmap.save_jpeg(&target)
+    }
+
+    fn message(&mut self, message: &IpcMessage) -> Result<()> {
+        let name = |name: &Option<String>| name.clone().unwrap_or_default();
+        match message {
+            IpcMessage::LivelySuspendCmd(_) => self.pause(true),
+            IpcMessage::LivelyResumeCmd(_) => self.pause(false),
+            IpcMessage::LivelyVolumeCmd(m) => {
+                self.volume = m.volume;
+                self.apply_volume()
+            }
+            // A reload starts over. The core adds a position to it to seek.
+            IpcMessage::LivelyReloadCmd(m) => {
+                let position = m.extra.get("Position").and_then(Value::as_f64);
+                let relative = m.extra.get("Relative").and_then(Value::as_bool);
+                self.seek(position.unwrap_or(0.0), relative.unwrap_or(false))
+            }
+            IpcMessage::LivelySlider(m) => self.set(&name(&m.name), &m.value.into()),
+            IpcMessage::LivelyCheckbox(m) => self.set(&name(&m.name), &m.value.into()),
+            IpcMessage::LivelyDropdownScaler(m) => self.set_scaler(WallpaperScaler(m.value)),
+            IpcMessage::LivelyButton(m) if m.is_default => {
+                self.apply_properties();
+                Ok(())
+            }
+            IpcMessage::LivelyScreenshotCmd(m) => {
+                let Some(target) = m.file_path.as_deref().map(Path::new) else {
+                    return Ok(());
+                };
+                let result = self.screenshot(target);
+                let file_name = target.file_name().unwrap_or_default().to_string_lossy();
+                ipc::send_to_parent(&IpcMessage::LivelyMessageScreenshot(
+                    LivelyMessageScreenshot {
+                        file_name: Some(file_name.into_owned()),
+                        success: result.is_ok(),
+                        ..Default::default()
+                    },
+                ));
+                result
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn event(&mut self, event: &Event) -> Result<()> {
+        match event {
+            Event::Input(ipc::Input::Message(message)) => self.message(message),
+            Event::Resized if self.host.size() != self.size => {
+                self.size = self.host.size();
+                self.place()
+            }
+            Event::Tick(number) => match &self.content {
+                Content::Animation { ticker, .. } if ticker.is_current(*number) => {
+                    self.next_frame()
+                }
+                _ => Ok(()),
+            },
+            Event::Engine { event, .. } => {
+                let Content::Video(video) = &self.content else {
+                    return Ok(());
+                };
+                match MF_MEDIA_ENGINE_EVENT(*event) {
+                    MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
+                        self.shown = true;
+                        video.show(&self.surface)?;
+                        self.place()
+                    }
+                    _ => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn playback_error(error: &windows::core::Error) {
+    console(
+        ConsoleMessageType::error,
+        format!("Media playback failure: {error}"),
+    );
 }
 
 /// Run the player until the core closes it. Returns the exit code.
@@ -265,70 +465,58 @@ pub fn run(options: NativeArgs) -> i32 {
     host.queue().read_stdin();
 
     let path = Path::new(&options.path);
-    let scaler = scaler_of(options.stretch);
-    let mut paused = false;
+    let mut code = 0;
     let mut announced = false;
-    let mut size = host.size();
-    let player = Player::new(&host, &options).and_then(|player| {
-        player.volume(options.volume)?;
-        player.open(&options.path)?;
-        player.pause(false)?;
-        Ok(player)
-    });
-    let player = player
+    let mut player = Player::new(&host, &options)
         .inspect_err(|error| report_load_error(path, &error.to_string()))
         .ok();
+    if let Some(player) = &player
+        && !matches!(player.content, Content::Video(_))
+    {
+        announced = true;
+        ipc::send_to_parent(&ipc::loaded(true));
+    }
     host.run(|event| {
-        let Some(player) = player.as_ref() else {
+        let Some(player) = player.as_mut() else {
             return common(&event);
         };
-        let result = match &event {
-            Event::Input(ipc::Input::Message(message)) => match message.as_ref() {
-                IpcMessage::LivelySuspendCmd(_) => {
-                    paused = true;
-                    player.pause(true)
-                }
-                IpcMessage::LivelyResumeCmd(_) => {
-                    paused = false;
-                    player.pause(false)
-                }
-                IpcMessage::LivelyVolumeCmd(m) => player.volume(m.volume),
-                _ => Ok(()),
-            },
-            Event::Resized if host.size() != size => {
-                size = host.size();
-                if announced {
-                    player.place(scaler, size)
-                } else {
-                    Ok(())
-                }
+        if let Event::Engine { event, error, kind } = &event
+            && MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_ERROR
+        {
+            let detail = format!("{kind}, 0x{error:08x}");
+            if announced {
+                // It has played before, so a new start can help. The core sees to that.
+                console(
+                    ConsoleMessageType::error,
+                    format!("Media playback failure: {detail}"),
+                );
+                code = launch::EXIT_FAILURE;
+                return false;
             }
-            Event::Engine { event, error, kind } => match MF_MEDIA_ENGINE_EVENT(*event) {
-                MF_MEDIA_ENGINE_EVENT_ERROR => {
-                    report_load_error(path, &format!("{kind}, 0x{error:08x}"));
-                    Ok(())
-                }
-                MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY if !announced => {
-                    announced = true;
-                    let shown = player.show().and_then(|()| player.place(scaler, size));
-                    ipc::send_to_parent(&ipc::loaded(shown.is_ok()));
-                    shown
-                }
-                MF_MEDIA_ENGINE_EVENT_FORMATCHANGE if announced => {
-                    player.show().and_then(|()| player.place(scaler, size))
-                }
-                _ => Ok(()),
-            },
-            _ => Ok(()),
-        };
-        if let Err(error) = result {
-            console(
-                ConsoleMessageType::error,
-                format!("Media playback failure: {error}"),
-            );
+            report_load_error(path, &detail);
+            return true;
+        }
+        let result = player.event(&event);
+        if let Err(error) = &result {
+            playback_error(error);
+        }
+        if player.shown && !announced {
+            announced = true;
+            ipc::send_to_parent(&ipc::loaded(result.is_ok()));
         }
         common(&event)
     });
-    let _ = paused;
-    0
+    if options.verbose_log
+        && let Some(Player {
+            content: Content::Video(video),
+            ..
+        }) = &player
+    {
+        let (shown, dropped) = video.counts();
+        console(
+            ConsoleMessageType::log,
+            format!("Frames shown: {shown}, dropped: {dropped}"),
+        );
+    }
+    code
 }

@@ -11,7 +11,7 @@ use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToI
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::VT_EMPTY;
 use windows::core::{GUID, HRESULT, IUnknown, Interface, Ref, Result};
-use windows_core::ComObject;
+use windows_core::{ComObject, IUnknownImpl};
 
 /// 100 nanosecond units in a second.
 pub const SECOND: i64 = 10_000_000;
@@ -51,14 +51,19 @@ fn span(sample: &IMFSample) -> (i64, i64) {
     }
 }
 
-/// Where one start of the source lies on the two time lines, and how long a round takes.
+/// One start of the source: where it lies on the two time lines, and how long a round takes.
 struct Run {
-    /// Time on the endless line at which the file's origin lies.
-    base: i64,
-    /// Position in the file to start from.
-    local: i64,
+    /// Time on the endless line to start from.
+    time: i64,
+    /// Position in the file to start from, if a seek asked for one.
+    target: Option<i64>,
+    /// The run before, to go on from where that one was.
+    before: Option<Arc<Run>>,
     /// Sound is played, so it may decide the length.
     sound: bool,
+    /// Position in the file that is played at `time`. Finding it can mean reading the file, which
+    /// must not happen on the engine's threads, so the first stream that needs it does that.
+    local: OnceLock<i64>,
     period: OnceLock<i64>,
 }
 
@@ -99,6 +104,24 @@ impl Shared {
         Ok(*self.end.get_or_init(|| end))
     }
 
+    fn local(&self, run: &Run) -> Result<i64> {
+        if let Some(local) = run.local.get() {
+            return Ok(*local);
+        }
+        let local = match (&run.target, &run.before) {
+            (Some(target), _) => (*target).min(run.time),
+            (None, Some(before)) => {
+                let base = before.time - self.local(before)?;
+                (run.time - base).rem_euclid(self.period(before)?)
+            }
+            (None, None) if run.time > 0 => {
+                run.time.rem_euclid(self.media.duration().max(SECOND / 100))
+            }
+            (None, None) => 0,
+        };
+        Ok(*run.local.get_or_init(|| local))
+    }
+
     fn period(&self, run: &Run) -> Result<i64> {
         if let Some(period) = run.period.get() {
             return Ok(*period);
@@ -133,13 +156,10 @@ impl Loop {
             None => self.shared.media.open(self.index)?,
         };
         let origin = self.shared.origin()?;
-        track.seek(if run.local == 0 {
-            0
-        } else {
-            run.local + origin
-        })?;
+        let local = self.shared.local(&run)?;
+        track.seek(if local == 0 { 0 } else { local + origin })?;
         self.track = Some(track);
-        self.base = run.base;
+        self.base = run.time - local;
         self.end = 0;
         self.run = Some(run);
         Ok(())
@@ -240,7 +260,7 @@ fn serve(work: Receiver<Shareable<Work>>, mut stream: Loop, events: Shareable<IM
     while let Ok(work) = work.recv() {
         let result = match work.get() {
             Work::Start { run, event } => {
-                let time = PROPVARIANT::from(run.base + run.local);
+                let time = PROPVARIANT::from(run.time);
                 let started = stream.start(run);
                 if started.is_ok() {
                     queue_event(&events, event, &time);
@@ -399,7 +419,7 @@ enum State {
     Shut,
 }
 
-#[windows_core::implement(IMFMediaSource)]
+#[windows_core::implement(IMFMediaSource, IMFGetService, IMFRateSupport, IMFRateControl)]
 struct LoopSource {
     events: IMFMediaEventQueue,
     shared: Arc<Shared>,
@@ -407,6 +427,7 @@ struct LoopSource {
     streams: Vec<ComObject<Stream>>,
     /// The state, and which streams have been given to the listener and are selected.
     state: Mutex<(State, Vec<(bool, bool)>)>,
+    rate: Mutex<f32>,
 }
 
 impl LoopSource {
@@ -471,22 +492,28 @@ impl IMFMediaSource_Impl for LoopSource_Impl {
         let run = if resumes {
             None
         } else {
-            let time = time.unwrap_or(0);
             let target = self.shared.target.swap(-1, Ordering::AcqRel);
             let mut run = self.shared.run.lock().unwrap();
-            let local = match run.as_ref() {
-                _ if target >= 0 => target.min(time),
-                Some(run) => {
-                    let period = self.shared.period(run)?;
-                    (time - run.base).rem_euclid(period)
+            let before = run.take().map(|run| {
+                // Once a run knows its own place it does not need the one before.
+                match (run.local.get(), &run.before) {
+                    (Some(local), Some(_)) => Arc::new(Run {
+                        time: run.time,
+                        target: None,
+                        before: None,
+                        sound: run.sound,
+                        local: OnceLock::from(*local),
+                        period: run.period.clone(),
+                    }),
+                    _ => run,
                 }
-                None if time > 0 => time.rem_euclid(self.shared.media.duration().max(SECOND / 100)),
-                None => 0,
-            };
+            });
             let next = Arc::new(Run {
-                base: time - local,
-                local,
+                time: time.unwrap_or(0),
+                target: (target >= 0).then_some(target),
+                before,
                 sound: selected.iter().skip(1).any(|on| *on),
+                local: OnceLock::new(),
                 period: OnceLock::new(),
             });
             *run = Some(next.clone());
@@ -569,6 +596,92 @@ impl IMFMediaSource_Impl for LoopSource_Impl {
     }
 }
 
+/// The slowest and fastest speed. The engine uses 0 to show one picture while it is paused.
+const RATES: (f32, f32) = (0.0, 100.0);
+
+/// The engine asks here whether the source can be read faster or slower. It always can: samples
+/// are only sent when they are asked for.
+impl IMFGetService_Impl for LoopSource_Impl {
+    fn GetService(
+        &self,
+        service: *const GUID,
+        interface: *const GUID,
+        object: *mut *mut core::ffi::c_void,
+    ) -> Result<()> {
+        // SAFETY: the caller's pointers are valid for the call.
+        unsafe {
+            if service.as_ref() != Some(&MF_RATE_CONTROL_SERVICE) {
+                return Err(MF_E_UNSUPPORTED_SERVICE.into());
+            }
+            let source: IMFMediaSource = self.to_interface();
+            source.query(interface, object).ok()
+        }
+    }
+}
+
+impl IMFRateSupport_Impl for LoopSource_Impl {
+    fn GetSlowestRate(
+        &self,
+        direction: MFRATE_DIRECTION,
+        _thin: windows::core::BOOL,
+    ) -> Result<f32> {
+        if direction != MFRATE_FORWARD {
+            return Err(MF_E_REVERSE_UNSUPPORTED.into());
+        }
+        Ok(RATES.0)
+    }
+    fn GetFastestRate(
+        &self,
+        direction: MFRATE_DIRECTION,
+        _thin: windows::core::BOOL,
+    ) -> Result<f32> {
+        if direction != MFRATE_FORWARD {
+            return Err(MF_E_REVERSE_UNSUPPORTED.into());
+        }
+        Ok(RATES.1)
+    }
+    fn IsRateSupported(
+        &self,
+        thin: windows::core::BOOL,
+        rate: f32,
+        nearest: *mut f32,
+    ) -> Result<()> {
+        let supported = rate.clamp(RATES.0, RATES.1);
+        // SAFETY: an optional output of the caller.
+        if let Some(nearest) = unsafe { nearest.as_mut() } {
+            *nearest = supported;
+        }
+        if thin.as_bool() {
+            Err(MF_E_THINNING_UNSUPPORTED.into())
+        } else if supported == rate {
+            Ok(())
+        } else {
+            Err(MF_E_UNSUPPORTED_RATE.into())
+        }
+    }
+}
+
+impl IMFRateControl_Impl for LoopSource_Impl {
+    fn SetRate(&self, thin: windows::core::BOOL, rate: f32) -> Result<()> {
+        self.IsRateSupported(thin, rate, std::ptr::null_mut())?;
+        *self.rate.lock().unwrap() = rate;
+        queue_event(&self.events, MESourceRateChanged, &PROPVARIANT::from(rate));
+        Ok(())
+    }
+    fn GetRate(&self, thin: *mut windows::core::BOOL, rate: *mut f32) -> Result<()> {
+        // SAFETY: optional outputs of the caller.
+        unsafe {
+            if let Some(thin) = thin.as_mut() {
+                *thin = false.into();
+            }
+            if let Some(rate) = rate.as_mut() {
+                *rate = *self.rate.lock().unwrap();
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The endless form of a file, and where it is.
 pub struct Endless {
     source: IMFMediaSource,
@@ -576,7 +689,8 @@ pub struct Endless {
 }
 
 impl Endless {
-    pub fn new(media: Arc<dyn Media>) -> Result<Self> {
+    /// With `sound` false the engine starts without the sound stream.
+    pub fn new(media: Arc<dyn Media>, sound: bool) -> Result<Self> {
         let shared = Arc::new(Shared {
             media: media.clone(),
             origin: OnceLock::new(),
@@ -605,7 +719,11 @@ impl Endless {
             }
             let presentation = MFCreatePresentationDescriptor(Some(&descriptors))?;
             for index in 0..descriptors.len() {
-                presentation.SelectStream(index as u32)?;
+                if index == 0 || sound {
+                    presentation.SelectStream(index as u32)?;
+                } else {
+                    presentation.DeselectStream(index as u32)?;
+                }
             }
             presentation.SetUINT64(&MF_PD_DURATION, FOREVER as u64)?;
             let state = Mutex::new((State::Stopped, vec![(false, false); streams.len()]));
@@ -615,6 +733,7 @@ impl Endless {
                 presentation,
                 streams,
                 state,
+                rate: Mutex::new(1.0),
             });
             let interface: IMFMediaSource = source.to_interface();
             for stream in &source.streams {
@@ -631,6 +750,14 @@ impl Endless {
         &self.source
     }
 
+    /// End the threads. The engine normally has done so already.
+    pub fn shutdown(&self) {
+        // SAFETY: a live source; a second call only reports an error.
+        unsafe {
+            let _ = self.source.Shutdown();
+        }
+    }
+
     /// Length of one round, in 100 ns.
     pub fn length(&self) -> i64 {
         let run = self.shared.run.lock().unwrap().clone();
@@ -641,13 +768,8 @@ impl Endless {
     /// Position in the file for a time of the engine.
     pub fn local(&self, time: i64) -> i64 {
         let length = self.length().max(1);
-        let base = self
-            .shared
-            .run
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or(0, |r| r.base);
+        let run = self.shared.run.lock().unwrap().clone();
+        let base = run.map_or(0, |run| run.time - self.shared.local(&run).unwrap_or(0));
         (time - base).rem_euclid(length)
     }
 
