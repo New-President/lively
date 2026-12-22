@@ -385,15 +385,20 @@ impl WebHost {
             self.closing
                 .insert(id.clone(), Instant::now() + CLOSE_TIMEOUT);
         }
+        // A wallpaper that was given up has no instance to tell.
+        let running = self.process.is_some() && self.desired.contains_key(&id);
         if let Some(name) = screenshot {
-            if self.process.is_none() {
+            if !running {
                 self.screenshot_failed(&id, &name, "player is not running");
                 return Ok(());
             }
             self.screenshots
                 .insert((id, name), Instant::now() + SCREENSHOT_TIMEOUT);
         }
-        self.write(&command).await
+        if running || kind == Some(5) {
+            self.write(&command).await?;
+        }
+        Ok(())
     }
 
     fn reply(&mut self, event: Value) {

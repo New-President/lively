@@ -162,7 +162,8 @@ fn application_lifecycle_crash_recovery_and_restart_limit() {
             }
         }
         core.expect_error("PlayerRestartLimit").await;
-        core.wait_running(0).await;
+        // DESK-15: it stays the display's wallpaper, so the next unlock starts it again.
+        core.wait_running(1).await;
         assert!(core.players("app_fixture.exe").is_empty());
 
         // A new request starts over.

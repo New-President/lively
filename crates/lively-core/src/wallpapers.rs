@@ -21,6 +21,7 @@ pub struct Running {
     pub display: DisplayMonitor,
     pub property: String,
     pub ready: bool,
+    /// A wallpaper that had loaded lost its player, upstream's `IsExited`.
     pub(crate) exited: bool,
     pub paused: bool,
     pub hardware: bool,
@@ -727,10 +728,15 @@ impl Wallpapers {
                 return Ok(false);
             }
             if event["gave_up"].as_bool() == Some(true) {
-                let Some(running) = self.running.remove(id) else {
+                let Some(running) = self.running.get(id) else {
                     return Ok(false);
                 };
                 self.layer.detach(running.id);
+                // DESK-15: as upstream, a desktop wallpaper that had been shown stays listed, so
+                // that the layout keeps it and the next unlock starts it again.
+                if !self.primary || !running.exited {
+                    self.running.remove(id);
+                }
                 return Ok(true);
             }
         }
@@ -742,8 +748,8 @@ impl Wallpapers {
                 .filter(|r| r.backend == Backend::Web)
             {
                 running.pid = None;
+                running.exited |= running.ready;
                 running.ready = false;
-                running.exited = true;
                 running.window = None;
             }
             return Ok(true);
@@ -780,8 +786,8 @@ impl Wallpapers {
             return Ok(false);
         };
         if event["instance_exit"].as_bool() == Some(true) {
+            running.exited |= running.ready;
             running.ready = false;
-            running.exited = true;
             running.window = None;
             running.input.set(InputTarget::default());
             running.pid = None;
@@ -2057,8 +2063,11 @@ mod tests {
         wallpapers
             .set(&paths, &settings, root.path(), "test-1", true)
             .unwrap();
-        assert!(!wallpapers.has_exited_players());
         let arrangement = settings.wallpaper_arrangement;
+        wallpapers
+            .event(json!({"id":"1","msg":{"Type":2}}), arrangement)
+            .unwrap();
+        assert!(!wallpapers.has_exited_players());
         wallpapers
             .event(json!({"host_exit":true}), arrangement)
             .unwrap();
@@ -2067,6 +2076,53 @@ mod tests {
             .event(json!({"id":"1","msg":{"Type":2}}), arrangement)
             .unwrap();
         assert!(!wallpapers.has_exited_players());
+    }
+
+    #[test]
+    // DESK-15: a wallpaper whose player was given up after it had been shown is started again by
+    // the reset after the next unlock. One that never loaded is gone, and so is any preview.
+    fn a_given_up_wallpaper_waits_for_the_next_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        lively_common::JsonStorage::store(
+            root.path().join("LivelyInfo.json"),
+            &json!({"Type":1, "FileName":"index.html"}),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("index.html"), "<html></html>").unwrap();
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let arrangement = settings.wallpaper_arrangement;
+        for (loaded, primary, kept) in [
+            (true, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let (sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers = Wallpapers::new(vec![display(1)], Box::<Layer>::default(), sender);
+            wallpapers.primary = primary;
+            wallpapers
+                .set(&paths, &settings, root.path(), "test-1", true)
+                .unwrap();
+            if loaded {
+                wallpapers
+                    .event(json!({"id":"1","msg":{"Type":2}}), arrangement)
+                    .unwrap();
+            }
+            // The restarted player ends before it has loaded again.
+            for event in [
+                json!({"host_exit":true}),
+                json!({"host_exit":true}),
+                json!({"id":"1","gave_up":true}),
+            ] {
+                wallpapers.event(event, arrangement).unwrap();
+            }
+            assert_eq!(wallpapers.has_exited_players(), kept, "{loaded} {primary}");
+            assert_eq!(wallpapers.running.len(), usize::from(kept));
+            assert_eq!(wallpapers.layouts().len(), usize::from(kept));
+        }
     }
 
     #[test]
