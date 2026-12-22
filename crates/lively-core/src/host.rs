@@ -1070,6 +1070,9 @@ pub fn run() -> anyhow::Result<()> {
                 if call.method == "settings.set_app_rules_settings" {
                     playback.rules(&state.rules);
                 }
+                if call.method == "settings.set_settings" {
+                    telemetry.settings_changed(&state.settings);
+                }
                 if call.method == "settings.set_settings"
                     || call.method == "commands.automation_command"
                     || call.method == "desktop.set_wallpaper"

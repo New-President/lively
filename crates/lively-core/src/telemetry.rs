@@ -22,9 +22,17 @@ impl Targets {
 type HardwareSubscription = CallbackSubscription<Result<HardwareUsage, String>>;
 type AudioSubscription = CallbackSubscription<Result<[f64; 128], String>>;
 type TrackSubscription = CallbackSubscription<Result<Option<now_playing::NowPlaying>, String>>;
+/// The chosen visualiser device; `None` is the default output.
+fn audio_device(settings: &lively_models::SettingsModel) -> Option<String> {
+    settings
+        .visualizer_audio_device_id
+        .clone()
+        .filter(|id| !id.is_empty())
+}
 pub struct Telemetry {
     hardware: Source<HardwareUsage>,
     audio: EventSource<Result<[f64; 128], String>>,
+    audio_device: Option<String>,
     track: EventSource<Result<Option<now_playing::NowPlaying>, String>>,
     hardware_subscription: Option<HardwareSubscription>,
     audio_subscription: Option<AudioSubscription>,
@@ -34,20 +42,27 @@ pub struct Telemetry {
 }
 impl Telemetry {
     pub fn new(settings: &lively_models::SettingsModel, sender: UnboundedSender<Value>) -> Self {
+        let audio_device = audio_device(settings);
         Self {
             hardware: HardwareSampler::source(),
-            audio: audio::source(
-                settings
-                    .visualizer_audio_device_id
-                    .clone()
-                    .filter(|s| !s.is_empty()),
-            ),
+            audio: audio::source(audio_device.clone()),
+            audio_device,
             track: now_playing::source(),
             hardware_subscription: None,
             audio_subscription: None,
             track_subscription: None,
             targets: Arc::new(RwLock::new(Targets::default())),
             sender,
+        }
+    }
+    /// AUD-06: capture from the chosen device as soon as the setting is saved. The next refresh
+    /// subscribes again if a wallpaper listens.
+    pub fn settings_changed(&mut self, settings: &lively_models::SettingsModel) {
+        let device = audio_device(settings);
+        if device != self.audio_device {
+            self.audio_subscription = None;
+            self.audio = audio::source(device.clone());
+            self.audio_device = device;
         }
     }
     pub fn refresh(&mut self, wallpapers: &crate::wallpapers::Wallpapers) {
@@ -203,6 +218,7 @@ mod tests {
                 Ok(Box::new(|| Ok(HardwareUsage::default())))
             }),
             audio: EventSource::new(|_, emit| emit(Ok([0.5; 128]))),
+            audio_device: None,
             track: EventSource::new(|_, emit| emit(Ok(None))),
             hardware_subscription: None,
             audio_subscription: None,
@@ -253,6 +269,7 @@ mod tests {
                 Ok(Box::new(|| Ok(HardwareUsage::default())))
             }),
             audio: EventSource::new(|_, emit| emit(Ok([0.; 128]))),
+            audio_device: None,
             track: EventSource::new(|_, emit| emit(Ok(None))),
             hardware_subscription: None,
             audio_subscription: None,
@@ -332,6 +349,27 @@ mod tests {
     }
 
     #[test]
+    // AUD-06, SET-82: another visualiser device ends the running capture and is used from then on.
+    fn a_new_audio_device_replaces_the_running_capture() {
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut settings = lively_models::SettingsModel::default();
+        let mut telemetry = Telemetry::new(&settings, sender);
+        // A capture that opens no device.
+        telemetry.audio = EventSource::new(|_, _| {});
+        telemetry.audio_subscription = Some(telemetry.audio.subscribe_with(|_| {}));
+
+        // Other settings, and an empty name for the default output, leave the capture alone.
+        settings.visualizer_audio_device_id = Some(String::new());
+        telemetry.settings_changed(&settings);
+        assert!(telemetry.audio_subscription.is_some());
+
+        settings.visualizer_audio_device_id = Some("another output".into());
+        telemetry.settings_changed(&settings);
+        assert!(telemetry.audio_subscription.is_none());
+        assert_eq!(telemetry.audio_device.as_deref(), Some("another output"));
+    }
+
+    #[test]
     // The main loop refreshes on every message: unchanged demand must not rebuild the target
     // lists, and a changed one must.
     fn unchanged_demand_leaves_the_targets_alone() {
@@ -341,6 +379,7 @@ mod tests {
                 Ok(Box::new(|| Ok(HardwareUsage::default())))
             }),
             audio: EventSource::new(|_, _| {}),
+            audio_device: None,
             track: EventSource::new(|_, _| {}),
             hardware_subscription: None,
             audio_subscription: None,
