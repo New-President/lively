@@ -748,6 +748,90 @@ function livelySystemInformation(v){got.push(['system',JSON.parse(v).CurrentCpu]
     assert_eq!(player.eval("a", "got"), json!([["track", null]]));
 }
 
+/// The colours the window shows at the centre of its four quarters, as 0xRRGGBB.
+fn quarter_colours(window: i64) -> [u32; 4] {
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::{Dwm::DwmFlush, Gdi::*},
+        Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
+        UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT},
+    };
+    let window = HWND(window as *mut _);
+    // SAFETY: reads the test player's live window; every GDI handle is local and released.
+    unsafe {
+        let _ = DwmFlush();
+        let mut rect = RECT::default();
+        GetClientRect(window, &mut rect).unwrap();
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, rect.right, rect.bottom);
+        let old = SelectObject(dc, bitmap.into());
+        assert!(PrintWindow(window, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool());
+        let colours = [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
+            let bgr = GetPixel(dc, rect.right * x / 4, rect.bottom * y / 4).0;
+            (bgr & 0xff) << 16 | bgr & 0xff00 | bgr >> 16
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        colours
+    }
+}
+
+/// PAUSE-01: a paused page is hidden and suspended, yet its last picture stays on the desktop.
+#[test]
+fn paused_page_leaves_its_last_picture_on_the_window() {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        "<!doctype html><style>body{margin:0;display:grid;grid:50vh 50vh/50vw 50vw}</style>\
+         <i style='background:#f02040'></i><i style='background:#20c060'></i>\
+         <i style='background:#3050e0'></i><i style='background:#e0c020'></i>",
+    );
+    let expected = [0xf02040, 0x20c060, 0x3050e0, 0xe0c020];
+    let window = player.create("a", &page, json!({}));
+    let wait = |label: &str, expected: [u32; 4]| {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = quarter_colours(window);
+        while seen != expected && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = quarter_colours(window);
+        }
+        assert_eq!(seen, expected, "{label}: {seen:06x?}");
+    };
+    wait("playing", expected);
+    player.message("a", json!({"Type":7}));
+    assert_eq!(player.state("a")["visible"], false);
+    // Windows composes this off-screen window late, so its first reading can be old.
+    wait("paused", expected);
+
+    // A new monitor size stretches the picture.
+    // SAFETY: resizes the test player's own window.
+    unsafe {
+        SetWindowPos(
+            HWND(window as *mut _),
+            None,
+            0,
+            0,
+            500,
+            400,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
+    }
+    wait("resized while paused", expected);
+
+    player.message("a", json!({"Type":8}));
+    assert_eq!(player.state("a")["visible"], true);
+    player.eval(
+        "a",
+        "document.querySelectorAll('i').forEach(e=>e.style.background='#102030')",
+    );
+    wait("resumed", [0x102030; 4]);
+}
+
 const MOTION: &str = r#"<!doctype html><audio id="sound" src="silent.wav" autoplay loop></audio><script>
 window.frames_=[];window.marks=[];
 (function loop(){frames_.push(performance.now());requestAnimationFrame(loop)})();

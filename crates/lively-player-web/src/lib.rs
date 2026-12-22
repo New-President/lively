@@ -514,6 +514,8 @@ pub fn message_script(msg: &IpcMessage, root: &std::path::Path) -> anyhow::Resul
 }
 #[cfg(windows)]
 pub mod host;
+#[cfg(windows)]
+mod still;
 #[cfg(test)]
 mod tests {
     use super::*;

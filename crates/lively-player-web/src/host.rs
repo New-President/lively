@@ -59,6 +59,8 @@ fn serve_test_document(web: &ICoreWebView2, id: Option<String>, file: &Path) -> 
 thread_local! {
     static CONTROLLERS: std::cell::RefCell<HashMap<isize, ICoreWebView2Controller>> = Default::default();
     static MIRRORS: std::cell::RefCell<HashMap<isize, isize>> = Default::default();
+    /// The last frame of each paused page, by window.
+    static STILLS: std::cell::RefCell<HashMap<isize, crate::still::Still>> = Default::default();
 }
 fn wide(s: &str) -> HSTRING {
     HSTRING::from(s)
@@ -149,6 +151,7 @@ struct Player {
 }
 impl Player {
     fn close(&mut self) -> Result<()> {
+        self.drop_still();
         CONTROLLERS.with(|map| {
             map.borrow_mut().remove(&(self.window.0.0 as isize));
         });
@@ -161,6 +164,7 @@ impl Player {
 }
 impl Drop for Player {
     fn drop(&mut self) {
+        self.drop_still();
         CONTROLLERS.with(|map| {
             map.borrow_mut().remove(&(self.window.0.0 as isize));
         });
@@ -326,6 +330,13 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         use windows::Win32::Graphics::Gdi::*;
         // SAFETY: WM_ERASEBKGND supplies a live HDC; brush and RECT are locally owned.
         unsafe {
+            if STILLS.with(|map| {
+                map.borrow()
+                    .get(&(h.0 as isize))
+                    .is_some_and(|still| still.paint(h, HDC(w.0 as _)).is_ok())
+            }) {
+                return LRESULT(1);
+            }
             let color = GetWindowLongPtrW(h, GWLP_USERDATA) as u32;
             let brush = CreateSolidBrush(COLORREF(color));
             if !brush.is_invalid() {
@@ -892,6 +903,12 @@ impl Player {
         if self.paused.get() {
             return Ok(());
         }
+        // A hidden page draws nothing, so the window shows the page's last frame meanwhile.
+        if !self.hidden
+            && let Err(e) = self.keep_still()
+        {
+            log(id, format!("last frame not kept: {e:#}"));
+        }
         // Close the frame boundary before the page is told it is paused.
         self.show_controller(false)?;
         self.mute(true)?;
@@ -913,10 +930,39 @@ impl Player {
         }
         Ok(())
     }
+    fn drop_still(&self) {
+        STILLS.with(|map| map.borrow_mut().remove(&(self.window.0.0 as isize)));
+    }
+    /// Paint the page's last frame on the window below the page.
+    fn keep_still(&self) -> Result<()> {
+        use windows::Win32::Graphics::Gdi::*;
+        let window = self.window.0;
+        let still = crate::still::Still::capture(window)?;
+        STILLS.with(|map| map.borrow_mut().insert(window.0 as isize, still));
+        // SAFETY: repaints this owned window on its UI thread.
+        let painted = unsafe {
+            RedrawWindow(
+                Some(window),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_NOCHILDREN,
+            )
+        };
+        anyhow::ensure!(painted.as_bool(), "RedrawWindow failed");
+        // Have the picture on screen before the page goes, or the background shows for a moment.
+        // SAFETY: both calls only wait for drawing already requested.
+        unsafe {
+            let _ = GdiFlush();
+            windows::Win32::Graphics::Dwm::DwmFlush()?;
+        }
+        Ok(())
+    }
     fn resume(&mut self) -> Result<()> {
         if !self.paused.get() {
             return Ok(());
         }
+        // The window keeps showing the picture until the page draws over it.
+        self.drop_still();
         // SAFETY: resume this WebView on its STA before making it visible.
         unsafe { self.web.cast::<ICoreWebView2_3>()?.Resume()? };
         memory_target(&self.web, self.hidden)?;
