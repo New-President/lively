@@ -96,8 +96,16 @@ Tokio for the pipe server, the players and the watchdog.
 
 - Players run in jobs that end them with the core. The watchdog does not, because
   it must outlive a crash.
+- At session end (`WM_ENDSESSION`), the core asks for an early shutdown order (`0x300`)
+  and waits up to 4 seconds for players to close before answering Windows.
 - A crashed player is restarted at most three times, with growing delays. Web
-  player exit code 2 means that WebView2 is missing, and is not retried.
+  player exit code 2 means that WebView2 is missing, and is not retried. A desktop
+  wallpaper that had loaded stays in the layout after hitting the restart limit so
+  the next unlock reset can restore it.
+- The diagnostic coverage grid draws one layered overlay per display at that
+  display's DPI, counting only windows on that monitor.
+- Telemetry refreshes across desktop, preview, viewer and screensaver players
+  together so screensaver-only subscriptions survive core RPCs.
 - An unreadable settings file is kept as `*.json.corrupt` and replaced by defaults.
 - With the web disk cache off, all web wallpapers share one temporary browser
   profile. Upstream uses one per wallpaper. With it on, there is one per display,
