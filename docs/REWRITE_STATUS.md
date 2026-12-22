@@ -8,6 +8,8 @@ a Windows 10 or two-display VM and 49 manual rows.
 - `NP-01`, `NP-03` and `SCR-05` passed in Windows Sandbox through the running app
   ([evidence](PARITY_VERIFIED.md)).
 - `scripts/vm/` creates the Windows 10 test VM in VMware Workstation without input.
+- VLC is no longer packaged by default, as in upstream's releases (`-IncludeVlc` adds it). The
+  VLC players are offered, and a saved choice kept, only while a VLC is in `plugins/vlc`.
 - In progress: a paired benchmark of upstream 2.2.1.0 and the rewrite inside Windows Sandbox, the
   MSIX package, and Setup without the VC++ redistributable.
 

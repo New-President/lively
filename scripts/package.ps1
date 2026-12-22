@@ -12,9 +12,8 @@ data folder, temp cache and Run value. -Identity Upstream is a deliberate replac
 installed upstream Lively: the package carries Lively.identity beside Lively.exe, which makes
 the app use upstream's data folder and Run value. Setup's /DRelease requires that marker and
 /DSideBySide refuses it. Nothing is migrated or written outside the package.
--SharedVlc (default on when -RuntimeDirectory is supplied) merges libVLC into plugins/vlc
-without dropping unique files, matching lively-core's default libVLC lookup. Pass
--SharedVlc:$false for older cores that expect a separate libvlc/win-x64 copy.
+VLC is left out by default, as in upstream's releases: the app offers its two VLC players once a
+VLC is in plugins/vlc. -IncludeVlc ships it, with VLC and libVLC sharing that one folder.
 Release staging uses Visual Studio's dumpbin and x64 redistributable files to
 ship app-local MSVC CRT dependencies for the supplied native payload.
 #>
@@ -27,7 +26,7 @@ param(
     [switch]$NoBuild, # Accepted for old command lines; the script never builds.
     [string]$RuntimeDirectory,
     [ValidateSet('Rust', 'Upstream')][string]$Identity = 'Rust',
-    [switch]$SharedVlc = $true, # Default on: lively-core resolves libVLC in plugins/vlc.
+    [switch]$IncludeVlc,
     [switch]$UseAgentTargets,
     [switch]$Plan
 )
@@ -69,7 +68,8 @@ if ($Plan) {
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
 $required = @($files.Source) + @((Join-Path $resources 'en-US.json'), (Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
-$runtimeRequired = @('plugins/mpv/mpv.exe', 'plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'onnxruntime.dll')
+$runtimeRequired = @('plugins/mpv/mpv.exe', 'onnxruntime.dll')
+if ($IncludeVlc) { $runtimeRequired += @('plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'libvlc/win-x64/plugins') }
 # The core unpacks the bundled wallpapers and themes from these zip folders on first run.
 $bundleRequired = @('bundle/wallpapers', 'bundle/themes')
 if ($Profile -eq 'release' -and -not $RuntimeDirectory) { $required += @(($runtimeRequired + $bundleRequired) | ForEach-Object { "-RuntimeDirectory/$_" }) }
@@ -78,7 +78,6 @@ if ($RuntimeDirectory) {
     $required += @($runtimeRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ })
     $required += Join-Path $RuntimeDirectory 'THIRD_PARTY_NOTICES.txt'
     if ($Profile -eq 'release') { $required += @($bundleRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ }) }
-    $required += Join-Path $RuntimeDirectory 'libvlc/win-x64/plugins'
     # Refuse collisions: optional payload may never replace app binaries/resources.
     foreach ($entry in Get-ChildItem -LiteralPath $RuntimeDirectory -ErrorAction SilentlyContinue) {
         if ($entry.Name -notin @('plugins','libvlc','onnxruntime.dll','onnxruntime_providers_shared.dll','THIRD_PARTY_NOTICES.txt','bundle','licenses')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
@@ -88,12 +87,9 @@ $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
 if ($missing.Count) { throw ("Missing required files:`n" + ($missing -join "`n")) }
 # Both backends need the same VLC distribution. Validate every overlap before writing
 # anything; preserve libVLC-only plugins and licences when merging the two payloads.
-$useSharedVlc = [bool]($SharedVlc -and $RuntimeDirectory)
-if ($PSBoundParameters.ContainsKey('SharedVlc') -and $SharedVlc -and -not $RuntimeDirectory) {
-    throw '-SharedVlc requires -RuntimeDirectory.'
-}
+if ($IncludeVlc -and -not $RuntimeDirectory) { throw '-IncludeVlc requires -RuntimeDirectory.' }
 $vlcFiles = @()
-if ($useSharedVlc) {
+if ($IncludeVlc) {
     $libraryRoot = Join-Path $RuntimeDirectory 'libvlc/win-x64'
     $vlcRoot = Join-Path $RuntimeDirectory 'plugins/vlc'
     $vlcFiles = @(Get-ChildItem -LiteralPath $libraryRoot -File -Recurse | ForEach-Object {
@@ -115,8 +111,12 @@ Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join
 Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')
 if ($RuntimeDirectory) {
     Get-ChildItem -LiteralPath $RuntimeDirectory |
-        Where-Object { -not ($useSharedVlc -and $_.Name -eq 'libvlc') } |
+        Where-Object Name -NotIn 'libvlc', 'plugins' |
         Copy-Item -Destination $OutputDirectory -Recurse
+    $null = New-Item -ItemType Directory -Path (Join-Path $OutputDirectory 'plugins')
+    Get-ChildItem -LiteralPath (Join-Path $RuntimeDirectory 'plugins') |
+        Where-Object { $IncludeVlc -or $_.Name -ne 'vlc' } |
+        Copy-Item -Destination (Join-Path $OutputDirectory 'plugins') -Recurse
     foreach ($file in $vlcFiles) {
         $destination = Join-Path $OutputDirectory "plugins/vlc/$($file.Relative)"
         if (-not (Test-Path -LiteralPath $destination)) {
@@ -124,7 +124,7 @@ if ($RuntimeDirectory) {
             Copy-Item -LiteralPath $file.Source -Destination $destination
         }
     }
-    if ($useSharedVlc) {
+    if ($IncludeVlc) {
         # Retain notices outside win-x64 too; none of this changes the caller's payload.
         Get-ChildItem -LiteralPath (Join-Path $RuntimeDirectory 'libvlc') |
             Where-Object Name -ne 'win-x64' |
@@ -162,7 +162,7 @@ $manifest = [ordered]@{
     profile = $Profile
     identity = $Identity
     prebuiltInputs = $true
-    sharedVlc = $useSharedVlc
+    vlc = [bool]$IncludeVlc
     appLocalCrt = $Profile -eq 'release'
     binaryInputs = @($files | ForEach-Object {
         [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = [IO.Path]::GetFileName($_.Source) }

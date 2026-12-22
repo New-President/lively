@@ -9,7 +9,7 @@ tools and Windows SDK, and PowerShell 7.2 or later. Web wallpapers require the
 Evergreen WebView2 Runtime. The executables need the Microsoft Visual C++ x64
 runtime and UCRT. The web loader is statically linked; no WebView2Loader.dll is
 required. UI locale files are external and must stay beside the UI in `resources/`.
-A release package also needs mpv, VLC, libVLC, ONNX Runtime and their notices in one
+A release package also needs mpv, ONNX Runtime and their notices in one
 folder, passed as `-RuntimeDirectory`; the script names every file that is missing.
 
 The script never builds. From the repository root, build first, then package:
@@ -21,9 +21,9 @@ pwsh -File scripts/package.ps1 -RuntimeDirectory 'D:\path\to\runtimes'
 
 The script stages a new directory under `dist/`, maps Cargo binary names to their
 runtime filenames, copies locale files and the GPL license, and writes SHA-256
-hashes to `package.json`. When `-RuntimeDirectory` is supplied, `-SharedVlc` is
-enabled by default so libVLC shares `<app>/plugins/vlc` without duplicating the
-136.43 MiB runtime copy (pass `-SharedVlc:$false` for the legacy two-copy layout).
+hashes to `package.json`. VLC is left out, as in upstream's releases: Settings offers the two
+VLC players once a VLC is in `<app>/plugins/vlc`. `-IncludeVlc` packages it from
+`plugins/vlc` and `libvlc/win-x64` of the runtime folder.
 It fails on a missing input and never replaces an older package. Use `-Plan` to
 inspect the mapping without building or writing files. See
 [installer/SIZE_REPORT.md](../installer/SIZE_REPORT.md) and

@@ -109,7 +109,7 @@ class Packaging(unittest.TestCase):
     self.assertFalse((directory/'msvcp140_1.dll').exists())
    self.assertFalse((t/'out/plugins/vlc/vcruntime140.dll').exists())
    self.assertTrue(json.loads((t/'out/package.json').read_text(encoding='utf-8-sig'))['appLocalCrt'])
- def test_shared_vlc_is_default_and_preserves_all_files(self):
+ def test_vlc_is_optional_and_shared(self):
   with tempfile.TemporaryDirectory(prefix='lively-installer-test-') as temp:
    t=Path(temp);target=t/'target';(target/'debug').mkdir(parents=True);runtime=t/'runtime'
    for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:(target/'debug'/n).write_bytes(b'x')
@@ -120,24 +120,21 @@ class Packaging(unittest.TestCase):
      p=runtime/root/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(n.encode())
    unique=runtime/'libvlc/win-x64/plugins/unique.dll';unique.write_bytes(b'only in libvlc')
    args=['-Profile','debug','-TargetDirectory',target,'-RuntimeDirectory',runtime]
-   # Explicit -SharedVlc without -RuntimeDirectory is refused.
-   r=self.invoke('-Profile','debug','-TargetDirectory',target,'-SharedVlc','-OutputDirectory',t/'no-runtime')
-   self.assertNotEqual(r.returncode,0);self.assertIn('-SharedVlc requires -RuntimeDirectory',r.stderr)
-   # Default without -RuntimeDirectory succeeds and records sharedVlc=false.
-   r=self.invoke('-Profile','debug','-TargetDirectory',target,'-OutputDirectory',t/'debug-only')
-   self.assertEqual(r.returncode,0,r.stderr)
-   self.assertFalse(json.loads((t/'debug-only/package.json').read_text(encoding='utf-8-sig'))['sharedVlc'])
-   # Opt-out legacy two-copy layout still works.
-   r=self.invoke(*args,'-SharedVlc:$false','-OutputDirectory',t/'legacy');self.assertEqual(r.returncode,0,r.stderr)
-   self.assertEqual(len(list((t/'legacy').rglob('libvlc.dll'))),2)
-   self.assertFalse(json.loads((t/'legacy/package.json').read_text(encoding='utf-8-sig'))['sharedVlc'])
-   # Default with -RuntimeDirectory shares one libVLC copy under plugins/vlc.
+   r=self.invoke('-Profile','debug','-TargetDirectory',target,'-IncludeVlc','-OutputDirectory',t/'no-runtime')
+   self.assertNotEqual(r.returncode,0);self.assertIn('-IncludeVlc requires -RuntimeDirectory',r.stderr)
+   # By default nothing of VLC is packaged, and the rest is.
+   r=self.invoke(*args,'-OutputDirectory',t/'plain');self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual([p for p in (t/'plain').rglob('*vlc*')],[])
+   self.assertTrue((t/'plain/plugins/mpv/mpv.exe').is_file())
+   self.assertFalse(json.loads((t/'plain/package.json').read_text(encoding='utf-8-sig'))['vlc'])
+   args.append('-IncludeVlc')
+   # VLC and libVLC share one copy under plugins/vlc.
    r=self.invoke(*args,'-OutputDirectory',t/'shared');self.assertEqual(r.returncode,0,r.stderr)
    out=t/'shared';self.assertEqual(list(out.rglob('libvlc.dll')),[out/'plugins/vlc/libvlc.dll'])
    self.assertFalse((out/'libvlc').exists());self.assertTrue((out/'plugins/vlc/vlc.exe').is_file())
    self.assertEqual((out/'plugins/vlc/plugins/unique.dll').read_bytes(),b'only in libvlc')
    self.assertEqual((out/'licenses/libvlc/NOTICE.txt').read_bytes(),b'libvlc/NOTICE.txt')
-   manifest=json.loads((out/'package.json').read_text(encoding='utf-8-sig'));self.assertTrue(manifest['sharedVlc'])
+   manifest=json.loads((out/'package.json').read_text(encoding='utf-8-sig'));self.assertTrue(manifest['vlc'])
    self.assertEqual(sum(f['path'].endswith('/libvlc.dll') for f in manifest['files']),1)
    (runtime/'libvlc/win-x64/libvlc.dll').write_bytes(b'different version')
    r=self.invoke(*args,'-OutputDirectory',t/'conflict')

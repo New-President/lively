@@ -22,9 +22,9 @@ fn executable(variable: &str, relative: &str) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(path.is_file(), "PluginNotFound: {}", path.display());
     Ok(path)
 }
-/// Where the media player finds libVLC: `LIVELY_LIBVLC_DIR`, else the VLC that ships in the
-/// application folder, else nothing (the player searches its own `libvlc/win-x64`).
-fn libvlc_dir() -> Option<PathBuf> {
+/// Where the media player finds libVLC: `LIVELY_LIBVLC_DIR`, else a VLC placed in the
+/// application folder (as upstream, none ships with the app), else nothing (the player searches its own `libvlc/win-x64`).
+pub(crate) fn libvlc_dir() -> Option<PathBuf> {
     libvlc_dir_in(std::env::var_os("LIVELY_LIBVLC_DIR"), app_dir().ok())
 }
 fn libvlc_dir_in(

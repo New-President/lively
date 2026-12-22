@@ -62,7 +62,7 @@ if ($stage.profile -ne 'release' -or $stage.identity -ne 'Upstream') {
 }
 $required = $rootFiles | Where-Object { $_ -ne 'onnxruntime_providers_shared.dll' }
 $required += @('Lively.exe', 'Lively.Player.Web.exe', 'Lively.Player.Media.exe', 'Lively.Watchdog.exe', 'Livelycu.exe',
-    'resources\en-US.json', 'plugins\mpv\mpv.exe', 'plugins\vlc\vlc.exe')
+    'resources\en-US.json', 'plugins\mpv\mpv.exe')
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDirectory $file) -PathType Leaf)) {
         throw "Staged file is missing: $file"

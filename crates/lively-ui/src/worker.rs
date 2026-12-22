@@ -1597,10 +1597,14 @@ fn missing_players_with(
             .unwrap_or_else(|| base.join(relative))
             .is_file()
     };
+    let libvlc = overrides("LIVELY_LIBVLC_DIR")
+        .unwrap_or_else(|| base.join("plugins/vlc"))
+        .join("libvlc.dll")
+        .is_file();
     let media = present("LIVELY_MEDIA_PLAYER", "Lively.Player.Media.exe");
     let video = [
         (0, media),
-        (2, media),
+        (2, media && libvlc),
         (5, present("LIVELY_MPV", "plugins/mpv/mpv.exe")),
         (6, present("LIVELY_VLC", "plugins/vlc/vlc.exe")),
     ];
@@ -1638,6 +1642,11 @@ mod availability_tests {
         std::fs::write(core.path().join("Lively.Player.Media.exe"), "").unwrap();
         std::fs::create_dir_all(core.path().join("plugins/mpv")).unwrap();
         std::fs::write(core.path().join("plugins/mpv/mpv.exe"), "").unwrap();
+        let (video, _) = missing_players_with(core.path(), none);
+        assert_eq!(video, [2, 6]);
+        // A VLC added to the application folder brings both players back.
+        std::fs::create_dir_all(core.path().join("plugins/vlc")).unwrap();
+        std::fs::write(core.path().join("plugins/vlc/libvlc.dll"), "").unwrap();
         let (video, _) = missing_players_with(core.path(), none);
         assert_eq!(video, [6]);
         // An override names the program the core itself would run.

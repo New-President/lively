@@ -107,7 +107,7 @@ cargo build --release --locked
 Never run a development build against your live `%LOCALAPPDATA%\Lively Wallpaper` profile. Use the staging and isolated-run scripts instead (details in [docs/RUST_BUILD.md](docs/RUST_BUILD.md)):
 
 ```powershell
-# Stage a package (add -RuntimeDirectory <path> for release bundles with -SharedVlc enabled by default)
+# Stage a package (add -RuntimeDirectory <path> for release bundles, and -IncludeVlc to ship VLC)
 pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory 'D:\path\to\runtimes'
 
 # Launch with a private profile, private pipe, and non-desktop windows

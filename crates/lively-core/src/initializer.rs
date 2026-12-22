@@ -11,6 +11,8 @@ pub struct Installed {
     pub mpv: bool,
     /// The native media player, which plays both WMF and LibVLC wallpapers.
     pub media: bool,
+    /// The LibVLC library, which the media player needs for LibVLC wallpapers.
+    pub libvlc: bool,
     pub vlc: bool,
 }
 
@@ -32,6 +34,7 @@ impl Installed {
                 "LIVELY_MEDIA_PLAYER",
                 lively_player_media::launch::PLAYER_EXE,
             ),
+            libvlc: crate::native_factory::libvlc_dir().is_some(),
             vlc: found("LIVELY_VLC", constants::player_paths::VLC),
         }
     }
@@ -40,7 +43,8 @@ impl Installed {
 /// A saved player that is deprecated or missing becomes the default one.
 pub fn fall_back(settings: &mut SettingsModel, installed: Installed) {
     let video = match settings.video_player {
-        LivelyMediaPlayer::wmf | LivelyMediaPlayer::libvlcExt => installed.media,
+        LivelyMediaPlayer::wmf => installed.media,
+        LivelyMediaPlayer::libvlcExt => installed.media && installed.libvlc,
         LivelyMediaPlayer::mpv => installed.mpv,
         LivelyMediaPlayer::vlc => installed.vlc,
         _ => false,
@@ -50,7 +54,7 @@ pub fn fall_back(settings: &mut SettingsModel, installed: Installed) {
     }
     let gif = match settings.gif_player {
         LivelyGifPlayer::mpv => installed.mpv,
-        LivelyGifPlayer::libvlcExt => installed.media,
+        LivelyGifPlayer::libvlcExt => installed.media && installed.libvlc,
         _ => false,
     };
     if !gif {
@@ -385,6 +389,7 @@ mod tests {
         let all = Installed {
             mpv: true,
             media: true,
+            libvlc: true,
             vlc: true,
         };
         let none = Installed::default();
@@ -481,7 +486,7 @@ mod tests {
                 assert_eq!(got.3, expected, "{saved:?}");
             }
         }
-        // A gif player whose binary is missing is replaced; the media player carries libvlc.
+        // A gif player whose binary or library is missing is replaced.
         let gif_media_only = Installed {
             media: true,
             ..Default::default()
@@ -491,6 +496,14 @@ mod tests {
             (none, LivelyGifPlayer::mpv, LivelyGifPlayer::mpv),
             (
                 gif_media_only,
+                LivelyGifPlayer::libvlcExt,
+                LivelyGifPlayer::mpv,
+            ),
+            (
+                Installed {
+                    libvlc: true,
+                    ..gif_media_only
+                },
                 LivelyGifPlayer::libvlcExt,
                 LivelyGifPlayer::libvlcExt,
             ),
