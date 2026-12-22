@@ -169,6 +169,42 @@ function Save-Screen {
     $bmp.Save((Join-Path $script:OutputDirectory "$Name.png"))
     $bmp.Dispose()
 }
+# Ask run-guest.ps1 on the host for something and wait until it is done: 'unlock' or 'picture <name>'.
+$script:RpcTool = 'C:\Program Files\VMware\VMware Tools\rpctool.exe'
+function Request-Host {
+    param([string]$What, [int]$Seconds = 60)
+    $ErrorActionPreference = 'Continue'
+    # Unique, because the script may run again after signing out.
+    $number = [string][DateTime]::UtcNow.Ticks
+    $null = & $script:RpcTool "info-set guestinfo.lively.request $number $What" 2>&1
+    $null = Wait-Cond "the host to answer '$What'" { "$(& $script:RpcTool 'info-get guestinfo.lively.reply' 2>&1)" -eq $number } -Seconds $Seconds -PollMs 200
+}
+# Install the candidate if it is not there yet, and find its programs.
+function Install-Candidate {
+    param([string]$InputDirectory)
+    $find = {
+        Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            ForEach-Object { $_.GetValue('Inno Setup: App Path') } | Where-Object { $_ -and (Test-Path (Join-Path $_ 'Lively.exe')) } | Select-Object -First 1
+    }
+    $app = & $find
+    if (-not $app) {
+        $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
+        if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
+        $app = & $find
+    }
+    if (-not $app) { throw 'Setup left no installed app' }
+    $script:Core = Join-Path $app 'Lively.exe'
+    $script:Cli = Join-Path $app 'Livelycu.exe'
+}
+# Lay out the virtual displays: each is 'x y width height', the primary one at 0 0 first.
+function Set-Displays {
+    param([string[]]$Layout)
+    $words = @('0', [string]$Layout.Count)
+    foreach ($one in $Layout) { $words += ','; $words += $one -split ' ' }
+    & "$env:ProgramFiles\VMware\VMware Tools\VMwareResolutionSet.exe" @words | Out-Null
+    $null = Wait-Cond "$($Layout.Count) display(s)" { [Guest]::GetSystemMetrics(80) -eq $Layout.Count } -Seconds 20
+    Start-Sleep -Seconds 2
+}
 # Average colour of a small area as r,g,b.
 function Get-Color {
     param([int]$X, [int]$Y, [int]$Size = 6)
@@ -221,7 +257,7 @@ function New-PageWallpaper {
     [IO.File]::WriteAllText((Join-Path $dir 'index.html'), @"
 <!doctype html><meta charset="utf-8"><body style="margin:0;background:$Color"><script>
 const send = q => { const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:$script:Port/?' + encodeURIComponent('$Name ' + q), false); x.send(); };
-send('loaded ' + innerWidth * devicePixelRatio + 'x' + innerHeight * devicePixelRatio);
+send('loaded ' + innerWidth * devicePixelRatio + 'x' + innerHeight * devicePixelRatio + ' dpr ' + devicePixelRatio);
 for (const type of ['keydown', 'keyup']) addEventListener(type, e => send(type + ' ' + e.code + (e.repeat ? ' repeat' : '')));
 addEventListener('mousedown', e => send('mousedown ' + e.clientX + ',' + e.clientY));
 </script>

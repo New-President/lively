@@ -4,6 +4,8 @@ Runs one check script inside the disposable test VM and brings its results back.
 .DESCRIPTION
 Reverts the VM to its snapshot, starts it, copies the input files, runs the script in the guest's
 desktop session, copies the results out and stops the VM. The host's desktop and apps are not used.
+While the script runs, it can ask the host for what no program in the guest can do: unlock the
+session, sign in, or take a picture of the lock screen (Request-Host in guest-common.ps1).
 .EXAMPLE
 pwsh -File scripts/vm/run-guest.ps1 -Vmx D:\vm\win10\win10.vmx -Script verify-win10.ps1 -Files lively_installer.exe,sandbox_rpc.exe,sample.mp4 -OutputDirectory .runs/win10
 #>
@@ -18,6 +20,9 @@ param(
     [switch]$KeepRunning,
     # Run again in a VM left on by -KeepRunning; only the scripts are copied.
     [switch]$Reuse,
+    # How many displays the virtual graphics card offers; 0 keeps what the VM has.
+    [int]$Displays = 0,
+    [int]$Minutes = 45,
     [string]$VMware = "$env:ProgramFiles\VMware\VMware Workstation"
 )
 $ErrorActionPreference = 'Stop'
@@ -35,6 +40,16 @@ function Invoke-Vmrun {
     if ($LASTEXITCODE -ne 0 -and -not $AllowFailure) { throw "vmrun $($Words[0]) failed: $out" }
     return $out
 }
+# One key opens the lock screen, then the password. The account and its password are the test VM's own.
+function Send-SignIn {
+    $vmcli = Join-Path $VMware 'vmcli.exe'
+    foreach ($step in @(' ', 2), @('tester', 1), @("`n", 0)) {
+        $out = & $vmcli $Vmx MKS sendKeySequence $step[0] 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "sendKeySequence failed: $out" }
+        Start-Sleep -Seconds $step[1]
+    }
+}
+$tool = 'C:\Program Files\VMware\VMware Tools\rpctool.exe'
 $powershell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 try {
     if (-not $Reuse) {
@@ -47,6 +62,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'mkisofs failed' }
         Remove-Item -LiteralPath $inputs -Recurse
         $config = (Get-Content -LiteralPath $Vmx) -notmatch '^sata0:2\.'
+        if ($Displays) { $config = @($config -notmatch '^svga\.numDisplays') + "svga.numDisplays = `"$Displays`"" }
         $config + 'sata0:2.present = "TRUE"', 'sata0:2.deviceType = "cdrom-image"', "sata0:2.fileName = `"$OutputDirectory\inputs.iso`"" | Set-Content -LiteralPath $Vmx -Encoding utf8NoBOM
         $null = Invoke-Vmrun start, $Vmx, nogui
         # Interactive programs need the desktop session, which exists once Explorer runs.
@@ -64,10 +80,31 @@ try {
     $command = "& 'C:\in\$Script' -InputDirectory C:\in -OutputDirectory C:\out"
     if ($Only.Count) { $command += " -Only $($Only -join ',')" }
     $launcher = New-TemporaryFile
-    Set-Content -LiteralPath $launcher -Value $(if ($Reuse) { 'Remove-Item C:\out\* -Recurse -Force' } else { 'Copy-Item -Path ((Get-Volume -FileSystemLabel INPUT).DriveLetter + ":\*") -Destination C:\in; attrib -r C:\in\*' }), "try { $command *> C:\out\transcript.log } catch { `$_ | Out-String | Add-Content C:\out\transcript.log -Encoding Unicode; `$_.ScriptStackTrace | Add-Content C:\out\transcript.log -Encoding Unicode }", 'Compress-Archive -Path C:\out\* -DestinationPath C:\in\out.zip -Force', '[Environment]::Exit(0)'
+    Set-Content -LiteralPath $launcher -Value $(if ($Reuse) { 'if (-not (Test-Path C:\in\resume.txt)) { Remove-Item C:\out\* -Recurse -Force }' } else { 'if (-not (Test-Path C:\in\resume.txt)) { Copy-Item -Path ((Get-Volume -FileSystemLabel INPUT).DriveLetter + ":\*") -Destination C:\in; attrib -r C:\in\* }' }), "try { $command *>> C:\out\transcript.log } catch { `$_ | Out-String | Add-Content C:\out\transcript.log -Encoding Unicode; `$_.ScriptStackTrace | Add-Content C:\out\transcript.log -Encoding Unicode }", 'Compress-Archive -Path C:\out\* -DestinationPath C:\in\out.zip -Force', "& '$tool' 'info-set guestinfo.lively.request 0 done'", '[Environment]::Exit(0)'
     $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, $launcher.FullName, 'C:\in\run.ps1'
     Remove-Item -LiteralPath $launcher
-    $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1' -AllowFailure
+    foreach ($name in 'lively.request', 'lively.reply') { $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, $name, '-' }
+    $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-noWait', '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1'
+    # The guest writes "<number> <what> [<detail>]" and waits until the number comes back.
+    $deadline = [DateTime]::UtcNow.AddMinutes($Minutes)
+    $answered = '-'
+    while ($true) {
+        $request = "$(Invoke-Vmrun readVariable, $Vmx, guestVar, lively.request)".Trim()
+        if ($request -eq '0 done') { break }
+        if ($request -and $request -ne $answered) {
+            $number, $what, $detail = $request -split ' ', 3
+            Write-Host "guest asks: $what $detail"
+            switch ($what) {
+                'unlock' { Send-SignIn }
+                'picture' { $null = Invoke-Vmrun captureScreen, $Vmx, (Join-Path $OutputDirectory "$detail.png") -AllowFailure }
+                default { throw "The guest asks for '$request'" }
+            }
+            $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.reply, $number
+            $answered = $request
+        }
+        if ([DateTime]::UtcNow -gt $deadline) { throw "The guest script did not finish in $Minutes minutes" }
+        Start-Sleep -Seconds 1
+    }
     $zip = Join-Path $OutputDirectory 'out.zip'
     $null = Invoke-Vmrun copyFileFromGuestToHost, $Vmx, 'C:\in\out.zip', $zip
     Expand-Archive -LiteralPath $zip -DestinationPath $OutputDirectory -Force
