@@ -8509,7 +8509,21 @@ mod command_integration {
                     0 => {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             assert!(!lively_ui::live_preview::is_window_topmost(owner));
+                            let work_area =
+                                lively_ui::live_preview::work_area_for_window(owner).unwrap();
                             let prev_pos = ui.window().position();
+                            let prev_size = ui.window().size();
+                            let expected_visible = lively_ui::live_preview::center_rect(
+                                prev_size.width as i32,
+                                prev_size.height as i32,
+                                Some(lively_models::Rectangle::new(
+                                    prev_pos.x,
+                                    prev_pos.y,
+                                    prev_size.width as i32,
+                                    prev_size.height as i32,
+                                )),
+                                work_area,
+                            );
                             apply_core_command(
                                 &ui,
                                 CoreCommand::LibraryPreview(LibraryPreview {
@@ -8527,7 +8541,13 @@ mod command_integration {
                             );
                             assert_eq!(ui.get_page(), "Library preview");
                             assert!(lively_ui::live_preview::is_window_topmost(owner));
-                            assert_eq!(ui.window().position(), prev_pos);
+                            assert_eq!(
+                                ui.window().position(),
+                                slint::PhysicalPosition::new(
+                                    expected_visible.x,
+                                    expected_visible.y,
+                                )
+                            );
 
                             preview_decision(&app_clone, true);
                             assert!(ui.get_preview_pending());
