@@ -3,7 +3,7 @@
 //!
 //! Every actor ends with exactly one `{"id","closed":true}` once its process tree is gone. A
 //! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
-use crate::{child::Windowless, player_host::Job};
+use crate::{child::Windowless, player_host::Job, session_end};
 use lively_models::{IpcMessage, LivelyCloseCmd};
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
 use lively_sysinfo::mixer::ProgramVolume;
@@ -176,11 +176,23 @@ fn exit_text(status: ExitStatus) -> String {
 pub struct Manager {
     commands: mpsc::UnboundedReceiver<Command>,
     emit: Emit,
+    session: session_end::Watch,
 }
 
 impl Manager {
     pub fn new(commands: mpsc::UnboundedReceiver<Command>, emit: Emit) -> Self {
-        Self { commands, emit }
+        Self {
+            commands,
+            emit,
+            session: session_end::Watch::default(),
+        }
+    }
+
+    /// Close the players when this session ends.
+    #[must_use]
+    pub fn with_session(mut self, session: session_end::Watch) -> Self {
+        self.session = session;
+        self
     }
 
     /// Run inside a `LocalSet`.
@@ -194,8 +206,9 @@ impl Manager {
                         let (sender, receiver) = mpsc::unbounded_channel();
                         senders.insert(id.clone(), sender);
                         let emit = self.emit.clone();
+                        let session = self.session.clone();
                         actors.spawn_local(async move {
-                            match run(&id, launch, receiver, &emit).await {
+                            match run(&id, launch, receiver, &emit, &session).await {
                                 Some(fault) => (emit)(json!({"id":id,"closed":true,"fault":fault})),
                                 None => (emit)(json!({"id":id,"closed":true})),
                             }
@@ -215,6 +228,7 @@ impl Manager {
                         senders.remove(&id);
                     }
                 }
+                () = self.session.ended() => break,
             }
         }
         // The core is stopping: every actor closes its player and waits for it.
@@ -254,6 +268,7 @@ async fn run(
     launch: Launch,
     mut inbox: mpsc::UnboundedReceiver<Input>,
     emit: &Emit,
+    session: &session_end::Watch,
 ) -> Option<String> {
     let mut restarts = 0;
     loop {
@@ -284,25 +299,33 @@ async fn run(
             End::Crashed(reason) => reason,
         };
         (emit)(json!({"id":id,"instance_exit":true}));
-        error(emit, id, reason);
-        if started.elapsed() >= STABLE_RUN {
-            restarts = 0;
+        let mut wait = Duration::ZERO;
+        // Windows also ends the players when the session ends: that is not a crash.
+        if !session.ending() {
+            error(emit, id, reason);
+            if started.elapsed() >= STABLE_RUN {
+                restarts = 0;
+            }
+            if restarts == RESTART_LIMIT {
+                error(
+                    emit,
+                    id,
+                    "PlayerRestartLimit: native player repeatedly exited",
+                );
+                (emit)(json!({"id":id,"gave_up":true}));
+                return None;
+            }
+            wait = Duration::from_secs(1 << restarts);
+            restarts += 1;
         }
-        if restarts == RESTART_LIMIT {
-            error(
-                emit,
-                id,
-                "PlayerRestartLimit: native player repeatedly exited",
-            );
-            (emit)(json!({"id":id,"gave_up":true}));
-            return None;
-        }
-        let delay = tokio::time::sleep(Duration::from_secs(1 << restarts));
-        restarts += 1;
-        tokio::pin!(delay);
+        let restart = async {
+            tokio::time::sleep(wait).await;
+            session.running().await;
+        };
+        tokio::pin!(restart);
         loop {
             tokio::select! {
-                () = &mut delay => break,
+                () = &mut restart => break,
                 input = inbox.recv() => match input {
                     None => return None,
                     Some(input) if is_close(&input) => return None,

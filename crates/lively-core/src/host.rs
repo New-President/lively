@@ -11,9 +11,7 @@ use lively_shell::{logging, native::system, startup};
 use prost::Message;
 use std::{path::PathBuf, sync::mpsc};
 use tonic::Status;
-use windows::Win32::{
-    Foundation::*, System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*,
-};
+use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*};
 const DESKTOP_RESET_TIMER: usize = 0x4452;
 const DESKTOP_UNLOCK_TIMER: usize = 0x4453;
 
@@ -140,8 +138,14 @@ pub fn run() -> anyhow::Result<()> {
     let thread = unsafe {
         let mut msg = MSG::default();
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        // At the end of the session Windows turns to the core before its players, which have
+        // the usual level of 0x280.
+        if let Err(error) = SetProcessShutdownParameters(0x300, 0) {
+            tracing::warn!(%error, "cannot ask for an early session end");
+        }
         GetCurrentThreadId()
     };
+    let session = crate::session_end::follow();
     let (sender, receiver) = mpsc::channel();
     let initial_args = args.clone();
     let exclusive = crate::commandline::exclusive_screensaver(&initial_args);
@@ -189,7 +193,8 @@ pub fn run() -> anyhow::Result<()> {
                         let native_worker = crate::native_players::Manager::new(
                             native_receiver,
                             std::sync::Arc::new(move |event| native_events.player_event(event)),
-                        );
+                        )
+                        .with_session(session.clone());
                         let events = bridge.clone();
                         let worker = crate::player_host::WebHost::new(
                             player,
@@ -197,7 +202,8 @@ pub fn run() -> anyhow::Result<()> {
                             std::time::Duration::from_secs(20),
                             move |event| events.player_event(event),
                         )
-                        .with_browser_log(browser_log);
+                        .with_browser_log(browser_log)
+                        .with_session(session);
                         let _ = ready.send(true);
                         let _wake = WakeMain(thread);
                         let server = lively_ipc::ServerBuilder {
@@ -410,6 +416,7 @@ pub fn run() -> anyhow::Result<()> {
                 &state,
                 move || {
                     // Windows may kill the process when this returns.
+                    crate::session_end::end();
                     if let Some(layer) = layer.as_ref()
                         && let Ok(layer) = layer.try_borrow()
                         && let Err(error) = layer.refresh_desktop()
@@ -510,7 +517,8 @@ pub fn run() -> anyhow::Result<()> {
             if code == -1 {
                 return Err(std::io::Error::last_os_error().into());
             }
-            if code == 0 {
+            // The players are gone once the session has ended, whatever is still queued.
+            if code == 0 || crate::session_end::has_ended() {
                 break;
             }
             if msg.message == WM_INPUT {
@@ -1343,6 +1351,9 @@ pub fn run() -> anyhow::Result<()> {
         if let Some(wallpapers) = state.wallpapers.as_mut() {
             if let Some(dir) = wallpapers.take_temp_profile() {
                 temp_profiles.push(dir);
+            }
+            if crate::session_end::has_ended() {
+                wallpapers.running.clear();
             }
             desktop_result = wallpapers.dispose(|| {
                 if let Some(layer) = real_layer.as_ref() {

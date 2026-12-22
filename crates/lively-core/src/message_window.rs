@@ -7,7 +7,7 @@ use windows::{
 /// A broadcast reaches the window procedure without `GetMessageW` returning, so it is posted
 /// again for the loop: `wParam` is the message, `lParam` its `wParam`.
 pub const FORWARDED: u32 = WM_APP + 4;
-/// Set once the shell answers session-end messages.
+/// Set once the shell quits at the end of the session.
 pub static SHELL_OWNS_SESSION: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 pub struct MessageWindow(HWND);
@@ -77,9 +77,19 @@ unsafe extern "system" fn procedure(
                 PostQuitMessage(0);
                 LRESULT(0)
             }
-            WM_QUERYENDSESSION => LRESULT(1),
-            WM_ENDSESSION if wparam.0 != 0 && !SHELL_OWNS_SESSION.load(Ordering::Relaxed) => {
-                PostQuitMessage(0);
+            WM_QUERYENDSESSION => {
+                crate::session_end::asked();
+                LRESULT(1)
+            }
+            WM_ENDSESSION if wparam.0 == 0 => {
+                crate::session_end::called_off();
+                LRESULT(0)
+            }
+            WM_ENDSESSION => {
+                crate::session_end::end();
+                if !SHELL_OWNS_SESSION.load(Ordering::Relaxed) {
+                    PostQuitMessage(0);
+                }
                 LRESULT(0)
             }
             _ => {

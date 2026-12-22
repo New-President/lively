@@ -309,6 +309,11 @@ impl Core {
         }
     }
 
+    /// The errors reported since the last call.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::iter::from_fn(|| self.errors.try_recv().ok()).collect()
+    }
+
     pub async fn expect_error(&mut self, part: &str) -> String {
         let mut seen = Vec::new();
         let found = tokio::time::timeout(Duration::from_secs(45), async {

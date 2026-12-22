@@ -1,5 +1,5 @@
 //! One asynchronous stdin/stdout actor for the shared web player. Run on the IPC runtime.
-use crate::child::Windowless;
+use crate::{child::Windowless, session_end};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -196,6 +196,7 @@ pub struct WebHost {
     retry: Option<Instant>,
     restarts: u32,
     timeout: Duration,
+    session: session_end::Watch,
 }
 
 impl WebHost {
@@ -219,7 +220,15 @@ impl WebHost {
             retry: None,
             restarts: 0,
             timeout,
+            session: session_end::Watch::default(),
         }
+    }
+
+    /// Close the player when this session ends.
+    #[must_use]
+    pub fn with_session(mut self, session: session_end::Watch) -> Self {
+        self.session = session;
+        self
     }
 
     /// Have the player keep its browser log in `path`, emptied at each start (WEB-32).
@@ -458,10 +467,16 @@ impl WebHost {
             self.closed(&id, None);
         }
         (self.emit)(json!({"host_exit":true}));
-        self.error("", &reason);
         for ((id, name), _) in std::mem::take(&mut self.screenshots) {
             self.screenshot_failed(&id, &name, "player exited");
         }
+        if self.session.ending() {
+            // Windows ends the player with the session: not a crash. `run` starts it again if
+            // the session goes on.
+            self.retry = (!self.desired.is_empty()).then(Instant::now);
+            return;
+        }
+        self.error("", &reason);
         if runtime_missing {
             self.restarts = 0;
             self.give_up("WebView2NotFound: WebView2 not found");
@@ -587,10 +602,14 @@ impl WebHost {
                 },
                 () = async {
                     match retry {
-                        Some(due) => tokio::time::sleep_until(due).await,
+                        Some(due) => {
+                            tokio::time::sleep_until(due).await;
+                            self.session.running().await;
+                        }
                         None => std::future::pending().await,
                     }
                 } => self.restart().await?,
+                () = self.session.ended() => break,
                 () = async {
                     match deadline {
                         Some(due) => tokio::time::sleep_until(due).await,

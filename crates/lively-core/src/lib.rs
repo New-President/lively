@@ -36,6 +36,8 @@ pub mod runner;
 #[cfg(windows)]
 pub mod screensaver;
 #[cfg(windows)]
+pub mod session_end;
+#[cfg(windows)]
 mod shell;
 pub mod state;
 #[cfg(windows)]

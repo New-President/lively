@@ -13,8 +13,10 @@ use support::{
 };
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
+const WEB: i32 = 1;
 const VIDEO: i32 = 7;
 const PLAYER: &str = "fake_media.exe";
+const WEB_PLAYER: &str = "fake_web.exe";
 const UI: &str = "preview_ui.exe";
 
 async fn until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -171,6 +173,81 @@ fn restore_after_a_kill_and_session_end() {
             player.release();
         }
     });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// START-14, PLAY-13: Windows may kill the core once it has answered the end of the session, so
+// the players are gone by then. A player that Windows ended first is not a crash.
+fn session_end_closes_the_players_before_it_is_answered() {
+    let data = Data::new(2, |settings| {
+        settings.video_player = lively_models::LivelyMediaPlayer::wmf;
+    });
+    let (folder, file) = data.wallpaper("video", VIDEO, "clean.mp4");
+    std::fs::write(file, "stand-in").unwrap();
+    let (web, file) = data.wallpaper("web", WEB, "index.html");
+    std::fs::write(file, "<html></html>").unwrap();
+    let (fake, fake_web) = (example("fake_media"), example("fake_web"));
+    let environment: [(&str, &Path); 2] = [
+        ("LIVELY_MEDIA_PLAYER", &fake),
+        ("LIVELY_WEB_PLAYER", &fake_web),
+    ];
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "SessionEnd", &environment).await;
+        core.set(&folder, 1).await.unwrap();
+        core.set(&web, 2).await.unwrap();
+        core.wait_running(2).await;
+        let window = core.windows("LivelyRust.Core.MessageWindow")[0];
+        let send = |message, wparam| {
+            // SAFETY: a scalar message to the hidden window of the test's own core.
+            unsafe {
+                let mut answer = 0;
+                let sent = SendMessageTimeoutW(
+                    window,
+                    message,
+                    WPARAM(wparam),
+                    LPARAM(0),
+                    SMTO_NORMAL,
+                    10_000,
+                    Some(&mut answer),
+                );
+                assert_ne!(sent.0, 0, "the core did not answer");
+                answer
+            }
+        };
+
+        assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
+        for name in [PLAYER, WEB_PLAYER] {
+            let player = core.wait_players(name, 1).await.remove(0);
+            player.terminate().unwrap();
+            assert!(player.exited(5000));
+            player.release();
+        }
+        // A crash would be reported at once, and followed by a restart after a second.
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        assert!(core.players(PLAYER).is_empty() && core.players(WEB_PLAYER).is_empty());
+        assert_eq!(core.take_errors(), Vec::<String>::new());
+
+        // The user stays after all.
+        send(WM_ENDSESSION, 0);
+        let mut players = core.wait_players(PLAYER, 1).await;
+        players.extend(core.wait_players(WEB_PLAYER, 1).await);
+        assert_eq!(core.running().await.len(), 2);
+
+        assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
+        send(WM_ENDSESSION, 1);
+        for player in players {
+            assert!(player.exited(0), "answered before a player was gone");
+            player.release();
+        }
+        core.wait_exit().await;
+    });
+    // The wallpapers come back at the next logon.
+    let layout = std::fs::read_to_string(data.temp.path().join("WallpaperLayout.json")).unwrap();
+    assert!(
+        layout.contains("web") && layout.contains("video"),
+        "{layout}"
+    );
 }
 
 #[test]
