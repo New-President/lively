@@ -22,6 +22,12 @@ pub fn draw(
     opacity: u8,
     paint: impl FnOnce(&mut [u32]),
 ) -> Result<()> {
+    let count = usize::try_from(width)
+        .ok()
+        .zip(usize::try_from(height).ok())
+        .and_then(|(width, height)| width.checked_mul(height))
+        .filter(|&count| count > 0 && count <= isize::MAX as usize / size_of::<u32>())
+        .ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -34,17 +40,39 @@ pub fn draw(
         },
         ..Default::default()
     };
+    struct Bitmap(HBITMAP);
+    impl Drop for Bitmap {
+        fn drop(&mut self) {
+            // SAFETY: our bitmap is no longer selected into a DC.
+            let _ = unsafe { DeleteObject(self.0.into()) };
+        }
+    }
+
     let mut bits = std::ptr::null_mut();
-    // SAFETY: the section holds width * height zeroed pixels until it is deleted below, after
-    // the only use of the slice; every GDI object made here is freed here.
+    // SAFETY: the DIB section holds width * height pixels until the bitmap is deleted.
     unsafe {
-        let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        paint(std::slice::from_raw_parts_mut(
-            bits.cast(),
-            width as usize * height as usize,
-        ));
+        let bitmap = Bitmap(CreateDIBSection(
+            None,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            None,
+            0,
+        )?);
+        let pixels = bits.cast::<u32>();
+        pixels.write_bytes(0, count);
+        paint(std::slice::from_raw_parts_mut(pixels, count));
+
         let context = CreateCompatibleDC(None);
-        let previous = SelectObject(context, bitmap.into());
+        if context.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let previous = SelectObject(context, bitmap.0.into());
+        if previous.is_invalid() {
+            let error = windows::core::Error::from_thread();
+            let _ = DeleteDC(context);
+            return Err(error);
+        }
         let shown = UpdateLayeredWindow(
             window,
             None,
@@ -66,7 +94,6 @@ pub fn draw(
         );
         SelectObject(context, previous);
         let _ = DeleteDC(context);
-        let _ = DeleteObject(bitmap.into());
         shown
     }
 }

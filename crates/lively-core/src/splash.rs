@@ -10,7 +10,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::POINT,
+        Foundation::{HWND, POINT},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -38,11 +38,16 @@ impl Splash {
     pub fn show() -> Self {
         let closing = Arc::new(AtomicBool::new(false));
         let asked = closing.clone();
-        std::thread::spawn(move || {
-            if let Err(error) = run(&asked) {
-                tracing::warn!(%error, "splash window");
-            }
-        });
+        if let Err(error) = std::thread::Builder::new()
+            .name("lively-splash".into())
+            .spawn(move || {
+                if let Err(error) = run(&asked) {
+                    tracing::warn!(%error, "splash window");
+                }
+            })
+        {
+            tracing::warn!(%error, "cannot start splash");
+        }
         Self(closing)
     }
 }
@@ -53,6 +58,13 @@ impl Drop for Splash {
     }
 }
 
+struct Window(HWND);
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: the splash window belongs to this thread.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
 fn run(closing: &AtomicBool) -> anyhow::Result<()> {
     // SAFETY: plain queries with writable outputs; the point (0, 0) is on the primary display.
     let (area, dpi) = unsafe {
@@ -71,7 +83,7 @@ fn run(closing: &AtomicBool) -> anyhow::Result<()> {
     let picture = picture(size as usize, scale)?;
     // SAFETY: a system control class with static strings, on this thread.
     let window = unsafe {
-        CreateWindowExW(
+        Window(CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("STATIC"),
             w!("SplashWindow"),
@@ -84,8 +96,27 @@ fn run(closing: &AtomicBool) -> anyhow::Result<()> {
             None,
             None,
             None,
-        )?
+        )?)
     };
+    // SAFETY: this thread owns the queue. A thread timer still wakes it if the window closes.
+    let timer = unsafe { SetTimer(None, 0, 16, None) };
+    anyhow::ensure!(timer != 0, "cannot start splash animation");
+    let result = animate(&window, &picture, size, scale, closing, timer);
+    // SAFETY: this is the timer created above in this thread's queue.
+    unsafe {
+        let _ = KillTimer(None, timer);
+    }
+    result
+}
+
+fn animate(
+    window: &Window,
+    picture: &[u32],
+    size: i32,
+    scale: f32,
+    closing: &AtomicBool,
+    timer: usize,
+) -> anyhow::Result<()> {
     let started = Instant::now();
     let mut fade = None;
     let mut message = MSG::default();
@@ -100,24 +131,29 @@ fn run(closing: &AtomicBool) -> anyhow::Result<()> {
             break;
         }
         let opacity = ((1.0 - gone) * 255.0).round() as u8;
-        layered::draw(window, (size, size), opacity, |pixels| {
-            pixels.copy_from_slice(&picture);
+        // SAFETY: checks the window owned by this same thread.
+        if !unsafe { IsWindow(Some(window.0)) }.as_bool() {
+            break;
+        }
+        layered::draw(window.0, (size, size), opacity, |pixels| {
+            pixels.copy_from_slice(picture);
             progress_bar(pixels, size as usize, scale, started.elapsed());
         })?;
         // SAFETY: this thread's own window and message queue.
         unsafe {
-            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-            SetTimer(Some(window), 1, 16, None);
-            // Sent messages are answered inside; any posted one leads to the next picture.
-            if !GetMessageW(&mut message, None, 0, 0).as_bool() {
-                break;
-            }
-            if message.message != WM_TIMER {
-                DispatchMessageW(&message);
+            let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
+            loop {
+                match GetMessageW(&mut message, None, 0, 0).0 {
+                    -1 => return Err(windows::core::Error::from_thread().into()),
+                    0 => return Ok(()),
+                    _ if message.message == WM_TIMER && message.wParam.0 == timer => break,
+                    _ => {
+                        DispatchMessageW(&message);
+                    }
+                }
             }
         }
     }
-    // Leaving the thread destroys the window.
     Ok(())
 }
 
