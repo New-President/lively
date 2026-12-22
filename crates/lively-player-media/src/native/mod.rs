@@ -6,6 +6,7 @@ mod colour;
 mod engine;
 mod foreign;
 mod gif;
+mod hdr;
 mod sound;
 mod source;
 mod surface;
@@ -27,7 +28,7 @@ use serde_json::Value;
 use sound::{Next, Sound};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use surface::Surface;
+use surface::{Filter, Surface};
 use ticker::Ticker;
 use video::Video;
 use windows::Win32::Foundation::HMODULE;
@@ -300,12 +301,12 @@ impl<'a> Player<'a> {
         }
     }
 
-    fn apply_colour(&self) -> Result<()> {
-        let luma = match &self.content {
-            Content::Video { video, .. } => video.luma(),
-            _ => BT709,
+    fn apply_colour(&mut self) -> Result<()> {
+        let (luma, hdr) = match &self.content {
+            Content::Video { video, .. } => (video.luma(), video.hdr()),
+            _ => (BT709, None),
         };
-        self.surface.colour(&self.colour, luma)
+        self.surface.colour(&self.colour, luma, hdr)
     }
 
     /// Lay the picture out for the window as it is now.
@@ -313,13 +314,16 @@ impl<'a> Player<'a> {
         match &self.content {
             // The engine's own border is dark grey, so it only gets the size of the picture.
             Content::Video { video, .. } if self.shown => {
-                let Some((area, scale)) = video.place(self.scaler, self.size)? else {
+                let Some(placed) = video.place(self.scaler, self.size)? else {
                     return Ok(());
                 };
-                let whole = (area.width, area.height) == self.size;
+                let whole = (placed.area.width, placed.area.height) == self.size;
                 self.surface.black((!whole).then_some(self.size))?;
-                self.surface
-                    .place(scale, (area.x as f32, area.y as f32), false)
+                self.surface.place(
+                    placed.scale,
+                    (placed.area.x as f32, placed.area.y as f32),
+                    placed.filter,
+                )
             }
             Content::Video { .. } => Ok(()),
             Content::Animation(gif) => {
@@ -336,7 +340,7 @@ impl<'a> Player<'a> {
                     target.y as f32 - source.y as f32 * scale.1,
                 );
                 self.surface.black(Some(self.size))?;
-                self.surface.place(scale, offset, true)
+                self.surface.place(scale, offset, Filter::Nearest)
             }
             Content::Picture => {
                 let bitmap = picture::render(self.path, self.scaler, self.size, BACKGROUND)?;
@@ -500,6 +504,11 @@ impl<'a> Player<'a> {
             }
         };
         self.colour.apply(luma, &mut bitmap.pixels);
+        if let Content::Video { video, .. } = &self.content
+            && let Some(hdr) = video.hdr()
+        {
+            hdr.apply(&mut bitmap.pixels);
+        }
         bitmap.save_jpeg(&target)
     }
 
@@ -568,7 +577,12 @@ impl<'a> Player<'a> {
                     if let Content::Video { video, .. } = &self.content {
                         video.show(&self.surface)?;
                     }
-                    if first { self.apply_volume() } else { Ok(()) }
+                    if first {
+                        // Only the file tells how its colours have to be treated.
+                        self.apply_colour()?;
+                        self.apply_volume()?;
+                    }
+                    Ok(())
                 }
                 _ => Ok(()),
             },

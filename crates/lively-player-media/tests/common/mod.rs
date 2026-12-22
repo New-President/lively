@@ -640,3 +640,75 @@ pub fn write_png(path: &Path, width: u32, height: u32, colour: [u8; 3]) {
         CoUninitialize();
     }
 }
+
+/// An uncompressed AVI with 30 pictures a second.
+pub fn write_avi(
+    path: &Path,
+    format: &[u8; 4],
+    (width, height): (u32, u32),
+    bits: u32,
+    frames: u32,
+    picture: impl Fn(u32) -> Vec<u8>,
+) {
+    let size = width * height * bits / 8;
+    let chunk = |name: &[u8], data: &[u8]| {
+        let mut out = name.to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    };
+    let numbers =
+        |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let list = |name: &[u8], parts: &[Vec<u8>]| {
+        let mut data = name.to_vec();
+        data.extend(parts.concat());
+        chunk(b"LIST", &data)
+    };
+    let main = numbers(&[
+        33_333, 0, 0, 0x10, frames, 0, 1, size, width, height, 0, 0, 0, 0,
+    ]);
+    let mut stream = [b"vids", format.as_slice()].concat();
+    let area = width | (height << 16);
+    stream.extend(numbers(&[
+        0,
+        0,
+        0,
+        1,
+        30,
+        0,
+        frames,
+        size,
+        u32::MAX,
+        0,
+        0,
+        area,
+    ]));
+    let mut kind = numbers(&[40, width, height, 1 | (bits << 16)]);
+    kind.extend(format);
+    kind.extend(numbers(&[size, 0, 0, 0, 0]));
+    let header = list(
+        b"hdrl",
+        &[
+            chunk(b"avih", &main),
+            list(b"strl", &[chunk(b"strh", &stream), chunk(b"strf", &kind)]),
+        ],
+    );
+    let pictures: Vec<_> = (0..frames)
+        .map(|index| {
+            let data = picture(index);
+            assert_eq!(data.len(), size as usize);
+            chunk(b"00dc", &data)
+        })
+        .collect();
+    let mut index = Vec::new();
+    for at in 0..frames {
+        index.extend(b"00dc");
+        index.extend(numbers(&[0x10, 4 + at * (size + 8), size]));
+    }
+    let body = [header, list(b"movi", &pictures), chunk(b"idx1", &index)].concat();
+    let mut file = b"RIFF".to_vec();
+    file.extend((body.len() as u32 + 4).to_le_bytes());
+    file.extend(b"AVI ");
+    file.extend(body);
+    std::fs::write(path, file).unwrap();
+}

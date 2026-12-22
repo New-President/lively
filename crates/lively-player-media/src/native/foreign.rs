@@ -2,6 +2,7 @@
 //! first such file comes, and lies in a file of its own, `lively-ffmpeg.dll`
 //! (`scripts/ffmpeg/bridge.c`). The media engine gets decoded pictures and sound.
 
+use super::hdr::{Encoding, Hdr};
 use super::source::{Media, SOUND, Track};
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// Enough for 4K; more threads only cost more memory.
 const THREADS: i32 = 4;
 
@@ -35,6 +36,7 @@ struct Info {
     transfer: i32,
     sample_rate: i32,
     channels: i32,
+    peak: i32,
     duration: i64,
 }
 
@@ -323,10 +325,20 @@ fn transfer(number: i32) -> Option<MFVideoTransferFunction> {
         5 => MFVideoTransFunc_28,
         8 => MFVideoTransFunc_10,
         13 => MFVideoTransFunc_sRGB,
-        16 => MFVideoTransFunc_2084,
-        18 => MFVideoTransFunc_HLG,
         _ => return None,
     })
+}
+
+impl Info {
+    fn hdr(&self) -> Option<Hdr> {
+        let encoding = match self.transfer {
+            16 => Encoding::Pq,
+            18 => Encoding::Hlg,
+            _ => return None,
+        };
+        let peak = (self.peak > 0).then_some(f64::from(self.peak));
+        Some(Hdr { encoding, peak })
+    }
 }
 
 fn picture_kind(info: &Info) -> Result<IMFMediaType> {
@@ -362,6 +374,12 @@ fn picture_kind(info: &Info) -> Result<IMFMediaType> {
             if let Some(matrix) = matrix(info.matrix) {
                 kind.SetUINT32(&MF_MT_YUV_MATRIX, matrix.0 as u32)?;
             }
+        }
+        if info.hdr().is_some() {
+            // The engine must not change these values, so they pass for those of a normal picture.
+            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+            return Ok(kind);
         }
         if let Some(primaries) = primaries(info.primaries) {
             kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, primaries.0 as u32)?;
@@ -399,6 +417,7 @@ pub struct Foreign {
     graphics: Option<Graphics>,
     kinds: Vec<IMFMediaType>,
     duration: i64,
+    hdr: Option<Hdr>,
 }
 // SAFETY: media types are free-threaded and are not changed after `open`.
 unsafe impl Send for Foreign {}
@@ -421,7 +440,12 @@ impl Foreign {
             graphics,
             kinds,
             duration: picture.info.duration,
+            hdr: picture.info.hdr(),
         })
+    }
+
+    pub fn hdr(&self) -> Option<Hdr> {
+        self.hdr
     }
 }
 

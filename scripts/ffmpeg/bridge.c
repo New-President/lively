@@ -6,13 +6,14 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
 #define EXPORT __declspec(dllexport)
-#define VERSION 2
+#define VERSION 3
 
 static const AVRational TICKS = {1, 10000000};
 
@@ -24,6 +25,7 @@ typedef struct {
     int32_t full_range;              // 1 for full, 0 for limited range.
     int32_t matrix, primaries, transfer; // Numbers of ITU-T H.273.
     int32_t sample_rate, channels;   // Sound comes as interleaved 32 bit floats.
+    int32_t peak;                    // Brightest value of an HDR file in cd/m2, 0 if unknown.
     int64_t duration;                // Of the whole file, 0 if unknown.
 } Info;
 
@@ -140,6 +142,15 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
     info->matrix = r->codec->colorspace;
     info->primaries = r->codec->color_primaries;
     info->transfer = r->codec->color_trc;
+    const AVPacketSideData *data = stream->codecpar->coded_side_data;
+    int count = stream->codecpar->nb_coded_side_data;
+    const AVPacketSideData *light = av_packet_side_data_get(data, count, AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
+    const AVPacketSideData *screen = av_packet_side_data_get(data, count, AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+    if (light) info->peak = (int32_t)((const AVContentLightMetadata *)light->data)->MaxCLL;
+    if (!info->peak && screen) {
+        const AVMasteringDisplayMetadata *m = (const AVMasteringDisplayMetadata *)screen->data;
+        if (m->has_luminance) info->peak = (int32_t)av_q2d(m->max_luminance);
+    }
     return 0;
 }
 

@@ -594,71 +594,14 @@ fn a_sound_stream_exists_only_while_it_can_be_heard() {
     player.close();
 }
 
-/// An uncompressed AVI in a format Windows has no decoder for: 12 bits for red, green and blue.
+/// A format Windows has no decoder for: a value of colour for every two pixels, in planes.
 fn write_foreign(path: &Path, frames: u32) {
     let (width, height) = (320u32, 240u32);
-    let size = width * height * 3 / 2;
-    let chunk = |name: &[u8], data: &[u8]| {
-        let mut out = name.to_vec();
-        out.extend((data.len() as u32).to_le_bytes());
-        out.extend(data);
-        out
-    };
-    let numbers =
-        |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
-    let list = |name: &[u8], parts: &[Vec<u8>]| {
-        let mut data = name.to_vec();
-        data.extend(parts.concat());
-        chunk(b"LIST", &data)
-    };
-    let main = numbers(&[
-        33_333, 0, 0, 0x10, frames, 0, 1, size, width, height, 0, 0, 0, 0,
-    ]);
-    let mut stream = b"vidsY42B".to_vec();
-    let rect = width | (height << 16);
-    stream.extend(numbers(&[
-        0,
-        0,
-        0,
-        1,
-        30,
-        0,
-        frames,
-        size,
-        u32::MAX,
-        0,
-        0,
-        rect,
-    ]));
-    let size = width * height * 2;
-    let mut format = numbers(&[40, width, height, 1 | (16 << 16)]);
-    format.extend(b"Y42B");
-    format.extend(numbers(&[size, 0, 0, 0, 0]));
-    let header = list(
-        b"hdrl",
-        &[
-            chunk(b"avih", &main),
-            list(b"strl", &[chunk(b"strh", &stream), chunk(b"strf", &format)]),
-        ],
-    );
-    let pictures: Vec<_> = (0..frames)
-        .map(|index| {
-            let mut data = vec![level(index); (width * height) as usize];
-            data.resize(size as usize, 128);
-            chunk(b"00dc", &data)
-        })
-        .collect();
-    let mut index = Vec::new();
-    for at in 0..frames {
-        index.extend(b"00dc");
-        index.extend(numbers(&[0x10, 4 + at * (size + 8), size]));
-    }
-    let body = [header, list(b"movi", &pictures), chunk(b"idx1", &index)].concat();
-    let mut file = b"RIFF".to_vec();
-    file.extend((body.len() as u32 + 4).to_le_bytes());
-    file.extend(b"AVI ");
-    file.extend(body);
-    std::fs::write(path, file).unwrap();
+    write_avi(path, b"Y42B", (width, height), 16, frames, |index| {
+        let mut data = vec![level(index); (width * height) as usize];
+        data.resize((width * height * 2) as usize, 128);
+        data
+    });
 }
 
 #[test]

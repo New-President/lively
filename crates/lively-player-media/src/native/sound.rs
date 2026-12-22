@@ -73,7 +73,7 @@ impl Sound {
         let lead = (ticks(LEAD * (attempt + 1)) as f64 * speed) as i64;
         let target = (position + lead).rem_euclid(timeline.period()?);
         let endless = Endless::new(timeline.clone(), SOUND, target)?;
-        let engine = create(&Origin::Endless(&endless), queue, true, None)?;
+        let engine = create(&Origin::Endless(&endless), queue, true, None, false)?;
         // SAFETY: live engine and scalar values.
         unsafe {
             engine.SetDefaultPlaybackRate(speed)?;

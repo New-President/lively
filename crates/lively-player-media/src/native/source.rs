@@ -869,6 +869,12 @@ impl Native {
     }
 }
 
+fn is_hdr(kind: &IMFMediaType) -> bool {
+    // SAFETY: a query on a live media type.
+    let transfer = unsafe { kind.GetUINT32(&MF_MT_TRANSFER_FUNCTION) }.unwrap_or(0) as i32;
+    [MFVideoTransFunc_2084.0, MFVideoTransFunc_HLG.0].contains(&transfer)
+}
+
 fn decode_to(reader: &IMFSourceReader, number: u32, format: &GUID) -> Result<()> {
     // SAFETY: a live reader and a new media type.
     unsafe {
@@ -899,6 +905,12 @@ fn reader(path: &HSTRING, decode: bool) -> Result<IMFSourceReader> {
         let attributes = attributes.ok_or(E_POINTER)?;
         attributes.SetUINT32(&MF_READWRITE_DISABLE_CONVERTERS, u32::from(!decode))?;
         MFCreateSourceReaderFromByteStream(&stream, &attributes)
+    }
+}
+
+impl Native {
+    pub fn is_hdr(&self) -> bool {
+        is_hdr(&self.kinds[PICTURE])
     }
 }
 

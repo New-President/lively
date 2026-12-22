@@ -4,7 +4,9 @@ use super::source::{Endless, Extension};
 use crate::window::{Event, Queue};
 use std::sync::Mutex;
 use windows::Win32::Foundation::E_POINTER;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
+};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{BSTR, Interface, Result};
@@ -46,12 +48,14 @@ pub enum Origin<'a> {
     Address(&'a str),
 }
 
+/// With `fine` the picture has 10 bits instead of 8 for a colour.
 /// A sound engine has no use for a graphics device and reports `Event::Sound`.
 pub fn create(
     origin: &Origin,
     queue: Queue,
     sound: bool,
     manager: Option<&IMFDXGIDeviceManager>,
+    fine: bool,
 ) -> Result<IMFMediaEngineEx> {
     // SAFETY: plain object creation; the engine keeps what it is given.
     unsafe {
@@ -61,8 +65,12 @@ pub fn create(
         let notify: IMFMediaEngineNotify = Notify { queue, sound }.into();
         attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
         if !sound {
-            let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
-            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
+            let format = if fine {
+                DXGI_FORMAT_R10G10B10A2_UNORM
+            } else {
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            };
+            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format.0 as u32)?;
         }
         if let Origin::Endless(endless) = origin {
             let extension = ComObject::new(Extension(Mutex::new(Some(endless.source().clone()))));

@@ -292,7 +292,8 @@ fn write_drawing(path: &Path, size: (u32, u32)) {
             frame[(y * width + x) as usize] = (16.0 + 219.0 * value).round() as u8;
         }
     }
-    write_frame_as_video(path, size, &frame);
+    // Without compression, whose losses would be larger than what is measured.
+    write_avi(path, b"NV12", size, 12, 10, |_| frame.clone());
 }
 
 /// Distance of a picture to the drawing in decibels; more is better.
@@ -327,7 +328,7 @@ fn quality() {
         ((640, 360), (1280, 720)),
         ((1920, 1080), (1280, 720)),
     ] {
-        let path = folder.path().join(format!("{}.mp4", video.0));
+        let path = folder.path().join(format!("{}.avi", video.0));
         write_drawing(&path, video);
         let players = Pair::start(&path, WallpaperType::video, window);
         let [own, theirs] = players.windows.map(|window| likeness(&capture(window)));
@@ -370,6 +371,10 @@ impl Pair {
         }
         // mpv takes the size of the file once it is open.
         std::thread::sleep(Duration::from_millis(1500));
+        // SAFETY: as above.
+        unsafe {
+            let _ = ShowWindow(second, SW_SHOWNOACTIVATE);
+        }
         place(second, -9999, 0, size.0, size.1);
         std::thread::sleep(Duration::from_millis(300));
         for window in [first, second] {
@@ -549,6 +554,26 @@ fn appearance() {
             let [own, mpv] = [&shots[0], &shots[1]].map(|shot| shot.pixel(x, y));
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             println!("| {name} | {area} | {own:?} | {mpv:?} |");
+        }
+        players.close();
+    }
+}
+
+/// The brightness both players give to a grey ramp, in 33 places from the left to the right.
+#[test]
+#[ignore = "a measurement, which needs an mpv.exe"]
+fn ramps() {
+    for path in std::env::split_paths(&std::env::var_os("LIVELY_TEST_MEDIA").unwrap()) {
+        let players = Pair::start(&path, WallpaperType::video, (1280, 720));
+        for (name, window) in ["own", "mpv"].iter().zip(players.windows) {
+            let shot = capture(window);
+            let levels: Vec<_> = (0..=32)
+                .map(|i| shot.pixel((i * 40).min(1278), 300)[1])
+                .collect();
+            let mut all: Vec<_> = (0..1280).map(|x| shot.pixel(x, 300)[1]).collect();
+            all.dedup();
+            let file = path.file_stem().unwrap().to_string_lossy();
+            println!("{file} {name} ({} steps) {levels:?}", all.len());
         }
         players.close();
     }

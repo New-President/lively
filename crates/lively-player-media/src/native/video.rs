@@ -4,8 +4,9 @@
 use super::colour::{BT601, BT709, BT2020, Luma};
 use super::engine::{Origin, create};
 use super::foreign::{Foreign, Graphics};
-use super::source::{Endless, Native, PICTURE, SECOND, Timeline};
-use super::surface::Surface;
+use super::hdr::Hdr;
+use super::source::{Endless, Media, Native, PICTURE, SECOND, Timeline};
+use super::surface::{Filter, Surface};
 use crate::geometry::{self, Area};
 use crate::picture::Bitmap;
 use crate::window::Queue;
@@ -18,12 +19,20 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
 use windows::core::Result;
 
+/// The part of the window that the picture covers, and how the compositor gets it there.
+pub struct Placed {
+    pub area: Area,
+    pub scale: (f32, f32),
+    pub filter: Filter,
+}
+
 pub struct Video {
     engine: IMFMediaEngineEx,
     device: ID3D11Device,
     /// Absent for a stream address, which the engine opens itself.
     file: Option<(Arc<Timeline>, Endless)>,
     luma: Luma,
+    hdr: Option<Hdr>,
     _manager: IMFDXGIDeviceManager,
 }
 
@@ -76,20 +85,32 @@ impl Video {
             manager.ResetDevice(device, token)?;
             manager
         };
+        let mut hdr = None;
         let (file, luma) = if path.contains("://") {
             (None, BT709)
         } else {
-            let timeline = Timeline::new(if foreign {
-                Box::new(Foreign::open(
-                    path,
-                    hardware_decoding.then(|| Graphics {
-                        device: device.clone(),
-                        manager: manager.clone(),
-                    }),
-                )?)
+            let graphics = || {
+                hardware_decoding.then(|| Graphics {
+                    device: device.clone(),
+                    manager: manager.clone(),
+                })
+            };
+            let media: Box<dyn Media> = if foreign {
+                let media = Foreign::open(path, graphics())?;
+                hdr = media.hdr();
+                Box::new(media)
             } else {
-                Box::new(Native::open(path, !hardware_decoding)?)
-            });
+                let media = Native::open(path, !hardware_decoding)?;
+                // The engine does not map a high dynamic range well by itself.
+                match media.is_hdr().then(|| Foreign::open(path, graphics())) {
+                    Some(Ok(media)) => {
+                        hdr = media.hdr();
+                        Box::new(media)
+                    }
+                    _ => Box::new(media),
+                }
+            };
+            let timeline = Timeline::new(media);
             let luma = luma(timeline.kind(PICTURE));
             let endless = Endless::new(timeline.clone(), PICTURE, 0)?;
             (Some((timeline, endless)), luma)
@@ -98,12 +119,13 @@ impl Video {
             Some((_, endless)) => Origin::Endless(endless),
             None => Origin::Address(path),
         };
-        let engine = create(&origin, queue, false, Some(&manager))?;
+        let engine = create(&origin, queue, false, Some(&manager), hdr.is_some())?;
         Ok(Self {
             engine,
             device: device.clone(),
             file,
             luma,
+            hdr,
             _manager: manager,
         })
     }
@@ -122,6 +144,10 @@ impl Video {
             Some((_, endless)) => endless.local(time),
             None => Ok((time * SECOND as f64) as i64),
         }
+    }
+
+    pub fn hdr(&self) -> Option<Hdr> {
+        self.hdr
     }
 
     pub fn luma(&self) -> Luma {
@@ -156,13 +182,8 @@ impl Video {
         Ok((width as i32, height as i32))
     }
 
-    /// Returns the part of the window that the picture covers, and how far the compositor has to
-    /// stretch what the engine draws: the engine itself always keeps the shape of the picture.
-    pub fn place(
-        &self,
-        scaler: WallpaperScaler,
-        size: (i32, i32),
-    ) -> Result<Option<(Area, (f32, f32))>> {
+    /// The engine always keeps the shape of the picture, so the compositor does the rest.
+    pub fn place(&self, scaler: WallpaperScaler, size: (i32, i32)) -> Result<Option<Placed>> {
         let video = self.size()?;
         let Some(layout) = geometry::layout(scaler, video, size) else {
             return Ok(None);
@@ -170,15 +191,19 @@ impl Video {
         let (source, target) = (layout.source, layout.target);
         let across = f64::from(target.width) / f64::from(source.width);
         let down = f64::from(target.height) / f64::from(source.height);
+        // The engine enlarges linearly, so it draws the pixels as they are and the compositor
+        // enlarges them. It reduces well.
+        let enlarge = across.max(down) > 1.0;
         // Less than a pixel of difference comes from rounding, not from stretching.
-        let drawn =
-            if (across / down - 1.0).abs() * f64::from(target.width.max(target.height)) < 2.0 {
-                (target.width, target.height)
-            } else {
-                let scale = across.max(down);
-                let length = |n: i32| (f64::from(n) * scale).round() as i32;
-                (length(source.width), length(source.height))
-            };
+        let drawn = if enlarge {
+            (source.width, source.height)
+        } else if (across / down - 1.0).abs() * f64::from(target.width.max(target.height)) < 2.0 {
+            (target.width, target.height)
+        } else {
+            let scale = across.max(down);
+            let length = |n: i32| (f64::from(n) * scale).round() as i32;
+            (length(source.width), length(source.height))
+        };
         // SAFETY: the rectangles live through the call.
         unsafe {
             self.engine.UpdateVideoStream(
@@ -204,7 +229,16 @@ impl Video {
             target.width as f32 / drawn.0 as f32,
             target.height as f32 / drawn.1 as f32,
         );
-        Ok(Some((target, scale)))
+        let filter = if enlarge {
+            Filter::Cubic
+        } else {
+            Filter::Linear
+        };
+        Ok(Some(Placed {
+            area: target,
+            scale,
+            filter,
+        }))
     }
 
     /// Volume from 0 to 100, for a stream address.
