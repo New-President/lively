@@ -3088,7 +3088,7 @@ dependencies = [
  "lively-cli",
  "lively-common",
  "lively-ipc",
- "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3109,7 +3109,6 @@ name = "lively-sysinfo"
 version = "3.0.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
- "cc",
  "image",
  "rustfft",
  "serde",

@@ -18,7 +18,7 @@ Measured installer and payload comparison between **`old-lively`** (upstream C# 
 
 The seven Rust executables account for 38.04 MiB of the 330.71 MiB staged payload. Other staged files account for 292.67 MiB. Setup also carries the WebView2 bootstrapper and VC++ redistributable as temporary prerequisites. Solid compression shares a dictionary across files, so the compressed sizes cannot be attributed independently.
 
-## Packaging Configuration (`lively-rs`)
+## Historical Packaging Configuration (`lively-rs` at `c782a01c`)
 
 * **Evergreen WebView2 bootstrapper (`1.90 MiB`):** `installer/lively.iss` requires `MicrosoftEdgeWebview2Setup.exe` and `VC_redist.x64.exe` in `PrerequisitesDir` and rejects any bootstrapper larger than `10 MiB` at compile time. Setup checks `pv` registration across HKLM/HKCU 32- and 64-bit views and skips extracting/running the bootstrapper if WebView2 is already installed. A download/install failure aborts before uninstalling an existing app.
 * **Solid LZMA2 compression:** `lzma2/ultra64`, `64 MiB` dictionary, `273` fast bytes, `1` block thread, separate compression process.
@@ -39,9 +39,17 @@ The seven Rust executables account for 38.04 MiB of the 330.71 MiB staged payloa
 2. **Downloadable wallpaper/theme packs:** Bundled ZIPs total `34.03 MiB` (already above `20.8 MiB`) and expand to `43.25 MiB` on first run; moving them to first-run downloads requires defining offline behavior.
 3. **Clean-VM verification:** Unattended VM/Sandbox checks for installed/missing WebView2, network failure, silent install modes, and in-place upgrade from `old-lively` are tracked in `docs/AUTOMATED_CHECKS.md`; interactive wizard and uninstall prompts remain in `docs/MANUAL_CHECKS.md`.
 
+## App-Local MSVC Runtime
+
+The `bcd6e0ba` release candidate payload built with Inno Setup 6.7.3 measured **123.73 MiB (129,739,063 bytes)** with `VC_redist.x64.exe` and **106.67 MiB (111,853,538 bytes)** with app-local CRT DLLs. The resulting installer saves **17.06 MiB (17,885,525 bytes)**, or **13.79%**. SHA-256 verification matched all 655 original packaged files across the two input directories. Both builds used the same WebView2 bootstrapper and compression settings.
+
+`dumpbin /dependents` inspected all 377 PE images in the original candidate. The app-local files total 1,794,032 bytes uncompressed. ONNX Runtime needs `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` in the app directory. mpv and its Vulkan loader need the corresponding three DLLs without `msvcp140_1.dll` in `plugins/mpv`. The inspected VLC binaries and plugins had no imports of those DLLs or `concrt140.dll`. Both installers were compiled for inspection. Install-time and clean-VM behavior remain unverified.
+
 ## Reproduction
 
-Download the Evergreen WebView2 bootstrapper from <https://go.microsoft.com/fwlink/p/?LinkId=2124703> and verify its Authenticode signature before placing it alongside `VC_redist.x64.exe` in `PrerequisitesDir`.
+Download the Evergreen WebView2 bootstrapper and verify its Authenticode signature before placing `MicrosoftEdgeWebview2Setup.exe` in `PrerequisitesDir`. [Microsoft download](https://go.microsoft.com/fwlink/p/?LinkId=2124703)
+
+Release staging audits the PE import tables and copies the required app-local MSVC CRT DLLs from the Visual Studio x64 redistributable directory. Install the Visual Studio C++ build tools and redistributable files on the build machine. [Microsoft local deployment](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
 
 ```powershell
 cargo build --release --locked

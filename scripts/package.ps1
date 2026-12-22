@@ -15,6 +15,8 @@ the app use upstream's data folder and Run value. Setup's /DRelease requires tha
 -SharedVlc (default on when -RuntimeDirectory is supplied) merges libVLC into plugins/vlc
 without dropping unique files, matching lively-core's default libVLC lookup. Pass
 -SharedVlc:$false for older cores that expect a separate libvlc/win-x64 copy.
+Release staging uses Visual Studio's dumpbin and x64 redistributable files to
+ship app-local MSVC CRT dependencies for the supplied native payload.
 #>
 [CmdletBinding()]
 param(
@@ -134,6 +136,18 @@ if ($RuntimeDirectory) {
     }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'installer/THIRD_PARTY.md') -Destination $OutputDirectory
+if ($Profile -eq 'release') {
+    . (Join-Path $repo 'installer/AppLocalCrt.ps1')
+    $payload = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | ForEach-Object {
+        [pscustomobject]@{
+            Source = $_.FullName
+            Destination = [IO.Path]::GetRelativePath($OutputDirectory, $_.FullName)
+        }
+    })
+    foreach ($file in Get-AppLocalCrtFiles $payload) {
+        Copy-Item -LiteralPath $file.Source -Destination (Join-Path $OutputDirectory $file.Destination)
+    }
+}
 # The marker the app reads (lively_common::identity::MARKER_FILE); absent means the Rust identity.
 if ($Identity -eq 'Upstream') { Set-Content -LiteralPath (Join-Path $OutputDirectory 'Lively.identity') -Value 'upstream' -Encoding ascii }
 $hashes = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | Sort-Object FullName | ForEach-Object {
@@ -149,12 +163,15 @@ $manifest = [ordered]@{
     identity = $Identity
     prebuiltInputs = $true
     sharedVlc = $useSharedVlc
+    appLocalCrt = $Profile -eq 'release'
     binaryInputs = @($files | ForEach-Object {
         [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = [IO.Path]::GetFileName($_.Source) }
     })
     status = 'Development package; feature parity and the performance target remain under validation.'
     limitationsFile = 'REWRITE_STATUS.md'
-    requirements = @('Windows x64', 'Microsoft Visual C++ x64 runtime and UCRT', 'Evergreen WebView2 Runtime for web wallpapers')
+    requirements = @('Windows x64', 'Evergreen WebView2 Runtime for web wallpapers') + @(if ($Profile -eq 'debug') {
+        'Microsoft Visual C++ x64 runtime for dynamically linked native components'
+    })
     optionalComponents = if ($RuntimeDirectory) { 'Native runtime payload supplied by caller; see THIRD_PARTY_NOTICES.txt. Model weights are separately licensed and not supplied automatically.' } else { 'Debug checkpoint: native optional runtimes absent.' }
     files = $hashes
 }

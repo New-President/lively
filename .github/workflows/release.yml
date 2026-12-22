@@ -31,7 +31,7 @@ on:
           - Rust
           - Upstream
       runtime_dir:
-        description: 'Optional runner path to external runtimes/bundles for scripts/package.ps1'
+        description: 'Optional runner path to external runtimes and bundles (required MSVC DLLs are staged app-local)'
         required: false
         type: string
         default: ''
@@ -70,11 +70,20 @@ jobs:
       - name: Workspace tests
         run: cargo test --workspace --locked --no-fail-fast
 
+      - name: Packaging tests
+        run: python -m unittest discover -s installer/tests -p "test_*.py"
+
       - name: Build release binaries
         env:
           LIVELY_UPDATE_REPO: ${{ github.repository }}
           LIVELY_UPDATE_REPO_BETA: ${{ github.repository }}
         run: cargo build --release --locked --workspace
+
+      - name: The screensaver stub stays a few kilobytes
+        shell: pwsh
+        run: |
+          $size = (Get-Item target\release\lively-screensaver.exe).Length
+          if ($size -gt 32KB) { throw "Lively.scr is $size bytes" }
 
       - name: Stage package (with runtimes) or binary fallback
         shell: pwsh

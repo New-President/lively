@@ -8,7 +8,7 @@ The application is GPL-3.0-only (root LICENSE and Cargo.toml). Distribute the ex
 |---|---|---|
 | Rust app and upstream installer icons, wizard artwork, translations | Repository GPL-3.0-only; third-party translation headers retained by reference | GPL text and corresponding source; separate artwork provenance not confirmed |
 | WebView2 loader / Evergreen Runtime | Microsoft proprietary SDK/runtime redistribution terms; webview2-com crate is separately licensed below | Preserve SDK notices; distribute official signed offline runtime under its redistribution terms; exact release terms unconfirmed |
-| Visual C++ x64 redistributable | Microsoft proprietary redistributable terms | Official signed redistributable and its notices; no source offer; exact shipped version unconfirmed |
+| App-local Visual C++ x64 runtime DLLs | Microsoft proprietary [redistributable terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files) | Release staging selects required DLLs from the licensed Visual Studio x64 redist directory. Preserve Microsoft notices for the toolset supplying those DLLs. |
 | libVLC / libvlccore | Usually LGPL-2.1-or-later, but selected plugins and codecs can impose GPL terms | Include exact binary notices, LGPL/GPL texts and matching source/offer as applicable; exact supplied build and plugin closure MUST be audited |
 | VLC executable and plugins | GPL-2.0-or-later for VLC; plugin/codec licences vary | Exact source, build scripts, notices and licence texts; unconfirmed until payload selected |
 | mpv executable | GPL-2.0-or-later normally; some builds use LGPL configuration, FFmpeg/codec licences vary | Audit selected build; provide matching source/build configuration and notices; unconfirmed until payload selected |

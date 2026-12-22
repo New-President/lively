@@ -18,7 +18,7 @@
   #error Define PackageDir as an absolute staged package path
 #endif
 #ifndef PrerequisitesDir
-  #error Define PrerequisitesDir with VC_redist.x64.exe and MicrosoftEdgeWebview2Setup.exe
+  #error Define PrerequisitesDir with MicrosoftEdgeWebview2Setup.exe
 #endif
 ; Refuse an offline runtime accidentally renamed as the small Evergreen bootstrapper.
 #if FileSize(PrerequisitesDir + "\MicrosoftEdgeWebview2Setup.exe") > 10485760
@@ -148,7 +148,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; The small Evergreen bootstrapper downloads WebView2 only on machines missing it.
 ; Keep it first so PrepareToInstall need not decode the entire solid app payload.
 Source: "{#PrerequisitesDir}\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy noencryption
-Source: "{#PrerequisitesDir}\VC_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -156,9 +155,6 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-;skipifsilent
-Filename: "{tmp}\VC_redist.x64.exe"; Parameters: /install /quiet /norestart; Flags: waituntilterminated; Check: VCRedistNeedsInstall; StatusMsg: Installing Visual C++ Redistributable...
-
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall; Check: AutoLaunch
 
 [Code]
@@ -200,12 +196,6 @@ begin
     Result := 'Could not install WebView2: ' + GetExceptionMessage;
   end;
 end;
-
-function VCRedistNeedsInstall: Boolean;
-begin
-  Result := not IsMsiProductInstalled('{36F68A90-239C-34DF-B58C-64B30153CE35}', PackVersionComponents(14, 30, 30704, 0));
-end;
-
 
 // event fired when the uninstall step is changed: https://stackoverflow.com/revisions/12645836/1
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

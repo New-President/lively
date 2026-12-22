@@ -81,17 +81,34 @@ class Packaging(unittest.TestCase):
   self.assertIn('join("bundle").join(kind)',(ROOT/'crates/lively-core/src/initializer.rs').read_text())
   with tempfile.TemporaryDirectory(prefix='lively-installer-test-') as temp:
    t=Path(temp);target=t/'target';(target/'release').mkdir(parents=True);runtime=t/'runtime'
-   for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:(target/'release'/n).write_bytes(b'x')
+   fixture=Path(os.environ['SystemRoot'])/'System32/where.exe'
+   for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:shutil.copyfile(fixture,target/'release'/n)
    for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','libvlc/win-x64/libvlc.dll','libvlc/win-x64/libvlccore.dll','libvlc/win-x64/plugins/p.dll','onnxruntime.dll','THIRD_PARTY_NOTICES.txt']:
-    (runtime/n).parent.mkdir(parents=True,exist_ok=True);(runtime/n).write_bytes(b'x')
+    (runtime/n).parent.mkdir(parents=True,exist_ok=True)
+    if n.endswith('.txt'):(runtime/n).write_bytes(b'fixture')
+    else:shutil.copyfile(fixture,runtime/n)
    args=['-TargetDirectory',target,'-RuntimeDirectory',runtime,'-OutputDirectory',t/'out']
    r=self.invoke(*args);self.assertNotEqual(r.returncode,0)
    for n in ['wallpapers','themes']:self.assertIn(n,r.stderr)
    self.assertFalse((t/'out').exists())
    for n in ['bundle/wallpapers/1.zip','bundle/themes/1.zip']:
     (runtime/n).parent.mkdir(parents=True,exist_ok=True);(runtime/n).write_bytes(b'z')
+   vswhere=Path(os.environ['ProgramFiles(x86)'])/'Microsoft Visual Studio/Installer/vswhere.exe'
+   vc=Path(subprocess.check_output([str(vswhere),'-latest','-products','*','-requires',
+    'Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'],text=True).strip())
+   redist=max((vc/'VC/Redist/MSVC').glob('*/x64/Microsoft.VC*.CRT'),
+    key=lambda p:tuple(map(int,p.parent.parent.name.split('.'))))
+   # The 140_1 DLL imports msvcp140.dll, which in turn imports vcruntime140_1.dll.
+   shutil.copyfile(redist/'msvcp140_1.dll',runtime/'onnxruntime.dll')
+   shutil.copyfile(redist/'msvcp140_1.dll',runtime/'plugins/mpv/mpv.exe')
    r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
    for n in ['bundle/wallpapers/1.zip','bundle/themes/1.zip']:self.assertEqual((t/'out'/n).read_bytes(),b'z')
+   for directory in [t/'out',t/'out/plugins/mpv']:
+    for n in ['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll']:
+     self.assertEqual((directory/n).read_bytes(),(redist/n).read_bytes())
+    self.assertFalse((directory/'msvcp140_1.dll').exists())
+   self.assertFalse((t/'out/plugins/vlc/vcruntime140.dll').exists())
+   self.assertTrue(json.loads((t/'out/package.json').read_text(encoding='utf-8-sig'))['appLocalCrt'])
  def test_shared_vlc_is_default_and_preserves_all_files(self):
   with tempfile.TemporaryDirectory(prefix='lively-installer-test-') as temp:
    t=Path(temp);target=t/'target';(target/'debug').mkdir(parents=True);runtime=t/'runtime'
@@ -185,8 +202,7 @@ class Installer(unittest.TestCase):
   with tempfile.TemporaryDirectory(prefix='lively-inno-test-') as temp:
    stage=Path(temp)
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebview2Setup.exe']:
-    (stage/name).touch()
+   (stage/'MicrosoftEdgeWebview2Setup.exe').touch()
    result=subprocess.run([compiler,'/Q','/O-','/O'+temp,'/DRelease',
     '/DPackageDir='+temp,'/DPrerequisitesDir='+temp,str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
@@ -229,8 +245,7 @@ class Installer(unittest.TestCase):
    t=Path(temp);stage=t/'stage';out=t/'out';out2=t/'out2'
    for d in [stage,out,out2]:d.mkdir()
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebview2Setup.exe']:
-    (stage/name).write_bytes(b'stub')
+   (stage/'MicrosoftEdgeWebview2Setup.exe').write_bytes(b'stub')
    r=subprocess.run([compiler,'/Q','/O'+str(out),'/DRelease',
     '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
@@ -260,8 +275,7 @@ class Installer(unittest.TestCase):
    t=Path(temp);stage=t/'stage';out=t/'out'
    stage.mkdir();out.mkdir()
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   for name in ['VC_redist.x64.exe','MicrosoftEdgeWebview2Setup.exe']:
-    (stage/name).write_bytes(b'stub')
+   (stage/'MicrosoftEdgeWebview2Setup.exe').write_bytes(b'stub')
    r=subprocess.run([compiler,'/Q','/O'+str(out),'/DRelease',
     '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
@@ -276,7 +290,7 @@ class Installer(unittest.TestCase):
   self.assertLess(files.index('MicrosoftEdgeWebview2Setup.exe'),files.index('{#PackageDir}'))
   self.assertIn('FileSize(PrerequisitesDir + "\\MicrosoftEdgeWebview2Setup.exe") > 10485760',s)
   run=s.split('[Run]')[1].split('[Code]')[0];self.assertNotIn('Webview2Setup.exe',run)
-  ensure=s.split('function EnsureWebView2(): String;')[1].split('function VCRedistNeedsInstall')[0]
+  ensure=s.split('function EnsureWebView2(): String;')[1].split('// event fired')[0]
   self.assertRegex(ensure,r'if not WebView2NeedsInstall\(\) then\s+Exit;')
   self.assertLess(ensure.index('Exit;'),ensure.index('ExtractTemporaryFile('))
   self.assertLess(ensure.index('Exit;'),ensure.index('if not Exec('))
@@ -289,6 +303,10 @@ class Installer(unittest.TestCase):
   prepare=s.split('function PrepareToInstall(')[1].split('function CmdLineParamNotExists')[0]
   self.assertLess(prepare.index('EnsureWebView2()'),prepare.index('GetUninstallString()'))
   self.assertRegex(prepare,r"if Result <> '' then\s+Exit;")
+ def test_setup_uses_app_local_crt(self):
+  s=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig')
+  self.assertNotIn('VC_redist.x64.exe',s)
+  self.assertNotIn('VCRedistNeedsInstall',s)
  def test_solid_lzma2_compression(self):
   for name,value in [('Compression','lzma2/ultra64'),('LZMADictionarySize','65536'),('LZMANumFastBytes','273'),('LZMANumBlockThreads','1'),('SolidCompression','yes')]:
    self.assertEqual(self.setting(self.release,name),[value])
@@ -354,7 +372,8 @@ class Installer(unittest.TestCase):
    guid='{'+app_id[2:-2]+'}'
    self.assertRegex(src,const+r': &str = "'+re.escape(guid)+'"')
    if const=='APP_ID':self.assertIn('var installerGuid = "'+guid+'";',stub)
-  self.assertIn('Uninstall\\{id}{suffix}_is1',src)
+  self.assertIn('"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"',src)
+  self.assertIn('key.push("_is1")',src)
   self.assertIn('(RUST_APP_ID, "}"),',src);self.assertIn('(APP_ID, "}"),',src)
   self.assertIn('Uninstall\\{appId}}}_is1',stub)
  def test_third_party_lists_every_locked_crate(self):
