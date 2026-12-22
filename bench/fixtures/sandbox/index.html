@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Benchmark Animation</title>
+<style>
+  html, body { margin: 0; overflow: hidden; background: #101820; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<canvas></canvas>
+<script>
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', {alpha: false});
+let frames = 0, systemUpdates = 0;
+window.livelySystemInformation = () => { systemUpdates++; };
+function resize() {
+  canvas.width = Math.round(innerWidth * devicePixelRatio);
+  canvas.height = Math.round(innerHeight * devicePixelRatio);
+}
+addEventListener('resize', resize);
+resize();
+const shapes = Array.from({length: 40}, (_, i) => ({a: i * 0.157, r: 20 + i % 7 * 9, s: 0.4 + i % 5 * 0.15}));
+function report(x, y, values) {
+  ctx.fillStyle = '#ff10f0';
+  ctx.fillRect(x - 12, y, 12, 10);
+  let offset = 0;
+  for (const value of values) {
+    for (const word of [value & 4095, value >> 12]) {
+      ctx.fillStyle = `rgb(${17 * (word & 15)}, ${17 * (word >> 4 & 15)}, ${17 * (word >> 8 & 15)})`;
+      ctx.fillRect(x + offset, y, 8, 10);
+      offset += 8;
+    }
+  }
+}
+function draw(t) {
+  frames++;
+  const {width, height} = canvas;
+  ctx.fillStyle = '#101820';
+  ctx.fillRect(0, 0, width, height);
+  for (const {a, r, s} of shapes) {
+    ctx.beginPath();
+    ctx.arc(width / 2 + Math.cos(t / 1000 * s + a) * width * 0.35,
+      height / 2 + Math.sin(t / 1300 * s + 2 * a) * height * 0.35, r, 0, Math.PI * 2);
+    ctx.fillStyle = `hsl(${(t / 40 + a * 90) % 360}, 70%, 55%)`;
+    ctx.fill();
+  }
+  // Report from the actual desktop surface, including while JS is suspended
+  // or the guest browser blocks network access. Either copy is sufficient.
+  const counters = [frames, systemUpdates, width, height, Math.floor(t)];
+  report(Math.floor(width * 0.60), Math.floor(height * 0.78), counters);
+  report(width - 100, Math.floor(height * 0.86), counters);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>

@@ -20,6 +20,8 @@ import sys
 import time
 import uuid
 
+from isolated import better_percent, classify
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCOPE = "whole-application-process-tree"
 METRICS = {"cpuPercent": "CPU", "privateMiB": "private working set", "gpu3dPercentMean": "GPU 3D"}
@@ -283,6 +285,208 @@ def quiet_window():
             lock.unlink()
 
 
+SANDBOX_ORDER = ("upstream", "rewrite", "rewrite", "upstream", "upstream", "rewrite")
+SANDBOX_STATES = {"idle": "Idle", "web": "Web", "video": "Video", "paused": "Paused", "interface": "Interface open"}
+SANDBOX_METRICS = {
+    "cpuPercent": "CPU (%)", "privateMiB": "Private working set (MiB)", "commitMiB": "Commit (MiB)",
+    "gpuPercent": "GPU engine sum (%)", "dedicatedMiB": "Dedicated GPU memory (MiB)",
+    "sharedMiB": "Shared GPU memory (MiB)", "contextSwitchesPerSecond": "Context switches/s",
+    "processes": "Processes", "threads": "Threads", "handles": "Handles",
+    "diskReadBytesPerSecond": "Disk read B/s", "diskWriteBytesPerSecond": "Disk write B/s",
+    "networkBytes": "Network bytes per window", "powerWatts": "Physical package power (W)",
+}
+SANDBOX_REQUIRED = {"cpuPercent", "privateMiB", "commitMiB", "processes", "threads", "handles"}
+SANDBOX_TIMES = {"ready": "Core to IPC ready", "visible": "Interface to visible", "library": "Interface to filled library",
+                 "set": "Set wallpaper to first desktop frame", "switch": "Switch to first desktop frame",
+                 "import": "Import to metadata and thumbnail"}
+SANDBOX_SIZES = {"installer": "Installer", "installed": "Installed files",
+                 "firstRunData": "App data after first background launch", "scenarioData": "App data after scenario"}
+
+
+def sandbox_frame_rate(first, last, environment, field):
+    resolution = environment["width"], environment["height"]
+    for entry in (first, last):
+        require((entry["width"], entry["height"]) == resolution, f"{field}: canvas differs from display")
+        number(entry["frames"], f"{field}.frames")
+        number(entry["ms"], f"{field}.ms")
+        number(entry["systemUpdates"], f"{field}.systemUpdates")
+    require(last["frames"] > first["frames"] and last["ms"] > first["ms"], f"{field}: animation stopped")
+    require(last["systemUpdates"] > first["systemUpdates"] > 0, f"{field}: live system information missing")
+    return (last["frames"] - first["frames"]) / ((last["ms"] - first["ms"]) / 1000)
+
+
+def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, repeats=None, paths=None):
+    require(report.get("schema") == 1 and report.get("smoke") is False, "expected a full Sandbox run")
+    require("error" in report and report["error"] is None, f"guest failure: {report.get('error')}")
+    require(report["app"] in SANDBOX_ORDER and type(report["index"]) is int and 1 <= report["index"] <= 6,
+            "missing Sandbox run identity")
+    require(SANDBOX_ORDER[report["index"] - 1] == report["app"], "run is out of order")
+    require(app is None or app == report["app"], "unexpected app")
+    require(index is None or index == report["index"], "unexpected run index")
+    require(timestamp(report["endUtc"]) > timestamp(report["startUtc"]), "invalid run timestamps")
+    env = report["environment"]
+    for key in ("width", "height", "logicalProcessors", "seconds", "repeats"):
+        require(type(env[key]) is int and env[key] > 0, f"missing or invalid {key}")
+    require(env["seconds"] >= 10 and env["repeats"] >= 3, "under-length measurement protocol")
+    require(seconds is None or seconds == env["seconds"], "duration protocol changed")
+    require(repeats is None or repeats == env["repeats"], "timing protocol changed")
+    require(bool(env["osBuild"]) and bool(env["webViewVersion"]), "missing OS or runtime version")
+    require(env["webViewSource"] in ("Sandbox image", "offline installer"), "unknown WebView2 source")
+    require(len(env["webViewBinary"]) == 64 and all(c in "0123456789abcdef" for c in env["webViewBinary"]),
+            "missing WebView2 executable fingerprint")
+    fingerprints = report["fingerprints"]
+    for key in ("installer", "runtime", "web", "video", "core"):
+        digest = fingerprints[key]
+        require(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest),
+                f"bad fingerprint: {key}")
+    for key, path in (paths or {}).items():
+        require(fingerprints[key] == fingerprint(path), f"guest used a different {key}")
+    for key in SANDBOX_SIZES:
+        require(number(report["sizes"][key], key) > 0, f"missing byte count: {key}")
+    for key in SANDBOX_TIMES:
+        values = report["times"][key]
+        require(isinstance(values, list) and len(values) == env["repeats"], f"{key}: wrong repeat count")
+        require(all(number(value, key) > 0 for value in values), f"{key}: invalid duration")
+    require(all(a <= b for a, b in zip(report["times"]["visible"], report["times"]["library"])),
+            "library precedes interface window")
+
+    proof = report["proof"]
+    require(proof["libraryCards"] == ["Bench A Animation", "Bench B Video"], "benchmark library differs")
+    rates = {key: sandbox_frame_rate(*proof[key], env, key) for key in ("web", "interface")}
+    stopped = proof["paused"]
+    require(0 < stopped["before"] <= stopped["after"] < stopped["resumed"], "paused counter never resumed")
+    require(stopped["frozen"] is (stopped["before"] == stopped["after"]), "paused counter contradicts the run")
+    # Upstream can fail to freeze the page on some systems; the table says so.
+    require(stopped["frozen"] or report["app"] == "upstream", "paused counter changed")
+    require(len(proof["video"]) == 2 and all(len(item) == 96 for item in proof["video"])
+            and proof["video"][0] != proof["video"][1], "video frames did not change")
+    require(all(proof[f"import{i}"] for i in range(1, env["repeats"] + 1)), "missing imported packages")
+    screenshots = {}
+    for name in ("web", "paused-a", "paused-b", "video-a", "video-b", "library"):
+        path = directory / f"{name}.png"
+        with path.open("rb") as image:
+            header = image.read(24)
+        require(header[:8] == b"\x89PNG\r\n\x1a\n" and header[16:24] ==
+                env["width"].to_bytes(4, "big") + env["height"].to_bytes(4, "big"), f"invalid screenshot {name}")
+        screenshots[name] = fingerprint(path)
+    require(screenshots["video-a"] != screenshots["video-b"], "duplicate video screenshots")
+
+    require(set(report["states"]) == set(SANDBOX_STATES), "missing benchmark states")
+    for key, state in report["states"].items():
+        require(number(state["elapsed"], f"{key} elapsed") >= env["seconds"] * 0.9, f"{key}: short window")
+        require(state["samples"] >= 2 and state["jobStartProcesses"] >= 1, f"{key}: missing process samples")
+        require(number(state["cpuPercent"], f"{key} CPU") <= 100, f"{key}: invalid job CPU")
+        number(state["guestCpuPercent"], f"{key} guest CPU")
+        rows = state["processes"]
+        require(len({row["pid"] for row in rows}) == len(rows), f"{key}: duplicate PID")
+        names = {row["name"].lower() for row in rows}
+        require("lively.exe" in names, f"{key}: missing Lively core")
+        if key != "idle":
+            require(any("watchdog" in name for name in names), f"{key}: missing watchdog during playback")
+        if key in ("web", "interface", "paused"):
+            require("msedgewebview2.exe" in names, f"{key}: missing browser runtime")
+        if key == "video":
+            require("mpv.exe" in names, "video: missing mpv")
+        if key == "interface":
+            require(any(name.startswith("lively.ui") for name in names), "interface: missing UI process")
+        unavailable = state["unavailable"]
+        require(isinstance(unavailable, dict) and not SANDBOX_REQUIRED.intersection(unavailable),
+                f"{key}: missing required counters")
+        require("powerWatts" in unavailable, f"{key}: physical power must be unavailable")
+        for field in SANDBOX_METRICS:
+            for row in rows:
+                if field in unavailable:
+                    require(bool(unavailable[field]) and row[field] is None, f"{key}: invalid unavailable {field}")
+                else:
+                    number(row[field], f"{key}.{field}")
+        require(math.isclose(state["cpuRemainder"], state["cpuPercent"] - sum(row["cpuPercent"] for row in rows),
+                             abs_tol=0.00001), f"{key}: job CPU reconciliation is inconsistent")
+    return rates
+
+
+def sandbox_group(row):
+    group = classify(row["name"])
+    return {"ours": "Lively", "helper": "Helpers", "webview2": "WebView2", "mpv": "mpv",
+            "vlc": "VLC", "unknown": "Other"}[group]
+
+
+def sandbox_value(state, metric):
+    if metric in state["unavailable"]:
+        return None
+    return state["cpuPercent"] if metric == "cpuPercent" else sum(row[metric] for row in state["processes"])
+
+
+def sandbox_range(values):
+    if any(value is None for value in values):
+        return "not measured"
+    return f"{statistics.median(values):.3f} ({min(values):.3f}–{max(values):.3f})"
+
+
+def sandbox_row(label, original, rewrite, split="—", *, lower_is_better=True):
+    if not lower_is_better:
+        improvement = "—"
+    elif None in original + rewrite:
+        improvement = "not measured"
+    else:
+        better = better_percent(statistics.median(original), statistics.median(rewrite))
+        improvement = f"{better:+.1f}%" if better is not None else "undefined"
+    return f"| {label} | {sandbox_range(original)} | {sandbox_range(rewrite)} | {improvement} | {split} |"
+
+
+def sandbox_compare(runs):
+    require(len(runs) == 6, "exactly six fresh Sandbox runs are required")
+    ordered = sorted(runs, key=lambda item: item[0]["index"])
+    first = ordered[0][0]
+    groups = {"upstream": [], "rewrite": []}
+    versions = {}
+    for index, (run, directory) in enumerate(ordered, 1):
+        rates = validate_sandbox(run, directory, app=SANDBOX_ORDER[index - 1], index=index)
+        require(run["environment"] == first["environment"], "guest configuration or WebView2 version changed")
+        hashes = run["fingerprints"]
+        require(all(hashes[key] == first["fingerprints"][key] for key in ("runtime", "web", "video")),
+                "runtime installer or fixtures changed")
+        identity = (hashes["installer"], hashes["core"])
+        require(versions.setdefault(run["app"], identity) == identity, "app installer or core changed between runs")
+        if index > 1:
+            require(timestamp(ordered[index - 2][0]["endUtc"]) <= timestamp(run["startUtc"]), "guest runs overlapped")
+        groups[run["app"]].append((run, rates))
+    original, rewrite = groups["upstream"], groups["rewrite"]
+    table = ["| Metric | Original median (range) | Rewrite median (range) | % better | Rewrite process split, median |",
+             "|---|---:|---:|---:|---|"]
+    for key, label in SANDBOX_STATES.items():
+        for metric, description in SANDBOX_METRICS.items():
+            old = [sandbox_value(run["states"][key], metric) for run, _ in original]
+            new = [sandbox_value(run["states"][key], metric) for run, _ in rewrite]
+            split = "not measured"
+            if None not in new:
+                splits = [{name: 0.0 for name in ("Lively", "Helpers", "WebView2", "mpv", "VLC", "Other")} for _ in rewrite]
+                for totals, (run, _) in zip(splits, rewrite):
+                    state = run["states"][key]
+                    for row in state["processes"]:
+                        totals[sandbox_group(row)] += row[metric]
+                    if metric == "cpuPercent":
+                        totals["Job less attributed CPU"] = state["cpuRemainder"]
+                split = ", ".join(f"{name} {statistics.median(row[name] for row in splits):.3f}"
+                                  for name in splits[0] if any(row[name] for row in splits) or name in ("Lively", "WebView2", "mpv"))
+            table.append(sandbox_row(f"{label} · {description}", old, new, split))
+        table.append(sandbox_row(f"{label} · guest CPU (%)",
+                                 [r["states"][key]["guestCpuPercent"] for r, _ in original],
+                                 [r["states"][key]["guestCpuPercent"] for r, _ in rewrite], lower_is_better=False))
+    for key, label in SANDBOX_TIMES.items():
+        table.append(sandbox_row(f"{label} (s)", [statistics.median(r["times"][key]) for r, _ in original],
+                                 [statistics.median(r["times"][key]) for r, _ in rewrite]))
+    for key, label in SANDBOX_SIZES.items():
+        table.append(sandbox_row(f"{label} (MiB)", [r["sizes"][key] / 2**20 for r, _ in original],
+                                 [r["sizes"][key] / 2**20 for r, _ in rewrite]))
+    for key in ("web", "interface"):
+        table.append(sandbox_row(f"{SANDBOX_STATES[key]} · rendered FPS", [fps[key] for _, fps in original],
+                                 [fps[key] for _, fps in rewrite], lower_is_better=False))
+    moving = sum(not run["proof"]["paused"]["frozen"] for run, _ in original)
+    if moving:
+        table += ["", f"The original kept drawing the web wallpaper while paused in {moving} of {len(original)} runs."]
+    return "\n".join(table)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -295,16 +499,33 @@ def main():
     comparison = commands.add_parser("compare", help="compare at least three separately collected alternating pairs")
     comparison.add_argument("reports", type=pathlib.Path, nargs="+")
     comparison.add_argument("--out", type=pathlib.Path, required=True)
+    sandbox_run = commands.add_parser("sandbox-validate", help="validate one Windows Sandbox guest result")
+    sandbox_run.add_argument("report", type=pathlib.Path)
+    sandbox_run.add_argument("--app", choices=["upstream", "rewrite"], required=True)
+    for key in ("index", "seconds", "repeats"):
+        sandbox_run.add_argument(f"--{key}", type=int, required=True)
+    for key in ("installer", "runtime", "video", "web"):
+        sandbox_run.add_argument(f"--{key}", type=pathlib.Path, required=True)
+    sandbox_suite = commands.add_parser("sandbox-compare", help="validate and summarize six Windows Sandbox runs")
+    sandbox_suite.add_argument("reports", type=pathlib.Path, nargs="+")
     args = parser.parse_args()
     try:
         if args.command == "collect":
             with quiet_window() as deadline:
                 collect(args, deadline)
-        else:
+        elif args.command == "compare":
             result = compare([json.loads(path.read_text(encoding="utf-8-sig")) for path in args.reports])
             with args.out.open("x", encoding="utf-8") as stream:
                 json.dump(result, stream, indent=2)
-    except (Invalid, OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        elif args.command == "sandbox-validate":
+            paths = {key: getattr(args, key) for key in ("installer", "runtime", "video", "web")}
+            report = json.loads(args.report.read_text(encoding="utf-8-sig"))
+            validate_sandbox(report, args.report.parent, app=args.app, index=args.index, seconds=args.seconds,
+                             repeats=args.repeats, paths=paths)
+            print(f"Accepted Sandbox run {args.index} ({args.app})")
+        else:
+            print(sandbox_compare([(json.loads(path.read_text(encoding="utf-8-sig")), path.parent) for path in args.reports]))
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
         parser.exit(1, f"Rejected: {error}\n")
 
 
