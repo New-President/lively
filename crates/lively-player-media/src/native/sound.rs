@@ -39,11 +39,15 @@ pub struct Sound {
     attempt: u32,
     /// How long sound takes from the command to start until it does.
     delay: Duration,
+    /// Its delay is known.
+    settled: bool,
 }
 
 /// What the player has to do after an event.
 pub enum Next {
     Nothing,
+    /// It is in step. This is its delay, for the next start.
+    Settled(Duration),
     /// Prepare the sound again, further ahead or with a better estimate of its delay.
     Again {
         attempt: u32,
@@ -83,6 +87,7 @@ impl Sound {
             speed,
             attempt,
             delay,
+            settled: false,
         };
         sound.volume(volume)?;
         Ok(sound)
@@ -136,12 +141,12 @@ impl Sound {
         }
         let ahead = self.offset(picture)?;
         let step = (ticks(IN_STEP) as f64 * self.speed) as i64;
+        let late = (-ahead) as f64 / self.speed / SECOND as f64;
+        let delay = Duration::from_secs_f64((self.delay.as_secs_f64() + late).clamp(0.0, 1.0));
         if ahead.abs() > step && self.attempt < ATTEMPTS {
-            let late = (-ahead) as f64 / self.speed / SECOND as f64;
-            let delay = (self.delay.as_secs_f64() + late).clamp(0.0, 1.0);
             return Ok(Next::Again {
                 attempt: self.attempt + 1,
-                delay: Duration::from_secs_f64(delay),
+                delay,
             });
         }
         if ahead.abs() > ticks(DRIFT) {
@@ -149,7 +154,13 @@ impl Sound {
         }
         self.attempt = 0;
         ticker.at(Instant::now() + CHECK);
-        Ok(Next::Nothing)
+        // The first look comes right after the start; the later ones see the drift of the clocks.
+        let first = !std::mem::replace(&mut self.settled, true);
+        Ok(if first {
+            Next::Settled(delay)
+        } else {
+            Next::Nothing
+        })
     }
 
     /// How far the sound is ahead of the picture, in 100 ns.

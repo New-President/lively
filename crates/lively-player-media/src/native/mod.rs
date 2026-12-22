@@ -4,6 +4,7 @@
 
 mod colour;
 mod engine;
+mod foreign;
 mod gif;
 mod sound;
 mod source;
@@ -16,6 +17,7 @@ use crate::window::{Event, HostWindow};
 use crate::wmf::{MediaFoundation, common, console, report_load_error, scaler_of};
 use crate::{geometry, ipc, launch, picture, window};
 use colour::Colour;
+use foreign::Foreign;
 use gif::Gif;
 use lively_models::{
     ConsoleMessageType, ControlModel, IpcMessage, LivelyMessageScreenshot, LivelyProperties,
@@ -23,7 +25,7 @@ use lively_models::{
 };
 use serde_json::Value;
 use sound::{Next, Sound};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use surface::Surface;
 use ticker::Ticker;
@@ -82,6 +84,16 @@ fn device(video: bool) -> Result<ID3D11Device> {
     Err(last)
 }
 
+fn open(
+    device: &ID3D11Device,
+    host: &HostWindow,
+    options: &NativeArgs,
+    foreign: bool,
+) -> Result<Video> {
+    let hardware = options.hardware_decoding;
+    Video::new(device, host.queue(), &options.path, hardware, foreign)
+}
+
 enum Content {
     Video { video: Video, sound: Option<Sound> },
     Animation(Gif),
@@ -90,8 +102,11 @@ enum Content {
 
 struct Player<'a> {
     host: &'a HostWindow,
+    options: &'a NativeArgs,
     path: &'a Path,
-    property: Option<PathBuf>,
+    device: ID3D11Device,
+    /// FFmpeg decodes the video.
+    foreign: bool,
     surface: Surface,
     content: Content,
     ticker: Ticker,
@@ -101,6 +116,8 @@ struct Player<'a> {
     volume: i32,
     mute: bool,
     paused: bool,
+    /// How long sound has taken to start so far.
+    sound_delay: Duration,
     size: (i32, i32),
     /// The first picture is there.
     shown: bool,
@@ -122,23 +139,25 @@ impl<'a> Player<'a> {
             None
         };
         let device = device(content.is_none())?;
+        let mut foreign = false;
         let content = match content {
             Some(content) => content,
             None => Content::Video {
-                video: Video::new(
-                    &device,
-                    host.queue(),
-                    &options.path,
-                    options.hardware_decoding,
-                )?,
+                video: open(&device, host, options, false).or_else(|error| {
+                    foreign = true;
+                    // The first error tells more if FFmpeg is not there or fails too.
+                    open(&device, host, options, true).map_err(|_| error)
+                })?,
                 sound: None,
             },
         };
         let mut player = Self {
             host,
+            options,
             path,
-            property: options.property.clone(),
             surface: Surface::new(&device, host.hwnd())?,
+            device,
+            foreign,
             content,
             ticker: Ticker::new(host.queue()),
             scaler: scaler_of(options.stretch),
@@ -147,6 +166,7 @@ impl<'a> Player<'a> {
             volume: options.volume,
             mute: false,
             paused: false,
+            sound_delay: Duration::ZERO,
             size: host.size(),
             shown: false,
             due: Instant::now(),
@@ -174,7 +194,7 @@ impl<'a> Player<'a> {
             Content::Video {
                 sound: Some(sound), ..
             } if volume > 0 => sound.volume(volume),
-            _ => self.start_sound(0, Duration::ZERO),
+            _ => self.start_sound(0),
         }
     }
 
@@ -183,7 +203,7 @@ impl<'a> Player<'a> {
     }
 
     /// Start the sound of a video where the picture is, or end it if it cannot be heard.
-    fn start_sound(&mut self, attempt: u32, delay: Duration) -> Result<()> {
+    fn start_sound(&mut self, attempt: u32) -> Result<()> {
         let volume = self.audible();
         let Content::Video { video, sound } = &mut self.content else {
             return Ok(());
@@ -199,9 +219,53 @@ impl<'a> Player<'a> {
             let position = video.position()?;
             let queue = self.host.queue();
             *sound = Some(Sound::new(
-                queue, timeline, position, self.speed, volume, attempt, delay,
+                queue,
+                timeline,
+                position,
+                self.speed,
+                volume,
+                attempt,
+                self.sound_delay,
             )?);
         }
+        Ok(())
+    }
+
+    /// Windows could take the file apart but not decode it. Returns whether FFmpeg can.
+    fn try_foreign(&mut self) -> bool {
+        let Content::Video { video, .. } = &mut self.content else {
+            return false;
+        };
+        if std::mem::replace(&mut self.foreign, true) {
+            return false;
+        }
+        match open(&self.device, self.host, self.options, true) {
+            Ok(other) => {
+                *video = other;
+                self.apply_volume()
+                    .and_then(|()| match &self.content {
+                        Content::Video { video, .. } => {
+                            video.speed(self.speed)?;
+                            video.pause(self.paused)
+                        }
+                        _ => Ok(()),
+                    })
+                    .is_ok()
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Windows cannot decode the sound. The picture goes on in any case.
+    fn try_foreign_sound(&mut self) -> Result<()> {
+        if let Content::Video { video, .. } = &self.content
+            && let Some(timeline) = video.separate_sound()
+            && let Ok(media) = Foreign::open(&self.options.path)
+            && timeline.replace_sound(Box::new(media))
+        {
+            return self.start_sound(0);
+        }
+        console(ConsoleMessageType::error, "The sound cannot be played.");
         Ok(())
     }
 
@@ -222,7 +286,14 @@ impl<'a> Player<'a> {
         };
         match next {
             Next::Nothing => Ok(()),
-            Next::Again { attempt, delay } => self.start_sound(attempt, delay),
+            Next::Settled(delay) => {
+                self.sound_delay = delay;
+                Ok(())
+            }
+            Next::Again { attempt, delay } => {
+                self.sound_delay = delay;
+                self.start_sound(attempt)
+            }
         }
     }
 
@@ -296,7 +367,7 @@ impl<'a> Player<'a> {
         match &self.content {
             Content::Video { video, .. } => {
                 video.pause(paused)?;
-                self.start_sound(0, Duration::ZERO)
+                self.start_sound(0)
             }
             Content::Animation(_) => {
                 if paused {
@@ -317,7 +388,7 @@ impl<'a> Player<'a> {
         match &mut self.content {
             Content::Video { video, .. } => {
                 video.seek(share, relative)?;
-                self.start_sound(0, Duration::ZERO)
+                self.start_sound(0)
             }
             Content::Animation(gif) => {
                 let from = if relative { gif.position() } else { 0.0 };
@@ -359,7 +430,7 @@ impl<'a> Player<'a> {
                 match &self.content {
                     Content::Video { video, .. } => {
                         video.speed(self.speed)?;
-                        self.start_sound(0, Duration::ZERO)
+                        self.start_sound(0)
                     }
                     _ => Ok(()),
                 }
@@ -377,7 +448,7 @@ impl<'a> Player<'a> {
 
     /// Apply the saved values of the properties file.
     fn apply_properties(&mut self) {
-        let Some(path) = self.property.clone().filter(|path| path.is_file()) else {
+        let Some(path) = self.options.property.clone().filter(|path| path.is_file()) else {
             return;
         };
         let controls: LivelyProperties = match lively_common::JsonStorage::load(&path) {
@@ -483,25 +554,21 @@ impl<'a> Player<'a> {
             },
             Event::Sound(event) => {
                 if MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_ERROR {
-                    console(ConsoleMessageType::error, "The sound cannot be played.");
-                    return Ok(());
+                    return self.try_foreign_sound();
                 }
                 self.follow(true)
             }
-            Event::Engine { event, .. } => {
-                let Content::Video { video, .. } = &self.content else {
-                    return Ok(());
-                };
-                match MF_MEDIA_ENGINE_EVENT(*event) {
-                    MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
-                        let first = !std::mem::replace(&mut self.shown, true);
+            Event::Engine { event, .. } => match MF_MEDIA_ENGINE_EVENT(*event) {
+                MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
+                    let first = !std::mem::replace(&mut self.shown, true);
+                    self.place()?;
+                    if let Content::Video { video, .. } = &self.content {
                         video.show(&self.surface)?;
-                        self.place()?;
-                        if first { self.apply_volume() } else { Ok(()) }
                     }
-                    _ => Ok(()),
+                    if first { self.apply_volume() } else { Ok(()) }
                 }
-            }
+                _ => Ok(()),
+            },
             _ => Ok(()),
         }
     }
@@ -567,7 +634,9 @@ pub fn run(options: NativeArgs) -> i32 {
                 code = launch::EXIT_FAILURE;
                 return false;
             }
-            report_load_error(path, &detail);
+            if !player.try_foreign() {
+                report_load_error(path, &detail);
+            }
             return true;
         }
         let result = player.event(&event);

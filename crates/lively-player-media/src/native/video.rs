@@ -3,6 +3,7 @@
 
 use super::colour::{BT601, BT709, BT2020, Luma};
 use super::engine::{Origin, create};
+use super::foreign::Foreign;
 use super::source::{Endless, Native, PICTURE, SECOND, Timeline};
 use super::surface::Surface;
 use crate::geometry::{self, Area};
@@ -59,16 +60,22 @@ fn luma(kind: &IMFMediaType) -> Luma {
 }
 
 impl Video {
+    /// `foreign` decodes with FFmpeg.
     pub fn new(
         device: &ID3D11Device,
         queue: Queue,
         path: &str,
         hardware_decoding: bool,
+        foreign: bool,
     ) -> Result<Self> {
         let (file, luma) = if path.contains("://") {
             (None, BT709)
         } else {
-            let timeline = Timeline::new(Box::new(Native::open(path)?));
+            let timeline = Timeline::new(if foreign {
+                Box::new(Foreign::open(path)?)
+            } else {
+                Box::new(Native::open(path)?)
+            });
             let luma = luma(timeline.kind(PICTURE));
             let endless = Endless::new(timeline.clone(), PICTURE, 0)?;
             (Some((timeline, endless)), luma)
@@ -116,10 +123,15 @@ impl Video {
         self.luma
     }
 
-    /// Connect the engine's swap chain, which changes with the format of the video.
+    /// Connect the engine's swap chain, which changes with the format of the video. Decoded
+    /// samples have none before the picture has its place.
     pub fn show(&self, surface: &Surface) -> Result<()> {
         // SAFETY: the handle belongs to the engine and is live.
-        surface.show(unsafe { self.engine.GetVideoSwapchainHandle()? })
+        let swap_chain = unsafe { self.engine.GetVideoSwapchainHandle()? };
+        if swap_chain.is_invalid() {
+            return Err(MF_E_NOT_INITIALIZED.into());
+        }
+        surface.show(swap_chain)
     }
 
     /// Size of the picture as it is meant to be seen; its pixels need not be square.

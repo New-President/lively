@@ -29,7 +29,7 @@ pub fn level(index: u32) -> u8 {
 
 /// What the generated frames look like.
 #[derive(Clone, Copy)]
-pub enum Pattern {
+pub enum Pattern<'a> {
     /// A white ring a tenth of the picture wide around a flat grey that is
     /// different in each of 30 frames.
     Ring,
@@ -37,6 +37,8 @@ pub enum Pattern {
     Busy,
     /// One flat reddish colour, for colour filters.
     Colour,
+    /// This NV12 picture in every frame.
+    Fixed(&'a [u8]),
 }
 
 fn pair(high: u32, low: u32) -> u64 {
@@ -44,23 +46,71 @@ fn pair(high: u32, low: u32) -> u64 {
 }
 
 /// Write an H.264 MP4 with the Windows encoder.
-pub fn write_video(path: &Path, width: u32, height: u32, fps: u32, frames: u32, pattern: Pattern) {
-    write_mp4(path, width, height, fps, frames, pattern, false);
-}
-
-/// Write video with a stereo track generated from zero-valued PCM samples.
-pub fn write_video_with_silent_audio(path: &Path) {
-    write_mp4(path, 320, 240, 30, 150, Pattern::Ring, true);
-}
-
-fn write_mp4(
+pub fn write_video(
     path: &Path,
     width: u32,
     height: u32,
     fps: u32,
     frames: u32,
-    pattern: Pattern,
-    audio: bool,
+    pattern: Pattern<'_>,
+) {
+    let format = MFVideoFormat_H264;
+    write_mp4(path, format, width, height, fps, frames, pattern, false);
+}
+
+/// Two seconds of one given NV12 picture, with little loss.
+pub fn write_frame_as_video(path: &Path, size: (u32, u32), frame: &[u8]) {
+    let pattern = Pattern::Fixed(frame);
+    write_mp4(
+        path,
+        MFVideoFormat_H264,
+        size.0,
+        size.1,
+        30,
+        60,
+        pattern,
+        false,
+    );
+}
+
+/// The same with another of Windows' encoders. Returns false if this PC has none.
+pub fn write_video_as(
+    path: &Path,
+    format: windows::core::GUID,
+    size: (u32, u32),
+    fps: u32,
+) -> bool {
+    let write = || {
+        write_mp4(
+            path,
+            format,
+            size.0,
+            size.1,
+            fps,
+            fps * 4,
+            Pattern::Busy,
+            false,
+        )
+    };
+    std::panic::catch_unwind(write).is_ok()
+}
+
+/// Write video with a stereo track generated from zero-valued PCM samples.
+pub fn write_video_with_silent_audio(path: &Path) {
+    let format = MFVideoFormat_H264;
+    write_mp4(path, format, 320, 240, 30, 150, Pattern::Ring, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_mp4(
+    path: &Path,
+    format: windows::core::GUID,
+    width: u32,
+    height: u32,
+    fps: u32,
+    frames: u32,
+    pattern: Pattern<'_>,
+    silent_audio: bool,
 ) {
     struct Initialized;
     impl Drop for Initialized {
@@ -78,8 +128,16 @@ fn write_mp4(
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
         MFStartup((MF_SDK_VERSION << 16) | MF_API_VERSION, MFSTARTUP_FULL).unwrap();
         let _initialized = Initialized;
-        let writer =
-            MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None).unwrap();
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 1).unwrap();
+        let attributes = attributes.unwrap();
+        // Windows has its own encoder for H.264 only.
+        let hardware = u32::from(format != MFVideoFormat_H264);
+        attributes
+            .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware)
+            .unwrap();
+        let name = HSTRING::from(path.as_os_str());
+        let writer = MFCreateSinkWriterFromURL(&name, None, &attributes).unwrap();
         let video_type = |subtype| {
             let kind = MFCreateMediaType().unwrap();
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
@@ -93,14 +151,17 @@ fn write_mp4(
                 .unwrap();
             kind
         };
-        let output = video_type(MFVideoFormat_H264);
-        let bitrate = (width * height * fps / 8).max(1_000_000);
+        let output = video_type(format);
+        let bitrate = match pattern {
+            Pattern::Fixed(_) => 60_000_000,
+            _ => (width * height * fps / 8).max(1_000_000),
+        };
         output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).unwrap();
         let stream = writer.AddStream(&output).unwrap();
         writer
             .SetInputMediaType(stream, &video_type(MFVideoFormat_NV12), None)
             .unwrap();
-        let audio_stream = audio.then(|| {
+        let audio_stream = silent_audio.then(|| {
             let audio_type = |subtype| {
                 let kind = MFCreateMediaType().unwrap();
                 kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).unwrap();
@@ -133,11 +194,12 @@ fn write_mp4(
                 chroma.copy_from_slice(&[90, 200]);
             }
         }
+        if let Pattern::Fixed(picture) = pattern {
+            frame.copy_from_slice(picture);
+        }
         let duration = 10_000_000 / i64::from(fps);
-        let silence = audio_stream.map(|_| {
-            assert_eq!(48_000 % fps, 0);
-            vec![0; (48_000 / fps * 4) as usize]
-        });
+        assert_eq!(48_000 % fps, 0);
+        let sound = audio_stream.map(|_| vec![0u8; (48_000 / fps * 4) as usize]);
         let write_sample = |stream, index, bytes: &[u8]| {
             let size = bytes.len() as u32;
             let buffer = MFCreateMemoryBuffer(size).unwrap();
@@ -164,6 +226,7 @@ fn write_mp4(
                         }
                     }
                     Pattern::Colour => row.fill(120),
+                    Pattern::Fixed(_) => {}
                     Pattern::Busy => {
                         let shift = index as usize * 8;
                         for (x, pixel) in row.iter_mut().enumerate() {
@@ -174,8 +237,8 @@ fn write_mp4(
                 }
             }
             write_sample(stream, index, &frame);
-            if let Some((stream, silence)) = audio_stream.zip(silence.as_deref()) {
-                write_sample(stream, index, silence);
+            if let Some((stream, sound)) = audio_stream.zip(sound.as_deref()) {
+                write_sample(stream, index, sound);
             }
         }
         writer.Finalize().unwrap();

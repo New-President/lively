@@ -174,6 +174,8 @@ fn near(actual: [u8; 3], expected: [u8; 3], tolerance: u8) -> bool {
     (0..3).all(|i| actual[i].abs_diff(expected[i]) <= tolerance)
 }
 
+type Expected<'a> = &'a dyn Fn([u8; 3]) -> bool;
+
 #[test]
 fn a_loop_has_no_gap() {
     let media = Media::new();
@@ -264,7 +266,7 @@ fn every_scaler_places_the_picture() {
     let ring = |p: [u8; 3]| p[0] > 225;
     let inside = |p: [u8; 3]| (24..=225).contains(&p[0]);
     // 320x240 in 640x360: none is centred, uniform is 480x360, uniform-fill cuts the height.
-    let check = |player: &Player, name: &str, points: &[(i32, i32, &dyn Fn([u8; 3]) -> bool)]| {
+    let check = |player: &Player, name: &str, points: &[(i32, i32, Expected)]| {
         // The first picture after a change can still have the old size.
         std::thread::sleep(Duration::from_millis(300));
         for (x, y, test) in points {
@@ -509,5 +511,154 @@ fn an_animated_picture_keeps_hard_pixels_and_its_time() {
     assert_eq!(picture.pixel(158, 60), [0, 0, 200]);
     assert_eq!(picture.pixel(161, 60), [200, 0, 0]);
     assert!(player.screenshot(&media.path("shot.jpg")));
+    player.close();
+}
+
+/// Whether a process has a sound stream that is running now.
+fn sounds(pid: u32) -> bool {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::{Interface, Result};
+    // SAFETY: COM is started for this thread and left on; all objects are used here only.
+    let find = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let sessions = manager.GetSessionEnumerator()?;
+        for index in 0..sessions.GetCount()? {
+            let session: IAudioSessionControl2 = sessions.GetSession(index)?.cast()?;
+            if session.GetProcessId()? == pid && session.GetState()? == AudioSessionStateActive {
+                return Result::Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    find().expect("a sound card")
+}
+
+/// Waits up to three seconds for the stream to come or go.
+fn sound_becomes(pid: u32, expected: bool) -> bool {
+    let started = Instant::now();
+    while sounds(pid) != expected {
+        if started.elapsed() > Duration::from_secs(3) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+#[ignore = "needs a sound card"]
+fn a_sound_stream_exists_only_while_it_can_be_heard() {
+    let media = Media::new();
+    let path = media.path("silence.mp4");
+    // The track holds silence, so nothing can be heard on the PC that runs this.
+    write_video_with_silent_audio(&path);
+    let mut player = Player::start(&path, &["--stretch", "3"]);
+    let pid = player.process.pid();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!sounds(pid), "muted, so there must be no stream");
+    player.volume(100);
+    assert!(sound_becomes(pid, true));
+    // It goes on after the end of the file.
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(sounds(pid));
+    }
+    player.send(IpcMessage::LivelyCheckbox(LivelyCheckbox {
+        name: Some("mute".into()),
+        value: true,
+        ..Default::default()
+    }));
+    assert!(sound_becomes(pid, false), "muted by the property");
+    player.close();
+}
+
+/// An uncompressed AVI in a format Windows has no decoder for: 12 bits for red, green and blue.
+fn write_foreign(path: &Path, frames: u32) {
+    let (width, height) = (320u32, 240u32);
+    let size = width * height * 3 / 2;
+    let chunk = |name: &[u8], data: &[u8]| {
+        let mut out = name.to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    };
+    let numbers =
+        |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let list = |name: &[u8], parts: &[Vec<u8>]| {
+        let mut data = name.to_vec();
+        data.extend(parts.concat());
+        chunk(b"LIST", &data)
+    };
+    let main = numbers(&[
+        33_333, 0, 0, 0x10, frames, 0, 1, size, width, height, 0, 0, 0, 0,
+    ]);
+    let mut stream = b"vidsY42B".to_vec();
+    let rect = width | (height << 16);
+    stream.extend(numbers(&[
+        0,
+        0,
+        0,
+        1,
+        30,
+        0,
+        frames,
+        size,
+        u32::MAX,
+        0,
+        0,
+        rect,
+    ]));
+    let size = width * height * 2;
+    let mut format = numbers(&[40, width, height, 1 | (16 << 16)]);
+    format.extend(b"Y42B");
+    format.extend(numbers(&[size, 0, 0, 0, 0]));
+    let header = list(
+        b"hdrl",
+        &[
+            chunk(b"avih", &main),
+            list(b"strl", &[chunk(b"strh", &stream), chunk(b"strf", &format)]),
+        ],
+    );
+    let pictures: Vec<_> = (0..frames)
+        .map(|index| {
+            let mut data = vec![level(index); (width * height) as usize];
+            data.resize(size as usize, 128);
+            chunk(b"00dc", &data)
+        })
+        .collect();
+    let mut index = Vec::new();
+    for at in 0..frames {
+        index.extend(b"00dc");
+        index.extend(numbers(&[0x10, 4 + at * (size + 8), size]));
+    }
+    let body = [header, list(b"movi", &pictures), chunk(b"idx1", &index)].concat();
+    let mut file = b"RIFF".to_vec();
+    file.extend((body.len() as u32 + 4).to_le_bytes());
+    file.extend(b"AVI ");
+    file.extend(body);
+    std::fs::write(path, file).unwrap();
+}
+
+#[test]
+#[ignore = "needs LIVELY_FFMPEG, the path of lively-ffmpeg.dll"]
+fn a_format_windows_does_not_know_plays_and_loops() {
+    let media = Media::new();
+    let path = media.path("foreign 壁紙.avi");
+    write_foreign(&path, 30);
+    let mut player = Player::start(&path, &["--stretch", "3"]);
+    let seen = player.changes(Duration::from_secs(3));
+    player.process.drain(Duration::from_millis(50));
+    assert!(seen.len() > 70, "{seen:?} {:?}", player.process.seen);
+    println!("{} pictures, longest {} ms", seen.len(), longest(&seen));
+    assert!(seen.len() > 70, "{seen:?}");
+    assert!(longest(&seen) < 100, "{seen:?}");
+    player.send(suspend(true));
+    player.send(seek(50.5, false));
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(15)) <= 4);
+    assert!(pixel[0].abs_diff(shade(15)) <= 4, "{pixel:?}");
     player.close();
 }

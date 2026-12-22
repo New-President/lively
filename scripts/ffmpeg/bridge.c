@@ -1,0 +1,204 @@
+// The part of FFmpeg that the video player uses, behind an interface that does not change with
+// FFmpeg's structures: one reader decodes one stream of a file. Times are in 100 ns.
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+
+#define EXPORT __declspec(dllexport)
+#define VERSION 1
+
+static const AVRational TICKS = {1, 10000000};
+
+enum { NV12, P010, BGRX }; // The last with an opaque alpha, which the compositor would use.
+
+typedef struct {
+    int32_t width, height, aspect_across, aspect_down, rate, rate_base;
+    int32_t format;                  // One of the above.
+    int32_t full_range;              // 1 for full, 0 for limited range.
+    int32_t matrix, primaries, transfer; // Numbers of ITU-T H.273.
+    int32_t sample_rate, channels;   // Sound comes as interleaved 32 bit floats.
+    int64_t duration;                // Of the whole file, 0 if unknown.
+} Info;
+
+typedef struct {
+    AVFormatContext *file;
+    AVCodecContext *codec;
+    AVPacket *packet;
+    AVFrame *frame;
+    struct SwsContext *scale;
+    SwrContext *resample;
+    AVChannelLayout layout;
+    int stream, format, ending;
+    int64_t next; // Where the next sample should start if it does not say.
+} Reader;
+
+EXPORT int bridge_version(void) { return VERSION; }
+
+EXPORT void bridge_close(Reader *r) {
+    if (!r) return;
+    sws_freeContext(r->scale);
+    swr_free(&r->resample);
+    av_channel_layout_uninit(&r->layout);
+    av_frame_free(&r->frame);
+    av_packet_free(&r->packet);
+    avcodec_free_context(&r->codec);
+    avformat_close_input(&r->file);
+    av_free(r);
+}
+
+static int output_format(enum AVPixelFormat format) {
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(format);
+    if (!d) return NV12;
+    int halved = d->log2_chroma_w == 1 && d->log2_chroma_h == 1;
+    if (d->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL)) return BGRX;
+    if (d->comp[0].depth > 8) return P010;
+    return halved || d->nb_components < 3 ? NV12 : BGRX;
+}
+
+static enum AVPixelFormat pixel_format(int format) {
+    return format == P010 ? AV_PIX_FMT_P010 : format == BGRX ? AV_PIX_FMT_BGRA : AV_PIX_FMT_NV12;
+}
+
+static int open_reader(Reader *r, const char *path, int sound, int threads, Info *info) {
+    int error = avformat_open_input(&r->file, path, NULL, NULL);
+    if (error < 0) return error;
+    if ((error = avformat_find_stream_info(r->file, NULL)) < 0) return error;
+    const AVCodec *codec = NULL;
+    enum AVMediaType type = sound ? AVMEDIA_TYPE_AUDIO : AVMEDIA_TYPE_VIDEO;
+    r->stream = av_find_best_stream(r->file, type, -1, -1, &codec, 0);
+    if (r->stream < 0) return r->stream;
+    for (unsigned i = 0; i < r->file->nb_streams; i++)
+        r->file->streams[i]->discard = (int)i == r->stream ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+    AVStream *stream = r->file->streams[r->stream];
+    if (!(r->codec = avcodec_alloc_context3(codec))) return AVERROR(ENOMEM);
+    if ((error = avcodec_parameters_to_context(r->codec, stream->codecpar)) < 0) return error;
+    r->codec->pkt_timebase = stream->time_base;
+    r->codec->thread_count = threads;
+    if ((error = avcodec_open2(r->codec, codec, NULL)) < 0) return error;
+    r->packet = av_packet_alloc();
+    r->frame = av_frame_alloc();
+    if (!r->packet || !r->frame) return AVERROR(ENOMEM);
+    if (r->file->duration > 0)
+        info->duration = av_rescale_q(r->file->duration, AV_TIME_BASE_Q, TICKS);
+    if (sound) {
+        if (r->codec->ch_layout.nb_channels > 2)
+            av_channel_layout_default(&r->layout, 2);
+        else
+            av_channel_layout_default(&r->layout, r->codec->ch_layout.nb_channels);
+        info->sample_rate = r->codec->sample_rate;
+        info->channels = r->layout.nb_channels;
+        return 0;
+    }
+    AVRational aspect = av_guess_sample_aspect_ratio(r->file, stream, NULL);
+    AVRational rate = av_guess_frame_rate(r->file, stream, NULL);
+    // Halved chroma needs even sizes.
+    r->format = output_format(r->codec->pix_fmt);
+    int even = r->format == BGRX ? ~0 : ~1;
+    info->width = r->codec->width & even;
+    info->height = r->codec->height & even;
+    info->aspect_across = aspect.num > 0 ? aspect.num : 1;
+    info->aspect_down = aspect.num > 0 ? aspect.den : 1;
+    info->rate = rate.num;
+    info->rate_base = rate.den;
+    info->format = r->format;
+    info->full_range = r->codec->color_range == AVCOL_RANGE_JPEG;
+    info->matrix = r->codec->colorspace;
+    info->primaries = r->codec->color_primaries;
+    info->transfer = r->codec->color_trc;
+    return 0;
+}
+
+// `path` is UTF-8. Returns NULL and the error if the stream cannot be decoded.
+EXPORT Reader *bridge_open(const char *path, int sound, int threads, Info *info, int *error) {
+    memset(info, 0, sizeof *info);
+    av_log_set_level(AV_LOG_QUIET);
+    Reader *r = av_mallocz(sizeof *r);
+    *error = r ? open_reader(r, path, sound, threads, info) : AVERROR(ENOMEM);
+    if (*error < 0) {
+        bridge_close(r);
+        return NULL;
+    }
+    return r;
+}
+
+// Decode the next picture or piece of sound. Returns its size in bytes, 0 at the end.
+EXPORT int bridge_next(Reader *r, int64_t *time, int64_t *duration) {
+    for (;;) {
+        int error = avcodec_receive_frame(r->codec, r->frame);
+        if (error >= 0) break;
+        if (error == AVERROR_EOF) return 0;
+        if (error != AVERROR(EAGAIN)) return error;
+        if (r->ending) return 0;
+        while ((error = av_read_frame(r->file, r->packet)) >= 0 && r->packet->stream_index != r->stream)
+            av_packet_unref(r->packet);
+        r->ending = error < 0;
+        // A damaged packet is left out, as other players do.
+        avcodec_send_packet(r->codec, r->ending ? NULL : r->packet);
+        av_packet_unref(r->packet);
+    }
+    AVFrame *f = r->frame;
+    AVRational base = r->file->streams[r->stream]->time_base;
+    int sound = r->codec->codec_type == AVMEDIA_TYPE_AUDIO;
+    *time = f->best_effort_timestamp == AV_NOPTS_VALUE ? r->next : av_rescale_q(f->best_effort_timestamp, base, TICKS);
+    if (sound) {
+        *duration = av_rescale(f->nb_samples, 10000000, f->sample_rate);
+    } else {
+        AVRational rate = av_guess_frame_rate(r->file, r->file->streams[r->stream], f);
+        *duration = f->duration > 0 ? av_rescale_q(f->duration, base, TICKS)
+                    : rate.num > 0  ? av_rescale_q(1, av_inv_q(rate), TICKS)
+                                    : 0;
+    }
+    r->next = *time + *duration;
+    if (sound) return f->nb_samples * r->layout.nb_channels * (int)sizeof(float);
+    int even = r->format == BGRX ? ~0 : ~1;
+    return av_image_get_buffer_size(pixel_format(r->format), r->codec->width & even, r->codec->height & even, 1);
+}
+
+// Copy what `bridge_next` decoded, without gaps between rows.
+EXPORT int bridge_copy(Reader *r, uint8_t *target, int size) {
+    AVFrame *f = r->frame;
+    if (r->codec->codec_type == AVMEDIA_TYPE_AUDIO) {
+        if (!r->resample) {
+            int error = swr_alloc_set_opts2(&r->resample, &r->layout, AV_SAMPLE_FMT_FLT, f->sample_rate,
+                                            &f->ch_layout, f->format, f->sample_rate, 0, NULL);
+            if (error < 0 || (error = swr_init(r->resample)) < 0) return error;
+        }
+        return swr_convert(r->resample, &target, size / (r->layout.nb_channels * (int)sizeof(float)),
+                           (const uint8_t **)f->extended_data, f->nb_samples);
+    }
+    int even = r->format == BGRX ? ~0 : ~1;
+    int width = r->codec->width & even, height = r->codec->height & even;
+    enum AVPixelFormat format = pixel_format(r->format);
+    uint8_t *planes[4];
+    int strides[4];
+    int error = av_image_fill_arrays(planes, strides, target, format, width, height, 1);
+    if (error < 0) return error;
+    if (error > size) return AVERROR(EINVAL);
+    r->scale = sws_getCachedContext(r->scale, f->width, f->height, f->format, width, height, format,
+                                    SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP,
+                                    NULL, NULL, NULL);
+    if (!r->scale) return AVERROR(EINVAL);
+    // Keep the range of the levels; only a change to RGB needs to know the matrix.
+    int full = f->color_range == AVCOL_RANGE_JPEG;
+    const int *matrix = sws_getCoefficients(f->colorspace == AVCOL_SPC_UNSPECIFIED ? SWS_CS_DEFAULT : (int)f->colorspace);
+    sws_setColorspaceDetails(r->scale, matrix, full, matrix, format == AV_PIX_FMT_BGRA ? 1 : full, 0, 1 << 16, 1 << 16);
+    return sws_scale(r->scale, (const uint8_t *const *)f->data, f->linesize, 0, f->height, planes, strides);
+}
+
+// Go to the last key frame at or before `time`.
+EXPORT int bridge_seek(Reader *r, int64_t time) {
+    AVStream *stream = r->file->streams[r->stream];
+    int64_t at = av_rescale_q(time, TICKS, stream->time_base);
+    if (time <= 0 && stream->start_time != AV_NOPTS_VALUE) at = stream->start_time;
+    int error = av_seek_frame(r->file, r->stream, at, AVSEEK_FLAG_BACKWARD);
+    // Some formats cannot seek by time but can start over.
+    if (error < 0 && time <= 0) error = av_seek_frame(r->file, r->stream, 0, AVSEEK_FLAG_BYTE);
+    avcodec_flush_buffers(r->codec);
+    r->ending = 0;
+    r->next = time;
+    return error < 0 ? error : 0;
+}

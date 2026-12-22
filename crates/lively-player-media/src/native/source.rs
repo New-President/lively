@@ -71,6 +71,8 @@ struct Run {
 /// The file and the length of a round, the same for its picture and its sound.
 pub struct Timeline {
     media: Box<dyn Media>,
+    /// Reads the sound instead of `media`, once that has turned out not to be able to.
+    other: OnceLock<Box<dyn Media>>,
     /// Time of the first picture in the file, which becomes 0.
     origin: OnceLock<i64>,
     /// End of the last picture, from the origin.
@@ -82,6 +84,7 @@ impl Timeline {
     pub fn new(media: Box<dyn Media>) -> Arc<Self> {
         Arc::new(Self {
             media,
+            other: OnceLock::new(),
             origin: OnceLock::new(),
             end: OnceLock::new(),
             period: OnceLock::new(),
@@ -92,8 +95,20 @@ impl Timeline {
         self.media.kinds().len() > SOUND
     }
 
+    /// Read the sound with `media` from now on. Returns false if that is so already.
+    pub fn replace_sound(&self, media: Box<dyn Media>) -> bool {
+        media.kinds().len() > SOUND && self.other.set(media).is_ok()
+    }
+
+    fn media(&self, index: usize) -> &dyn Media {
+        match self.other.get() {
+            Some(other) if index == SOUND => other.as_ref(),
+            _ => self.media.as_ref(),
+        }
+    }
+
     pub fn kind(&self, index: usize) -> &IMFMediaType {
-        &self.media.kinds()[index]
+        &self.media(index).kinds()[index]
     }
 
     fn origin(&self) -> Result<i64> {
@@ -183,7 +198,7 @@ impl Loop {
         let timeline = &self.shared.timeline;
         let mut track = match self.track.take() {
             Some(track) => track,
-            None => timeline.media.open(self.shared.index)?,
+            None => timeline.media(self.shared.index).open(self.shared.index)?,
         };
         let local = self.shared.local(&run)?;
         track.seek(if local == 0 {
