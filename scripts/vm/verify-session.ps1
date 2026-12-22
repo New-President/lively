@@ -115,8 +115,8 @@ try {
     Set-Displays '0 0 1280 800', '1280 0 1024 768'
     $null = New-Item -ItemType Directory -Path "$script:Library\wallpapers" -Force
     Start-EventServer
-    $fine = New-PageWallpaper 'fine' 'repeating-linear-gradient(90deg,#000 0 8px,#fff 8px 16px)'
-    $wide = New-PageWallpaper 'wide' 'repeating-linear-gradient(90deg,#000 0 40px,#fff 40px 80px)'
+    $fine = New-PageWallpaper 'fine' 'repeating-linear-gradient(90deg,#000 0 8px,#fff 8px 16px);height:100vh'
+    $wide = New-PageWallpaper 'wide' 'repeating-linear-gradient(90deg,#000 0 40px,#fff 40px 80px);height:100vh'
     $grey = New-PageWallpaper 'grey' 'rgb(128,128,128)'
     # Mostly one colour, with stripes behind the taskbar: the tint cannot be mistaken for what is behind.
     $foot = 'repeating-linear-gradient(90deg,#000 0 40px,#fff 40px 80px) bottom/100% 120px no-repeat, {0};height:100vh'
@@ -133,6 +133,7 @@ try {
         $m = @(Get-BarMeasures)
         Show-Bars "theme $Theme on $(Split-Path -Leaf $Page)" $m
         Save-Screen "taskbar-$Theme-$(Split-Path -Leaf $Page)"
+        foreach ($one in $m) { if ($Page -ne $grey -and $one.Above.Range -lt 200) { throw "The page shows no stripes above the taskbar: $($one.Above.Text)" } }
         return , $m
     }
     Invoke-Check 'TASK-04' {

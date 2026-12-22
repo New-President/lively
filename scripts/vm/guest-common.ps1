@@ -309,16 +309,25 @@ function Start-Lively {
         AppFocusPause = 1; AppFullscreenPause = 1; RemoteDesktopPause = 1; DesktopAutoWallpaper = $false
     }
     foreach ($k in $Settings.Keys) { $all[$k] = $Settings[$k] }
+    # The settings are read at the start only.
+    if (Get-Process -Name Lively -ErrorAction SilentlyContinue) { Stop-Lively }
     [IO.File]::WriteAllText((Join-Path $script:Data 'Settings.json'), ($all | ConvertTo-Json))
     [IO.File]::WriteAllText((Join-Path $script:Data 'WallpaperLayout.json'), '[]')
-    $core = Start-Process -FilePath $script:Core -PassThru
-    $null = Wait-Cond 'the core' {
-        if ($core.HasExited) { throw "Lively.exe exited with $($core.ExitCode)" }
-        $ErrorActionPreference = 'Continue'
-        $null = & $script:Cli app 2>&1
-        return ($LASTEXITCODE -eq 0)
-    } -Seconds 30
-    return $core
+    foreach ($attempt in 1..3) {
+        $core = Start-Process -FilePath $script:Core -PassThru
+        $null = Wait-Cond 'the core' {
+            if ($core.HasExited) { throw "Lively.exe exited with $($core.ExitCode)" }
+            $ErrorActionPreference = 'Continue'
+            $null = & $script:Cli app 2>&1
+            return ($LASTEXITCODE -eq 0)
+        } -Seconds 30
+        # On a busy PC Explorer can take longer than the second the app gives it; such a core shows no wallpaper.
+        $log = Get-ChildItem (Join-Path $script:Data 'logs\*.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+        if (-not $log -or -not (Select-String -LiteralPath $log.FullName -Pattern 'WorkerW setup failed' -Quiet)) { return $core }
+        Write-Host "Start $attempt`: the core found no desktop layer"
+        Stop-Lively; Start-Sleep -Seconds 5
+    }
+    throw 'The core found no desktop layer in three starts'
 }
 # Start a .scr with exactly these arguments. Start-Process goes through the shell, whose 'open' verb
 # for this type always passes /S.
