@@ -20,7 +20,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::*,
+        UI::HiDpi::GetDpiForWindow, UI::WindowsAndMessaging::*,
     },
     core::{PCWSTR, w},
 };
@@ -33,12 +33,15 @@ pub const TICK_TIMER: usize = 0x5354;
 /// How often the idle wait looks at the user's last input. Tests count the beats.
 const IDLE_PERIOD_MS: u32 = if cfg!(test) { 40 } else { 30_000 };
 const TICK_MS: u32 = 50;
+/// While a fade runs.
+const FADE_TICK_MS: u32 = 16;
 const FADE_IN: Duration = Duration::from_secs(10);
 const FADE_OUT: Duration = Duration::from_millis(500);
 /// The black layer lifts after this even if a wallpaper has not reported that it loaded.
 const REVEAL_LIMIT: Duration = Duration::from_secs(20);
 /// One turn of the preview icon, as upstream's storyboard.
 const SPIN: Duration = Duration::from_secs(10);
+/// Device-independent pixels.
 const SPIN_SIZE: i32 = 70;
 const SPIN_TIMER: usize = 1;
 const COVER_CLASS: PCWSTR = w!("LivelyRust.Screensaver.Cover");
@@ -110,6 +113,23 @@ pub fn plan(
         // Span and duplicate show one wallpaper; upstream takes the first entry.
         shows.take(1).collect()
     }
+}
+
+/// How far a fade that began `elapsed` ago has come, from 0 to 1.
+fn progress(elapsed: Duration, duration: Duration) -> f32 {
+    (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0)
+}
+
+/// `BlankWindow`'s fade in: a WPF `SineEase` that starts slowly.
+fn fade_in_alpha(elapsed: Duration) -> u8 {
+    let rest = 1.0 - progress(elapsed, FADE_IN);
+    ((1.0 - (rest * std::f32::consts::FRAC_PI_2).sin()) * 255.0).round() as u8
+}
+
+/// `BlankWindow`'s fade out: a `SineEase` that ends slowly.
+fn fade_out_alpha(elapsed: Duration) -> u8 {
+    let done = progress(elapsed, FADE_OUT);
+    ((1.0 - (done * std::f32::consts::FRAC_PI_2).sin()) * 255.0).round() as u8
 }
 
 /// Puts player windows over everything instead of behind the desktop icons.
@@ -199,12 +219,13 @@ unsafe extern "system" fn preview_procedure(
             static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             let turn =
                 STARTED.get_or_init(Instant::now).elapsed().as_secs_f32() / SPIN.as_secs_f32();
-            let pixels = spun_icon(turn.fract() * std::f32::consts::TAU);
+            let size = spin_size(GetDpiForWindow(window));
+            let pixels = spun_icon(turn.fract() * std::f32::consts::TAU, size);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: SPIN_SIZE,
-                    biHeight: -SPIN_SIZE,
+                    biWidth: size,
+                    biHeight: -size,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -214,14 +235,14 @@ unsafe extern "system" fn preview_procedure(
             };
             StretchDIBits(
                 context,
-                (area.right - SPIN_SIZE) / 2,
-                (area.bottom - SPIN_SIZE) / 2,
-                SPIN_SIZE,
-                SPIN_SIZE,
+                (area.right - size) / 2,
+                (area.bottom - size) / 2,
+                size,
+                size,
                 0,
                 0,
-                SPIN_SIZE,
-                SPIN_SIZE,
+                size,
+                size,
                 Some(pixels.as_ptr().cast()),
                 &info,
                 DIB_RGB_COLORS,
@@ -233,36 +254,46 @@ unsafe extern "system" fn preview_procedure(
     LRESULT(0)
 }
 
-/// Upstream's application icon over black, turned by `angle`, as top-down BGRX pixels.
-fn spun_icon(angle: f32) -> Vec<u8> {
-    static ICON: std::sync::OnceLock<Option<image::RgbaImage>> = std::sync::OnceLock::new();
-    let icon = ICON.get_or_init(|| {
-        image::load_from_memory(include_bytes!(
+/// The preview icon's size in physical pixels.
+fn spin_size(dpi: u32) -> i32 {
+    // Zero means that the window is already gone.
+    (SPIN_SIZE as u32 * dpi.max(USER_DEFAULT_SCREEN_DPI)).div_ceil(USER_DEFAULT_SCREEN_DPI) as i32
+}
+
+/// Upstream's application icon over black, turned by `angle`, as top-down BGRX pixels of a
+/// square with sides of `size`.
+fn spun_icon(angle: f32, size: i32) -> Vec<u8> {
+    static ICON: std::sync::Mutex<Option<image::RgbaImage>> = std::sync::Mutex::new(None);
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    let Ok(mut icon) = ICON.lock() else {
+        return pixels;
+    };
+    if icon.as_ref().is_none_or(|icon| icon.width() != size as u32) {
+        *icon = image::load_from_memory(include_bytes!(
             "../../../src/Lively/Lively/Resources/appicon_96.png"
         ))
         .ok()
         .map(|icon| {
             icon.resize_exact(
-                SPIN_SIZE as u32,
-                SPIN_SIZE as u32,
+                size as u32,
+                size as u32,
                 image::imageops::FilterType::Triangle,
             )
             .to_rgba8()
-        })
-    });
-    let mut pixels = vec![0u8; (SPIN_SIZE * SPIN_SIZE * 4) as usize];
-    let Some(icon) = icon else {
+        });
+    }
+    let Some(icon) = icon.as_ref() else {
         return pixels;
     };
     let (sin, cos) = angle.sin_cos();
-    let middle = (SPIN_SIZE - 1) as f32 / 2.0;
+    let middle = (size - 1) as f32 / 2.0;
     for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let x = (index as i32 % SPIN_SIZE) as f32 - middle;
-        let y = (index as i32 / SPIN_SIZE) as f32 - middle;
+        let x = (index as i32 % size) as f32 - middle;
+        let y = (index as i32 / size) as f32 - middle;
         // Each target pixel takes the source pixel that turns onto it.
         let from_x = (cos * x + sin * y + middle).round();
         let from_y = (cos * y - sin * x + middle).round();
-        let inside = 0.0..SPIN_SIZE as f32;
+        let inside = 0.0..size as f32;
         if inside.contains(&from_x) && inside.contains(&from_y) {
             let [red, green, blue, alpha] = icon.get_pixel(from_x as u32, from_y as u32).0;
             let over_black = |value: u8| (u16::from(value) * u16::from(alpha) / 255) as u8;
@@ -465,10 +496,11 @@ impl Screensaver {
             self.phase = Phase::Fading {
                 since: Instant::now(),
             };
+            self.timer(TICK_TIMER, Some(FADE_TICK_MS))
         } else {
             self.show(state)?;
+            self.timer(TICK_TIMER, Some(TICK_MS))
         }
-        self.timer(TICK_TIMER, Some(TICK_MS))
     }
 
     fn extended(&self) -> WINDOW_EX_STYLE {
@@ -610,10 +642,11 @@ impl Screensaver {
             Phase::Fading { since } => {
                 let elapsed = since.elapsed();
                 if elapsed >= FADE_IN {
+                    self.timer(TICK_TIMER, Some(TICK_MS))?;
                     return self.show(state);
                 }
                 if let Some(cover) = self.fade.as_ref() {
-                    let alpha = (elapsed.as_secs_f32() / FADE_IN.as_secs_f32() * 255.0) as u8;
+                    let alpha = fade_in_alpha(elapsed);
                     // SAFETY: the owned layered cover.
                     unsafe { SetLayeredWindowAttributes(cover.0, COLORREF(0), alpha, LWA_ALPHA)? };
                 }
@@ -656,17 +689,20 @@ impl Screensaver {
                         since,
                         reveal: Some(Instant::now()),
                     };
+                    self.timer(TICK_TIMER, Some(FADE_TICK_MS))?;
                 }
             }
-            Some(began) if began.elapsed() >= FADE_OUT => self.fade = None,
+            Some(began) if began.elapsed() >= FADE_OUT => {
+                self.fade = None;
+                self.timer(TICK_TIMER, Some(TICK_MS))?;
+            }
             Some(began) => {
-                let left = 1.0 - began.elapsed().as_secs_f32() / FADE_OUT.as_secs_f32();
                 // SAFETY: the owned layered cover.
                 unsafe {
                     SetLayeredWindowAttributes(
                         cover.0,
                         COLORREF(0),
-                        (left * 255.0) as u8,
+                        fade_out_alpha(began.elapsed()),
                         LWA_ALPHA,
                     )?;
                 }
@@ -1023,9 +1059,32 @@ mod tests {
     #[test]
     // SCR-24: the icon really turns.
     fn preview_icon_spins() {
-        let upright = spun_icon(0.0);
+        let upright = spun_icon(0.0, 70);
         assert!(upright.iter().any(|&value| value != 0));
-        assert_ne!(spun_icon(1.0), upright);
+        assert_ne!(spun_icon(1.0, 70), upright);
+    }
+
+    #[test]
+    // SCR-24: the icon is as large on a scaled display, and is drawn in that size.
+    fn preview_icon_follows_the_scale() {
+        for (dpi, size) in [(96, 70), (144, 105), (192, 140), (0, 70)] {
+            assert_eq!(spin_size(dpi), size, "{dpi}");
+            let pixels = spun_icon(0.0, size);
+            assert_eq!(pixels.len(), (size * size * 4) as usize);
+            // The icon reaches into the last quarter of the square.
+            let start = pixels.len() / 4 * 3;
+            assert!(pixels[start..].iter().any(|&value| value != 0), "{dpi}");
+        }
+    }
+
+    #[test]
+    // SCR-16: `BlankWindow` fades with a sine, slowly at first and slowly at last.
+    fn fades_follow_upstreams_easing() {
+        let at = |duration: Duration, part: f32| duration.mul_f32(part);
+        let fade_in = [0.0, 0.25, 0.5, 0.75, 1.0].map(|part| fade_in_alpha(at(FADE_IN, part)));
+        assert_eq!(fade_in, [0, 19, 75, 157, 255]);
+        let fade_out = [0.0, 0.25, 0.5, 0.75, 1.0].map(|part| fade_out_alpha(at(FADE_OUT, part)));
+        assert_eq!(fade_out, [255, 157, 75, 19, 0]);
     }
 
     #[test]
