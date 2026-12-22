@@ -160,3 +160,10 @@ pub fn delete_directory_with_retry(
         }
     }
 }
+
+/// SHA-256 checksum, using Windows' built-in CNG implementation.
+#[cfg(windows)]
+/// Compute a lowercase SHA-256 checksum of a file.
+pub fn checksum_sha256(path: &Path) -> Result<String> {
+    crate::platform::system::checksum_sha256(path)
+}

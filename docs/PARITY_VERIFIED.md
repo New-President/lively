@@ -39,7 +39,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | CLI-01 | `cli/tests/client.rs`: `warns_like_upstream_when_the_core_is_not_running` | |
 | CLI-02 | `cli/tests/client.rs`: `forwards_the_arguments_unchanged` | |
 | CLI-03 | `cli/tests/grammar.rs`: `help_lists_every_verb_and_option` | |
-| CLI-04 | `cli/tests/lifecycle.rs`: `decision_table`, `real_mutex_and_pipe_give_nil_then_v1_then_v2` | |
+| CLI-04 | `cli/tests/lifecycle.rs`: `decision_table`, `real_mutex_and_pipe_give_nil_then_v1_then_v2`; `cli/tests/client.rs`: `v1_mutex_without_pipe_is_not_treated_as_running_until_pipe_exists` | |
 | CLI-05 | `cli/tests/grammar.rs`: `argument_table`, `matches_commandlineparser_2_9_1` | |
 | CLI-06 | `core/src/commandline.rs`: `unknown_and_ignored_lines` | |
 | CLI-07 | `core/src/commandline.rs`: `unknown_and_ignored_lines` | |

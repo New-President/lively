@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc,
+    sync::{Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use windows::Win32::{
@@ -15,12 +15,39 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+/// Bound concurrent WebView2 browser trees during parallel `cargo test` runs so
+/// 12-way Chromium startup/crashpad/teardown contention never starves deadlines.
+const MAX_CONCURRENT_PLAYERS: usize = 3;
+static ACTIVE_PLAYERS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct PlayerPermit;
+impl PlayerPermit {
+    fn acquire() -> Self {
+        let (lock, cvar) = &ACTIVE_PLAYERS;
+        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= MAX_CONCURRENT_PLAYERS {
+            active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        Self
+    }
+}
+impl Drop for PlayerPermit {
+    fn drop(&mut self) {
+        let (lock, cvar) = &ACTIVE_PLAYERS;
+        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        cvar.notify_one();
+    }
+}
+
 struct Player {
     child: Child,
     input: Option<ChildStdin>,
     lines: mpsc::Receiver<String>,
     seen: Vec<Value>,
     dir: tempfile::TempDir,
+    _permit: PlayerPermit,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -45,6 +72,7 @@ impl Player {
         Self::spawn(tempfile::tempdir().unwrap(), command)
     }
     fn spawn(dir: tempfile::TempDir, mut command: Command) -> Self {
+        let _permit = PlayerPermit::acquire();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -65,6 +93,7 @@ impl Player {
             lines,
             seen: Vec::new(),
             dir,
+            _permit,
         }
     }
     /// Write a file of a wallpaper; `name` may contain one folder level.

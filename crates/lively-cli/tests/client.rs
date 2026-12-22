@@ -273,3 +273,38 @@ fn show_app_is_parsed_and_forwarded() {
         assert_eq!(received.try_recv().unwrap(), args);
     }
 }
+
+/// CLI-04: a 1.x core holds only a mutex with no RPC pipe, so `Livelycu` treats
+/// it as not running until a 2.x pipe is also present.
+#[test]
+fn v1_mutex_without_pipe_is_not_treated_as_running_until_pipe_exists() {
+    use lively_cli::lifecycle::{LivelyAppVer, running_app_ver};
+    use windows::{
+        Win32::{Foundation::CloseHandle, System::Threading::CreateMutexW},
+        core::HSTRING,
+    };
+
+    let mutex_name = format!(r"Local\lively-cli-v1-test:{}", std::process::id());
+    let pipe = pipe_name("v1-vs-v2");
+    // SAFETY: unique test mutex closed before returning.
+    let handle = unsafe { CreateMutexW(None, false, &HSTRING::from(&mutex_name)) }.unwrap();
+    let warning = format!("{NOT_RUNNING_WARNING}\n");
+
+    assert_eq!(running_app_ver(&mutex_name, &pipe), LivelyAppVer::V1);
+    let (code, out, err) = livelycu(&pipe, &["--showApp", "true"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (EXIT_NOT_RUNNING, warning.as_str(), "")
+    );
+
+    let received = mock_core(&pipe);
+    assert_eq!(running_app_ver(&mutex_name, &pipe), LivelyAppVer::V2);
+    let (code, out, err) = livelycu(&pipe, &["--showApp", "true"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (EXIT_OK, "", ""));
+    assert_eq!(received.try_recv().unwrap(), ["--showApp", "true"]);
+
+    // SAFETY: handle was created above and is closed once.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+}

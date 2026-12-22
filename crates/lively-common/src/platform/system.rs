@@ -165,6 +165,66 @@ pub fn open_folder(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// SHA-256 using the Windows CNG provider, streamed in bounded chunks.
+pub fn checksum_sha256(path: &Path) -> Result<String> {
+    use std::io::Read;
+    use windows::{Win32::Security::Cryptography::*, core::PCWSTR};
+    struct Algorithm(BCRYPT_ALG_HANDLE);
+    impl Drop for Algorithm {
+        fn drop(&mut self) {
+            // SAFETY: This guard exclusively owns the handle returned by BCryptOpenAlgorithmProvider.
+            unsafe {
+                let _ = BCryptCloseAlgorithmProvider(self.0, 0);
+            }
+        }
+    }
+    struct Hash(BCRYPT_HASH_HANDLE);
+    impl Drop for Hash {
+        fn drop(&mut self) {
+            // SAFETY: This hash is destroyed before its provider; BCrypt allocated its object buffer.
+            unsafe {
+                let _ = BCryptDestroyHash(self.0);
+            }
+        }
+    }
+    let mut handle = BCRYPT_ALG_HANDLE::default();
+    // SAFETY: handle is writable; the algorithm name is a static null-terminated string.
+    unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut handle,
+            BCRYPT_SHA256_ALGORITHM,
+            PCWSTR::null(),
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let provider = Algorithm(handle);
+    let mut handle = BCRYPT_HASH_HANDLE::default();
+    // SAFETY: provider remains alive until after the hash guard, and CNG allocates its own object buffer.
+    unsafe {
+        BCryptCreateHash(provider.0, &mut handle, None, None, 0).ok()?;
+    }
+    let hash = Hash(handle);
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = [0u8; 16384];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        // SAFETY: hash is live and the input slice remains valid for the synchronous call.
+        unsafe {
+            BCryptHashData(hash.0, &buffer[..n], 0).ok()?;
+        }
+    }
+    let mut digest = [0u8; 32];
+    // SAFETY: SHA-256 produces exactly 32 bytes; digest is writable and appropriately sized.
+    unsafe {
+        BCryptFinishHash(hash.0, &mut digest, 0).ok()?;
+    }
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Single non-blocking poll for a process-owned program or game window (`ProcessExtensions.cs`).
 /// Godot lookup matches class `"Engine"` owned by `pid` (fixing upstream's global search).
 /// Legacy Unity configuration dialogs containing a `"Play!"` button are clicked once (posted, so a

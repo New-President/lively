@@ -12,7 +12,7 @@ lively-common.workspace = true
 lively-models.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
 windows = { workspace = true, features = [
     "ApplicationModel",
     "Win32_Devices_DeviceAndDriverInstallation",
