@@ -2,8 +2,9 @@
 
 These **7 sessions** cover the **49** open rows in [PARITY.md](PARITY.md) that
 genuinely require human visual/audio judgment, interactive Windows OS prompts,
-or physical hardware. The other **23** open rows are automated and tracked in
-[AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md).
+or physical hardware. The other **22** open rows are automated and tracked in
+[AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md) (`DESK-06` for Windows 7 was dropped
+by project decision).
 
 Run one session at a time and record what you observe for each row. If a
 control, fixture, or hardware setup is unavailable, record the row as blocked.

@@ -1,17 +1,18 @@
 ﻿# Automated parity verification backlog
 
-This backlog tracks the **23** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **22** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
-[MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
+[MANUAL_CHECKS.md](MANUAL_CHECKS.md) (`DESK-06` for Windows 7 was dropped by
+project decision). Every row here stays `todo` in `PARITY.md`
 until its automated check is implemented, executed, and reviewed in
 [PARITY_VERIFIED.md](PARITY_VERIFIED.md).
 
 | Tier | Open rows | Execution environment |
 |---|---:|---|
 | **Part 1 — Host-automated** | 0 | All host-automated checks verified (`cargo test --workspace --locked` + opt-in core/UI tests) |
-| **Part 2 — VM / Sandbox-automated** | 23 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **23** | |
+| **Part 2 — VM / Sandbox-automated** | 22 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
+| **Total automated open** | **22** | |
 
 ---
 
@@ -40,7 +41,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 ---
 
-## Part 2: VM / Sandbox-automated checks (23 rows)
+## Part 2: VM / Sandbox-automated checks (22 rows)
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
@@ -53,13 +54,13 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 This harness runs the available staged Windows 11 checks and writes per-group
 results. Setup supplies the VC++ runtime on a clean guest. All single-display
 Windows 11 Sandbox-automatable Part 2 checks are now verified; the remaining
-**23** rows require specialized VM guests or a GSMTC test publisher:
+**22** rows require specialized VM guests or a GSMTC test publisher (`DESK-06`
+for Windows 7 was dropped by project decision):
 
 - **Multi-virtual-display VM (2 displays, secondary at negative X):** `TRAY-06`, `DESK-21`, `DESK-22`, `INP-06`, `SCR-12`, `SCR-13` (6 rows).
 - **Windows 10 VM (single & dual display, plus clean 1903 snapshot):** `DESK-02`, `DESK-23`, `DESK-26`, `TASK-11`, `TASK-12`, `INST-13`, `SCR2-09` (7 rows).
 - **Windows 10 22H2 MSIX VM:** `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08` (6 rows).
 - **WinRT GSMTC test publisher guest (Windows 10/11 VM or Sandbox with WinRT media session publisher):** `NP-01`, `NP-03`, `SCR-05` (3 rows).
-- **Windows 7 VM (decision needed):** `DESK-06` (1 row — flagged for project decision because the current installer requires Windows 10).
 
 ### 2.1 Tray icon, menu & diagnostics (1 row)
 
@@ -67,13 +68,12 @@ Windows 11 Sandbox-automatable Part 2 checks are now verified; the remaining
 |---|---|---|
 | **TRAY-06** | `lively-core` | VM/Sandbox automated: with wallpapers running on two virtual displays, invoke "Close wallpapers" from tray; assert all player processes exit. |
 
-### 2.2 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (10 rows)
+### 2.2 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (9 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **WEB-26** | `lively-core, lively-common` | VM/Sandbox automated: in MSIX VM, apply local web wallpaper and inspect player argv; assert paths resolve under `Packages\<family>\LocalCache\Local\Lively Wallpaper`. |
 | **DESK-02** | `lively-core, lively-common` | Unit test: window-tree search over a fake tree; VM/Sandbox automated: on Windows 10 VM, apply wallpaper and assert parent HWND is WorkerW after `SHELLDLL_DefView`. |
-| **DESK-06** | `lively-core` | VM/Sandbox automated: on Windows 7 VM, apply wallpaper and assert WorkerW is hidden and wallpaper parent HWND is Progman. |
 | **DESK-21** | `lively-core` | Unit test: coordinate mapping; VM/Sandbox automated: on 2-virtual-display VM with secondary monitor left of primary (negative X), assert wallpaper `GetWindowRect` matches each monitor. |
 | **DESK-22** | `lively-core` | VM/Sandbox automated: on 2-virtual-display VM in Span mode, assert single wallpaper HWND covers full virtual desktop bounds. |
 | **DESK-23** | `lively-core` | VM/Sandbox automated: on classic desktop VM with `DesktopAutoWallpaper` off, apply and close video; assert player exits and desktop redraws cleanly. |

@@ -9,7 +9,13 @@ validation (`scripts/run-sandbox-tests.ps1`, `scripts/sandbox-common.ps1`,
 `scripts/sandbox-verify-part2-d2.ps1`, `scripts/sandbox-verify-part2-b.ps1`,
 `scripts/sandbox-verify-part2-c.ps1`, `scripts/sandbox-verify-part2-d.ps1`).
 
-### Newly verified rows (6 rows — ledger now 717 / 789)
+### Newly verified rows (6 rows — ledger now 717 / 788 active, 1 dropped)
+
+- **Scope decision (`DESK-06` dropped):** Windows 7 support (`DESK-06`) was
+  explicitly dropped by project decision because the Rust `windows-msvc` target
+  and Inno Setup installer (`MinVersion=10.0.18362`) target Windows 10 1903+
+  only. Active ledger scope is **788** rows (**717** verified, **71** open:
+  **22** automated VM + **49** manual; **1** dropped).
 
 | Row | Production entry point | Proving assertion |
 |---|---|---|

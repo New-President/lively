@@ -1,8 +1,9 @@
 # Rust development build
 
-[The parity ledger](PARITY.md) has 717 of 789 rows marked verified.
-[Automated checks](AUTOMATED_CHECKS.md) tracks 23 automated open rows (0 host,
-23 VM/Sandbox), and [Manual checks](MANUAL_CHECKS.md) covers the 49 remaining
+[The parity ledger](PARITY.md) has 717 of 788 active rows marked verified
+(`DESK-06` for Windows 7 dropped by project decision).
+[Automated checks](AUTOMATED_CHECKS.md) tracks 22 automated open rows (0 host,
+22 VM/Sandbox), and [Manual checks](MANUAL_CHECKS.md) covers the 49 remaining
 manual rows. The C# source in
 `src/` and on the `old-lively` branch remains the behavior reference.
 

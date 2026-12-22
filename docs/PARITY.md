@@ -17,11 +17,12 @@ How to read a row:
   installer/MSIX scripts) or `Manual:` (requires human visual/audio judgment,
   interactive OS prompts or physical hardware). Tests that need the real
   desktop are `#[ignore]` with the reason, as `docs/AGENT_RULES.md` requires.
-  Open automated rows are grouped in `docs/AUTOMATED_CHECKS.md` (23 rows) and
+  Open automated rows are grouped in `docs/AUTOMATED_CHECKS.md` (22 rows) and
   open manual rows in `docs/MANUAL_CHECKS.md` (49 rows).
 - **Status** is `todo` until somebody has run the check and seen it pass.
   `verified` means the entire row's stated check passed and its evidence was
-  reviewed. Component-only coverage does not change the row. See
+  reviewed. `dropped` means explicitly excluded from the Windows 10+ rewrite
+  scope by project decision. Component-only coverage does not change the row. See
   `PARITY_VERIFIED.md` for the reviewed test names and remaining scope limits.
 
 A row states what upstream does. Where upstream does it wrongly, the row states
@@ -345,7 +346,7 @@ Type order in JSON and on the wire: app, web, webaudio, url, bizhawk, unity, god
 | DESK-03 | The raised desktop (Windows 11 24H2) is detected by `WS_EX_NOREDIRECTIONBITMAP` on Progman. | `Lively/Core/WinDesktopCore.cs:173` | lively-core | Unit test: style flag test. | verified |
 | DESK-04 | On the raised desktop the WorkerW is taken from Progman's children. | `Lively/Core/WinDesktopCore.cs:219-230` | lively-core | VM/Sandbox automated: on Windows 11 24H2+ Sandbox/VM, apply wallpaper and assert WorkerW is a child of Progman. | verified |
 | DESK-05 | On the raised desktop a wallpaper window is made a layered child of Progman (alpha 255), placed below the icon view, with WorkerW kept at the bottom. | `Lively/Core/WinDesktopCore.cs:1037-1096` | lively-core | VM/Sandbox automated: on Windows 11 24H2+ Sandbox/VM, assert wallpaper is layered (`WS_EX_LAYERED` alpha 255) child of Progman below `SHELLDLL_DefView` and desktop hit-test reaches icons. | verified |
-| DESK-06 | On Windows 7 the WorkerW is hidden and wallpapers are parented to Progman. | `Lively/Core/WinDesktopCore.cs:232-240` | lively-core | VM/Sandbox automated: on Windows 7 VM, apply wallpaper and assert WorkerW is hidden and wallpaper parent HWND is Progman. | todo |
+| DESK-06 | On Windows 7 the WorkerW is hidden and wallpapers are parented to Progman. | `Lively/Core/WinDesktopCore.cs:232-240` | lively-core | Dropped by project decision (Windows 10 1903+ target only). | dropped |
 | DESK-07 | Elsewhere the wallpaper window is parented to the WorkerW. | `Lively/Core/WinDesktopCore.cs:1037-1096` | lively-core | Integration test: parent of the player window after attach. | verified |
 | DESK-08 | When restarting wallpapers finds no WorkerW, desktop setup is retried once after 500 ms. | `Lively/Core/WinDesktopCore.cs:593-598` | lively-core | Unit test: retry logic with a fake finder. | verified |
 | DESK-09 | If desktop-layer setup failed, the core reports itself not initialised and the UI shows the WorkerW setup error when it opens. | `Lively.UI.Shared/ViewModels/MainViewModel.cs:95-96` `Lively/RPC/WinDesktopCoreServer.cs:69` | lively-core, lively-ui | Unit test: stats response; M: UI banner with a failing core. | verified |
@@ -1131,7 +1132,7 @@ Parity does not require building these. Paths are relative to `src/Lively/`.
 | Upstream | Problem | Closest alternative |
 |---|---|---|
 | IPC over `GrpcDotNetNamedPipes` | That library frames calls in its own way rather than as gRPC over HTTP/2 (library behaviour, not checked against its source here). `crates/lively-ipc` uses tonic over a current-user pipe, so the `.proto` messages match but upstream .NET clients cannot connect. | Keep the schema and the CLI as the public interface. If third-party clients matter, implement the upstream framing as a second listener. |
-| Windows 7 layering branch (DESK-06) | Since Rust 1.78 the normal `windows-msvc` targets need Windows 10; Windows 7 needs the tier 3 `*-win7-windows-msvc` targets. The upstream installer also requires 10.0.18362. | Target Windows 10 and later; keep the branch only if a Windows 7 build is wanted. |
+| Windows 7 layering branch (DESK-06) | Since Rust 1.78 the normal `windows-msvc` targets need Windows 10; Windows 7 needs the tier 3 `*-win7-windows-msvc` targets. The upstream installer also requires 10.0.18362. | Dropped by project decision (Windows 10 1903+ target only). |
 | CefSharp web engine | The architecture has one WebView2 host; CEF-only behaviour (its cache layout, log file, popup handling) does not exist there. | Accept `WebBrowser=cef` and run those pages in WebView2. |
 | WinUI 3 and WPF interface | Controls, Mica and acrylic, teaching tips, info bars and content dialogs are framework features. | Slint Fluent widgets, DWM system backdrop attributes, hand-built tips and dialogs. Compare by behaviour, not pixels. |
 | WinForms tray menu renderer | No WinForms. | Native or owner-drawn Win32 menu following the app theme. |
