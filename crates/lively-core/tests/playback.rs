@@ -249,7 +249,15 @@ fn native_screenshot_timeout() {
     let folder = video(&data, "chatty");
     let fake = example("fake_media");
     lively_ipc::runtime().unwrap().block_on(async {
-        let mut core = Core::start(&data, "Shot", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        let mut core = Core::start(
+            &data,
+            "Shot",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &fake),
+                ("LIVELY_LIBVLC_DIR", data.temp.path()),
+            ],
+        )
+        .await;
         core.set(&folder, 1).await.unwrap();
         let asked = Instant::now();
         let error = core

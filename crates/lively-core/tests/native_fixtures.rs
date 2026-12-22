@@ -80,8 +80,16 @@ fn duplicate_syncs_three_players() {
     let folder = video(&data, "clean");
     let fake = example("fake_media");
     lively_ipc::runtime().unwrap().block_on(async {
-        let mut core =
-            Core::start(&data, "DuplicateThree", &[("LIVELY_MEDIA_PLAYER", &fake)]).await;
+        // The stand-in handles the libVLC protocol without loading any library.
+        let mut core = Core::start(
+            &data,
+            "DuplicateThree",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &fake),
+                ("LIVELY_LIBVLC_DIR", data.temp.path()),
+            ],
+        )
+        .await;
         core.set(&folder, 1).await.unwrap();
         assert_eq!(
             core.running().await,
