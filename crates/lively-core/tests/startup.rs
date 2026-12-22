@@ -410,15 +410,15 @@ fn first_run_shows_and_closes_splash_while_installing_bundle() {
             let stats = desktop.get_core_stats(()).await.unwrap().into_inner();
             assert!(stats.is_core_initialized);
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !splash_windows_for(pid).is_empty() && Instant::now() < deadline {
+            // The handle itself: a window that is being destroyed is hidden first.
+            // SAFETY: read-only handle validity check.
+            while unsafe { IsWindow(Some(splash_hwnd)) }.as_bool() {
+                assert!(
+                    Instant::now() < deadline,
+                    "splash HWND was not destroyed after installation completed"
+                );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            // SAFETY: read-only handle validity check.
-            let splash_alive = unsafe { IsWindow(Some(splash_hwnd)) }.as_bool();
-            assert!(
-                !splash_alive,
-                "splash HWND was not destroyed after installation completed"
-            );
             let mut commands = lively_ipc::CommandsClient::new(channel);
             let _ = commands.shut_down(()).await;
         });
