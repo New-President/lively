@@ -90,6 +90,18 @@ public static class Guest {
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref Rect r, IntPtr x) => { l.Add(r); return true; }, IntPtr.Zero);
         return l.ToArray();
     }
+    /// Places the named displays; null when Windows accepted it.
+    public static string MoveDisplays(string[] names, int[] x, int[] y) {
+        for (int i = 0; i < names.Length; i++) {
+            var m = new Mode(); m.Size = (short)Marshal.SizeOf(typeof(Mode));
+            if (!EnumDisplaySettingsW(names[i], -1, ref m)) return "no mode for " + names[i];
+            m.X = x[i]; m.Y = y[i]; m.Fields = 0x20;
+            int a = ChangeDisplaySettingsExW(names[i], ref m, IntPtr.Zero, 0x10000001, IntPtr.Zero);
+            if (a != 0) return names[i] + ": ChangeDisplaySettingsEx " + a;
+        }
+        int b = ApplyDisplays(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+        return b == 0 ? null : "applying the displays: " + b;
+    }
     public static string MoveSecondary(int x, int y) {
         var d = new Device(); d.Size = Marshal.SizeOf(typeof(Device));
         for (uint i = 0; EnumDisplayDevicesW(null, i, ref d, 0); i++) {
