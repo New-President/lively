@@ -219,6 +219,40 @@ try {
         "Explorer opened $folder"
     }
 
+    Invoke-Check 'PKG-06' {
+        # Windows' own record of the package's startup task: 0 off, 1 switched off by the user, 2 on.
+        $task = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\$family\AppStartup"
+        function Get-Task { (Get-ItemProperty -LiteralPath $task -Name State -ErrorAction SilentlyContinue).State }
+        [xml]$manifest = Get-Content -LiteralPath (Join-Path (Get-AppxPackage -Name '12030rocksdanister.LivelyWallpaper').InstallLocation 'AppxManifest.xml') -Raw
+        $entry = $manifest.SelectSingleNode("//*[local-name()='StartupTask']")
+        if ($entry.TaskId -ne 'AppStartup' -or $entry.Enabled -ne 'false') { throw "The manifest declares task '$($entry.TaskId)', enabled '$($entry.Enabled)'" }
+        if (-not (Get-Process -Name Lively -ErrorAction SilentlyContinue)) { Start-Package; Wait-Core }
+        $text = [Collections.Generic.List[string]]::new()
+        Invoke-Cli @('app', '--startup', 'false'); Start-Sleep -Seconds 2
+        if ((Get-Task) -eq 2) { throw 'The task stayed on after switching it off' }
+        $text.Add("off: $(Get-Task)")
+        Invoke-Cli @('app', '--startup', 'true')
+        Start-Sleep -Seconds 2; Save-Screen 'startup-consent'
+        try { $null = Wait-Cond 'Windows to switch the task on' { (Get-Task) -eq 2 } -Seconds 15 } catch { throw "$_; state $(Get-Task)" }
+        $text.Add('asked for: 2')
+        Invoke-Cli @('app', '--startup', 'false')
+        $null = Wait-Cond 'the task to be off again' { (Get-Task) -ne 2 } -Seconds 15
+        $text.Add("off again: $(Get-Task)")
+        # What Windows' Startup Apps page writes when the user switches the task off there.
+        Set-ItemProperty -LiteralPath $task -Name State -Value 1
+        foreach ($once in 1, 2) {
+            $ErrorActionPreference = 'Continue'; $null = & $script:Cli app --startup true 2>&1; $ErrorActionPreference = 'Stop'
+            Start-Sleep -Seconds 4
+            if ((Get-Task) -ne 1) { throw "The user's choice was overruled: state $(Get-Task)" }
+            if ($once -eq 1) { Stop-Lively; Start-Package; Wait-Core }
+        }
+        $text.Add('switched off by the user, then asked for before and after a new start: still 1')
+        $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties | Where-Object { $_.Name -like 'Lively*' }
+        if ($run) { throw "The package also wrote a Run entry: $($run.Name)" }
+        Set-ItemProperty -LiteralPath $task -Name State -Value 0
+        "AppStartup is declared disabled; $($text -join '; '); no Run entry"
+    }
+
     Invoke-Check 'SCR2-08' {
         $scr = "$env:TEMP\Lively.scr"
         Copy-Item -LiteralPath "$InputDirectory\Lively.scr" -Destination $scr -Force
