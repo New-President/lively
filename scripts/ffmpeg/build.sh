@@ -34,7 +34,7 @@ parsers=h264,hevc,av1,vp8,vp9,mpeg4video,mpegvideo,vc1,h263,mjpeg,png,gif,webp,a
   --enable-static --disable-shared \
   --enable-zlib --enable-libdav1d --enable-schannel --enable-network \
   --enable-d3d11va \
-  --enable-hwaccel=h264_d3d11va2,hevc_d3d11va2,vp9_d3d11va2,av1_d3d11va2,mpeg2_d3d11va2,vc1_d3d11va2,wmv3_d3d11va2 \
+  --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2,mpeg2_d3d11va,mpeg2_d3d11va2,vc1_d3d11va,vc1_d3d11va2,wmv3_d3d11va,wmv3_d3d11va2 \
   --enable-protocol=file,http,https,tls,tcp,hls,crypto,data \
   --enable-decoder=$video,$picture,$audio --enable-demuxer=$demuxers --enable-parser=$parsers \
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,aac_adtstoasc \
