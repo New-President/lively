@@ -305,8 +305,8 @@ fn close_on_input_end(
 
 extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if m == WM_QUERYENDSESSION {
-        // The core closes the player when the Windows session ends.
-        return LRESULT(0);
+        // The core closes the player when the session ends; do not hold up the logoff.
+        return LRESULT(1);
     }
     if m == WM_SIZE {
         let controller = CONTROLLERS.with(|map| map.borrow().get(&(h.0 as isize)).cloned());

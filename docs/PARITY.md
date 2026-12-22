@@ -16,7 +16,7 @@ How to read a row:
   `scripts/sandbox-verify.ps1`, Win32/UIA/`SendInput` harnesses or silent
   installer/MSIX scripts) or `Manual:` (requires human visual/audio judgment,
   interactive OS prompts or physical hardware). Tests that need the real
-  desktop are `#[ignore]` with the reason, as `docs/AGENT_RULES.md` requires.
+  desktop are `#[ignore]` with the reason, as `docs/RUST_BUILD.md` requires.
   Open automated rows are grouped in `docs/AUTOMATED_CHECKS.md` and
   open manual rows in `docs/MANUAL_CHECKS.md`.
 - **Status** is `todo` until somebody has run the check and seen it pass.

@@ -1143,7 +1143,7 @@ fn web_player_leaves_session_shutdown_to_the_core() {
             )
         };
         assert_ne!(sent.0, 0, "the player did not answer the session query");
-        assert_eq!(answer, 0, "the core must handle session shutdown");
+        assert_eq!(answer, 1, "the player must not hold up the logoff");
     }
     assert_eq!(player.eval("a", "document.title"), "Still running");
     player.message("a", json!({"Type":5}));

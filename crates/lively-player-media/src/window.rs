@@ -306,8 +306,9 @@ unsafe extern "system" fn procedure(
                 }
             }
             WM_ERASEBKGND => LRESULT(1),
-            // The core coordinates session shutdown for all players.
-            WM_QUERYENDSESSION => LRESULT(0),
+            // The core closes the players when the session ends. Upstream answers no here, which
+            // holds up the logoff.
+            WM_QUERYENDSESSION => LRESULT(1),
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_CLOSE => {
                 if let Some(queue) = state.queue.borrow().as_ref() {

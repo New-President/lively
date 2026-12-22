@@ -1,12 +1,11 @@
 //! Blocking downloads and GitHub updates. The host decides when to check again.
 use crate::{Error, Result};
-use lively_models::AppUpdateStatus;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 /// Shared, small blocking HTTP client; this crate creates no runtime or timer.
 #[derive(Clone)]
@@ -258,121 +257,6 @@ pub fn installer_asset<'a>(release: &'a Release, arch: &str) -> Option<&'a Relea
                 .flatten()
         })
 }
-/// Fetch upstream's newest published release, matching its GetAll()[0] behavior.
-pub fn latest_release(
-    client: &HttpDownloadService,
-    owner: &str,
-    repository: &str,
-) -> Result<Release> {
-    if [owner, repository].iter().any(|s| {
-        s.is_empty()
-            || !s
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_ .".contains(&b))
-            || s.contains(' ')
-    }) {
-        return Err(Error::InvalidInput("invalid GitHub repository".into()));
-    }
-    let releases: Vec<Release> = client.get_json(&format!(
-        "https://api.github.com/repos/{owner}/{repository}/releases"
-    ))?;
-    releases
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::Http("no releases".into()))
-}
-/// State for an externally scheduled update checker. Checks are explicit and synchronous.
-pub struct GithubUpdaterService {
-    pub status: AppUpdateStatus,
-    pub last_check_time: Option<SystemTime>,
-    pub last_check_version: Version,
-    pub last_check_changelog: Option<String>,
-    pub last_check_uri: Option<String>,
-    pub last_check_file_name: Option<String>,
-    client: HttpDownloadService,
-    current: Version,
-    architecture: String,
-    pub enabled: bool,
-}
-impl GithubUpdaterService {
-    /// Construct the service from explicitly supplied dependencies.
-    pub fn new(
-        client: HttpDownloadService,
-        current: Version,
-        architecture: impl Into<String>,
-    ) -> Self {
-        Self {
-            status: AppUpdateStatus::notchecked,
-            last_check_time: None,
-            last_check_version: Version([0; 4]),
-            last_check_changelog: None,
-            last_check_uri: None,
-            last_check_file_name: None,
-            client,
-            current,
-            architecture: architecture.into(),
-            enabled: false,
-        }
-    }
-    /// Enable externally scheduled update checks.
-    pub fn start(&mut self) {
-        self.enabled = true
-    }
-    /// Disable externally scheduled update checks.
-    pub fn stop(&mut self) {
-        self.enabled = false
-    }
-    /// Retry after 30 minutes on errors, otherwise 12 hours. No background polling thread.
-    pub fn check_due(&self, now: SystemTime) -> bool {
-        self.enabled
-            && self.last_check_time.is_none_or(|t| {
-                now.duration_since(t).unwrap_or_default()
-                    >= if self.status == AppUpdateStatus::error {
-                        Duration::from_secs(30 * 60)
-                    } else {
-                        Duration::from_secs(12 * 60 * 60)
-                    }
-            })
-    }
-    /// Check upstream releases; packaged applications and debug builds skip self-updates.
-    pub fn check_update(&mut self, beta: bool) -> Result<AppUpdateStatus> {
-        if cfg!(debug_assertions) {
-            return Ok(AppUpdateStatus::notchecked);
-        }
-        #[cfg(windows)]
-        if crate::platform::system::package_full_name()?.is_some() {
-            return Ok(AppUpdateStatus::notchecked);
-        }
-        let result = latest_release(
-            &self.client,
-            "rocksdanister",
-            if beta { "lively-beta" } else { "lively" },
-        )
-        .and_then(|r| self.accept_release(r));
-        self.last_check_time = Some(SystemTime::now());
-        if result.is_err() {
-            self.status = AppUpdateStatus::error
-        }
-        result
-    }
-    /// Pure release processing, exposed for offline tests and cached responses.
-    pub fn accept_release(&mut self, release: Release) -> Result<AppUpdateStatus> {
-        let version = Version::parse(&release.tag_name)?;
-        let asset = installer_asset(&release, &self.architecture)
-            .ok_or_else(|| Error::Http("installer asset missing".into()))?;
-        self.last_check_file_name = Some(asset.name.clone());
-        self.last_check_uri = Some(asset.browser_download_url.clone());
-        self.last_check_version = version;
-        self.last_check_changelog = release.body;
-        self.status = match version.cmp(&self.current) {
-            std::cmp::Ordering::Greater => AppUpdateStatus::available,
-            std::cmp::Ordering::Less => AppUpdateStatus::invalid,
-            std::cmp::Ordering::Equal => AppUpdateStatus::uptodate,
-        };
-        Ok(self.status)
-    }
-}
-
 #[cfg(test)]
 mod http_configuration_tests {
     use super::*;

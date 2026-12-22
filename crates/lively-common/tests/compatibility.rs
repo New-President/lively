@@ -310,41 +310,6 @@ fn downloads_success_http_error_and_cancellation() {
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 }
 #[test]
-// PARITY: UPD-04 (model/utility portion; consumers have separate integration tests).
-fn updater_release_comparison_and_retry_deadline() {
-    let mut updater =
-        GithubUpdaterService::new(HttpDownloadService::default(), Version([2, 2, 1, 0]), "x64");
-    let release = Release {
-        tag_name: "v2.2.2.0".into(),
-        body: Some("fixes".into()),
-        assets: vec![ReleaseAsset {
-            name: "lively_setup_x86_full_v2220.exe".into(),
-            browser_download_url: "https://example.org/setup.exe".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    assert_eq!(
-        updater.accept_release(release).unwrap(),
-        AppUpdateStatus::available
-    );
-    assert_eq!(updater.last_check_version, Version([2, 2, 2, 0]));
-    assert!(
-        updater
-            .last_check_file_name
-            .as_ref()
-            .unwrap()
-            .contains("x86")
-    );
-    updater.start();
-    let now = std::time::SystemTime::now();
-    updater.last_check_time = Some(now);
-    assert!(!updater.check_due(now));
-    assert!(updater.check_due(now + std::time::Duration::from_secs(12 * 3600)));
-    updater.stop();
-    assert!(!updater.check_due(now + std::time::Duration::from_secs(24 * 3600)));
-}
-#[test]
 // PARITY: INP-06 INP-07 PAUSE-21 (model/utility portion; consumers have separate integration tests).
 fn input_signed_coordinates_and_exclusions() {
     assert_eq!(mouse_lparam(-1, -2) as u32, 0xfffeffff);

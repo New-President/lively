@@ -49,7 +49,7 @@ fn video_first_frame_two_loops_pause_resume_volume_malformed_ipc_and_clean_shutd
             )
         }
         .0,
-        0
+        1
     );
     player.send_line("malformed JSON");
     player.wait_for(|m| match m {
@@ -117,8 +117,8 @@ fn video_first_frame_two_loops_pause_resume_volume_malformed_ipc_and_clean_shutd
 
 #[test]
 // DISP-05 (automated part) and PLAY-13: the player process is per-monitor v2 DPI
-// aware, and it refuses to end with the session for both logoff and shutdown.
-fn player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session() {
+// aware, and it neither ends by itself at logoff and shutdown nor holds them up.
+fn player_is_per_monitor_dpi_aware_and_leaves_the_session_end_to_the_core() {
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_QUERYENDSESSION};
     let folder = tempfile::tempdir().unwrap();
     let picture = folder.path().join("image.bmp");
@@ -142,7 +142,7 @@ fn player_is_per_monitor_dpi_aware_and_refuses_to_end_with_the_session() {
                 Some(windows::Win32::Foundation::LPARAM(flags)),
             )
         };
-        assert_eq!(answer.0, 0, "the player must cancel the session end");
+        assert_eq!(answer.0, 1, "the player must not hold up the session end");
     }
     assert!(exists(window), "the player went away with the session");
     close(&mut player, window);
