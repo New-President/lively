@@ -151,7 +151,7 @@ This is a working web-wallpaper checkpoint, not full upstream feature parity. No
 - 47 RESX languages converted by checked-in script with original keys; one active table parsed, Windows UI locale/neutral fallback.
 - Embedded mpv default properties/localization seed only resolved profile/Mpv; ticks preserved; existing defaults retained outside first-run/update.
 - Shared web process with typed StartArgs, per-instance envelopes, explicit metadata FPS/browser flags off by default, per/span/duplicate targeting, property copies/persistence, normal-window no-desktop layer, native-layer adapter, load and screenshot completion replies, load deadlines, bounded crash backoff/recreation, job cleanup.
-- One hardware/audio/track source; demand only from loaded, unpaused requesting wallpapers. Optional hand-edit-only booleans HardwarePreferActiveGpu and HardwarePreferDefaultRoute default false/upstream behavior.
+- One hardware/audio/track source; demand only from loaded, unpaused requesting wallpapers.
 - Lazy watchdog with READY/OK receipts and bounded5s I/O; no helper job; parent-crash cleanup survives core. Same IPC runtime, no extra core reader thread; normal acknowledged CLR/stdin close/detach; limited helper restart/replay.
 - UI runner owns job/PID/stdin, show/close/restart/save rectangle, exact UI commands and WM RECT. Explicit resolved LIVELY_DATA_DIR plus custom UI pipe environment.
 - CLI library used for parsing; web app/volume/play/layout/shutdown/set/reload/close/seek-reset/property/screenshot portions connected.

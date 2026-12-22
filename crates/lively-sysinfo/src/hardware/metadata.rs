@@ -4,7 +4,7 @@ use windows::{
     Win32::{
         Foundation::RPC_E_CHANGED_MODE,
         NetworkManagement::IpHelper::*,
-        Networking::WinSock::AF_INET,
+        Networking::WinSock::AF_UNSPEC,
         System::{Com::*, Rpc::*, Variant::*, Wmi::*},
     },
     core::{BSTR, w},
@@ -104,76 +104,86 @@ fn first_name(services: &IWbemServices, query: &str) -> windows::core::Result<Op
     }
 }
 
-struct Routes(*mut MIB_IPFORWARD_TABLE2);
-impl Drop for Routes {
+struct Table<T>(*mut T);
+impl<T> Drop for Table<T> {
     fn drop(&mut self) {
-        // SAFETY: sole ownership of the table allocated by GetIpForwardTable2.
+        // SAFETY: sole ownership of a table allocated by the IP helper functions above.
         unsafe { FreeMibTable(self.0.cast()) };
     }
 }
 
-pub(super) fn default_route() -> Result<Option<String>, String> {
-    let query = || -> windows::core::Result<_> {
-        let mut pointer = std::ptr::null_mut();
-        // SAFETY: native calls borrow initialized stack values. The returned
-        // variable-length route table is owned by Routes until the loop ends.
-        unsafe {
-            GetIpForwardTable2(AF_INET, &mut pointer).ok()?;
-            let table = Routes(pointer);
-            let rows = std::slice::from_raw_parts(
-                (*table.0).Table.as_ptr(),
-                (*table.0).NumEntries as usize,
-            );
-            let mut best = None;
-            for route in rows {
-                if route.DestinationPrefix.PrefixLength != 0 {
-                    continue;
-                }
+/// The card that carries the internet connection, or the first real one without a connection.
+///
+/// Upstream takes the first name of a hash table whose order .NET randomizes at every start, so
+/// it reports another card from time to time, often one without traffic.
+pub(super) fn network_card() -> windows::core::Result<Option<String>> {
+    let mut pointer = std::ptr::null_mut();
+    // SAFETY: native calls borrow initialized stack values. Each returned variable-length table
+    // is owned by its guard until its loop ends.
+    unsafe {
+        GetIpForwardTable2(AF_UNSPEC, &mut pointer).ok()?;
+        let routes = Table(pointer);
+        let rows =
+            std::slice::from_raw_parts((*routes.0).Table.as_ptr(), (*routes.0).NumEntries as usize);
+        let best = rows
+            .iter()
+            .filter(|route| route.DestinationPrefix.PrefixLength == 0)
+            .filter_map(|route| {
                 let mut interface = MIB_IPINTERFACE_ROW {
-                    Family: AF_INET,
+                    Family: route.DestinationPrefix.Prefix.si_family,
                     InterfaceLuid: route.InterfaceLuid,
                     ..Default::default()
                 };
-                GetIpInterfaceEntry(&mut interface).ok()?;
-                let metric = route_metric(route.Metric, interface.Metric);
-                if best.as_ref().is_none_or(|(current, _)| metric < *current) {
-                    best = Some((metric, route.InterfaceLuid));
-                }
-            }
-            let Some((_, luid)) = best else {
-                return Ok(None);
-            };
-            let mut interface = MIB_IF_ROW2 {
+                GetIpInterfaceEntry(&mut interface).ok().ok()?;
+                Some((
+                    route_metric(route.Metric, interface.Metric),
+                    route.InterfaceLuid,
+                ))
+            })
+            .min_by_key(|(metric, _)| *metric);
+        if let Some((_, luid)) = best {
+            let mut card = MIB_IF_ROW2 {
                 InterfaceLuid: luid,
                 ..Default::default()
             };
-            GetIfEntry2(&mut interface).ok()?;
-            let end = interface
-                .Description
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(interface.Description.len());
-            Ok(Some(counter_name(&String::from_utf16_lossy(
-                &interface.Description[..end],
-            ))))
+            GetIfEntry2(&mut card).ok()?;
+            return Ok(Some(counter_name(&card)));
         }
-    };
-    query().map_err(|e| format!("Default IPv4 route: {e}"))
+        let mut pointer = std::ptr::null_mut();
+        GetIfTable2(&mut pointer).ok()?;
+        let cards = Table(pointer);
+        const HARDWARE: u8 = 1;
+        Ok(
+            std::slice::from_raw_parts((*cards.0).Table.as_ptr(), (*cards.0).NumEntries as usize)
+                .iter()
+                .find(|card| card.InterfaceAndOperStatusFlags._bitfield & HARDWARE != 0)
+                .map(counter_name),
+        )
+    }
 }
 
 fn route_metric(route: u32, interface: u32) -> u64 {
     u64::from(route) + u64::from(interface)
 }
 
-// Preserve the opt-in PowerShell probe's exact substitutions. This is not the
-// legacy first-instance selector, whose names already come from perflib.
-fn counter_name(description: &str) -> String {
+/// Performance counters name a card by its description, without the characters that have a
+/// meaning in a counter path.
+fn counter_name(card: &MIB_IF_ROW2) -> String {
+    let end = card
+        .Description
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(card.Description.len());
+    counter_text(&String::from_utf16_lossy(&card.Description[..end]))
+}
+
+fn counter_text(description: &str) -> String {
     description
         .chars()
         .map(|c| match c {
             '(' => '[',
             ')' => ']',
-            '/' => '_',
+            '/' | '#' => '_',
             _ => c,
         })
         .collect()
@@ -190,10 +200,10 @@ mod tests {
     }
 
     #[test]
-    fn route_name_preserves_previous_substitution_contract() {
+    fn card_names_avoid_the_characters_of_a_counter_path() {
         assert_eq!(
-            counter_name(r"Adapter (1)/\# 日本語"),
-            r"Adapter [1]_\# 日本語"
+            counter_text(r"Adapter (1)/\# 日本語"),
+            r"Adapter [1]_\_ 日本語"
         );
     }
 

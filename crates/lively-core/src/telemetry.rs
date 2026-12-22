@@ -1,7 +1,6 @@
 //! One machine-wide source of each kind, subscribed only for active wallpaper demand.
 use lively_sysinfo::{
-    CallbackSubscription, EventSource, GpuNameSelection, HardwareSampler, HardwareUsage,
-    NetworkSelection, Source, audio, now_playing,
+    CallbackSubscription, EventSource, HardwareSampler, HardwareUsage, Source, audio, now_playing,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
@@ -35,28 +34,8 @@ pub struct Telemetry {
 }
 impl Telemetry {
     pub fn new(settings: &lively_models::SettingsModel, sender: UnboundedSender<Value>) -> Self {
-        let network = if settings
-            .extra
-            .get("HardwarePreferDefaultRoute")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            NetworkSelection::DefaultRoute
-        } else {
-            NetworkSelection::UpstreamFirst
-        };
-        let gpu = if settings
-            .extra
-            .get("HardwarePreferActiveGpu")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            GpuNameSelection::MostActivePhysical
-        } else {
-            GpuNameSelection::UpstreamFirst
-        };
         Self {
-            hardware: HardwareSampler::source_with_gpu_name(network, gpu),
+            hardware: HardwareSampler::source(),
             audio: audio::source(
                 settings
                     .visualizer_audio_device_id

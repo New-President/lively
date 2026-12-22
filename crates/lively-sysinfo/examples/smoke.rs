@@ -1,4 +1,4 @@
-use lively_sysinfo::{HardwareSampler, NetworkSelection, audio, now_playing};
+use lively_sysinfo::{HardwareSampler, audio, now_playing};
 use std::time::Duration;
 fn main() -> Result<(), String> {
     let audio = audio::source(None);
@@ -20,10 +20,7 @@ fn main() -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(200));
     drop(a);
     drop(m);
-    let mut h = HardwareSampler::with_gpu_name(
-        NetworkSelection::DefaultRoute,
-        lively_sysinfo::hardware::GpuNameSelection::MostActivePhysical,
-    )?;
+    let mut h = HardwareSampler::new()?;
     std::thread::sleep(Duration::from_secs(1));
     println!("selected hardware: {:?}", h.sample()?);
     println!("all source workers joined");

@@ -4,16 +4,19 @@
 #[path = "fixtures/offscreen.rs"]
 mod offscreen;
 
-use lively_sysinfo::{HardwareSampler, NetworkSelection};
+use lively_sysinfo::HardwareSampler;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use windows::Win32::System::{Performance::*, SystemInformation::*};
+use windows::Win32::{
+    NetworkManagement::IpHelper::*,
+    System::{Performance::*, SystemInformation::*},
+};
 use windows::core::w;
 
 #[test]
 // HW-01: about one sample a second, CPU as a percentage.
 fn samples_arrive_about_once_a_second_with_cpu_in_percent() {
-    let source = HardwareSampler::source(NetworkSelection::DefaultRoute);
+    let source = HardwareSampler::source();
     let (send, receive) = mpsc::channel();
     // Timestamp on the source worker so delayed receiver scheduling cannot
     // compress the apparent gap between two independently published samples.
@@ -45,7 +48,7 @@ fn samples_arrive_about_once_a_second_with_cpu_in_percent() {
 #[test]
 // HW-03: available memory in MB and installed memory in MB.
 fn memory_matches_windows() {
-    let mut sampler = HardwareSampler::new(NetworkSelection::DefaultRoute).unwrap();
+    let mut sampler = HardwareSampler::new().unwrap();
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -161,7 +164,7 @@ impl Drop for Reference {
 #[ignore = "requires a hardware D3D11 device and briefly runs offscreen GPU work"]
 // HW-02: compare steady active samples against a separate PDH wildcard query.
 fn active_gpu_load_matches_the_wildcard_query() {
-    let mut sampler = HardwareSampler::new(NetworkSelection::DefaultRoute).unwrap();
+    let mut sampler = HardwareSampler::new().unwrap();
     let load = offscreen::Offscreen::new();
     load.draw_for(Duration::from_secs(1));
     let reference = Reference::start();
@@ -253,29 +256,28 @@ impl Drop for NetworkPdhReference {
 }
 
 #[test]
-// HW-04: NameNetCard is the first Network Interface instance, and rates are bytes/sec from PDH.
-fn network_card_matches_upstream_first_and_reads_pdh_rates() {
-    use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new("powershell.exe")
-        .creation_flags(0x0800_0000)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "([System.Diagnostics.PerformanceCounterCategory]::new('Network Interface')).GetInstanceNames() | Select-Object -First 1",
-        ])
-        .output()
-        .expect("PowerShell query for Network Interface instances");
-    assert!(output.status.success());
-    let expected_card = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-
-    let mut sampler = HardwareSampler::new(NetworkSelection::UpstreamFirst).unwrap();
+// HW-04: NameNetCard is the card Windows sends internet traffic through, and rates are bytes/sec.
+fn network_card_carries_the_route_and_reads_pdh_rates() {
+    let mut sampler = HardwareSampler::new().unwrap();
     let initial = sampler.sample().unwrap();
-    assert_eq!(initial.name_net_card, expected_card);
+    let mut index = 0;
+    // SAFETY: writable outputs that outlive the calls. No packet is sent.
+    let expected = unsafe {
+        (GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &mut index) == 0).then(|| {
+            let mut card = MIB_IF_ROW2 {
+                InterfaceIndex: index,
+                ..Default::default()
+            };
+            GetIfEntry2(&mut card).ok().unwrap();
+            let name = String::from_utf16_lossy(&card.Description);
+            name.trim_end_matches('\0').to_owned()
+        })
+    };
+    if let Some(expected) = expected {
+        let letters = |name: &str| name.replace(|c: char| !c.is_alphanumeric(), "");
+        let card = initial.name_net_card.as_deref().unwrap();
+        assert_eq!(letters(card), letters(&expected));
+    }
 
     if let Some(card) = initial.name_net_card.as_deref() {
         let reference = NetworkPdhReference::start(card);
@@ -307,21 +309,19 @@ fn active_network_download_matches_byte_rates() {
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
 
-    let mut sampler = HardwareSampler::new(NetworkSelection::DefaultRoute).unwrap();
+    let mut sampler = HardwareSampler::new().unwrap();
     let card = sampler
         .sample()
         .unwrap()
         .name_net_card
         .expect("active default-route network interface required");
     let reference = NetworkPdhReference::start(&card);
-    let mut probe = lively_sysinfo::hardware::NetworkProbe::new(&card).unwrap();
 
     let addr = ("speed.cloudflare.com", 80u16)
         .to_socket_addrs()
         .expect("resolve download host")
         .next()
         .expect("no address resolved");
-    let (octets_before_down, octets_before_up) = probe.octets().unwrap();
     let started = Instant::now();
     sampler.sample().unwrap();
     let _ = reference.read();
@@ -350,12 +350,9 @@ fn active_network_download_matches_byte_rates() {
     let elapsed = started.elapsed().as_secs_f64();
     let sample = sampler.sample().unwrap();
     let (ref_down, ref_up) = reference.read();
-    let (octets_after_down, octets_after_up) = probe.octets().unwrap();
-    let if_down = (octets_after_down.saturating_sub(octets_before_down)) as f64 / elapsed;
-    let if_up = (octets_after_up.saturating_sub(octets_before_up)) as f64 / elapsed;
 
     eprintln!(
-        "HW-04 card={card} downloaded={downloaded}B elapsed={elapsed:.2}s sample=({:.1}, {:.1}) pdh=({ref_down:.1}, {ref_up:.1}) if=({if_down:.1}, {if_up:.1})",
+        "HW-04 card={card} downloaded={downloaded}B elapsed={elapsed:.2}s sample=({:.1}, {:.1}) pdh=({ref_down:.1}, {ref_up:.1})",
         sample.current_net_down, sample.current_net_up
     );
     assert!(downloaded >= 200_000, "download too small: {downloaded}");
@@ -370,12 +367,5 @@ fn active_network_download_matches_byte_rates() {
         "sample down {:.1} differed from PDH {:.1}",
         sample.current_net_down,
         ref_down
-    );
-    let if_tol = (if_down * 0.35).max(16384.0);
-    assert!(
-        (sample.current_net_down - if_down).abs() <= if_tol,
-        "sample down {:.1} differed from GetIfEntry2 {:.1}",
-        sample.current_net_down,
-        if_down
     );
 }
