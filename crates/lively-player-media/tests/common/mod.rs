@@ -1,6 +1,5 @@
 //! Test support: media generated with Media Foundation and WIC, a driver for
-//! the player process and window inspection. Used by the tests and by
-//! `examples/media_bench.rs`.
+//! the player process and window inspection. Used by the tests.
 #![allow(dead_code)]
 
 use lively_models::IpcMessage;
