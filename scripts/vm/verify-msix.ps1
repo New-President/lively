@@ -58,11 +58,27 @@ function Find-Card([IntPtr]$Ui, [string]$Title) {
     [Windows.Forms.SendKeys]::SendWait('^a' + $Title)
     Wait-Cond "the card '$Title'" { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -eq $Title -and $_.ControlType -ne 'ControlType.Edit' -and $_.Rect.Width -gt 0 } | Select-Object -First 1 } -Seconds 30 -PollMs 1000
 }
-# The file Explorer was asked to show as the desktop picture.
-function Get-DesktopSource {
-    $bytes = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TranscodedImageCache -ErrorAction SilentlyContinue).TranscodedImageCache
-    if ($bytes) { ([Text.Encoding]::Unicode.GetString($bytes, 24, $bytes.Length - 24) -split "`0")[0] }
+# The files Windows says it shows as desktop pictures, asked from outside the package. The registry's
+# TranscodedImageCache does not change when a picture is set for one display.
+Add-Type -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+[ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")] class PictureClass { }
+[ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B")]
+interface IPicture {
+    void Set([MarshalAs(UnmanagedType.LPWStr)] string monitor, [MarshalAs(UnmanagedType.LPWStr)] string path);
+    [return: MarshalAs(UnmanagedType.LPWStr)] string Get([MarshalAs(UnmanagedType.LPWStr)] string monitor);
+    [return: MarshalAs(UnmanagedType.LPWStr)] string Monitor(uint index);
+    uint Count();
 }
+public static class Picture {
+    public static string[] All() {
+        var p = (IPicture)new PictureClass(); var l = new List<string>();
+        for (uint i = 0; i < p.Count(); i++) l.Add(p.Get(p.Monitor(i)));
+        return l.ToArray();
+    }
+}
+"@
+function Get-DesktopSource { [string]@([Picture]::All())[0] }
 function Get-CommandLines([string]$Name) {
     @(Get-CimInstance Win32_Process -Filter "Name='$Name'" | ForEach-Object CommandLine | Where-Object { $_ })
 }
