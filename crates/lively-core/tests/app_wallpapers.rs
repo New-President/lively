@@ -201,3 +201,35 @@ fn godot_engine_and_unity_play_dialog_wallpapers() {
         core.shut_down().await;
     });
 }
+
+#[test]
+#[ignore = "starts processes and needs an audio output; build the examples and lively-watchdog first"]
+// APP-06: the volume reaches a program that opens its audio session after its window, and
+// again when it opens another one.
+fn program_volume_reaches_a_late_audio_session() {
+    let data = Data::new(1, |settings| {
+        settings.wallpaper_wait_time = 5000;
+    });
+    let folder = install_fixture(&data, "late", APP, "--audio-after-ms 1000");
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "AppVolume", &[]).await;
+        core.set(&folder, 1).await.unwrap();
+        core.wait_running(1).await;
+        let players = core.wait_players("app_fixture.exe", 1).await;
+        let pid = players[0].pid();
+        let volume = || lively_common::platform::volume::application_volume(pid).unwrap();
+        assert_eq!(volume(), None, "the program was faster than the test");
+        core.command(&["app", "--volume", "37"]).await.unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while volume().is_none_or(|volume| (volume - 37.0).abs() > 0.5) {
+            assert!(Instant::now() < deadline, "volume {:?}", volume());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Windows remembers the volume per program: leave none behind.
+        lively_common::platform::volume::set_application_volume(pid, 100.0).unwrap();
+        core.close(1).await.unwrap();
+        players.into_iter().for_each(|player| player.release());
+        core.shut_down().await;
+    });
+}

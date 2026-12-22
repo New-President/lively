@@ -5,7 +5,27 @@
 //! - `--godot`: creates a decoy window plus an `Engine` class window
 //! - `--unity-dialog`: creates a dialog with a `"Play!"` button that spawns the game window
 //! - `--with-menu`: attaches a Win32 menu bar to the main window
+//! - `--audio-after-ms <ms>`: opens an audio session, which never plays, after the window
 //! - `--heartbeat <path>`: writes an incrementing counter every 50 ms on a worker thread
+/// Initialises a stream on the default output without starting it, and keeps it.
+#[cfg(windows)]
+fn silent_session() -> windows::core::Result<()> {
+    use windows::Win32::{Media::Audio::*, System::Com::*};
+    // SAFETY: ordinary COM calls on this thread, which keeps every interface until the end.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let output = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let client: IAudioClient = output.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None)?;
+        CoTaskMemFree(Some(format.cast()));
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -43,6 +63,13 @@ fn main() -> anyhow::Result<()> {
                 let _ = std::fs::write(&heartbeat, ticks.to_string());
                 std::thread::sleep(Duration::from_millis(50));
             }
+        });
+    }
+
+    if let Some(ms) = value("--audio-after-ms").and_then(|s| s.parse::<u64>().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            silent_session().unwrap();
         });
     }
 

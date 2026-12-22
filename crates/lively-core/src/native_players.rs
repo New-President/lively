@@ -6,6 +6,7 @@
 use crate::{child::Windowless, player_host::Job};
 use lively_models::{IpcMessage, LivelyCloseCmd};
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
+use lively_sysinfo::mixer::ProgramVolume;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -427,6 +428,10 @@ async fn process(
     let mut dismissed_dialog = None;
     let mut captures = BTreeMap::<String, Instant>::new();
     let mut lines_open = output.is_some();
+    let (opened, mut sessions) = mpsc::unbounded_channel();
+    let mut mixer = ProgramVolume::new(pid, move || {
+        let _ = opened.send(());
+    });
     let end = loop {
         let wake = if ready {
             captures.values().copied().min()
@@ -449,8 +454,8 @@ async fn process(
                     Some(command) => command,
                 };
                 if dispatch_non_protocol(id, options, &command, emit, |volume| {
-                    // No audio session yet is not an error.
-                    let _ = lively_common::platform::volume::set_application_volume(pid, volume);
+                    // Without an output there is nothing to set yet.
+                    let _ = mixer.set(volume);
                 }) {
                     continue;
                 }
@@ -486,6 +491,9 @@ async fn process(
                         error(emit, id, format!("player input: {failure}"));
                     }
                 }
+            }
+            Some(()) = sessions.recv() => {
+                let _ = mixer.apply();
             }
             line = async {
                 match output.as_mut() {

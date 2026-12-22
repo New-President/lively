@@ -160,7 +160,7 @@ fn render_device(
     unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }
 }
 
-fn device_id_string(device: &IMMDevice) -> windows::core::Result<String> {
+pub(crate) fn device_id_string(device: &IMMDevice) -> windows::core::Result<String> {
     // SAFETY: GetId allocates with the COM task allocator; freed immediately after copying.
     unsafe {
         let id = device.GetId()?;
