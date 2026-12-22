@@ -670,12 +670,16 @@ fn busy(state: &mut State, on: bool) {
         let _ = runner.send(if on { "LM SHOWBUSY" } else { "LM HIDEBUSY" });
     }
 }
-/// How long the dialog may stay unanswered. The variable exists for the timeout test.
+/// How long the dialog may stay unanswered. The timeout test shortens it in a debug build.
 fn choosing_limit() -> Duration {
-    std::env::var("LIVELY_PREVIEW_TIMEOUT_MS")
+    #[cfg(debug_assertions)]
+    if let Some(limit) = std::env::var("LIVELY_PREVIEW_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.parse().ok())
-        .map_or(Duration::from_secs(600), Duration::from_millis)
+    {
+        return Duration::from_millis(limit);
+    }
+    Duration::from_secs(600)
 }
 fn check(cancel: &AtomicBool) -> anyhow::Result<()> {
     anyhow::ensure!(!cancel.load(Ordering::Acquire), "preview cancelled");

@@ -1720,7 +1720,10 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
     if owner == 0 {
         return;
     }
-    let override_url = std::env::var("LIVELY_CHANGELOG_URL").ok();
+    // Only the window test sets this.
+    let override_url = cfg!(debug_assertions)
+        .then(|| std::env::var("LIVELY_CHANGELOG_URL").ok())
+        .flatten();
     let url = lively_ui::webview::changelog_url(
         state.context.beta_build,
         state.settings.application_theme,

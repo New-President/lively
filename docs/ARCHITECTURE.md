@@ -271,6 +271,8 @@ Reasons for differences named above:
 | `LIVELY_UPDATE_LOOPBACK_URL` | local update server; needs the feature `test-loopback-updater` |
 
 `LIVELY_WEB_TEST_*` are fault switches that work only in debug builds of the web player.
+So do `LIVELY_TEST_BUNDLE_DIR`, `LIVELY_TEST_SPLASH` and `LIVELY_PREVIEW_TIMEOUT_MS` in
+the core and `LIVELY_CHANGELOG_URL` in the UI.
 
 ## Opt-in tests
 

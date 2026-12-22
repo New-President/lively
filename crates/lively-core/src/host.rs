@@ -273,7 +273,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         let mut state = State::open_profile(profile.clone(), no_desktop)?;
         prepare_directories(&mut state, &profile.data_dir)?;
-        let bundle_root = if state.private_profile {
+        let bundle_root = if cfg!(debug_assertions) && state.private_profile {
             std::env::var_os("LIVELY_TEST_BUNDLE_DIR").map(PathBuf::from)
         } else {
             None

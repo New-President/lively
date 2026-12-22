@@ -209,16 +209,16 @@ pub fn first_run_or_update(state: &mut State, application: &Path) -> anyhow::Res
         return Ok(());
     }
     #[cfg(windows)]
-    let show_splash =
-        plan.splash || (state.private_profile && std::env::var_os("LIVELY_TEST_SPLASH").is_some());
+    let test_splash = (cfg!(debug_assertions) && state.private_profile)
+        .then(|| std::env::var_os("LIVELY_TEST_SPLASH"))
+        .flatten();
     #[cfg(windows)]
-    let _splash = show_splash.then(crate::splash::Splash::show);
+    let _splash = (plan.splash || test_splash.is_some()).then(crate::splash::Splash::show);
     install_bundles(state, application)?;
     #[cfg(windows)]
-    if state.private_profile
-        && let Some(delay_ms) = std::env::var_os("LIVELY_TEST_SPLASH")
-            .and_then(|v| v.to_str().and_then(|s| s.parse::<u64>().ok()))
-            .filter(|&ms| ms > 0)
+    if let Some(delay_ms) = test_splash
+        .and_then(|v| v.to_str().and_then(|s| s.parse::<u64>().ok()))
+        .filter(|&ms| ms > 0)
     {
         std::thread::sleep(std::time::Duration::from_millis(delay_ms.min(5000)));
     }
