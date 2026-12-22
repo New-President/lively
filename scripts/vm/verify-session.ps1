@@ -123,6 +123,11 @@ try {
     $orange = New-PageWallpaper 'orange' ($foot -f 'rgb(230,120,20)')
     $blue = New-PageWallpaper 'blue' ($foot -f 'rgb(20,60,220)')
 
+    $clip = Join-Path $env:TEMP 'clip.avi'
+    New-Clip $clip
+    # A killed app leaves its last theme on the taskbar. Switching one on and off puts it back to normal.
+    Start-Theme 1; Start-Sleep -Seconds 2; Start-Theme 0; Start-Sleep -Seconds 2
+
     # What the taskbar shows for a theme on a page, on both displays.
     function Get-Look {
         param([string]$Page, [int]$Theme)
@@ -130,7 +135,14 @@ try {
         Set-Everywhere $Page
         Start-Theme $Theme
         Start-Sleep -Milliseconds 2200
-        $m = @(Get-BarMeasures)
+        # The new colour fades in, slowly on a busy PC: measure when nothing changes any more.
+        $last = ''; $same = 0; $until = [DateTime]::Now.AddSeconds(15)
+        while ($same -lt 3) {
+            $m = @(Get-BarMeasures); $now = ($m | ForEach-Object { $_.Bar.Text }) -join '|'
+            if ($now -eq $last) { $same++ } else { $same = 0; $last = $now }
+            if ([DateTime]::Now -gt $until) { throw "The taskbar does not come to rest: $now" }
+            Start-Sleep -Milliseconds 250
+        }
         Show-Bars "theme $Theme on $(Split-Path -Leaf $Page)" $m
         Save-Screen "taskbar-$Theme-$(Split-Path -Leaf $Page)"
         foreach ($one in $m) { if ($Page -ne $grey -and $one.Above.Range -lt 200) { throw "The page shows no stripes above the taskbar: $($one.Above.Text)" } }
@@ -226,7 +238,7 @@ try {
     }
     Invoke-Check 'PAUSE-04' {
         $null = Start-Lively
-        Invoke-Cli @('setwp', '--file', (Join-Path $InputDirectory 'sample.mp4'))
+        Invoke-Cli @('setwp', '--file', $clip)
         $null = Wait-Cond 'mpv to play' { (Get-Process mpv -ErrorAction SilentlyContinue) -and (Get-MpvProperty 'pause') -eq $false -and (Get-MpvProperty 'time-pos') -gt 0 } -Seconds 40
         Start-Sleep -Seconds 2
         if (Get-MpvProperty 'pause') { throw 'Paused although the session is not locked' }
@@ -236,18 +248,22 @@ try {
         if ($first -ne $second) { throw "The video ran on from $first to $second" }
         Unlock-Session
         $null = Wait-Cond 'the player to go on' { (Get-MpvProperty 'pause') -eq $false } -Seconds 6
-        $third = Get-MpvProperty 'time-pos'; Start-Sleep -Seconds 1
-        if ((Get-MpvProperty 'time-pos') -eq $third) { throw 'The video stands still after unlocking' }
+        $third = Get-MpvProperty 'time-pos'
+        try { $null = Wait-Cond 'the position to change' { (Get-MpvProperty 'time-pos') -gt $third + 1 } -Seconds 10 } catch { throw "The video stands still at $third s after unlocking" }
         "mpv reported pause=false before, pause=true and the same position ($second s) while locked, and pause=false with a moving picture after unlocking"
     }
     Invoke-Check 'DESK-15' {
         $null = Start-Lively @{ IsRestartAfterLockscreen = $false }
-        Invoke-Cli @('setwp', '--file', (Join-Path $InputDirectory 'sample.mp4'))
+        Invoke-Cli @('setwp', '--file', $clip)
         $old = Wait-Cond 'mpv' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 40
-        Start-Sleep -Seconds 3
-        Stop-Process -Id $old.Id -Force
-        Start-Sleep -Seconds 3
-        if (Get-Process mpv -ErrorAction SilentlyContinue) { throw 'The player came back before the session was locked' }
+        # The core restarts a crashed player three times, after 1, 2 and 4 s. Then it is really gone.
+        $kills = 0; $until = [DateTime]::Now.AddSeconds(50); $quiet = [Diagnostics.Stopwatch]::StartNew()
+        while ($quiet.Elapsed.TotalSeconds -lt 9) {
+            $now = @(Get-Process mpv -ErrorAction SilentlyContinue)
+            if ($now) { Start-Sleep -Milliseconds 700; $now | Stop-Process -Force -ErrorAction SilentlyContinue; $kills++; $quiet.Restart() }
+            if ([DateTime]::Now -gt $until) { throw "The player still came back after $kills kills" }
+            Start-Sleep -Milliseconds 100
+        }
         Lock-Session
         Start-Sleep -Seconds 3
         if (Get-Process mpv -ErrorAction SilentlyContinue) { throw 'The player came back while the session was locked' }
@@ -257,7 +273,7 @@ try {
         $delay = [Math]::Round(($new.StartTime - $unlocked).TotalSeconds, 2)
         if ($delay -lt 0.6 -or $delay -gt 4) { throw "It came back $delay s after unlocking" }
         $null = Wait-Cond 'the video to play' { (Get-MpvProperty 'time-pos') -gt 0 } -Seconds 20
-        "The ended player stayed away for 3 s before and 3 s during the lock, and came back $delay s after unlocking"
+        "Ended $kills times, the player stayed away for 9 s before and 3 s during the lock, and came back $delay s after unlocking"
     }
     # Stops the screensaver as a user does: by moving the mouse.
     function Invoke-Saver {

@@ -285,6 +285,30 @@ addEventListener('mousedown', e => send('mousedown ' + e.clientX + ',' + e.clien
     return $dir
 }
 
+# A video of plain pictures (uncompressed AVI, 10 per second), whose colour and position tell the time.
+function New-Clip {
+    param([string]$Path, [int]$Seconds = 60)
+    $w = 64; $h = 36; $size = $w * $h * 3; $n = $Seconds * 10; $ascii = [Text.Encoding]::ASCII
+    $m = [IO.MemoryStream]::new(); $o = [IO.BinaryWriter]::new($m)
+    $tag = { param($t) $o.Write($ascii.GetBytes($t)) }
+    & $tag 'RIFF'; $o.Write([int](4 + 8 + 192 + 12 + $n * ($size + 8) + 8 + $n * 16)); & $tag 'AVI '
+    & $tag 'LIST'; $o.Write(192); & $tag 'hdrl'; & $tag 'avih'; $o.Write(56)
+    foreach ($v in 100000, ($size * 10), 0, 0x10, $n, 0, 1, $size, $w, $h, 0, 0, 0, 0) { $o.Write([int]$v) }
+    & $tag 'LIST'; $o.Write(116); & $tag 'strl'; & $tag 'strh'; $o.Write(56); & $tag 'vids'; & $tag 'DIB '
+    foreach ($v in 0, 0, 0, 1, 10, 0, $n, $size, -1, 0) { $o.Write([int]$v) }
+    foreach ($v in 0, 0, $w, $h) { $o.Write([int16]$v) }
+    & $tag 'strf'; $o.Write(40); foreach ($v in 40, $w, $h) { $o.Write([int]$v) }; $o.Write([int16]1); $o.Write([int16]24)
+    foreach ($v in 0, $size, 0, 0, 0, 0) { $o.Write([int]$v) }
+    & $tag 'LIST'; $o.Write([int](4 + $n * ($size + 8))); & $tag 'movi'
+    $frame = [byte[]]::new($size)
+    foreach ($i in 0..($n - 1)) {
+        if ($i % 10 -eq 0) { $v = [byte](40 + ($i / 10 * 37) % 200); for ($k = 0; $k -lt $size; $k += 3) { $frame[$k] = 200; $frame[$k + 1] = $v; $frame[$k + 2] = 60 } }
+        & $tag '00db'; $o.Write($size); $o.Write($frame)
+    }
+    & $tag 'idx1'; $o.Write([int]($n * 16))
+    foreach ($i in 0..($n - 1)) { & $tag '00db'; $o.Write(0x10); $o.Write([int](4 + $i * ($size + 8))); $o.Write($size) }
+    [IO.File]::WriteAllBytes($Path, $m.ToArray())
+}
 function Stop-Lively {
     Get-Process -Name 'Lively', 'Lively.UI', 'Lively.Watchdog', 'Lively.Player.*', 'mpv' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     [Guest]::RefreshDesktop() # a killed app cannot clear its last picture
