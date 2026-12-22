@@ -71,6 +71,7 @@ try {
     Invoke-Admin 'trust' "certutil -addstore TrustedPeople '$InputDirectory\lively-test.cer'; New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force | Out-Null; Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' AllowAllTrustedApps 1"
     $webview = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
     if (-not (Test-Path "$webview\*\msedgewebview2.exe")) {
+        Stop-EdgeUpdate
         Invoke-Admin 'webview' "`$p = Start-Process '$InputDirectory\webview-offline.exe' '/silent /install' -PassThru -Wait; `"exit `$(`$p.ExitCode)`""
         $null = Wait-Cond 'the WebView2 runtime' { Test-Path "$webview\*\msedgewebview2.exe" } -Seconds 240 -PollMs 1000
     }

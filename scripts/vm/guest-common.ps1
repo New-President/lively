@@ -58,6 +58,8 @@ public static class Guest {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint a, uint n, string s, uint f);
     public static void RefreshDesktop() { SystemParametersInfoW(20, 0, null, 1); }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
+    public static bool SendSettingChange(string what) { IntPtr r; return SendMessageTimeoutW((IntPtr)0xffff, 0x1A, IntPtr.Zero, what, 2, 2000, out r) != IntPtr.Zero; }
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     public static string ClassOf(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
@@ -179,6 +181,11 @@ function Request-Host {
     $null = & $script:RpcTool "info-set guestinfo.lively.request $number $What" 2>&1
     $null = Wait-Cond "the host to answer '$What'" { "$(& $script:RpcTool 'info-get guestinfo.lively.reply' 2>&1)" -eq $number } -Seconds $Seconds -PollMs 200
 }
+# Windows updates its Edge at the first start, and any WebView2 setup waits minutes for that. Only the
+# update of what is there is switched off; installing stays possible.
+function Stop-EdgeUpdate {
+    Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c reg add HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate /v UpdateDefault /t REG_DWORD /d 0 /f & taskkill /f /im MicrosoftEdgeUpdate.exe /im MicrosoftEdge_X64*'
+}
 # Install the candidate if it is not there yet, and find its programs.
 function Install-Candidate {
     param([string]$InputDirectory)
@@ -188,6 +195,7 @@ function Install-Candidate {
     }
     $app = & $find
     if (-not $app) {
+        Stop-EdgeUpdate
         $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
         if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
         $app = & $find
