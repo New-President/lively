@@ -589,14 +589,18 @@ async fn idle_connected_thread_cpu() {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let before = cpu();
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let delta = cpu() - before;
-    eprintln!(
-        "idle IPC thread CPU over 3 seconds: {} microseconds",
-        delta / 10
-    );
-    assert_eq!(delta, 0, "idle IPC thread consumed measurable CPU");
+    // Windows charges a whole 15.6 ms tick to the thread that is running when it ends, so one
+    // window can blame an idle thread on a busy machine. A polling thread is charged in all.
+    let mut charged = Vec::new();
+    for _ in 0..5 {
+        let before = cpu();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        charged.push(cpu() - before);
+        if charged.last() == Some(&0) {
+            break;
+        }
+    }
+    assert_eq!(charged.last(), Some(&0), "idle IPC thread used {charged:?}");
     drop(channel);
     stop.send(()).unwrap();
     task.await.unwrap();

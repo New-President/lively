@@ -75,8 +75,25 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
     );
     send(&mut input, json!({"id":"test","msg":{"Type":10,"Info":{}}}));
     send(&mut input, json!({"id":"test","audio":[0,0.5]}));
+    // A paused page runs nothing, so it must have received everything before the pause.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut received = Value::Null;
+    while received != 4 {
+        assert!(Instant::now() < deadline, "page received only {received}");
+        send(
+            &mut input,
+            json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"new Promise(r=>setTimeout(()=>r(got.size),50))","awaitPromise":true,"returnByValue":true}}),
+        );
+        received = loop {
+            let line = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            assert_ne!(v["msg"]["Category"], 1, "{line}");
+            if v["msg"]["devtools"] == "Runtime.evaluate" {
+                break v["msg"]["result"]["result"]["value"].clone();
+            }
+        };
+    }
     send(&mut input, json!({"id":"test","msg":{"Type":7}}));
-    std::thread::sleep(Duration::from_millis(500));
     let screenshot = dir.path().join("proof.png");
     let capture = |input: &mut std::process::ChildStdin, path: &std::path::Path, success| {
         send(
