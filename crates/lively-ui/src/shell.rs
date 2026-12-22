@@ -63,6 +63,29 @@ fn without_verbatim_prefix(path: &std::path::Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }
 
+/// Whether Windows shows animations in windows ("Animation effects" in its settings).
+#[cfg(windows)]
+pub fn animations_enabled() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut enabled = windows::core::BOOL(1);
+    // SAFETY: the query writes one BOOL into `enabled`.
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    enabled.as_bool()
+}
+#[cfg(not(windows))]
+pub fn animations_enabled() -> bool {
+    true
+}
+
 /// LIB-14: whether the UI process runs elevated as administrator (drag-and-drop unavailable).
 pub fn is_elevated() -> bool {
     #[cfg(windows)]

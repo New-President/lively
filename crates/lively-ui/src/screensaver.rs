@@ -324,6 +324,8 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub tiles: Vec<Tile>,
+    /// The wallpaper tab: what runs on each display now.
+    pub wallpapers: Vec<Tile>,
     /// Whether the Remove button is enabled.
     pub can_remove: bool,
     /// The layout file could not be read; the tab shows it as empty and refuses
@@ -369,6 +371,15 @@ pub fn apply(paths: &lively_common::CommonPaths, request: &Request) -> Result<Vi
     let factory = lively_common::factories::WallpaperLibraryFactory {
         paths: paths.clone(),
     };
+    let wallpapers = tiles(
+        &mut layouts,
+        ScreensaverType::wallpaper,
+        request.wallpaper_arrangement,
+        arrangement,
+        &request.displays,
+        &request.running,
+        |_| Ok(Pictures::default()),
+    );
     // Dropped entries are not stored: reading the folders again is not a change.
     let tiles = tiles(
         &mut layouts,
@@ -391,6 +402,7 @@ pub fn apply(paths: &lively_common::CommonPaths, request: &Request) -> Result<Vi
         selected.is_some_and(|selected| can_remove(&layouts, request.kind, arrangement, selected));
     Ok(View {
         tiles,
+        wallpapers,
         can_remove,
         warning,
     })

@@ -2,6 +2,7 @@
 import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, Palette, ProgressIndicator } from "std-widgets.slint";
 import { Card } from "settings.slint";
 import { UiText } from "text.slint";
+import { HoverTip } from "tip.slint";
 
 export struct TileRow {
     titles: [string],
@@ -15,6 +16,115 @@ export struct TileRow {
     active: [bool],
 }
 
+// The first-time tip under the control-panel button (UI-10). Part of the page and not a
+// popup window, so that it takes neither the focus nor a press meant for something else.
+component Callout inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> close;
+    in property <bool> right-to-left;
+    // Where the beak points, from the left edge.
+    in property <length> beak: 40px;
+    callback closed();
+    width: 300px;
+    height: max(58px, content.preferred-height + 28px);
+    accessible-role: region;
+    accessible-label: root.title;
+    accessible-description: root.text;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 8px;
+    Image { source: @image-url("beak.svg"); colorize: Palette.border; x: root.beak - 8px; y: -8px; width: 16px; height: 8px; }
+    Image { source: @image-url("beak.svg"); colorize: Palette.alternate-background; x: root.beak - 8px; y: -7px; width: 16px; height: 8px; }
+    TouchArea { }
+    content := VerticalLayout {
+        x: 14px;
+        y: 14px;
+        width: root.width - 62px;
+        height: self.preferred-height;
+        spacing: 4px;
+        Text { text: root.title; font-weight: 600; wrap: word-wrap; horizontal-alignment: root.right-to-left ? right : left; }
+        Text { text: root.text; wrap: word-wrap; horizontal-alignment: root.right-to-left ? right : left; accessible-live-region: polite; }
+    }
+    Button {
+        text: "×";
+        width: 32px;
+        x: root.width - self.width - 8px;
+        y: 10px;
+        accessible-label: root.close;
+        clicked => { root.closed(); }
+    }
+}
+
+// Opens the control panel; a badge counts the displays with a wallpaper, and the button hops
+// once when a wallpaper starts (UI-09).
+component ControlPanelButton inherits Rectangle {
+    in property <UiText> text;
+    in property <int> count;
+    in property <int> hops;
+    in property <length> row-width;
+    in-out property <bool> tip;
+    callback clicked();
+    property <string> running: root.text.right-to-left
+        ? root.text.active-wallpapers + " " + root.count
+        : root.count + " " + root.text.active-wallpapers;
+    // Only a new hop moves this; nothing is animated afterwards.
+    property <float> hop: root.hops;
+    animate hop { duration: 700ms; }
+    width: caption.preferred-width + 24px + (root.count > 0 ? badge-width + 7px : 0px);
+    property <length> badge-width: max(18px, count-text.preferred-width + 10px);
+    height: max(button.min-height, button.preferred-height);
+    Rectangle {
+        y: -6px * abs(sin(root.hop * 180deg));
+        height: parent.height;
+        button := Button {
+            width: 100%;
+            height: 100%;
+            accessible-label: root.count > 0 ? root.text.control-panel + ", " + root.running : root.text.control-panel;
+            clicked => { root.clicked(); }
+        }
+        caption := Text {
+            x: root.text.right-to-left && root.count > 0 ? root.badge-width + 19px : 12px;
+            height: 100%;
+            text: root.text.control-panel;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Rectangle {
+            visible: root.count > 0;
+            x: root.text.right-to-left ? 7px : parent.width - self.width - 7px;
+            y: (parent.height - self.height) / 2;
+            width: root.badge-width;
+            height: 18px;
+            border-radius: 9px;
+            background: Palette.accent-background;
+            count-text := Text {
+                text: root.count;
+                font-size: 11px;
+                font-weight: 600;
+                color: Palette.accent-foreground;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+        HoverTip { text: root.count > 0 ? root.running : ""; }
+    }
+    if root.tip: Callout {
+        width: min(300px, root.row-width);
+        x: min(0px, root.row-width - root.x - self.width);
+        y: root.height + 12px;
+        beak: clamp(root.width / 2 - self.x, 8px, self.width - 8px);
+        title: root.text.control-panel;
+        text: root.text.control-panel-tip;
+        close: root.text.close;
+        right-to-left: root.text.right-to-left;
+        closed => { root.tip = false; }
+    }
+}
+
 export component LibraryPage inherits Rectangle {
     in property <UiText> text;
     in property <[TileRow]> tiles;
@@ -22,6 +132,8 @@ export component LibraryPage inherits Rectangle {
     in property <bool> core-busy;
     in property <bool> picking;
     in property <int> wallpaper-count;
+    in property <int> hops;
+    in-out property <bool> control-panel-tip;
     callback action(string, string);
     callback open-page(string);
     callback search(string);
@@ -35,10 +147,16 @@ export component LibraryPage inherits Rectangle {
             padding: 0;
             LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
             if !root.picking: HorizontalBox {
+                // The tip lies over the grid.
+                z: 1;
                 padding: 0;
                 Button { text: root.text.add-wallpaper; clicked => { root.open-page("Add wallpaper"); } }
-                Button {
-                    text: root.wallpaper-count > 0 ? root.text.control-panel + " (" + root.wallpaper-count + ")" : root.text.control-panel;
+                ControlPanelButton {
+                    text: root.text;
+                    count: root.wallpaper-count;
+                    hops: root.hops;
+                    row-width: parent.width;
+                    tip <=> root.control-panel-tip;
                     clicked => { root.open-page("Control panel"); }
                 }
                 Rectangle { horizontal-stretch: 1; }

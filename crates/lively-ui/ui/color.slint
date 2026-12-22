@@ -1,0 +1,217 @@
+// The colour picker of a wallpaper property (PROP-28), after upstream's ColorPickerButton:
+// a colour field, a hue slider and a hex input. No alpha: upstream
+// switches it off, and the properties store "#RRGGBB".
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+
+export global Hex {
+    // "#RRGGBB" to its colour, `transparent` for anything else. Set by Rust, because Slint
+    // cannot take a string apart.
+    pure callback parse(string) -> color;
+    pure callback format(color) -> string;
+}
+
+component Ring inherits Rectangle {
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #00000099;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        border-width: 2px;
+        border-color: white;
+    }
+}
+
+// Around its parent, with a gap.
+component FocusRing inherits Rectangle {
+    in property <length> radius: 6px;
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: Palette.foreground;
+        border-radius: root.radius;
+    }
+}
+
+component Flyout inherits Rectangle {
+    in property <string> label;
+    in property <string> hue-label;
+    in property <color> initial;
+    callback live(string);
+    callback done(string);
+
+    // The colour is kept as hue (0-360), saturation and value (0-1): grey and black have no
+    // hue of their own and would lose it.
+    property <float> hue;
+    property <float> saturation;
+    property <float> value;
+    property <color> current;
+    property <string> hex: Hex.format(root.current);
+
+    function take(color: color) {
+        root.current = color;
+        let parts = color.to-hsv();
+        root.value = parts.value;
+        if parts.value > 0 { root.saturation = parts.saturation; }
+        if parts.value > 0 && parts.saturation > 0 { root.hue = parts.hue; }
+    }
+    function moved(hue: float, saturation: float, value: float) {
+        root.hue = clamp(hue, 0, 360);
+        root.saturation = clamp(saturation, 0, 1);
+        root.value = clamp(value, 0, 1);
+        root.current = hsv(root.hue, root.saturation, root.value);
+        hex-input.text = root.hex;
+        root.live(root.hex);
+    }
+    function finish() {
+        hex-input.text = root.hex;
+        root.done(root.hex);
+    }
+
+    init => {
+        root.take(root.initial);
+        hex-input.text = root.hex;
+        field.focus();
+    }
+
+    background: Palette.background;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 8px;
+    // Presses between the controls stay here.
+    TouchArea { }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 12px;
+        field := FocusScope {
+            width: 256px;
+            height: 160px;
+            accessible-role: slider;
+            accessible-label: root.label;
+            accessible-value: root.hex;
+            accessible-action-increment => { root.moved(root.hue, root.saturation, root.value + 0.05); root.finish(); }
+            accessible-action-decrement => { root.moved(root.hue, root.saturation, root.value - 0.05); root.finish(); }
+            key-pressed(event) => {
+                let step = event.modifiers.shift ? 0.1 : 0.01;
+                if event.text == Key.LeftArrow { root.moved(root.hue, root.saturation - step, root.value); return accept; }
+                if event.text == Key.RightArrow { root.moved(root.hue, root.saturation + step, root.value); return accept; }
+                if event.text == Key.UpArrow { root.moved(root.hue, root.saturation, root.value + step); return accept; }
+                if event.text == Key.DownArrow { root.moved(root.hue, root.saturation, root.value - step); return accept; }
+                reject
+            }
+            key-released(event) => {
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow { root.finish(); return accept; }
+                reject
+            }
+            Rectangle { background: hsv(root.hue, 1, 1); border-radius: 4px; }
+            Rectangle { background: @linear-gradient(90deg, #ffffffff, #ffffff00); border-radius: 4px; }
+            Rectangle { background: @linear-gradient(180deg, #00000000, #000000ff); border-radius: 4px; }
+            if field.has-focus: FocusRing { }
+            Ring { x: root.saturation * parent.width - 8px; y: (1 - root.value) * parent.height - 8px; background: root.current; }
+            field-area := TouchArea {
+                function pick() { root.moved(root.hue, self.mouse-x / self.width, 1 - self.mouse-y / self.height); }
+                mouse-cursor: crosshair;
+                moved => { if self.pressed { self.pick(); } }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { field.focus(); self.pick(); }
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.finish(); }
+                }
+            }
+        }
+        hue-slider := FocusScope {
+            height: 16px;
+            accessible-role: slider;
+            accessible-label: root.hue-label;
+            accessible-value: round(root.hue) + "°";
+            accessible-value-minimum: 0;
+            accessible-value-maximum: 360;
+            accessible-value-step: 1;
+            accessible-action-increment => { root.moved(root.hue + 5, root.saturation, root.value); root.finish(); }
+            accessible-action-decrement => { root.moved(root.hue - 5, root.saturation, root.value); root.finish(); }
+            key-pressed(event) => {
+                let step = event.modifiers.shift ? 10 : 1;
+                if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.moved(root.hue - step, root.saturation, root.value); return accept; }
+                if event.text == Key.RightArrow || event.text == Key.UpArrow { root.moved(root.hue + step, root.saturation, root.value); return accept; }
+                reject
+            }
+            key-released(event) => {
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow { root.finish(); return accept; }
+                reject
+            }
+            Rectangle {
+                y: 2px;
+                height: 12px;
+                border-radius: 6px;
+                background: @linear-gradient(90deg, #f00 0%, #ff0 16.67%, #0f0 33.33%, #0ff 50%, #00f 66.67%, #f0f 83.33%, #f00 100%);
+            }
+            if hue-slider.has-focus: FocusRing { radius: 10px; }
+            Ring { x: root.hue / 360 * (parent.width - 16px); background: hsv(root.hue, 1, 1); }
+            TouchArea {
+                function pick() { root.moved((self.mouse-x - 8px) / (self.width - 16px) * 360, root.saturation, root.value); }
+                moved => { if self.pressed { self.pick(); } }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { hue-slider.focus(); self.pick(); }
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.finish(); }
+                }
+            }
+        }
+        hex-input := LineEdit {
+            accessible-label: "Hex";
+            edited(text) => {
+                let parsed = Hex.parse(text);
+                if parsed != transparent {
+                    root.take(parsed);
+                    root.live(root.hex);
+                }
+            }
+            accepted => { root.finish(); }
+        }
+    }
+}
+
+// The button with the current colour; it opens the picker below itself.
+export component ColorButton inherits Rectangle {
+    in property <string> label;
+    in property <string> hue-label;
+    in property <color> chosen;
+    // The colour while it is being chosen, and the final one.
+    callback live(string);
+    callback done(string);
+    width: 56px;
+    min-height: button.min-height;
+    button := Button {
+        width: 100%;
+        height: 100%;
+        accessible-label: root.hue-label + " " + root.label;
+        clicked => { popup.show(); }
+    }
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: parent.height - 12px;
+        border-width: 1px;
+        border-color: Palette.border;
+        border-radius: 3px;
+        background: root.chosen;
+    }
+    popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        y: root.height + 4px;
+        Flyout {
+            label: root.label;
+            hue-label: root.hue-label;
+            initial: root.chosen;
+            live(hex) => { root.live(hex); }
+            done(hex) => { root.done(hex); }
+        }
+    }
+}

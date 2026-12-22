@@ -66,6 +66,80 @@ fn send(app: &App, action: saver::Action) {
     app.send(command);
 }
 
+/// The drawn display: where it is, its number, and its name, size and device as the tooltip.
+pub fn display_tile(
+    display: &lively_models::DisplayMonitor,
+    place: saver::Placement,
+) -> DisplayTile {
+    DisplayTile {
+        x: place.x,
+        y: place.y,
+        w: place.width,
+        h: place.height,
+        label: display.index.to_string().into(),
+        tooltip: format!(
+            "{} ({}x{})\n{}",
+            display.display_name.as_deref().unwrap_or_default(),
+            display.bounds.width,
+            display.bounds.height,
+            display.device_id.as_deref().unwrap_or_default()
+        )
+        .into(),
+        primary: display.is_primary,
+        ..Default::default()
+    }
+}
+
+fn display_tiles(
+    displays: &lively_ui::worker::DisplayPictures,
+    arrangement: lively_models::WallpaperArrangement,
+    chosen: usize,
+) -> (Vec<DisplayTile>, f32) {
+    let bounds: Vec<_> = displays.iter().map(|(display, _)| display.bounds).collect();
+    let (placements, aspect) = saver::placements(arrangement, &bounds);
+    let tiles = displays
+        .iter()
+        .zip(placements)
+        .enumerate()
+        .map(|(index, ((display, picture), place))| DisplayTile {
+            has_picture: picture.is_some(),
+            picture: picture
+                .as_ref()
+                .map_or_else(slint::Image::default, ui_model::image),
+            selected: saver::is_selected(arrangement, index, chosen),
+            ..display_tile(display, place)
+        })
+        .collect();
+    (tiles, aspect)
+}
+
+/// Change the drawn displays in place while their number stays: the focused one keeps the focus.
+fn put_tiles(
+    shown: &ModelRc<DisplayTile>,
+    tiles: Vec<DisplayTile>,
+    replace: impl FnOnce(ModelRc<DisplayTile>),
+) {
+    if shown.row_count() != tiles.len() {
+        replace(ModelRc::new(VecModel::from(tiles)));
+        return;
+    }
+    for (index, tile) in tiles.into_iter().enumerate() {
+        shown.set_row_data(index, tile);
+    }
+}
+
+/// Mark the display the user picked in the wallpaper tab at once; saving it follows.
+pub fn mark_wallpaper_display(ui: &MainWindow, chosen: usize) {
+    let tiles = ui.get_wallpaper_tiles();
+    if !ui.get_wallpaper_selectable() || chosen >= tiles.row_count() {
+        return;
+    }
+    for (index, mut tile) in tiles.iter().enumerate() {
+        tile.selected = index == chosen;
+        tiles.set_row_data(index, tile);
+    }
+}
+
 /// Draw what the worker read.
 pub fn show(app: &App, ui: &MainWindow, tab: lively_ui::worker::ScreensaverTab) {
     let state = app.state();
@@ -74,36 +148,21 @@ pub fn show(app: &App, ui: &MainWindow, tab: lively_ui::worker::ScreensaverTab) 
         state.settings.wallpaper_arrangement,
         state.settings.screensaver_arragement,
     );
-    let chosen = selected(&state);
-    let bounds: Vec<_> = tab
-        .tiles
-        .iter()
-        .map(|(display, _)| display.bounds)
-        .collect();
-    let (placements, aspect) = saver::placements(arrangement, &bounds);
-    let tiles: Vec<DisplayTile> = tab
-        .tiles
-        .iter()
-        .zip(placements)
-        .enumerate()
-        .map(|(index, ((display, picture), place))| DisplayTile {
-            x: place.x,
-            y: place.y,
-            w: place.width,
-            h: place.height,
-            label: display.index.to_string().into(),
-            has_picture: picture.is_some(),
-            picture: picture
-                .as_ref()
-                .map_or_else(slint::Image::default, ui_model::image),
-            selected: saver::is_selected(arrangement, index, chosen),
-        })
-        .collect();
-    ui.set_screensaver_selectable(
-        arrangement == lively_models::WallpaperArrangement::per && tiles.len() > 1,
-    );
+    let per = lively_models::WallpaperArrangement::per;
+    let (tiles, aspect) = display_tiles(&tab.tiles, arrangement, selected(&state));
+    ui.set_screensaver_selectable(arrangement == per && tiles.len() > 1);
     ui.set_screensaver_aspect(aspect);
-    ui.set_screensaver_tiles(ModelRc::new(VecModel::from(tiles)));
+    put_tiles(&ui.get_screensaver_tiles(), tiles, |model| {
+        ui.set_screensaver_tiles(model)
+    });
+    // UI-32: the wallpaper tab follows the wallpaper arrangement and the library's display.
+    let arrangement = state.settings.wallpaper_arrangement;
+    let (tiles, aspect) = display_tiles(&tab.wallpapers, arrangement, state.selected_display);
+    ui.set_wallpaper_selectable(arrangement == per && tiles.len() > 1);
+    ui.set_wallpaper_aspect(aspect);
+    put_tiles(&ui.get_wallpaper_tiles(), tiles, |model| {
+        ui.set_wallpaper_tiles(model)
+    });
     ui.set_screensaver_can_remove(tab.can_remove);
     if !tab.warnings.is_empty() {
         ui.set_notification(tab.warnings.join("\n").into());

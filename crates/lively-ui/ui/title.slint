@@ -1,0 +1,29 @@
+// The strip behind the caption buttons (UI-02). `title_bar.rs` lets Windows draw the
+// buttons and handle every press here; nothing opaque may cover them, so the strip has no
+// background: it shows Mica, or the caption colour set by Rust.
+import { Palette } from "std-widgets.slint";
+
+export component TitleStrip inherits Rectangle {
+    in property <string> title;
+    // The window has the focus; an inactive title is dimmed, as in Windows' own.
+    in property <bool> active: true;
+    accessible-role: window-title-bar;
+    accessible-label: root.title;
+    Image {
+        source: @image-url("lively.svg");
+        x: 14px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        opacity: root.active ? 1 : 0.6;
+    }
+    Text {
+        text: root.title;
+        x: 42px;
+        height: 100%;
+        font-size: 12px;
+        vertical-alignment: center;
+        color: Palette.foreground;
+        opacity: root.active ? 1 : 0.6;
+    }
+}

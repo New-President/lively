@@ -254,47 +254,7 @@ pub fn folder(_: isize) -> Result<Option<PathBuf>, UiError> {
     Err(UiError("The native folder picker requires Windows".into()))
 }
 
-#[cfg(windows)]
-pub fn color(owner: isize, initial: &str) -> Result<Option<String>, UiError> {
-    use windows::Win32::{
-        Foundation::{COLORREF, HWND},
-        UI::Controls::Dialogs::*,
-    };
-    let rgb = u32::from_str_radix(initial.trim_start_matches('#'), 16).unwrap_or(0xffffff);
-    let mut custom = [COLORREF(0xffffff); 16];
-    let mut dialog = CHOOSECOLORW {
-        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: HWND(owner as *mut _),
-        rgbResult: COLORREF(((rgb >> 16) & 255) | (rgb & 0xff00) | ((rgb & 255) << 16)),
-        lpCustColors: custom.as_mut_ptr(),
-        Flags: CC_FULLOPEN | CC_RGBINIT,
-        ..Default::default()
-    };
-    // SAFETY: the custom-color buffer and dialog remain valid until the modal
-    // call returns; the owner is a borrowed, live window owned by this process.
-    if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
-        let bgr = dialog.rgbResult.0;
-        return Ok(Some(format!(
-            "#{:02X}{:02X}{:02X}",
-            bgr & 255,
-            (bgr >> 8) & 255,
-            (bgr >> 16) & 255
-        )));
-    }
-    // SAFETY: this error query takes no pointers and uses the current thread.
-    let error = unsafe { CommDlgExtendedError() }.0;
-    if error == 0 {
-        Ok(None)
-    } else {
-        Err(UiError(format!("Color picker failed: 0x{error:08x}")))
-    }
-}
-
 #[cfg(not(windows))]
 pub fn files(_: isize, _: bool, _: &str) -> Result<Vec<PathBuf>, UiError> {
     Err(UiError("The native file picker requires Windows".into()))
-}
-#[cfg(not(windows))]
-pub fn color(_: isize, _: &str) -> Result<Option<String>, UiError> {
-    Err(UiError("The native color picker requires Windows".into()))
 }

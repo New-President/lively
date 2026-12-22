@@ -38,10 +38,7 @@ pub fn apply(app: &App, ui: &MainWindow, event: CoreEvent) {
 fn displays_changed(app: &App) {
     app.send_then(Command::SettingsUi, |app, ui, succeeded| {
         // A display event can arrive on its own, with a new wallpaper-to-display mapping.
-        if succeeded
-            && ui.get_page() == "Control panel"
-            && app.state().settings.screensaver_type == lively_models::ScreensaverType::wallpaper
-        {
+        if succeeded && ui.get_page() == "Control panel" {
             app.send(Command::Running);
         }
     });
@@ -56,7 +53,7 @@ fn wallpapers_changed(app: &App) {
         // A wallpaper set from the tray or the command line points at the control panel too.
         let running = !app.state().running.is_empty();
         if running {
-            first_wallpaper_tip(app, ui, false);
+            first_wallpaper_tip(app, ui);
         }
         let dynamic = app.state().settings.application_theme_background
             == lively_models::AppThemeBackground::dynamic;
@@ -103,6 +100,9 @@ fn restored(app: &App) {
 pub fn watch(window: &MainWindow, app: &App) {
     let handle = app.clone();
     window.window().on_winit_window_event(move |window, event| {
+        if let (WindowEvent::Focused(active), Some(ui)) = (event, handle.window.upgrade()) {
+            ui.set_window_active(*active);
+        }
         match event {
             WindowEvent::DroppedFile(file) => window_library::dropped(&handle, file.clone()),
             WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
@@ -117,6 +117,25 @@ pub fn watch(window: &MainWindow, app: &App) {
         }
         EventResult::Propagate
     });
+}
+
+/// Whether a wallpaper started that was not in the last list, for the control-panel button's
+/// hop (UI-09). Not for one wallpaper duplicated on several displays, as upstream, and not in
+/// the lite interface.
+pub fn started(state: &State, running: &[lively_ipc::desktop::GetWallpapersResponse]) -> bool {
+    let same = |a: &lively_ipc::desktop::GetWallpapersResponse,
+                b: &lively_ipc::desktop::GetWallpapersResponse| {
+        a.lively_info_path == b.lively_info_path
+            && a.screen.as_ref().map(|screen| &screen.device_id)
+                == b.screen.as_ref().map(|screen| &screen.device_id)
+    };
+    state.running_read
+        && state.settings.ui_mode.0 == UI_MODE_NORMAL
+        && !(state.settings.wallpaper_arrangement == lively_models::WallpaperArrangement::duplicate
+            && running.len() > 1)
+        && running
+            .iter()
+            .any(|new| !state.running.iter().any(|old| same(old, new)))
 }
 
 /// The control-panel badge and the marked tiles (UI-09, LIB-43).

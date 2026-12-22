@@ -166,6 +166,8 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("search", "SearchBox.PlaceholderText"),
     ("add_wallpaper", "AddWallpaperDrop.Text"),
     ("control_panel", "ControlPanel.Title"),
+    ("control_panel_tip", "ControlPanel.Subtitle"),
+    ("active_wallpapers", "ActiveWallpapers.Label"),
     ("set", "SetWallpaper.Text"),
     ("customise", "Customise.Text"),
     ("customise_title", "TitleCustomise.Content"),

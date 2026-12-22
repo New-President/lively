@@ -69,6 +69,8 @@ struct State {
     /// read that was under way when the flag was stored can bring the old value back, so the
     /// window also remembers by itself.
     control_panel_tip_shown: bool,
+    /// The running wallpapers were read once: later ones have just started.
+    running_read: bool,
     rules: lively_ipc::settings::AppRulesSettings,
     rules_ready: bool,
     rules_busy: bool,
@@ -322,6 +324,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let window = MainWindow::new()?;
     window.set_running_as_admin(lively_ui::shell::is_elevated());
+    #[cfg(windows)]
+    own_title_bar(&window);
     if args.tray_widget {
         window.set_tray_widget(true);
         position_tray_widget(&window);
@@ -478,8 +482,7 @@ fn connect(window: &MainWindow, app: &App) {
             PickerRequest::Property {
                 name: name.into(),
                 kind: match kind.as_str() {
-                    "color" => PropertyPick::Color,
-                    "eyedropper" => PropertyPick::EyeDropper,
+                    "eyedropper" => PropertyPick::EyeDropper { dark: false },
                     _ => PropertyPick::Folder,
                 },
             },
@@ -526,6 +529,9 @@ fn connect(window: &MainWindow, app: &App) {
     });
     let handle = app.clone();
     window.on_property_live(move |name, text| drag_property(&handle, name.into(), text.into()));
+    let hex = window.global::<Hex>();
+    hex.on_parse(|text| hex_color(&text).unwrap_or_default());
+    hex.on_format(ui_model::hex);
     let handle = app.clone();
     window.on_property_delete(move |name, file| {
         handle.send(Command::DeletePropertyFile {
@@ -577,9 +583,14 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         Reply::Edited(entry) => show_saved(app, ui, entry),
         Reply::Running(running) => {
             let mut state = app.state();
+            let started = window_events::started(&state, &running);
             state.running = running;
+            state.running_read = true;
             window_events::show_running(ui, &state);
             drop(state);
+            if started && lively_ui::shell::animations_enabled() {
+                ui.set_hops(ui.get_hops() + 1);
+            }
             maybe_open_tray_widget_customise(app, ui);
             window_screensaver::refresh(app);
         }
@@ -902,25 +913,18 @@ fn refresh_displays(ui: &MainWindow, state: &State) {
     )));
     ui.set_display_index(state.selected_display as i32);
     if ui.get_page() == "Choose display" {
-        let bounds: Vec<_> = state
+        let displays: Vec<_> = state
             .displays
             .iter()
-            .map(|screen| lively_ui::screensaver::monitor(screen).bounds)
+            .map(lively_ui::screensaver::monitor)
             .collect();
+        let bounds: Vec<_> = displays.iter().map(|display| display.bounds).collect();
         let (positions, aspect) =
             lively_ui::screensaver::placements(lively_models::WallpaperArrangement::per, &bounds);
-        let tiles: Vec<_> = state
-            .displays
+        let tiles: Vec<_> = displays
             .iter()
             .zip(positions)
-            .map(|(screen, position)| DisplayTile {
-                x: position.x,
-                y: position.y,
-                w: position.width,
-                h: position.height,
-                label: screen.index.to_string().into(),
-                ..Default::default()
-            })
+            .map(|(display, position)| window_screensaver::display_tile(display, position))
             .collect();
         ui.set_chooser_tiles(ModelRc::new(VecModel::from(tiles)));
         ui.set_chooser_aspect(aspect);
@@ -1290,6 +1294,7 @@ fn select_display(app: &App, index: i32) {
     };
     if ui.get_page() != "Customise" {
         drop(state);
+        window_screensaver::mark_wallpaper_display(&ui, index);
         app.edit("SelectedDisplay", selected.device_id);
     } else if let (Some(vm), Some(library_root)) = (state.customise.as_ref(), state.library_root())
     {
@@ -1306,9 +1311,6 @@ fn select_display(app: &App, index: i32) {
 }
 
 fn set_wallpaper(app: &App, wallpaper: String, display: String) {
-    // Asked now: the core's change event can show the tip before this reply arrives, and the
-    // reply's own "Completed" must not hide it.
-    let first = !app.state().tip_shown();
     app.send_then(
         Command::SetWallpaper { wallpaper, display },
         move |app, ui, succeeded| {
@@ -1320,9 +1322,7 @@ fn set_wallpaper(app: &App, wallpaper: String, display: String) {
             let dynamic = state.settings.application_theme_background
                 == lively_models::AppThemeBackground::dynamic;
             drop(state);
-            if first {
-                first_wallpaper_tip(app, ui, true);
-            }
+            first_wallpaper_tip(app, ui);
             if dynamic {
                 app.send(Command::SettingsUi);
             }
@@ -1332,26 +1332,18 @@ fn set_wallpaper(app: &App, wallpaper: String, display: String) {
 
 /// UI-10: the first time a wallpaper is set, point at the control panel, once for good. The flag
 /// is kept in memory at once, so that the reply of this window and the core's change event
-/// cannot both store it. `again`: show it although another path did, which is what the reply of
-/// a first wallpaper set here does after its "Completed".
-fn first_wallpaper_tip(app: &App, ui: &MainWindow, again: bool) {
-    let hint = {
+/// cannot both store it. The tip waits until the library is shown.
+fn first_wallpaper_tip(app: &App, ui: &MainWindow) {
+    {
         let mut state = app.state();
-        let shown = state.tip_shown();
-        if shown && !again {
+        if state.tip_shown() {
             return;
         }
-        if !shown {
-            state.control_panel_tip_shown = true;
-            state.settings.control_panel_opened = true;
-            drop(state);
-            app.edit("ControlPanelOpened", "true");
-            app.state().text("ControlPanel.Subtitle")
-        } else {
-            state.text("ControlPanel.Subtitle")
-        }
-    };
-    ui.set_notification(hint.into());
+        state.control_panel_tip_shown = true;
+        state.settings.control_panel_opened = true;
+    }
+    app.edit("ControlPanelOpened", "true");
+    ui.set_control_panel_tip(true);
 }
 
 fn perform(app: &App, action: &str, id: &str) {
@@ -1757,7 +1749,7 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
             let scale = ui.window().scale_factor();
             let size = ui.window().size();
             let left = (224.0 * scale).round() as i32;
-            let top = (180.0 * scale).round() as i32;
+            let top = ((180.0 + ui.get_strip()) * scale).round() as i32;
             let width = (size.width as i32 - left - (24.0 * scale).round() as i32).max(1);
             let height = (size.height as i32 - top - (24.0 * scale).round() as i32).max(1);
             let _ = view.set_bounds(left, top, width, height);
@@ -1793,6 +1785,34 @@ fn apply_update_reply(ui: &MainWindow, state: &State, update: &lively_ipc::updat
     };
     ui.set_update_status_text(status_text.into());
     ui.set_update_can_install(available || state.context.packaged);
+}
+
+/// UI-02, THEME-14: draw the window's own title bar where Windows can colour it. Called
+/// before the native window exists, so that it appears finished.
+#[cfg(windows)]
+fn own_title_bar(ui: &MainWindow) {
+    use lively_ui::title_bar;
+    let weak = ui.as_weak();
+    // The interface learns the system's theme only with its window; ask Windows for the start.
+    let dark = lively_common::platform::system::windows_theme() == lively_models::AppTheme::Dark;
+    let colors = title_bar::Colors {
+        dark,
+        background: if dark { 0x1c_1c1c } else { 0xfa_fafa },
+    };
+    let backdrop = title_bar::prepare(colors, move |backdrop| {
+        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_backdrop(backdrop as i32));
+    });
+    ui.set_backdrop(backdrop as i32);
+    // THEME-02: the caption follows the theme, also when that is the system's.
+    let weak = ui.as_weak();
+    ui.on_colors_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            title_bar::set_colors(title_bar::Colors {
+                dark: ui.get_dark(),
+                background: ui.get_plain_background().as_argb_encoded() & 0xff_ffff,
+            });
+        }
+    });
 }
 
 /// UI-03: restore saved main-window bounds from `<data_root>/ui_bounds.json`.
@@ -1858,14 +1878,15 @@ fn position_tray_widget(ui: &MainWindow) {
     let mut frame = RECT::default();
     // SAFETY: `frame` is a valid RECT; computes non-client border/titlebar overhead at `dpi`.
     let (frame_w, frame_h) = unsafe {
-        if AdjustWindowRectExForDpi(
-            &mut frame,
-            WS_OVERLAPPEDWINDOW,
-            false,
-            WINDOW_EX_STYLE(0),
-            dpi,
-        )
-        .is_ok()
+        if ui.get_backdrop() == 0
+            && AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WINDOW_EX_STYLE(0),
+                dpi,
+            )
+            .is_ok()
         {
             (frame.right - frame.left, frame.bottom - frame.top)
         } else {
@@ -2362,8 +2383,7 @@ enum PickerRequest {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PropertyPick {
-    Color,
-    EyeDropper,
+    EyeDropper { dark: bool },
     Folder,
 }
 
@@ -2379,7 +2399,6 @@ enum Picked {
 
 struct PickerJob {
     request: PickerRequest,
-    initial: String,
     filter: String,
     identity: Option<(String, String)>,
 }
@@ -2408,29 +2427,26 @@ fn launch_picker(app: &App, request: PickerRequest) {
     let Some(ui) = app.window.upgrade() else {
         return;
     };
-    let (initial, filter, identity) = {
+    let (filter, identity) = {
         let state = app.state();
-        let (initial, filter, identity) = match &request {
+        match &request {
             PickerRequest::Property { name, .. } => {
                 let Some(vm) = &state.customise else {
                     return;
                 };
                 let value = serde_json::to_value(vm.controls.get(name)).unwrap_or_default();
                 (
-                    value["value"].as_str().unwrap_or_default().to_owned(),
                     value["filter"].as_str().unwrap_or("*").to_owned(),
                     Some((vm.wallpaper.clone(), vm.display.clone())),
                 )
             }
-            PickerRequest::Application => (String::new(), "*.exe".into(), None),
-            PickerRequest::Theme => (String::new(), "*.jpg|*.jpeg|*.png|*.gif".into(), None),
+            PickerRequest::Application => ("*.exe".into(), None),
+            PickerRequest::Theme => ("*.jpg|*.jpeg|*.png|*.gif".into(), None),
             _ => Default::default(),
-        };
-        (initial, filter, identity)
+        }
     };
     let job = app.state().pickers.request(PickerJob {
         request,
-        initial,
         filter,
         identity,
     });
@@ -2448,13 +2464,18 @@ fn next_picker(app: &App, ui: &MainWindow) {
 
 fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
     let PickerJob {
-        request,
-        initial,
+        mut request,
         filter,
         identity,
     } = job;
+    if let PickerRequest::Property {
+        kind: PropertyPick::EyeDropper { dark },
+        ..
+    } = &mut request
+    {
+        *dark = ui.get_dark();
+    }
     let owner = native_owner(ui);
-    let dark = ui.get_theme() == 2;
     let handle = app.clone();
     #[cfg(test)]
     let fake = app.state().picker_fake.clone();
@@ -2496,13 +2517,7 @@ fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
                 }
                 PickerRequest::Property {
                     name,
-                    kind: PropertyPick::Color,
-                } => pickers::color(owner, &initial).map(|value| {
-                    value.map_or(Picked::Cancelled, |value| Picked::Color(name, value))
-                }),
-                PickerRequest::Property {
-                    name,
-                    kind: PropertyPick::EyeDropper,
+                    kind: PropertyPick::EyeDropper { dark },
                 } => lively_ui::eyedropper::pick(dark).map(|color| {
                     color.map_or(Picked::Cancelled, |color| Picked::Color(name, color.hex()))
                 }),
@@ -2685,12 +2700,16 @@ fn refresh_thumbnail_images(ui: &MainWindow, state: &State) {
 
 /// `#RRGGBB`, or `#AARRGGBB` with the alpha ignored; pink when unreadable.
 fn swatch(value: &str) -> slint::Color {
-    let digits = value.strip_prefix('#').unwrap_or_default();
-    let rgb = match (digits.len(), u32::from_str_radix(digits, 16)) {
-        (6 | 8, Ok(number)) => number & 0x00ff_ffff,
-        _ => 0x00ff_c0cb,
-    };
-    slint::Color::from_argb_encoded(0xff00_0000 | rgb)
+    hex_color(value).unwrap_or(slint::Color::from_rgb_u8(0xff, 0xc0, 0xcb))
+}
+
+fn hex_color(value: &str) -> Option<slint::Color> {
+    let digits = value.trim().strip_prefix('#')?;
+    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let number = u32::from_str_radix(digits, 16).ok()?;
+    Some(slint::Color::from_argb_encoded(0xff00_0000 | number))
 }
 
 fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {
@@ -2811,6 +2830,12 @@ mod command_integration {
     impl Platform for Headless {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(self.window.clone())
+        }
+        fn duration_since_start(&self) -> std::time::Duration {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            look::TIME
+                .get()
+                .unwrap_or_else(|| START.get_or_init(std::time::Instant::now).elapsed())
         }
         fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
             Some(Box::new(Proxy(self.sender.clone())))
@@ -3058,6 +3083,8 @@ mod command_integration {
         false
     }
 
+    #[path = "../window_look_tests.rs"]
+    mod look;
     #[path = "../../tests/mock_gallery/mod.rs"]
     mod mock_gallery;
 
@@ -4809,25 +4836,22 @@ mod command_integration {
             false_after(std::time::Duration::from_millis(300))
         });
         assert!(!h.rig.stored().control_panel_opened);
-        assert_eq!(h.window.get_notification(), "");
+        assert!(!h.window.get_control_panel_tip());
 
         h.rig.core().running = vec![crate::common::running("wall", 0, "display-1")];
         h.rig.core().wallpapers_changed();
         h.until("flag stored", || h.rig.stored().control_panel_opened);
-        h.until("hint", || !h.window.get_notification().is_empty());
-        assert_eq!(
-            h.window.get_notification(),
-            h.app.state().text("ControlPanel.Subtitle")
-        );
+        assert!(h.window.get_control_panel_tip());
 
-        h.window.set_notification("".into());
+        h.window.set_control_panel_tip(false);
         h.rig.core().running = vec![
             crate::common::running("wall", 0, "display-1"),
             crate::common::running("wall", 0, "display-2"),
         ];
         h.rig.core().wallpapers_changed();
         h.until("second change read", || h.window.get_wallpaper_count() == 2);
-        assert_eq!(h.window.get_notification(), "");
+        h.pump(std::time::Duration::from_millis(200));
+        assert!(!h.window.get_control_panel_tip());
     }
 
     // UI-15: after an update the tip stays until the window is closed; its button opens the
@@ -5675,8 +5699,9 @@ mod command_integration {
         assert!(rig.core().log.contains(&"set wall on display-2".into()));
         until("idle", &|| !window.get_settings_busy());
         let german = lively_ui::localization::load("de-DE").unwrap();
+        assert!(window.get_control_panel_tip());
         assert_eq!(
-            window.get_notification(),
+            window.get_text().control_panel_tip,
             german.get("ControlPanel.Subtitle")
         );
 
@@ -6072,7 +6097,6 @@ mod command_integration {
                 .pickers
                 .request(PickerJob {
                     request: PickerRequest::Logs,
-                    initial: String::new(),
                     filter: String::new(),
                     identity: None,
                 })
@@ -6330,16 +6354,15 @@ mod command_integration {
         assert!(!h.rig.stored().control_panel_opened);
         h.app.send(Command::SettingsUi);
         h.until("settings", || h.app.state().ready);
-        let hint = h.app.state().text("ControlPanel.Subtitle");
         let done = h.app.state().text("TextCompleted");
-        assert!(!hint.is_empty() && hint != done);
 
         set_wallpaper(&h.app, "wall".into(), "display-1".into());
         h.until("flag stored", || h.rig.stored().control_panel_opened);
-        h.until("hint shown", || {
-            !h.window.get_settings_busy() && h.window.get_notification() == hint
+        h.until("tip shown", || {
+            !h.window.get_settings_busy() && h.window.get_control_panel_tip()
         });
 
+        h.window.set_control_panel_tip(false);
         h.window.set_notification("".into());
         set_wallpaper(&h.app, "wall".into(), "display-1".into());
         h.until("second set answered", || {
@@ -6347,6 +6370,7 @@ mod command_integration {
         });
         h.pump(std::time::Duration::from_millis(200));
         assert_eq!(h.window.get_notification(), done);
+        assert!(!h.window.get_control_panel_tip());
         assert_eq!(
             h.rig
                 .core()
@@ -6380,7 +6404,7 @@ mod command_integration {
         h.rig.core().wallpapers_changed();
         h.until("change read", || h.window.get_wallpaper_count() == 1);
         h.pump(std::time::Duration::from_millis(200));
-        assert_eq!(h.window.get_notification(), "");
+        assert!(!h.window.get_control_panel_tip());
     }
 
     // UI-11, UI-12: a wallpaper error from the core fills the error bar with the message and the

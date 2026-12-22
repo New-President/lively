@@ -1,13 +1,15 @@
 import { ProgressIndicator } from "std-widgets.slint";
 import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, CheckBox, ComboBox, Slider, TextEdit, Palette } from "std-widgets.slint";
 import { SettingRow, SettingList, Card } from "settings.slint";
+import { TitleStrip } from "title.slint";
 import { UiText } from "text.slint";
 import { LibraryPreviewPage } from "preview.slint";
 import { TileRow, LibraryPage, DetailsPage, ImportBar } from "library.slint";
 import { AppRow, AppRulesPage, MusicExclusionPage, AppPickerPage } from "apps.slint";
 import { DisplayTile, DisplaySelector } from "screensaver.slint";
 import { GalleryRow, GalleryPage } from "gallery.slint";
-export { SettingRow, UiText, AppRow, TileRow, DisplayTile, GalleryRow }
+import { ColorButton, Hex } from "color.slint";
+export { Hex, SettingRow, UiText, AppRow, TileRow, DisplayTile, GalleryRow }
 
 export struct PropertyRow { name: string, label: string, kind: string, value: string, checked: bool, number: float, minimum: float, maximum: float, step: float, items: [string], index: int, swatch: color, help: string, preview: image }
 
@@ -67,6 +69,17 @@ export component MainWindow inherits Window {
     in-out property <int> theme: 0;
     changed theme => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
     init => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
+    // What the page is drawn with, also when the theme follows the system.
+    out property <bool> dark: Palette.foreground == #ffffff;
+    out property <color> plain-background: Palette.background;
+    changed dark => { root.colors-changed(); }
+    callback colors-changed();
+    // `title_bar::Backdrop`: 0 the native title bar, 1 an own one, 2 an own one over Mica.
+    in property <int> backdrop: 0;
+    no-frame: root.backdrop != 0;
+    in property <bool> window-active: true;
+    // The strip of the own title bar, above everything else.
+    out property <length> strip: root.backdrop == 0 ? 0px : 32px;
     // UI-01: opens at 875x875 and cannot be made smaller than 700x700 (`MainWindow.xaml:18-24`).
     // PROP-37: when launched as a tray widget (`--trayWidget`), allow 375 DIP width and 75% work-area height.
     in-out property <bool> tray-widget: false;
@@ -74,7 +87,7 @@ export component MainWindow inherits Window {
     preferred-height: root.tray-widget ? 580px : 875px;
     min-width: root.tray-widget ? 320px : 700px;
     min-height: root.tray-widget ? 400px : 700px;
-    background: Palette.background;
+    background: root.backdrop == 0 ? Palette.background : transparent;
 
     in-out property <string> page: "Library";
     in property <UiText> text;
@@ -91,6 +104,9 @@ export component MainWindow inherits Window {
     in property <int> core-download: -1;
     in property <bool> release-switching: false;
     in property <int> wallpaper-count;
+    // One more for every wallpaper that started: the control-panel button hops.
+    in-out property <int> hops;
+    in-out property <bool> control-panel-tip;
     in property <bool> update-available;
     in property <string> update-version-text;
     in property <string> update-status-text;
@@ -124,6 +140,10 @@ export component MainWindow inherits Window {
     in property <int> screensaver-arrangement: 0;
     // The screensaver tab: each display with its picture (SCR-32).
     in property <[DisplayTile]> screensaver-tiles;
+    // The wallpaper tab: the displays as they are arranged (UI-32).
+    in property <[DisplayTile]> wallpaper-tiles;
+    in property <float> wallpaper-aspect: 1.7778;
+    in property <bool> wallpaper-selectable: false;
     in property <[DisplayTile]> chooser-tiles;
     in property <float> chooser-aspect: 1.7778;
     in property <float> screensaver-aspect: 1.7778;
@@ -234,6 +254,7 @@ export component MainWindow inherits Window {
 
     function go(page: string) {
         if root.preview-session != "" || root.picture-dialog() { return; }
+        if page == "Control panel" { root.control-panel-tip = false; }
         root.page = page;
         root.navigate(page);
     }
@@ -241,16 +262,21 @@ export component MainWindow inherits Window {
         return page == "Confirm close download" ? root.text.download-in-progress : page == "Convert wallpaper" ? root.text.convert-title : page == "Create wallpaper" ? root.text.create-wallpaper : page == "Depth wallpaper" ? root.text.depth-title : page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? (root.customise-title != "" ? root.customise-title : root.text.customise-title) : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
     }
 
+    if root.backdrop == 1 || root.has-background: Rectangle { y: root.strip; height: parent.height - root.strip; background: Palette.background; }
     if root.has-background: Image {
         source: root.background-picture;
         image-fit: cover;
+        y: root.strip;
         width: 100%;
-        height: 100%;
+        height: parent.height - root.strip;
     }
-    // Keeps text readable over a picture theme.
-    if root.has-background: Rectangle { background: Palette.background.with-alpha(0.82); }
+    // Keeps text readable over the blurred picture: at least 4.5:1 for the notes over any picture.
+    if root.has-background: Rectangle { y: root.strip; height: parent.height - root.strip; background: Palette.background.with-alpha(root.dark ? 0.75 : 0.65); }
+    if root.backdrop != 0: TitleStrip { y: 0px; height: root.strip; title: root.title; active: root.window-active; }
 
     keys := FocusScope {
+        y: root.strip;
+        height: parent.height - root.strip;
         enabled: !root.release-switching;
         capture-key-pressed(event) => {
             if event.text == Key.Escape && root.dialog-open() {
@@ -267,7 +293,8 @@ export component MainWindow inherits Window {
                 width: 192px;
                 spacing: 8px;
                 padding: 0;
-                Text { text: "Lively Wallpaper"; font-size: 20px; font-weight: 700; height: 52px; vertical-alignment: center; }
+                // The own title bar already says the name.
+                if root.backdrop == 0: Text { text: "Lively Wallpaper"; font-size: 20px; font-weight: 700; height: 52px; vertical-alignment: center; }
                 for item[i] in ["Library", "Gallery", "General", "Performance", "Wallpaper", "Screensaver", "System", "Updates", "About", "Help"]: Button {
                     text: item == "Updates" && root.update-available ? root.nav-labels[i] + " •" : root.nav-labels[i];
                     checked: root.page == item;
@@ -353,6 +380,8 @@ export component MainWindow inherits Window {
                     core-busy: root.core-busy;
                     picking: root.screensaver-picking;
                     wallpaper-count: root.wallpaper-count;
+                    hops: root.hops;
+                    control-panel-tip <=> root.control-panel-tip;
                     action(name, id) => { root.action(name, id); }
                     open-page(page) => { root.go(page); }
                     search(text) => { root.search(text); }
@@ -536,7 +565,12 @@ export component MainWindow inherits Window {
                             Rectangle { horizontal-stretch: 1; }
                         }
                         Text { text: root.text.screen; }
-                        ComboBox { model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
+                        DisplaySelector {
+                            tiles: root.wallpaper-tiles;
+                            aspect: root.wallpaper-aspect;
+                            selectable: root.wallpaper-selectable;
+                            picked(index) => { root.select-display(index); }
+                        }
                         CheckBox { text: root.text.pick-screen; checked: root.pick-screen; enabled: !root.settings-busy; toggled => { root.edit("RememberSelectedScreen", self.checked ? "false" : "true"); } }
                         Text { text: root.text.volume; }
                         Slider { minimum: 0; maximum: 100; value: root.audio-volume; accessible-label: root.text.volume; released(value) => { root.edit("AudioVolumeGlobal", "" + round(value)); } }
@@ -652,10 +686,15 @@ export component MainWindow inherits Window {
                                 if control.kind == "textbox": TextEdit { height: 68px; text: control.value; wrap: word-wrap; accessible-label: control.label; edited(text) => { root.property-change(control.name, text); } }
                                 if control.kind == "color": HorizontalLayout {
                                     spacing: 8px;
-                                    Rectangle { width: 32px; border-width: 1px; border-color: Palette.border; border-radius: 4px; background: control.swatch; }
-                                    LineEdit { text: control.value; accessible-label: control.label; accepted(text) => { root.property-change(control.name, text); } }
-                                    Button { text: root.text.color + "…"; clicked => { root.pick-property(control.name, "color"); } }
-                                    Button { icon: @image-url("eyedropper.svg"); colorize-icon: true; accessible-label: "rgb(r, g, b)"; clicked => { root.pick-property(control.name, "eyedropper"); } }
+                                    ColorButton {
+                                        label: control.label;
+                                        hue-label: root.text.color;
+                                        chosen: control.swatch;
+                                        live(hex) => { root.property-live(control.name, hex); }
+                                        done(hex) => { root.property-change(control.name, hex); }
+                                    }
+                                    Button { icon: @image-url("eyedropper.svg"); width: 36px; colorize-icon: true; accessible-label: root.text.color + " · RGB"; clicked => { root.pick-property(control.name, "eyedropper"); } }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if control.kind == "folderDropdown": HorizontalLayout {
                                     spacing: 8px;
@@ -721,7 +760,8 @@ export component MainWindow inherits Window {
                     busy: root.apps-busy;
                     select(index) => { root.app-selected = index; }
                     activate(key) => { root.activate(key); }
-                }            if root.settings.length > 0: SettingList {
+                }
+                if root.settings.length > 0: SettingList {
                     page: root.page;
                     rows: root.settings;
                     busy: root.settings-busy;

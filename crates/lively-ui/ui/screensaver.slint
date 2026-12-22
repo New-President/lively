@@ -1,8 +1,9 @@
-// The display picture of the control panel's screensaver tab (SCR-32), after
+// The display picture of the control panel (UI-32, SCR-32), after
 // upstream's DisplaySelector: each display is drawn where it is, with the picture
 // of its wallpaper. The geometry comes from `screensaver::placements`, as fractions
 // of the whole picture.
 import { Palette } from "std-widgets.slint";
+import { HoverTip } from "tip.slint";
 
 export struct DisplayTile {
     x: float,
@@ -13,6 +14,9 @@ export struct DisplayTile {
     picture: image,
     has-picture: bool,
     selected: bool,
+    // Its name, size and device.
+    tooltip: string,
+    primary: bool,
 }
 
 export component DisplaySelector inherits Rectangle {
@@ -27,60 +31,90 @@ export component DisplaySelector inherits Rectangle {
 
     min-height: 150px;
     preferred-height: 200px;
-    background: Palette.background;
-    border-radius: 5px;
-    opacity: root.enabled ? 1.0 : 0.25;
-
     property <length> fit-height: max(1px, min(root.height - 24px, (root.width - 24px) / root.aspect));
 
-    picture := Rectangle {
-        width: root.fit-height * root.aspect;
-        height: root.fit-height;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        for tile[i] in root.tiles: Rectangle {
-            x: tile.x * picture.width;
-            y: tile.y * picture.height;
-            width: tile.w * picture.width;
-            height: tile.h * picture.height;
-            background: Palette.alternate-background;
-            border-width: tile.selected ? 2px : 1px;
-            border-color: tile.selected ? Palette.accent-background : Palette.border;
-            border-radius: 3px;
-            clip: true;
-            accessible-role: button;
-            accessible-label: tile.label;
-            accessible-action-default => { if root.selectable { root.picked(i); } }
+    // A child owns the opacity so all three display maps share the same compiled component.
+    Rectangle {
+        background: Palette.background;
+        border-radius: 5px;
+        opacity: root.enabled ? 1.0 : 0.25;
 
-            if tile.has-picture: Image {
-                source: tile.picture;
-                image-fit: cover;
-                width: 100%;
-                height: 100%;
-            }
-            // A chip in the corner: tiles overlap in span and duplicate.
-            Rectangle {
-                x: 4px;
-                y: 4px;
-                width: chip.preferred-width + 10px;
-                height: chip.preferred-height + 4px;
-                background: tile.has-picture ? #000000a0 : Palette.control-background;
+        picture := Rectangle {
+            width: root.fit-height * root.aspect;
+            height: root.fit-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            for tile[i] in root.tiles: Rectangle {
+                x: tile.x * picture.width;
+                y: tile.y * picture.height;
+                width: tile.w * picture.width;
+                height: tile.h * picture.height;
+                background: Palette.alternate-background;
+                border-width: tile.selected ? 2px : 1px;
+                border-color: tile.selected ? Palette.accent-background : Palette.border;
                 border-radius: 3px;
-                chip := Text {
-                    text: tile.label;
-                    font-weight: 600;
-                    color: tile.has-picture ? #ffffff : Palette.foreground;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                clip: true;
+                accessible-role: button;
+                accessible-label: tile.label;
+                accessible-description: tile.tooltip;
+                accessible-checkable: true;
+                accessible-checked: tile.selected;
+                accessible-action-default => { if root.selectable { root.picked(i); } }
+
+                if tile.has-picture: Image {
+                    source: tile.picture;
+                    image-fit: cover;
                     width: 100%;
                     height: 100%;
                 }
-            }
-            if area.has-hover && root.selectable: Rectangle { background: Palette.foreground.with-alpha(0.08); }
-            area := TouchArea {
-                enabled: root.selectable;
-                mouse-cursor: root.selectable ? pointer : default;
-                clicked => { root.picked(i); }
+                // A chip in the corner: tiles overlap in span and duplicate.
+                Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: chip.preferred-width + 10px;
+                    height: chip.preferred-height + 4px;
+                    background: tile.has-picture ? #000000a0 : Palette.control-background;
+                    border-radius: 3px;
+                    chip := Text {
+                        text: tile.label;
+                        font-weight: 600;
+                        color: tile.has-picture ? #ffffff : Palette.foreground;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                    }
+                }
+                if tile.primary: Image {
+                    source: @image-url("pin.svg");
+                    colorize: tile.has-picture ? #ffffff : Palette.foreground;
+                    // The next tile can overlap the right edge in Span or Duplicate.
+                    x: 5px;
+                    y: parent.height - self.height - 5px;
+                    width: 14px;
+                    height: 14px;
+                    opacity: tile.has-picture ? 0.9 : 0.6;
+                }
+                if area.has-hover && root.selectable: Rectangle { background: Palette.foreground.with-alpha(0.08); }
+                keys := FocusScope {
+                    enabled: root.selectable;
+                    key-pressed(event) => {
+                        if event.text == " " || event.text == Key.Return { root.picked(i); return accept; }
+                        reject
+                    }
+                    area := TouchArea {
+                        enabled: root.selectable;
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                keys.focus();
+                            }
+                        }
+                        clicked => { root.picked(i); }
+                    }
+                }
+                if keys.has-focus: Rectangle { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; border-width: 2px; border-color: Palette.foreground; border-radius: 2px; }
+                HoverTip { text: tile.tooltip; }
             }
         }
     }

@@ -139,7 +139,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | cursor-icon 1.2.0 | MIT OR Apache-2.0 OR Zlib | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | data-url 0.3.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | der 0.8.3 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| deranged 0.5.9 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | derive_arbitrary 1.5.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | derive_more 2.1.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | derive_more-impl 2.1.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -343,7 +342,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | nom 7.1.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | nu-ansi-term 0.50.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num-complex 0.4.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| num-conv 0.2.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num-integer 0.1.47 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num-traits 0.2.19 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num_enum 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -417,7 +415,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | portable-atomic 1.15.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | portable-atomic-util 0.2.8 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | potential_utf 0.1.6 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| powerfmt 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | presser 0.3.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | prettyplease 0.2.37 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | prettyplease 0.3.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -528,7 +525,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | subtle 2.6.1 | BSD-3-Clause | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | svgtypes 0.16.2 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | swash 0.2.11 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| symlink 0.1.0 | MIT/Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | syn 2.0.119 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | syn 3.0.10 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | sync_wrapper 1.0.3 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -544,9 +540,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | thiserror-impl 2.0.21 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | thread_local 1.1.10 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tiff 0.11.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| time 0.3.55 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| time-core 0.1.9 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| time-macros 0.2.32 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tiny-skia 0.11.4 | BSD-3-Clause | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tiny-skia 0.12.0 | BSD-3-Clause | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tiny-skia-path 0.11.4 | BSD-3-Clause | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -574,7 +567,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | tower-layer 0.3.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tower-service 0.3.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tracing 0.1.45 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| tracing-appender 0.2.6 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tracing-attributes 0.1.32 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tracing-core 0.1.37 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tracing-log 0.2.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -717,7 +709,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | zip 4.6.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zlib-rs 0.6.10 | Zlib | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zmij 1.0.23 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| zopfli 0.8.4 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zune-core 0.5.5 | MIT OR Apache-2.0 OR Zlib | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zune-jpeg 0.5.17 | MIT OR Apache-2.0 OR Zlib | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zvariant 5.15.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |

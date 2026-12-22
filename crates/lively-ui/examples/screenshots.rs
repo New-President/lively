@@ -71,24 +71,16 @@ fn tiles() -> ModelRc<TileRow> {
     )
 }
 
-/// Black and white stripes, the hardest background to read over.
-fn contrasting_picture() -> slint::Image {
-    let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 180);
-    for (index, pixel) in pixels
-        .make_mut_bytes()
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        let shade = if (index % 320 + index / 320) / 24 % 2 == 0 {
-            0
-        } else {
-            255
-        };
-        pixel.copy_from_slice(&[shade, shade, shade, 255]);
-    }
-    slint::Image::from_rgba8(pixels)
+/// A picture fixture with hard edges to show the effect of the production blur.
+fn theme_picture() -> Result<slint::Image, Box<dyn std::error::Error>> {
+    let mut file = tempfile::NamedTempFile::new()?;
+    let image = image::RgbImage::from_fn(960, 540, |x, y| {
+        let warm = (x + y * 2) / 120 % 2 == 0;
+        image::Rgb(if warm { [224, 124, 54] } else { [27, 63, 126] })
+    });
+    image.write_to(file.as_file_mut(), image::ImageFormat::Png)?;
+    let picture = lively_ui::thumbnails::backdrop(file.path()).map_err(|error| error.0)?;
+    Ok(ui_model::image(&picture))
 }
 
 /// What a display shows: a diagonal blend of two colours.
@@ -113,8 +105,7 @@ fn gradient(from: [u8; 3], to: [u8; 3]) -> slint::Image {
     slint::Image::from_rgba8(pixels)
 }
 
-/// The screensaver tab of two side by side displays; only the first has a
-/// wallpaper chosen.
+/// Two side by side displays; only the first has a wallpaper.
 fn display_tiles(arrangement: lively_models::WallpaperArrangement) -> ModelRc<DisplayTile> {
     use lively_models::Rectangle;
     let bounds = [
@@ -139,6 +130,8 @@ fn display_tiles(arrangement: lively_models::WallpaperArrangement) -> ModelRc<Di
                     Default::default()
                 },
                 selected: lively_ui::screensaver::is_selected(arrangement, index, 0),
+                tooltip: format!("Display {}", index + 1).into(),
+                primary: index == 0,
             })
             .collect(),
     )
@@ -277,10 +270,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("Wallpaper", 760, 480, "-small"),
         ("Control panel", 760, 480, "-small"),
         ("Control panel", 760, 480, "-screensaver-small"),
+        // The first-time tip, and the open colour picker.
+        ("Library", 1000, 760, "-tip"),
+        ("Customise", 1000, 900, "-color"),
+        ("Library", 1000, 760, "-frame"),
         // A picture theme behind a busy and a sparse page.
         ("General", 1000, 760, "-theme"),
         ("Library", 1000, 760, "-theme"),
     ];
+    let theme_picture = theme_picture()?;
     for (theme, name) in [(1, "light"), (2, "dark")] {
         for (page, width, height, suffix) in pages {
             // Every capture starts with a fresh component and renderer.
@@ -293,6 +291,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             adapter.set_size(slint::PhysicalSize::new(width, height));
             window.set_text(ui_model::ui_text(&resources));
             window.set_nav_labels(ui_model::nav_labels(&resources));
+            window.global::<Hex>().on_format(ui_model::hex);
+            window.set_control_panel_tip(suffix == "-tip");
+            window.set_wallpaper_tiles(display_tiles(lively_models::WallpaperArrangement::per));
+            window.set_wallpaper_aspect(4480. / 1440.);
+            window.set_wallpaper_selectable(true);
             window.set_displays(model(vec!["Display 1".into(), "Display 2".into()]));
             window.set_tiles(tiles());
             window.set_controls(properties());
@@ -345,9 +348,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             window.set_screensaver_picking(suffix == "-selecting");
             window.set_theme(theme);
+            if matches!(suffix, "-frame" | "-theme" | "-tip" | "-color") {
+                window.set_backdrop(1);
+            }
             if suffix == "-theme" {
                 window.set_has_background(true);
-                window.set_background_picture(contrasting_picture());
+                window.set_background_picture(theme_picture.clone());
             }
             window.set_page(page.into());
             window.set_selected_title("Wallpaper 1".into());
@@ -379,11 +385,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ));
             window.show()?;
             slint::platform::update_timers_and_animations();
-            window.window().request_redraw();
-            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
-            adapter.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, width as usize);
-            });
+            if suffix == "-color" {
+                // The only picker button of the page; found by its colour.
+                let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+                adapter.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, width as usize);
+                });
+                let swatch = slint::Rgb8Pixel::new(0x60, 0xcd, 0xff);
+                let found = pixels.iter().rposition(|pixel| *pixel == swatch);
+                let index = found.ok_or("no colour button")? as u32;
+                let position = slint::LogicalPosition::new(
+                    (index % width) as f32 - 4.,
+                    (index / width) as f32 - 4.,
+                );
+                let button = slint::platform::PointerEventButton::Left;
+                for event in [
+                    slint::platform::WindowEvent::PointerPressed { position, button },
+                    slint::platform::WindowEvent::PointerReleased { position, button },
+                ] {
+                    window.window().dispatch_event(event);
+                }
+            }
+            let pixels = window.window().take_snapshot()?;
+            let background = window.get_plain_background();
+            let flatten = |channel: u8, background: u8, alpha: u8| {
+                let alpha = u16::from(alpha);
+                ((u16::from(channel) * alpha + u16::from(background) * (255 - alpha)) / 255) as u8
+            };
+            let bytes: Vec<u8> = pixels
+                .as_slice()
+                .iter()
+                .flat_map(|pixel| {
+                    [
+                        flatten(pixel.r, background.red(), pixel.a),
+                        flatten(pixel.g, background.green(), pixel.a),
+                        flatten(pixel.b, background.blue(), pixel.a),
+                    ]
+                })
+                .collect();
             let path = std::path::Path::new(&output).join(format!(
                 "{}{suffix}-{name}.png",
                 page.to_lowercase().replace(' ', "-")
@@ -393,7 +432,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             encoder.set_color(png::ColorType::Rgb);
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header()?;
-            let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
             writer.write_image_data(&bytes)?;
             window.hide()?;
         }

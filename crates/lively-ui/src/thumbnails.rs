@@ -100,6 +100,88 @@ fn limits() -> image::Limits {
     limits
 }
 
+#[derive(Default)]
+pub(crate) struct BackdropCache {
+    entry: Option<(PathBuf, Option<SystemTime>, u64, Thumbnail)>,
+}
+
+impl BackdropCache {
+    pub(crate) fn load(&mut self, path: Option<PathBuf>) -> Result<Option<Thumbnail>, UiError> {
+        let Some(path) = path else {
+            self.entry = None;
+            return Ok(None);
+        };
+        let metadata = path
+            .metadata()
+            .map_err(|error| UiError(error.to_string()))?;
+        let modified = metadata.modified().ok();
+        let length = metadata.len();
+        if let Some((cached, time, size, picture)) = &self.entry
+            && path == *cached
+            && modified == *time
+            && length == *size
+        {
+            return Ok(Some(picture.clone()));
+        }
+        let picture = backdrop(&path)?;
+        self.entry = Some((path, modified, length, picture.clone()));
+        Ok(Some(picture))
+    }
+}
+
+/// The picture behind the window (THEME-15): blurred here, once, so that the page over it
+/// needs no work per frame. A blurred picture needs few pixels, which keeps it small too.
+pub fn backdrop(path: &Path) -> Result<Thumbnail, UiError> {
+    let mut picture = decode(path, 640, 400)?;
+    let (width, height) = (picture.width as usize, picture.height as usize);
+    let mut pixels = picture.rgba.to_vec();
+    let radius = (width.max(height) / 50).max(1);
+    // Three box blurs look like a Gaussian one.
+    for _ in 0..3 {
+        box_blur(&mut pixels, height, width, width, 1, radius);
+        box_blur(&mut pixels, width, 1, height, width, radius);
+    }
+    picture.rgba = pixels.into();
+    Ok(picture)
+}
+
+/// Average every pixel with `radius` neighbours on both sides, along `lines` lines of `length`
+/// pixels. `next_line` and `step` are the distances between lines and between their pixels.
+fn box_blur(
+    pixels: &mut [u8],
+    lines: usize,
+    next_line: usize,
+    length: usize,
+    step: usize,
+    radius: usize,
+) {
+    let pixels = pixels.as_chunks_mut::<4>().0;
+    let count = (2 * radius + 1) as u32;
+    let mut line = vec![[0u8; 4]; length];
+    for first in (0..lines).map(|line| line * next_line) {
+        for (index, pixel) in line.iter_mut().enumerate() {
+            *pixel = pixels[first + index * step];
+        }
+        // The edge pixels continue outside the picture.
+        let at = |index: isize| line[index.clamp(0, length as isize - 1) as usize];
+        let reach = radius as isize;
+        let mut sum = [0u32; 4];
+        for index in -reach..=reach {
+            for (sum, value) in sum.iter_mut().zip(at(index)) {
+                *sum += u32::from(value);
+            }
+        }
+        for index in 0..length {
+            pixels[first + index * step] = sum.map(|sum| (sum / count) as u8);
+            let index = index as isize;
+            let (enters, leaves) = (at(index + reach + 1), at(index - reach));
+            for ((sum, enters), leaves) in sum.iter_mut().zip(enters).zip(leaves) {
+                *sum = *sum + u32::from(enters) - u32::from(leaves);
+            }
+        }
+    }
+}
+
 /// Decode a still picture no larger than `width` x `height`, keeping its shape.
 pub fn decode(path: &Path, width: u32, height: u32) -> Result<Thumbnail, UiError> {
     let error = |e: &dyn std::fmt::Display| UiError(e.to_string());

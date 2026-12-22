@@ -230,10 +230,14 @@ pub enum Reply {
     WebView2Installed(bool),
 }
 
-/// The screensaver tab: each display with the picture it shows.
+/// Each display with the picture it shows.
+pub type DisplayPictures = Vec<(lively_models::DisplayMonitor, Option<thumbnails::Thumbnail>)>;
+
+/// The control panel's screensaver tab, and the display map of its wallpaper tab.
 #[derive(Debug)]
 pub struct ScreensaverTab {
-    pub tiles: Vec<(lively_models::DisplayMonitor, Option<thumbnails::Thumbnail>)>,
+    pub tiles: DisplayPictures,
+    pub wallpapers: DisplayPictures,
     pub can_remove: bool,
     /// Layout file and picture problems, for the notification.
     pub warnings: Vec<String>,
@@ -563,24 +567,32 @@ fn screensaver_tab(
     view: crate::screensaver::View,
 ) -> ScreensaverTab {
     let mut warnings: Vec<String> = view.warning.into_iter().collect();
-    let tiles = view
-        .tiles
-        .into_iter()
-        .map(|tile| {
-            let picture = tile
-                .picture
-                .and_then(|path| match cache.load(Path::new(&path)) {
-                    Ok(picture) => Some(picture),
-                    Err(error) => {
-                        warnings.push(format!("{path}: {}", error.0));
-                        None
-                    }
-                });
-            (tile.display, picture)
-        })
-        .collect();
+    let mut pictures = |tiles: Vec<crate::screensaver::Tile>| -> DisplayPictures {
+        tiles
+            .into_iter()
+            .map(|tile| {
+                let picture = tile
+                    .picture
+                    .and_then(|path| match cache.load(Path::new(&path)) {
+                        Ok(picture) => Some(picture),
+                        Err(error) => {
+                            let warning = format!("{path}: {}", error.0);
+                            // Both maps can show the same wallpaper.
+                            if !warnings.contains(&warning) {
+                                warnings.push(warning);
+                            }
+                            None
+                        }
+                    });
+                (tile.display, picture)
+            })
+            .collect()
+    };
+    let tiles = pictures(view.tiles);
+    let wallpapers = pictures(view.wallpapers);
     ScreensaverTab {
         tiles,
+        wallpapers,
         can_remove: view.can_remove,
         warnings,
     }
@@ -625,6 +637,7 @@ fn invalid(error: impl std::fmt::Display) -> tonic::Status {
 }
 
 struct Session {
+    backdrop: thumbnails::BackdropCache,
     options: WorkerOptions,
     /// The last wire settings read, so fields unknown to the model survive.
     previous: settings::SettingsDataModel,
@@ -639,6 +652,7 @@ struct Session {
 impl Session {
     fn new(mut options: WorkerOptions) -> Self {
         Self {
+            backdrop: Default::default(),
             host: options.host.take(),
             options,
             previous: Default::default(),
@@ -808,12 +822,7 @@ impl Session {
             }
             _ => None,
         };
-        match picture {
-            Some(picture) => thumbnails::decode(&picture, 1280, 800)
-                .map(Some)
-                .map_err(ui),
-            None => Ok(None),
-        }
+        self.backdrop.load(picture).map_err(ui)
     }
 
     async fn bundle(

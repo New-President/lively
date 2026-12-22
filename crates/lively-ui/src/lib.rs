@@ -22,6 +22,8 @@ pub mod shell;
 pub mod shell_image;
 pub mod themes;
 pub mod thumbnails;
+#[cfg(windows)]
+pub mod title_bar;
 pub mod wallpaper_dir;
 pub mod webview;
 pub mod worker;
@@ -580,6 +582,7 @@ fn validate_index(value: i32, items: Option<&[String]>) -> Result<(), UiError> {
 /// Loads English plus one culture. No other language dictionaries are retained.
 #[derive(Clone, Debug)]
 pub struct Resources {
+    pub right_to_left: bool,
     english: BTreeMap<String, String>,
     active: BTreeMap<String, String>,
 }
@@ -602,7 +605,15 @@ impl Resources {
         } else {
             BTreeMap::new()
         };
-        Ok(Self { english, active })
+        let language = culture.split('-').next().unwrap_or_default();
+        Ok(Self {
+            right_to_left: matches!(
+                language.to_ascii_lowercase().as_str(),
+                "ar" | "fa" | "he" | "ur"
+            ),
+            english,
+            active,
+        })
     }
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         self.active

@@ -1,0 +1,27 @@
+// The look of a tooltip. Slint's own `Tooltip` shows it after a moment near the pointer,
+// without taking the focus.
+import { Palette } from "std-widgets.slint";
+
+component TipText inherits Rectangle {
+    in property <string> text;
+    width: min(label.preferred-width, 320px) + 18px;
+    height: label.preferred-height + 12px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 4px;
+    label := Text {
+        x: 9px;
+        y: 6px;
+        width: min(self.preferred-width, 320px);
+        text: root.text;
+        font-size: 12px;
+        wrap: word-wrap;
+        color: Palette.foreground;
+    }
+}
+
+export component HoverTip inherits Rectangle {
+    in property <string> text;
+    if root.text != "": Rectangle { Tooltip { TipText { text: root.text; } } }
+}

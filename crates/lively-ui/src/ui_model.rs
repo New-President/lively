@@ -8,6 +8,10 @@ fn strings(items: impl IntoIterator<Item = String>) -> slint::ModelRc<slint::Sha
     ))
 }
 
+pub fn hex(color: slint::Color) -> slint::SharedString {
+    format!("#{:06X}", color.as_argb_encoded() & 0xff_ffff).into()
+}
+
 pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
     let get = |field: &str| -> slint::SharedString {
         let key = lively_ui::localization::TEXTS
@@ -54,6 +58,9 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         search: get("search"),
         add_wallpaper: get("add_wallpaper"),
         control_panel: get("control_panel"),
+        right_to_left: resources.right_to_left,
+        control_panel_tip: get("control_panel_tip"),
+        active_wallpapers: get("active_wallpapers"),
         set: get("set"),
         customise: get("customise"),
         customise_title: get("customise_title"),

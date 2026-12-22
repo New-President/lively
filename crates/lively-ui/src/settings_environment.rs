@@ -80,7 +80,7 @@ pub fn taskbar_theme_supported_in(version: (u32, u32, u32, u32)) -> bool {
 /// UBR value of the CurrentVersion key. A missing UBR leaves the revision at zero,
 /// as in the core.
 #[cfg(windows)]
-fn windows_version() -> (u32, u32, u32, u32) {
+pub(crate) fn windows_version() -> (u32, u32, u32, u32) {
     #[repr(C)]
     struct Version {
         size: u32,
