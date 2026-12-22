@@ -171,11 +171,18 @@ fn device_id_string(device: &IMMDevice) -> windows::core::Result<String> {
 }
 
 type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+type FindDevice =
+    Arc<dyn Fn(&IMMDeviceEnumerator) -> windows::core::Result<IMMDevice> + Send + Sync>;
 
 /// WASAPI loopback, shared mode. Captures only while subscribed and unpaused.
 /// Explicit device IDs remain selected across default-device notifications.
+/// Without a usable output it reports the error and waits for the next default device.
 pub fn source(device_id: Option<String>) -> EventSource<Result<[f64; 128], String>> {
-    source_with_hooks(device_id, None, None)
+    source_with_hooks(
+        Arc::new(move |enumerator| render_device(enumerator, device_id.as_deref())),
+        None,
+        None,
+    )
 }
 
 fn step<T>(name: &str, result: windows::core::Result<T>) -> Result<T, String> {
@@ -313,7 +320,7 @@ fn initialize_loopback(device: &IMMDevice) -> Result<(IAudioClient, u16, u32), S
 }
 
 fn source_with_hooks(
-    device_id: Option<String>,
+    find_device: FindDevice,
     restart_event: Option<Arc<OwnedEvent>>,
     on_open: Option<OpenHook>,
 ) -> EventSource<Result<[f64; 128], String>> {
@@ -347,109 +354,116 @@ fn source_with_hooks(
                 }
             });
             let mut dsp = Spectrum::default();
-            let capture = (|| -> Result<(), String> {
-                loop {
-                    let device = step(
-                        "render_device",
-                        render_device(&enumerator, device_id.as_deref()),
-                    )?;
-                    let opened_id = on_open
-                        .as_ref()
-                        .map(|_| step("GetId", device_id_string(&device)))
-                        .transpose()?;
-                    let (client, channels, rate) = initialize_loopback(&device)?;
-                    // SAFETY: initialized client accepts owned event; capture service lives until client stop.
-                    let capture: IAudioCaptureClient = unsafe {
-                        step("SetEventHandle", client.SetEventHandle(ready.0))?;
-                        step("GetService(IAudioCaptureClient)", client.GetService())?
-                    };
-                    // SAFETY: client has been initialized and event configured.
-                    step("Start", unsafe { client.Start() })?;
-                    if let (Some(hook), Some(id)) = (on_open.as_ref(), opened_id.as_deref()) {
-                        hook(id);
-                    }
-                    let frames = (rate as usize / 10) * channels as usize;
-                    let mut buffer = vec![0f32; frames];
-                    let mut offset = 0;
-                    let mut quit = false;
-                    let running = (|| -> Result<(), String> {
-                        loop {
-                            // A timeout emits one silence frame if the endpoint stops producing packets.
-                            // SAFETY: all three event handles stay alive during the wait.
-                            let wait = unsafe {
-                                WaitForMultipleObjects(&[done.0, changed.0, ready.0], false, 100)
+            // Captures until the output changes (true) or the source stops (false).
+            let mut capture = || -> Result<bool, String> {
+                let device = step("render_device", find_device(&enumerator))?;
+                let opened_id = on_open
+                    .as_ref()
+                    .map(|_| step("GetId", device_id_string(&device)))
+                    .transpose()?;
+                let (client, channels, rate) = initialize_loopback(&device)?;
+                // SAFETY: initialized client accepts owned event; capture service lives until client stop.
+                let capture: IAudioCaptureClient = unsafe {
+                    step("SetEventHandle", client.SetEventHandle(ready.0))?;
+                    step("GetService(IAudioCaptureClient)", client.GetService())?
+                };
+                // SAFETY: client has been initialized and event configured.
+                step("Start", unsafe { client.Start() })?;
+                if let (Some(hook), Some(id)) = (on_open.as_ref(), opened_id.as_deref()) {
+                    hook(id);
+                }
+                let frames = (rate as usize / 10) * channels as usize;
+                let mut buffer = vec![0f32; frames];
+                let mut offset = 0;
+                let mut quit = false;
+                let running = (|| -> Result<(), String> {
+                    loop {
+                        // A timeout emits one silence frame if the endpoint stops producing packets.
+                        // SAFETY: all three event handles stay alive during the wait.
+                        let wait = unsafe {
+                            WaitForMultipleObjects(&[done.0, changed.0, ready.0], false, 100)
+                        }
+                        .0;
+                        if wait == 0 {
+                            quit = true;
+                            break;
+                        }
+                        if wait == 1 {
+                            break;
+                        }
+                        if wait == 258 {
+                            if let Some(z) = dsp.process(&vec![0.; frames])? {
+                                emit(Ok(z));
                             }
-                            .0;
-                            if wait == 0 {
-                                quit = true;
-                                break;
-                            }
-                            if wait == 1 {
-                                break;
-                            }
-                            if wait == 258 {
-                                if let Some(z) = dsp.process(&vec![0.; frames])? {
-                                    emit(Ok(z));
-                                }
-                                continue;
-                            }
-                            if wait != 2 {
-                                return Err(format!(
-                                    "WaitForMultipleObjects: {}",
-                                    windows::core::Error::from_thread()
-                                ));
-                            }
-                            // SAFETY: capture interface valid; each successful buffer acquisition is released below.
-                            unsafe {
-                                while step("GetNextPacketSize", capture.GetNextPacketSize())? > 0 {
-                                    let (mut data, mut count, mut flags) =
-                                        (std::ptr::null_mut(), 0, 0);
-                                    step(
-                                        "GetBuffer",
-                                        capture.GetBuffer(
-                                            &mut data, &mut count, &mut flags, None, None,
-                                        ),
-                                    )?;
-                                    for i in 0..count as usize * channels as usize {
-                                        buffer[offset] =
-                                            if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-                                                0.
-                                            } else {
-                                                *data.cast::<f32>().add(i)
-                                            };
-                                        offset += 1;
-                                        if offset == frames / 2 {
-                                            match dsp.process(&buffer) {
-                                                Ok(Some(v)) => emit(Ok(v)),
-                                                Ok(None) => {}
-                                                Err(e) => emit(Err(e)),
-                                            }
-                                            offset = 0;
+                            continue;
+                        }
+                        if wait != 2 {
+                            return Err(format!(
+                                "WaitForMultipleObjects: {}",
+                                windows::core::Error::from_thread()
+                            ));
+                        }
+                        // SAFETY: capture interface valid; each successful buffer acquisition is released below.
+                        unsafe {
+                            while step("GetNextPacketSize", capture.GetNextPacketSize())? > 0 {
+                                let (mut data, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
+                                step(
+                                    "GetBuffer",
+                                    capture
+                                        .GetBuffer(&mut data, &mut count, &mut flags, None, None),
+                                )?;
+                                for i in 0..count as usize * channels as usize {
+                                    buffer[offset] =
+                                        if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                                            0.
+                                        } else {
+                                            *data.cast::<f32>().add(i)
+                                        };
+                                    offset += 1;
+                                    if offset == frames / 2 {
+                                        match dsp.process(&buffer) {
+                                            Ok(Some(v)) => emit(Ok(v)),
+                                            Ok(None) => {}
+                                            Err(e) => emit(Err(e)),
                                         }
+                                        offset = 0;
                                     }
-                                    step("ReleaseBuffer", capture.ReleaseBuffer(count))?;
                                 }
+                                step("ReleaseBuffer", capture.ReleaseBuffer(count))?;
                             }
                         }
-                        Ok(())
-                    })();
-                    // SAFETY: started client is stopped before its interfaces are released, including on error.
-                    unsafe {
-                        let _ = client.Stop();
                     }
-                    running?;
-                    if quit {
-                        break;
+                    Ok(())
+                })();
+                // SAFETY: started client is stopped before its interfaces are released, including on error.
+                unsafe {
+                    let _ = client.Stop();
+                }
+                running?;
+                Ok(!quit)
+            };
+            loop {
+                match capture() {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        emit(Err(error));
+                        // Upstream opens a new capture at the next device change.
+                        // SAFETY: both event handles stay alive during the wait.
+                        let wait = unsafe {
+                            WaitForMultipleObjects(&[done.0, changed.0], false, INFINITE)
+                        };
+                        if wait.0 != 1 {
+                            break;
+                        }
                     }
                 }
-                Ok(())
-            })();
+            }
             // SAFETY: enumerator and notification remain alive until unregister returns.
             unsafe {
                 let _ = enumerator.UnregisterEndpointNotificationCallback(&notification);
             }
-            // The stop bridge also joins on errors.
-            capture
+            Ok(())
         })();
         if let Err(e) = result {
             emit(Err(e));
@@ -624,6 +638,36 @@ mod tests {
     }
 
     #[test]
+    // AV-03: without an output the worker reports it and tries again at each device change,
+    // and only then. Needs no audio device.
+    fn failed_capture_is_opened_again_at_the_next_device_change() {
+        let changed = event().unwrap();
+        let source = source_with_hooks(
+            Arc::new(|_| Err(windows::Win32::Foundation::ERROR_NOT_FOUND.into())),
+            Some(changed.clone()),
+            None,
+        );
+        let sub = source.subscribe();
+        for attempt in 1..=3 {
+            let report = sub
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|error| panic!("attempt {attempt}: {error}"));
+            assert!(report.unwrap_err().starts_with("render_device:"));
+            assert!(
+                sub.receiver
+                    .recv_timeout(std::time::Duration::from_millis(150))
+                    .is_err(),
+                "tried again without a device change"
+            );
+            // SAFETY: our own live event handle.
+            unsafe { SetEvent(changed.0) }.unwrap();
+        }
+        // Dropping joins the worker, which must also stop while it waits.
+        drop(sub);
+    }
+
+    #[test]
     #[ignore = "opens a loopback capture on the real default audio output device (plays and changes nothing)"]
     // AV-03: the notification restarts the live loopback capture on the default render device.
     fn default_device_change_restarts_capture() {
@@ -635,7 +679,7 @@ mod tests {
 
         let (opened_tx, opened_rx) = std::sync::mpsc::channel();
         let source = source_with_hooks(
-            None,
+            Arc::new(|enumerator| render_device(enumerator, None)),
             Some(changed),
             Some(Arc::new(move |id| {
                 let _ = opened_tx.send(id.to_owned());
