@@ -17,15 +17,19 @@ $null = New-Item -ItemType Directory -Path $work -Force
 
 try {
     Invoke-Check 'SCR2-09' {
-        if (Test-Path "$env:SystemRoot\System32\vcruntime140.dll") { throw 'This Windows already has the VC++ runtime' }
-        $scr = "$env:SystemRoot\System32\Lively.scr"
-        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr $scr"
+        $system = "$env:SystemRoot\System32"
+        $scr = "$system\Lively.scr"
+        # VMware Tools brings the VC++ runtime: out of the way for this check.
+        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr $scr & for %f in ($system\vcruntime140*.dll $system\msvcp140*.dll) do ren %f %~nxf.off"
+        try {
+        if (Get-Item "$system\vcruntime140*.dll", "$system\msvcp140*.dll" -ErrorAction SilentlyContinue) { throw 'This Windows still has the VC++ runtime' }
         $size = (Get-Item $scr).Length
         if ($size -gt 32KB) { throw "The stub is $size bytes" }
         foreach ($arguments in '/p 1', '/c', '/s') {
-            $p = Start-Process -FilePath $scr -ArgumentList $arguments -PassThru
-            if (-not $p.WaitForExit(8000)) { $p.Kill(); throw "'$arguments' did not end; an error box may be open" }
-            if ($p.ExitCode -ne 0) { throw "'$arguments' ended with 0x$('{0:X8}' -f $p.ExitCode)" }
+            Start-Stub $scr $arguments
+        }
+        } finally {
+            Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c for %f in ($system\*140*.dll.off) do ren %f %~nf"
         }
         "$size bytes, alone in System32 without the VC++ runtime: /p, /c and /s all ended normally"
     }

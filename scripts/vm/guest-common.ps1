@@ -264,6 +264,16 @@ function Start-Lively {
     } -Seconds 30
     return $core
 }
+# Start a .scr with exactly these arguments. Start-Process goes through the shell, whose 'open' verb
+# for this type always passes /S.
+function Start-Stub {
+    param([string]$Path, [string]$Arguments, [int]$Seconds = 8)
+    $info = [Diagnostics.ProcessStartInfo]::new($Path, $Arguments)
+    $info.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($info)
+    if (-not $p.WaitForExit($Seconds * 1000)) { $p.Kill(); throw "'$Arguments' did not end; an error box may be open" }
+    if ($p.ExitCode -ne 0) { throw "'$Arguments' ended with 0x$('{0:X8}' -f $p.ExitCode)" }
+}
 function Get-Players { return , @(Get-Process -Name 'Lively.Player.*', 'mpv' -ErrorAction SilentlyContinue) }
 
 function Write-GuestResults {

@@ -50,6 +50,19 @@ function Get-Ui {
         if ($w) { return $w }
     }
 }
+# The card of a wallpaper. Only visible cards exist, so search for it first.
+function Find-Card([IntPtr]$Ui, [string]$Title) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $box = Wait-Cond 'the search box' { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -eq 'Search' -and $_.ControlType -eq 'ControlType.Edit' } | Select-Object -First 1 } -Seconds 30
+    [Guest]::ClickAt([int]($box.Rect.X + $box.Rect.Width / 2), [int]($box.Rect.Y + $box.Rect.Height / 2))
+    [Windows.Forms.SendKeys]::SendWait('^a' + $Title)
+    Wait-Cond "the card '$Title'" { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -eq $Title -and $_.ControlType -ne 'ControlType.Edit' -and $_.Rect.Width -gt 0 } | Select-Object -First 1 } -Seconds 30 -PollMs 1000
+}
+# The file Explorer was asked to show as the desktop picture.
+function Get-DesktopSource {
+    $bytes = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TranscodedImageCache -ErrorAction SilentlyContinue).TranscodedImageCache
+    if ($bytes) { ([Text.Encoding]::Unicode.GetString($bytes, 24, $bytes.Length - 24) -split "`0")[0] }
+}
 function Get-CommandLines([string]$Name) {
     @(Get-CimInstance Win32_Process -Filter "Name='$Name'" | ForEach-Object CommandLine | Where-Object { $_ })
 }
@@ -118,7 +131,7 @@ try {
         if ($core.Path -ne (Join-Path $package[0].InstallLocation 'Build\Lively.exe')) { throw "Runs $($core.Path)" }
         Invoke-Cli @('app', '--showApp', 'true')
         $ui = Wait-Cond 'the interface' { Get-Ui } -Seconds 60
-        $null = Wait-Cond "the user's wallpaper in the library" { (Get-LivelyUiaTexts -Hwnd $ui) -contains 'mine' } -Seconds 60 -PollMs 1000
+        $null = Find-Card $ui 'mine'
         Save-Screen 'upgraded-library'
         $after = Get-Content -LiteralPath "$packageData\Settings.json" -Raw | ConvertFrom-Json
         if ($after.AudioVolumeGlobal -ne 37) { throw "The volume became $($after.AudioVolumeGlobal)" }
@@ -134,8 +147,8 @@ try {
         Clear-Events
         Invoke-Cli @('setwp', '--file', "$env:LOCALAPPDATA\Lively Wallpaper\Library\wallpapers\web")
         $null = Wait-Cond 'the page to load' { Get-Events | Where-Object { $_ -like 'web loaded*' } } -Seconds 60
-        $color = Get-Color ([Guest]::GetSystemMetrics(0) - 120) 200
-        if (-not (Test-Near $color @(40, 60, 200))) { throw "The desktop shows $color" }
+        # Left of the interface, which may be open, and below the icons.
+        $null = Wait-Cond 'the page on the desktop' { Test-Near (Get-Color 40 400) @(40, 60, 200) }
         $real = "$packageData\Library\wallpapers\web\index.html"
         $log = Get-ChildItem "$packageData\logs\*.txt" | Sort-Object LastWriteTime | Select-Object -Last 1
         $lines = Get-CommandLines 'Lively.Player.Web.exe'
@@ -161,21 +174,22 @@ try {
         $settings = Get-Content -LiteralPath "$packageData\Settings.json" -Raw | ConvertFrom-Json
         $settings.DesktopAutoWallpaper = $true
         $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$packageData\Settings.json" -Encoding UTF8
-        $before = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
         Start-Package
         Wait-Core
         Invoke-Cli @('setwp', '--file', "$env:LOCALAPPDATA\Lively Wallpaper\Library\wallpapers\mine")
-        $picture = Wait-Cond 'a new desktop picture' {
-            $now = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
-            if ($now -and $now -ne $before) { $now }
-        } -Seconds 60
-        if ($picture -notlike "$packageData\*" -and $picture -notlike "*\Microsoft\Windows\Themes\*") { throw "Explorer was given $picture" }
-        $source = Get-ChildItem "$packageData" -Recurse -Filter 'wallpaper-capture-*.jpg' -ErrorAction SilentlyContinue | Select-Object -Last 1
-        if ($picture -like "$packageData\*" -and -not (Test-Path -LiteralPath $picture)) { throw "$picture does not exist outside the package" }
-        $shown = [Drawing.Bitmap]::FromFile($(if (Test-Path -LiteralPath $picture) { $picture } else { $source.FullName }))
-        $p = $shown.GetPixel([int]($shown.Width / 2), [int]($shown.Height / 2)); $shown.Dispose()
-        if (-not (Test-Near @($p.R, $p.G, $p.B) @(10, 120, 90))) { throw "The picture is $p" }
-        "Explorer uses $picture, which shows the wallpaper"
+        # The start above also makes a picture, of the wallpaper it restores.
+        try {
+            $picture = Wait-Cond 'the desktop picture' {
+                $now = Get-DesktopSource
+                if ($now -notlike '*wallpaper-capture-*' -or -not (Test-Path -LiteralPath $now)) { $script:Seen = "$now"; return }
+                $shown = [Drawing.Bitmap]::FromFile($now)
+                $p = $shown.GetPixel([int]($shown.Width / 2), [int]($shown.Height / 2)); $shown.Dispose()
+                $script:Seen = "$now $p"
+                if (Test-Near @($p.R, $p.G, $p.B) @(10, 120, 90)) { $now }
+            } -Seconds 60
+        } catch { throw "$_; Explorer has: $script:Seen" }
+        if ($picture -notlike "$packageData\*") { throw "Explorer was given $picture" }
+        "Explorer was given $picture, which exists outside the package and shows the wallpaper"
     }
 
     Invoke-Check 'PKG-08' {
@@ -184,7 +198,7 @@ try {
         foreach ($w in @($shell.Windows())) { $w.Quit() }
         Invoke-Cli @('app', '--showApp', 'true')
         $ui = Wait-Cond 'the interface' { Get-Ui } -Seconds 60
-        $card = Wait-Cond 'the card' { Get-LivelyUiaNodes -Hwnd $ui | Where-Object Name -eq 'mine' | Select-Object -First 1 } -Seconds 60 -PollMs 1000
+        $card = Find-Card $ui 'mine'
         [Guest]::RightClickAt([int]($card.Rect.X + $card.Rect.Width / 2), [int]($card.Rect.Y + $card.Rect.Height / 2))
         $item = Wait-Cond 'the menu' {
             foreach ($p in @(Get-Process -Name 'Lively.UI')) {
@@ -213,7 +227,7 @@ try {
         if ($keys) { throw "An installed copy is registered: $keys" }
         Stop-Lively
         foreach ($mode in '/s', '/c') {
-            Start-Process -FilePath $scr -ArgumentList $mode -Wait
+            Start-Stub $scr $mode
             Start-Sleep -Seconds 6
             if (Get-Process -Name Lively -ErrorAction SilentlyContinue) { throw "'$mode' started the app although it was not running" }
         }
@@ -221,7 +235,7 @@ try {
         Wait-Core
         if (Get-Ui) { Invoke-Cli @('app', '--showApp', 'false'); $null = Wait-Cond 'the interface to close' { -not (Get-Ui) } }
         $id = (Get-Process -Name Lively).Id
-        Start-Process -FilePath $scr -ArgumentList '/c' -Wait
+        Start-Stub $scr '/c'
         $null = Wait-Cond 'the interface opened by the stub' { Get-Ui } -Seconds 60
         Start-Sleep -Seconds 2
         Save-Screen 'stub-configure'
