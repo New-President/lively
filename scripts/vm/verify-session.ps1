@@ -55,7 +55,9 @@ function Unlock-Session {
 # Ask mpv itself over its own pipe, as the core does.
 function Get-MpvProperty {
     param([string]$Name)
-    $path = [IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -like '*mpvsocket*' } | Select-Object -First 1
+    # Listing the pipes fails now and then while others come and go.
+    $path = foreach ($try in 1..5) { try { [IO.Directory]::GetFiles('\\.\pipe\'); break } catch { Start-Sleep -Milliseconds 100 } }
+    $path = $path | Where-Object { $_ -like '*mpvsocket*' } | Select-Object -First 1
     if (-not $path) { throw 'mpv has no pipe' }
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $path.Substring(9), [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
     try {
@@ -145,6 +147,7 @@ try {
         }
         Show-Bars "theme $Theme on $(Split-Path -Leaf $Page)" $m
         Save-Screen "taskbar-$Theme-$(Split-Path -Leaf $Page)"
+        foreach ($b in @(Get-Bars)) { "$Theme $(Split-Path -Leaf $Page) $([Guest]::RectOf($b.Window)) at $($b.X),$($b.Y): $((Get-Row $b.X $b.Y | ForEach-Object { $_ -join ',' }) -join ' ')" | Add-Content (Join-Path $OutputDirectory 'taskbar-rows.txt') }
         foreach ($one in $m) { if ($Page -ne $grey -and $one.Above.Range -lt 200) { throw "The page shows no stripes above the taskbar: $($one.Above.Text)" } }
         return , $m
     }

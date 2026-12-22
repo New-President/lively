@@ -96,6 +96,17 @@ try {
             Write-Host "guest asks: $what $detail"
             switch ($what) {
                 'unlock' { Send-SignIn }
+                'signin' {
+                    # The guest signs out as soon as it has the answer; sign in when its desktop is gone.
+                    $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.reply, $number
+                    $gone = [DateTime]::UtcNow.AddMinutes(2)
+                    while ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe') {
+                        if ([DateTime]::UtcNow -gt $gone) { throw 'The guest did not sign out' }
+                        Start-Sleep -Seconds 2
+                    }
+                    Start-Sleep -Seconds 10
+                    Send-SignIn
+                }
                 'picture' { $null = Invoke-Vmrun captureScreen, $Vmx, (Join-Path $OutputDirectory "$detail.png") -AllowFailure }
                 default { throw "The guest asks for '$request'" }
             }

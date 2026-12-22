@@ -5,7 +5,7 @@ START-14 and PLAY-13: signing out with a video wallpaper running.
 Runs inside the disposable VM only (see run-guest.ps1), in two parts: this script starts the video
 and signs out; Windows starts it again after the host has signed in, and it reads what happened.
 Windows' own audit log (process ends with their exit codes) tells who ended the player: a player
-closed by the core ends with 0, one ended by Windows at sign-out with 0x40010004 or 0xC000013A.
+closed by the core ends with 0, one ended by Windows at sign-out with 1073807364 (0x40010004).
 Inputs: lively_installer.exe, sample.mp4.
 #>
 param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
@@ -42,6 +42,8 @@ function Start-Round {
     Set-Content -LiteralPath $resume -Value 'signing out'
     # The next sign-in runs the whole script again; it finds resume.txt and goes on.
     Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' LivelyCheck "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $InputDirectory\run.ps1"
+    # Windows signs in by itself after a start only, not after signing out.
+    Request-Host 'signin'
     Start-Process shutdown.exe -ArgumentList '/l' -WindowStyle Hidden
     Start-Sleep -Seconds 60
     throw 'Windows did not sign out'
@@ -81,12 +83,12 @@ try {
     Read-Round
     Save-Screen "after-$($script:Round.Name)"
     Invoke-Check 'PLAY-13' {
-        if ($script:Player.Code -ne '0x0') { throw "$($script:Round.Name): the player ended with $($script:Player.Code), so not by the core's request. $script:Story" }
+        if ($script:Player.Code -ne '0') { throw "$($script:Round.Name): the player ended with $($script:Player.Code), so not by the core's request. $script:Story" }
         if ($script:Player.Time -gt $script:CoreEnd.Time) { throw "$($script:Round.Name): the core ended before the player. $script:Story" }
         "$($script:Round.Name): $script:Story"
     }
     Invoke-Check 'START-14' {
-        if ($script:CoreEnd.Code -ne '0x0') { throw "$($script:Round.Name): the core ended with $($script:CoreEnd.Code). $script:Story" }
+        if ($script:CoreEnd.Code -ne '0') { throw "$($script:Round.Name): the core ended with $($script:CoreEnd.Code). $script:Story" }
         $left = @(Get-Process -Name 'Lively*', 'mpv' -ErrorAction SilentlyContinue)
         if ($left.Count) { throw "Running after signing in: $($left.ProcessName -join ', ')" }
         $now = Get-Color 900 300
