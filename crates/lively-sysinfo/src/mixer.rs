@@ -2,10 +2,10 @@
 //! session, and a program opens those when it likes: often after its window, and again when
 //! the default output changes.
 use crate::audio::device_id_string;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use windows::{
     Win32::{Media::Audio::*, System::Com::*},
-    core::{GUID, Interface, PCWSTR, Ref, Result, implement},
+    core::{AgileReference, GUID, Interface, PCWSTR, Ref, Result, implement},
 };
 
 type Changed = Arc<dyn Fn() + Send + Sync>;
@@ -43,7 +43,7 @@ impl ProgramVolume {
         };
         let sessions = match &mut self.sessions {
             Some(sessions) => sessions,
-            sessions => sessions.insert(Sessions::watch(self.pid, self.changed.clone())?),
+            sessions => sessions.insert(Sessions::watch(self.changed.clone())?),
         };
         sessions.set(self.pid, level)
     }
@@ -53,14 +53,14 @@ impl ProgramVolume {
 struct Sessions {
     // Fields drop in this order: everything of COM goes before COM itself.
     output: Option<Output>,
-    created: IAudioSessionNotification,
+    changed: Changed,
     enumerator: IMMDeviceEnumerator,
     moved: IMMNotificationClient,
     _com: Com,
 }
 
 impl Sessions {
-    fn watch(pid: u32, changed: Changed) -> Result<Self> {
+    fn watch(changed: Changed) -> Result<Self> {
         let com = Com::new()?;
         let moved: IMMNotificationClient = Moved(changed.clone()).into();
         // SAFETY: COM stays available while `com` lives; Drop ends the registration.
@@ -72,7 +72,7 @@ impl Sessions {
         };
         Ok(Self {
             output: None,
-            created: Created { pid, changed }.into(),
+            changed,
             enumerator,
             moved,
             _com: com,
@@ -90,24 +90,43 @@ impl Sessions {
             if self.output.as_ref().is_none_or(|output| output.id != id) {
                 self.output = None;
                 let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-                manager.RegisterSessionNotification(&self.created)?;
+                let opened = Arc::new(Mutex::new(Vec::new()));
+                let created: IAudioSessionNotification = Created {
+                    pid,
+                    changed: self.changed.clone(),
+                    opened: opened.clone(),
+                }
+                .into();
+                manager.RegisterSessionNotification(&created)?;
                 self.output = Some(Output {
                     id,
                     manager,
-                    created: self.created.clone(),
+                    created,
+                    opened,
                 });
             }
             let Some(output) = self.output.as_ref() else {
                 return Ok(());
             };
+            // An enumerator can miss a session just reported by the callback.
+            let mut opened = output.opened.lock().unwrap();
+            let new = std::mem::take(&mut *opened);
+            drop(opened);
+            for volume in new {
+                if let Ok(volume) = volume.resolve() {
+                    let _ = volume.SetMasterVolume(level, &GUID::zeroed());
+                }
+            }
             // Windows reports new sessions only after they have been counted once.
             let sessions = output.manager.GetSessionEnumerator()?;
             for index in 0..sessions.GetCount()? {
-                let session: IAudioSessionControl2 = sessions.GetSession(index)?.cast()?;
-                if session.GetProcessId() == Ok(pid) {
-                    session
-                        .cast::<ISimpleAudioVolume>()?
-                        .SetMasterVolume(level, &GUID::zeroed())?;
+                if let Ok(session) = sessions
+                    .GetSession(index)
+                    .and_then(|s| s.cast::<IAudioSessionControl2>())
+                    && session.GetProcessId() == Ok(pid)
+                    && let Ok(volume) = session.cast::<ISimpleAudioVolume>()
+                {
+                    let _ = volume.SetMasterVolume(level, &GUID::zeroed());
                 }
             }
         }
@@ -130,6 +149,7 @@ struct Output {
     id: String,
     manager: IAudioSessionManager2,
     created: IAudioSessionNotification,
+    opened: Opened,
 }
 
 impl Drop for Output {
@@ -160,22 +180,26 @@ impl Drop for Com {
     }
 }
 
+type Opened = Arc<Mutex<Vec<AgileReference<ISimpleAudioVolume>>>>;
+
 #[implement(IAudioSessionNotification)]
 struct Created {
     pid: u32,
     changed: Changed,
+    opened: Opened,
 }
 
 impl IAudioSessionNotification_Impl for Created_Impl {
     fn OnSessionCreated(&self, session: Ref<'_, IAudioSessionControl>) -> Result<()> {
         // SAFETY: Windows lends a live session for this call.
-        let pid = unsafe {
-            session
-                .ok()?
-                .cast::<IAudioSessionControl2>()?
-                .GetProcessId()?
-        };
-        if pid == self.pid {
+        let session = session.ok()?.cast::<IAudioSessionControl2>()?;
+        // SAFETY: the owned session interface is live during this query.
+        if unsafe { session.GetProcessId()? } == self.pid {
+            if let Ok(volume) = session.cast::<ISimpleAudioVolume>()
+                && let Ok(volume) = AgileReference::new(&volume)
+            {
+                self.opened.lock().unwrap().push(volume);
+            }
             (self.changed)();
         }
         Ok(())

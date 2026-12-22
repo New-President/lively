@@ -18,8 +18,9 @@ fn silent_session() -> windows::core::Result<()> {
         let output = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
         let client: IAudioClient = output.Activate(CLSCTX_ALL, None)?;
         let format = client.GetMixFormat()?;
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None)?;
+        let result = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None);
         CoTaskMemFree(Some(format.cast()));
+        result?;
         loop {
             std::thread::park();
         }

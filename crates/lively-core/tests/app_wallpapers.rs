@@ -204,8 +204,7 @@ fn godot_engine_and_unity_play_dialog_wallpapers() {
 
 #[test]
 #[ignore = "starts processes and needs an audio output; build the examples and lively-watchdog first"]
-// APP-06: the volume reaches a program that opens its audio session after its window, and
-// again when it opens another one.
+// APP-06: the volume reaches a program that opens its audio session after its window.
 fn program_volume_reaches_a_late_audio_session() {
     let data = Data::new(1, |settings| {
         settings.wallpaper_wait_time = 5000;
