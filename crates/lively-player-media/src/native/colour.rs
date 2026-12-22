@@ -52,51 +52,35 @@ impl Colour {
         *self == Self::default()
     }
 
-    /// Everything but gamma. A picture that is stored as RGB has no chroma to turn, so only
-    /// brightness and contrast act on it, as in mpv.
-    pub fn matrix(&self, luma: Option<Luma>) -> Matrix {
+    /// Everything but gamma. mpv treats a picture stored as RGB as if it had the weights of BT.709.
+    pub fn matrix(&self, Luma { red, blue }: Luma) -> Matrix {
         let contrast = (self.contrast + 100.0) / 100.0;
-        let brightness = self.brightness / 100.0;
-        let mut matrix = [[0.0; 4]; 3];
-        if let Some(Luma { red, blue }) = luma {
-            let green = 1.0 - red - blue;
-            let weights = [red, green, blue];
-            let (sine, cosine) = (self.hue / 100.0 * std::f64::consts::PI).sin_cos();
-            let saturation = (self.saturation + 100.0) / 100.0;
-            // Chroma of each input channel, scaled so that its range is one.
-            let chroma: [[f64; 3]; 2] = [
-                std::array::from_fn(|i| {
-                    (f64::from(u8::from(i == 2)) - weights[i]) / (2.0 * (1.0 - blue))
-                }),
-                std::array::from_fn(|i| {
-                    (f64::from(u8::from(i == 0)) - weights[i]) / (2.0 * (1.0 - red))
-                }),
-            ];
-            let out = [
-                [0.0, 2.0 * (1.0 - red)],
-                [
-                    -2.0 * blue * (1.0 - blue) / green,
-                    -2.0 * red * (1.0 - red) / green,
-                ],
-                [2.0 * (1.0 - blue), 0.0],
-            ];
-            for (row, [from_blue, from_red]) in matrix.iter_mut().zip(out) {
-                for i in 0..3 {
-                    let turned_blue = saturation * (cosine * chroma[0][i] + sine * chroma[1][i]);
-                    let turned_red = saturation * (cosine * chroma[1][i] - sine * chroma[0][i]);
-                    row[i] =
-                        contrast * (weights[i] + from_blue * turned_blue + from_red * turned_red);
+        let green = 1.0 - red - blue;
+        let weights = [red, green, blue];
+        let (sine, cosine) = (self.hue / 100.0 * std::f64::consts::PI).sin_cos();
+        let saturation = (self.saturation + 100.0) / 100.0;
+        // Chroma of each input channel, scaled so that its range is one.
+        let chroma = |own: usize, i: usize| {
+            (f64::from(u8::from(i == own)) - weights[i]) / (2.0 * (1.0 - weights[own]))
+        };
+        let out = [
+            [0.0, 2.0 * (1.0 - red)],
+            [
+                -2.0 * blue * (1.0 - blue) / green,
+                -2.0 * red * (1.0 - red) / green,
+            ],
+            [2.0 * (1.0 - blue), 0.0],
+        ];
+        out.map(|[from_blue, from_red]| {
+            std::array::from_fn(|i| {
+                if i == 3 {
+                    return self.brightness / 100.0;
                 }
-            }
-        } else {
-            for (i, row) in matrix.iter_mut().enumerate() {
-                row[i] = contrast;
-            }
-        }
-        for row in &mut matrix {
-            row[3] = brightness;
-        }
-        matrix
+                let turned_blue = saturation * (cosine * chroma(2, i) + sine * chroma(0, i));
+                let turned_red = saturation * (cosine * chroma(0, i) - sine * chroma(2, i));
+                contrast * (weights[i] + from_blue * turned_blue + from_red * turned_red)
+            })
+        })
     }
 
     /// The exponent that is applied last.
@@ -105,7 +89,7 @@ impl Colour {
     }
 
     /// Change a BGRA picture in memory.
-    pub fn apply(&self, luma: Option<Luma>, pixels: &mut [u8]) {
+    pub fn apply(&self, luma: Luma, pixels: &mut [u8]) {
         if self.is_default() {
             return;
         }
@@ -118,5 +102,42 @@ impl Colour {
                 pixel[at] = (value.clamp(0.0, 1.0).powf(exponent) * 255.0).round() as u8;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What mpv 0.42 shows for a picture with these colours, read from its window.
+    #[test]
+    fn pictures_have_the_colours_of_mpv() {
+        for (setting, expected) in [
+            (&[][..], [110, 190, 70]),
+            (&[("saturation", 60.0)], [78, 205, 13]),
+            (&[("saturation", -100.0)], [164, 164, 164]),
+            (&[("hue", 30.0)], [197, 165, 57]),
+        ] {
+            let mut colour = Colour::default();
+            for (name, value) in setting {
+                assert!(colour.set(name, *value));
+            }
+            let mut pixel = [70, 190, 110, 255];
+            colour.apply(BT709, &mut pixel);
+            let [blue, green, red, _] = pixel;
+            for (actual, expected) in [red, green, blue].into_iter().zip(expected) {
+                assert!(actual.abs_diff(expected) <= 1, "{setting:?}: {pixel:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_colour_properties_are_taken_and_kept_in_range() {
+        let mut colour = Colour::default();
+        assert!(!colour.set("speed", 2.0));
+        assert!(colour.is_default());
+        assert!(colour.set("gamma", 500.0));
+        assert_eq!(colour.gamma, 100.0);
+        assert!((colour.exponent() - 0.125).abs() < 1e-12);
     }
 }

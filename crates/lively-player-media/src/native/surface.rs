@@ -143,7 +143,7 @@ impl Surface {
     }
 
     /// Apply the colour properties, or nothing at all while they have their defaults.
-    pub fn colour(&self, colour: &Colour, luma: Option<Luma>) -> Result<()> {
+    pub fn colour(&self, colour: &Colour, luma: Luma) -> Result<()> {
         // SAFETY: the effects keep copies of the values and references to each other.
         unsafe {
             if colour.is_default() {

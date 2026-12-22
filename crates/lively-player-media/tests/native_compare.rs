@@ -318,9 +318,6 @@ fn likeness(picture: &Capture) -> f64 {
 #[test]
 #[ignore = "a measurement, which needs an mpv.exe"]
 fn quality() {
-    let binary =
-        PathBuf::from(std::env::var_os("LIVELY_TEST_MPV_EXE").expect("LIVELY_TEST_MPV_EXE"));
-    dpi_aware();
     let folder = tempfile::tempdir().unwrap();
     println!("| video | window | own dB | mpv dB |");
     println!("|---|---|---|---|");
@@ -332,36 +329,9 @@ fn quality() {
     ] {
         let path = folder.path().join(format!("{}.mp4", video.0));
         write_drawing(&path, video);
-        let args = [
-            "--player",
-            "native",
-            "--path",
-            path.to_str().unwrap(),
-            "--volume",
-            "0",
-            "--stretch",
-            "3",
-        ];
-        let player = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
-        let mut process = PlayerProcess::start(player, &args.map(String::from), None);
-        let handle = process.window();
-        place(handle, -9999, 0, window.0, window.1);
-        assert!(process.loaded());
-        std::thread::sleep(Duration::from_secs(1));
-        let own = likeness(&capture(handle));
-        drop(process);
-        let options = mpv::MpvOptions::new(&binary, path.to_string_lossy(), WallpaperType::video);
-        let player = mpv::MpvPlayer::start(options, |_| {}).unwrap();
-        player.set_scaler(WallpaperScaler::uniformFill).unwrap();
-        let handle = HWND(player.hwnd() as *mut _);
-        place(handle, -9999, 0, window.0, window.1);
-        // SAFETY: a window of the process started here, far outside every screen.
-        unsafe {
-            let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
-        }
-        std::thread::sleep(Duration::from_millis(2500));
-        let theirs = likeness(&capture(handle));
-        player.close(Duration::from_secs(5));
+        let players = Pair::start(&path, WallpaperType::video, window);
+        let [own, theirs] = players.windows.map(|window| likeness(&capture(window)));
+        players.close();
         println!(
             "| {}x{} | {}x{} | {own:.1} | {theirs:.1} |",
             video.0, video.1, window.0, window.1
@@ -398,7 +368,14 @@ impl Pair {
         unsafe {
             let _ = ShowWindow(second, SW_SHOWNOACTIVATE);
         }
+        // mpv takes the size of the file once it is open.
         std::thread::sleep(Duration::from_millis(1500));
+        place(second, -9999, 0, size.0, size.1);
+        std::thread::sleep(Duration::from_millis(300));
+        for window in [first, second] {
+            let shot = capture(window);
+            assert_eq!((shot.width, shot.height), size);
+        }
         Self {
             own,
             mpv,
@@ -556,4 +533,23 @@ fn colours() {
     let path = folder.path().join("picture.bmp");
     std::fs::write(&path, bytes).unwrap();
     compare_colours("picture", &path, WallpaperType::picture);
+}
+
+/// What both players show of the files in `LIVELY_TEST_MEDIA`, in the middle of eight areas.
+#[test]
+#[ignore = "a measurement, which needs an mpv.exe"]
+fn appearance() {
+    println!("| file | area | own | mpv |");
+    println!("|---|---|---|---|");
+    for path in std::env::split_paths(&std::env::var_os("LIVELY_TEST_MEDIA").unwrap()) {
+        let players = Pair::start(&path, WallpaperType::video, (640, 360));
+        let shots = players.windows.map(capture);
+        for area in 0..8 {
+            let (x, y) = (area % 4 * 160 + 80, area / 4 * 180 + 90);
+            let [own, mpv] = [&shots[0], &shots[1]].map(|shot| shot.pixel(x, y));
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            println!("| {name} | {area} | {own:?} | {mpv:?} |");
+        }
+        players.close();
+    }
 }

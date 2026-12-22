@@ -105,7 +105,7 @@ impl Player {
     /// Close, and return what follows `start` in the log.
     fn close_with_log(mut self, start: &str) -> Option<String> {
         self.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
-        assert_eq!(self.process.exit_code(Duration::from_secs(5)), Some(0));
+        assert_eq!(self.process.exit_code(Duration::from_secs(20)), Some(0));
         self.process.drain(Duration::from_millis(50));
         assert_eq!(self.process.errors(), Vec::<String>::new());
         self.process.seen.iter().find_map(|message| match message {
@@ -679,4 +679,56 @@ fn a_format_windows_does_not_know_plays_and_loops() {
     let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(15)) <= 4);
     assert!(pixel[0].abs_diff(shade(15)) <= 4, "{pixel:?}");
     player.close();
+}
+
+/// Real files, which the repository does not hold.
+#[test]
+#[ignore = "needs LIVELY_TEST_MEDIA, files with moving pictures separated by `;`"]
+fn given_files_play() {
+    let files = std::env::var_os("LIVELY_TEST_MEDIA").expect("LIVELY_TEST_MEDIA");
+    for path in std::env::split_paths(&files) {
+        let mut player = Player::start(&path, &["--stretch", "3", "--verbose-log"]);
+        // Long enough for the loop of a short file.
+        let normal = longest(&player.changes(Duration::from_secs(6)));
+        player.send(seek(50.0, false));
+        let after = player.changes(Duration::from_secs(3));
+        println!(
+            "longest still: {normal} ms, {} ms at a seek",
+            longest(&after)
+        );
+        assert!(after.len() > 30, "{after:?}");
+        let shown = player.close_with_log("Frames shown: ").unwrap();
+        println!("{}: {shown}", path.file_name().unwrap().to_string_lossy());
+        let shown: u32 = shown.split(',').next().unwrap().parse().unwrap();
+        // It counts from the seek.
+        assert!(shown > 20, "{}", path.display());
+    }
+}
+
+/// Closes the player at many different moments. The window is gone within a tenth of a second, but
+/// on a busy PC Windows can need seconds to clean up after its VP9 decoder.
+#[test]
+#[ignore = "needs LIVELY_TEST_MEDIA, files separated by `;`"]
+fn given_files_close_at_any_time() {
+    let files = std::env::var_os("LIVELY_TEST_MEDIA").expect("LIVELY_TEST_MEDIA");
+    for path in std::env::split_paths(&files) {
+        let ends: Vec<_> = (0..20)
+            .map(|round| {
+                let mut player = Player::start(&path, &["--stretch", "3"]);
+                std::thread::sleep(Duration::from_millis(round * 37));
+                if round % 2 == 1 {
+                    player.send(seek(50.0, false));
+                }
+                player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+                let started = Instant::now();
+                let code = player.process.exit_code(Duration::from_secs(20));
+                (code, started.elapsed().as_millis())
+            })
+            .collect();
+        println!("{}: {ends:?}", path.file_name().unwrap().to_string_lossy());
+        assert!(
+            ends.iter()
+                .all(|(code, time)| *code == Some(0) && *time < 5000)
+        );
+    }
 }

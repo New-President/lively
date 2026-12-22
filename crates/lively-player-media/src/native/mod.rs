@@ -16,7 +16,7 @@ use crate::args::NativeArgs;
 use crate::window::{Event, HostWindow};
 use crate::wmf::{MediaFoundation, common, console, report_load_error, scaler_of};
 use crate::{geometry, ipc, launch, picture, window};
-use colour::Colour;
+use colour::{BT709, Colour};
 use foreign::Foreign;
 use gif::Gif;
 use lively_models::{
@@ -302,8 +302,8 @@ impl<'a> Player<'a> {
 
     fn apply_colour(&self) -> Result<()> {
         let luma = match &self.content {
-            Content::Video { video, .. } => Some(video.luma()),
-            _ => None,
+            Content::Video { video, .. } => video.luma(),
+            _ => BT709,
         };
         self.surface.colour(&self.colour, luma)
     }
@@ -489,14 +489,14 @@ impl<'a> Player<'a> {
             target.as_mut_os_string().push(".jpg");
         }
         let (mut bitmap, luma) = match &self.content {
-            Content::Video { video, .. } => (video.picture()?, Some(video.luma())),
+            Content::Video { video, .. } => (video.picture()?, video.luma()),
             Content::Animation(_) => {
                 return picture::save_first_frame_jpeg(self.path, &target, SCREENSHOT_WIDTH);
             }
             Content::Picture => {
                 let size = picture::size(self.path)?;
                 let whole = WallpaperScaler::none;
-                (picture::render(self.path, whole, size, BACKGROUND)?, None)
+                (picture::render(self.path, whole, size, BACKGROUND)?, BT709)
             }
         };
         self.colour.apply(luma, &mut bitmap.pixels);

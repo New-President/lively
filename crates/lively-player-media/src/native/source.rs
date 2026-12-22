@@ -7,10 +7,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows::Win32::Foundation::{E_POINTER, S_OK};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToInt64};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PropVariantToInt64, PropVariantToUInt32,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::VT_EMPTY;
-use windows::core::{GUID, HRESULT, IUnknown, Interface, Ref, Result};
+use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, Ref, Result};
 use windows_core::{ComObject, IUnknownImpl};
 
 /// 100 nanosecond units in a second.
@@ -799,7 +801,7 @@ impl Endless {
 
 /// A file that Media Foundation can take apart itself.
 pub struct Native {
-    path: windows::core::HSTRING,
+    path: HSTRING,
     kinds: Vec<IMFMediaType>,
     /// The stream number in the file of each kind.
     numbers: Vec<u32>,
@@ -816,7 +818,7 @@ impl Native {
     /// With `decode` the picture comes decoded, which the processor does. Otherwise the engine
     /// decodes it on the graphics card.
     pub fn open(path: &str, decode: bool) -> Result<Self> {
-        let path = windows::core::HSTRING::from(path);
+        let path = HSTRING::from(path);
         let reader = reader(&path, decode)?;
         let (mut kinds, mut numbers) = (Vec::new(), Vec::new());
         // SAFETY: queries on a live reader; an unknown index ends the walk.
@@ -850,10 +852,7 @@ impl Native {
                 .into_iter()
                 .find(|format| decode_to(&reader, numbers[PICTURE], format).is_ok())
                 .ok_or(MF_E_INVALIDMEDIATYPE)?;
-            let mut track = NativeTrack {
-                reader,
-                number: numbers[PICTURE],
-            };
+            let mut track = NativeTrack::new(&path, numbers[PICTURE], Some(format))?;
             // Only the first picture tells the real size of its memory.
             track.read()?;
             // SAFETY: a query on a live reader.
@@ -882,7 +881,7 @@ fn decode_to(reader: &IMFSourceReader, number: u32, format: &GUID) -> Result<()>
     }
 }
 
-fn reader(path: &windows::core::HSTRING, decode: bool) -> Result<IMFSourceReader> {
+fn reader(path: &HSTRING, decode: bool) -> Result<IMFSourceReader> {
     // SAFETY: plain object creation. A byte stream keeps '#' and '%' in file names as they are.
     unsafe {
         let stream = MFCreateFile(
@@ -912,27 +911,64 @@ impl Media for Native {
     }
     fn open(&self, index: usize) -> Result<Box<dyn Track>> {
         let decoded = self.decoded.filter(|_| index == PICTURE);
-        let reader = reader(&self.path, decoded.is_some())?;
-        let number = self.numbers[index];
-        if let Some(format) = decoded {
-            decode_to(&reader, number, &format)?;
-        }
-        // SAFETY: a live reader and a stream number it reported.
-        unsafe {
-            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-            reader.SetStreamSelection(number, true)?;
-        }
-        Ok(Box::new(NativeTrack { reader, number }))
+        let track = NativeTrack::new(&self.path, self.numbers[index], decoded)?;
+        Ok(Box::new(track))
     }
 }
 
 struct NativeTrack {
+    path: HSTRING,
     reader: IMFSourceReader,
     number: u32,
+    decoded: Option<GUID>,
+    /// A WebM file without an index cannot, and its source never returns from a try.
+    can_seek: bool,
+    /// Something has been read, so the reader is no longer at the start.
+    moved: bool,
+    /// Samples before this are left out.
+    from: i64,
+}
+
+impl NativeTrack {
+    fn new(path: &HSTRING, number: u32, decoded: Option<GUID>) -> Result<Self> {
+        let reader = reader(path, decoded.is_some())?;
+        // SAFETY: a live reader and a stream number it reported.
+        let abilities = unsafe {
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(number, true)?;
+            reader
+                .GetPresentationAttribute(
+                    MF_SOURCE_READER_MEDIASOURCE.0 as u32,
+                    &MF_SOURCE_READER_MEDIASOURCE_CHARACTERISTICS,
+                )
+                .and_then(|value| PropVariantToUInt32(&value))
+        };
+        if let Some(format) = decoded {
+            decode_to(&reader, number, &format)?;
+        }
+        let can_seek = abilities.is_ok_and(|a| a & MFMEDIASOURCE_CAN_SEEK.0 as u32 != 0);
+        Ok(Self {
+            path: path.clone(),
+            reader,
+            number,
+            decoded,
+            can_seek,
+            moved: false,
+            from: i64::MIN,
+        })
+    }
+
+    fn start_over(&mut self) -> Result<()> {
+        if self.moved {
+            *self = Self::new(&self.path, self.number, self.decoded)?;
+        }
+        Ok(())
+    }
 }
 
 impl Track for NativeTrack {
     fn read(&mut self) -> Result<Option<IMFSample>> {
+        self.moved = true;
         loop {
             let (mut flags, mut sample) = (0, None);
             // SAFETY: writable outputs that live through the call.
@@ -946,6 +982,10 @@ impl Track for NativeTrack {
                     Some(&mut sample),
                 )?;
             }
+            if sample.as_ref().is_some_and(|s| span(s).0 < self.from) {
+                continue;
+            }
+            self.from = i64::MIN;
             if sample.is_some() || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 return Ok(sample);
             }
@@ -953,11 +993,31 @@ impl Track for NativeTrack {
     }
 
     fn seek(&mut self, time: i64) -> Result<()> {
-        // SAFETY: the position is a valid 64 bit value in the default time format.
-        unsafe {
-            self.reader
-                .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time))
+        if self.can_seek {
+            // SAFETY: the position is a valid 64 bit value in the default time format.
+            return unsafe {
+                self.reader
+                    .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time))
+            };
         }
+        self.start_over()?;
+        if time <= 0 {
+            return Ok(());
+        }
+        let mut key = i64::MIN;
+        while let Some(sample) = self.read()? {
+            let start = span(&sample).0;
+            if start > time {
+                break;
+            }
+            // SAFETY: a query on a live sample.
+            if unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) }.is_ok_and(|c| c != 0) {
+                key = start;
+            }
+        }
+        self.start_over()?;
+        self.from = key;
+        Ok(())
     }
 }
 
