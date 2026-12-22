@@ -27,7 +27,7 @@ cargo test --workspace --locked
 python -m unittest discover -s installer/tests -p "test_*.py" -v
 ```
 
-The [reviewed evidence](PARITY_VERIFIED.md#2026-12-20-part-1-host-automated-completion-ui-03-ui-55-ui-60-ui-67-lib-27--lib-45)
+The [reviewed evidence](PARITY_VERIFIED.md)
 names the opt-in startup, debug log, and preview tests. Build the binaries and
 examples before running those tests explicitly.
 

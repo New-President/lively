@@ -29,9 +29,6 @@ A row states what upstream does. Where upstream does it wrongly, the row states
 the behaviour the rewrite should have and the defect is listed under
 "Upstream bugs not to copy".
 
-`docs/PARITY_COVERAGE.md` maps every upstream source file to the rows taken
-from it.
-
 ## Areas
 
 | Prefix | Area | Rows |

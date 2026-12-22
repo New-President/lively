@@ -217,6 +217,33 @@ process handles, because a process id can be reused. It ends only a UI that this
 core started; upstream ends any process with that name. `LIVELY_WATCHDOG_ACK=1`
 makes it answer each command, for tests.
 
+## Differences from upstream
+
+The rewrite differs from upstream on purpose in these points. The crate sections above and the
+table "Upstream bugs not to copy" in [PARITY.md](PARITY.md) name more. This section does not
+repeat them, except to give a missing reason.
+
+| Difference | Reason |
+|---|---|
+| Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
+| Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
+| A saved WMF or Windows picture player is kept while mpv is missing. Upstream always changes it to mpv. | Without mpv, pictures would not work at all. |
+| A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |
+| The chosen idle delay is stored in minutes. Upstream stores the position in the list. | In upstream, a choice of 10 minutes became 5. |
+| The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
+| Web wallpapers get one frame of zeros when the sound stops. | Visualizers would otherwise stand still at the last values. |
+| Forwarded keys carry their real extended-key bit. Upstream marks every key as extended. | Pages would get an empty `KeyboardEvent.code` for letters. |
+
+Reasons for differences named above:
+
+- **Own data folder, pipe and Run value:** the rewrite and an installed upstream can run side
+  by side.
+- **Own update repository:** a build of this project must never install upstream over itself.
+- **`.mp4` instead of `.webm`:** Windows can encode H.264, so ffmpeg is not needed.
+- **`cef` runs on WebView2:** one web engine and one host process serve all pages.
+- **Network adapter:** .NET orders the adapters differently at each start, so upstream may
+  show an idle one.
+
 ## Environment variables
 
 | Variable | Purpose |
