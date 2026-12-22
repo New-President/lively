@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Enables LIVELY_UPDATE_LOOPBACK_URL for offline sandbox/integration update tests only.
+test-loopback-updater = []
+
 [dependencies]
 anyhow.workspace = true
 lively-common.workspace = true

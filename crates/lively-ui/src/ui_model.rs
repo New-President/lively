@@ -27,6 +27,7 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         learn_more: get("learn_more"),
         close: get("close"),
         webview_required: get("webview_required"),
+        admin_warning: get("admin_warning"),
         download: get("download"),
         delete_permanent: get("delete_permanent"),
         app_rules: get("app_rules"),

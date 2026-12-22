@@ -131,7 +131,8 @@ struct LogWatcher {
 impl LogWatcher {
     fn start(log_dir: PathBuf, hwnd: isize) -> Option<Self> {
         let _ = std::fs::create_dir_all(&log_dir);
-        // SAFETY: anonymous manual-reset event closed by the watcher thread or Drop.
+        // SAFETY: anonymous manual-reset event owned by `LogWatcher` and closed only after
+        // the watcher thread has been joined.
         let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
         let stop_raw = event.0 as isize;
         let thread = std::thread::Builder::new()
@@ -139,8 +140,8 @@ impl LogWatcher {
             .spawn(move || {
                 let stop = HANDLE(stop_raw as *mut _);
                 let dir = HSTRING::from(log_dir.as_os_str());
-                // SAFETY: watches `log_dir` for file name, size, or write changes until `stop`
-                // is signaled, then closes both handles before exiting.
+                // SAFETY: borrows `stop` (kept alive by `LogWatcher` until after `join()`),
+                // watches `log_dir` until `stop` is signaled, and closes only `notify`.
                 unsafe {
                     let Ok(notify) = FindFirstChangeNotificationW(
                         &dir,
@@ -149,7 +150,6 @@ impl LogWatcher {
                             | FILE_NOTIFY_CHANGE_LAST_WRITE
                             | FILE_NOTIFY_CHANGE_SIZE,
                     ) else {
-                        let _ = CloseHandle(stop);
                         return;
                     };
                     let handles = [stop, notify];
@@ -174,7 +174,6 @@ impl LogWatcher {
                         }
                     }
                     let _ = FindCloseChangeNotification(notify);
-                    let _ = CloseHandle(stop);
                 }
             })
             .ok();
@@ -191,15 +190,31 @@ impl LogWatcher {
         })
     }
 
-    fn stop(mut self) {
+    fn stop_inner(&mut self) -> (windows::core::Result<()>, windows::core::Result<()>) {
+        if self.stop_event == 0 {
+            return (Ok(()), Ok(()));
+        }
+        let handle = HANDLE(self.stop_event as *mut _);
+        self.stop_event = 0;
+        // SAFETY: `LogWatcher` retains ownership of `handle` until after `thread.join()`,
+        // so signaling it is always valid even if watcher setup failed and the thread exited early.
+        let signaled = unsafe { SetEvent(handle) };
         if let Some(thread) = self.thread.take() {
-            // SAFETY: `stop_event` stays open inside the watcher thread until it observes
-            // the event and exits; joining guarantees teardown completes before return.
-            unsafe {
-                let _ = SetEvent(HANDLE(self.stop_event as *mut _));
-            }
             let _ = thread.join();
         }
+        // SAFETY: the watcher thread has exited, so `handle` is exclusively owned here.
+        let closed = unsafe { CloseHandle(handle) };
+        (signaled, closed)
+    }
+
+    fn stop(mut self) {
+        let _ = self.stop_inner();
+    }
+}
+
+impl Drop for LogWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop_inner();
     }
 }
 
@@ -781,5 +796,40 @@ mod tests {
         let (columns, rows, covered) = covered_tiles(&windows, screen, 100);
         assert_eq!((columns, rows), (3, 1));
         assert_eq!(covered, [true, true, false]);
+    }
+
+    #[test]
+    // UI-60: when watcher setup fails (e.g. FindFirstChangeNotificationW on a regular file),
+    // the stop-event handle must remain owned and valid through SetEvent, join, and CloseHandle.
+    fn log_watcher_stop_after_setup_failure_keeps_handle_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular_file = dir.path().join("not-a-directory.txt");
+        std::fs::write(&regular_file, "x").unwrap();
+
+        let mut watcher =
+            LogWatcher::start(regular_file, 0).expect("event creation and thread spawn succeed");
+        // Wait for the watcher thread to observe FindFirstChangeNotificationW failure and finish.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while watcher
+            .thread
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "watcher thread did not exit after setup failure"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let (signaled, closed) = watcher.stop_inner();
+        assert!(
+            signaled.is_ok(),
+            "SetEvent must succeed on still-owned handle: {signaled:?}"
+        );
+        assert!(
+            closed.is_ok(),
+            "CloseHandle must succeed once after join: {closed:?}"
+        );
     }
 }

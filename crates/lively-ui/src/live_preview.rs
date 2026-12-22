@@ -261,19 +261,20 @@ mod tests {
     // on a real Win32 window and confirm both clear cleanly.
     fn topmost_and_taskbar_progress_toggle_and_clear() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+            WS_VISIBLE,
         };
         use windows::core::w;
 
-        // SAFETY: creates and destroys a temporary hidden window owned by this test thread.
+        // SAFETY: creates and destroys a temporary off-screen tool window owned by this test thread.
         let hwnd = unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
                 w!("STATIC"),
                 w!("Lively UI-67 Test"),
-                WS_OVERLAPPEDWINDOW,
-                0,
-                0,
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                -32000,
+                -32000,
                 400,
                 300,
                 None,

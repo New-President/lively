@@ -1,6 +1,6 @@
 ﻿# Automated parity verification backlog
 
-This backlog tracks the **29** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **23** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md). Every row here stays `todo` in `PARITY.md`
@@ -10,8 +10,8 @@ until its automated check is implemented, executed, and reviewed in
 | Tier | Open rows | Execution environment |
 |---|---:|---|
 | **Part 1 — Host-automated** | 0 | All host-automated checks verified (`cargo test --workspace --locked` + opt-in core/UI tests) |
-| **Part 2 — VM / Sandbox-automated** | 29 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **29** | |
+| **Part 2 — VM / Sandbox-automated** | 23 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / 7 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
+| **Total automated open** | **23** | |
 
 ---
 
@@ -40,7 +40,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 ---
 
-## Part 2: VM / Sandbox-automated checks (29 rows)
+## Part 2: VM / Sandbox-automated checks (23 rows)
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
@@ -51,38 +51,26 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 ```
 
 This harness runs the available staged Windows 11 checks and writes per-group
-results. Setup supplies the VC++ runtime on a clean guest. The backlog also
-includes cases that need other guest configurations or additional assertions.
+results. Setup supplies the VC++ runtime on a clean guest. All single-display
+Windows 11 Sandbox-automatable Part 2 checks are now verified; the remaining
+**23** rows require specialized VM guests or a GSMTC test publisher:
 
-Environment coverage required across Part 2:
+- **Multi-virtual-display VM (2 displays, secondary at negative X):** `TRAY-06`, `DESK-21`, `DESK-22`, `INP-06`, `SCR-12`, `SCR-13` (6 rows).
+- **Windows 10 VM (single & dual display, plus clean 1903 snapshot):** `DESK-02`, `DESK-23`, `DESK-26`, `TASK-11`, `TASK-12`, `INST-13`, `SCR2-09` (7 rows).
+- **Windows 10 22H2 MSIX VM:** `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08` (6 rows).
+- **WinRT GSMTC test publisher guest (Windows 10/11 VM or Sandbox with WinRT media session publisher):** `NP-01`, `NP-03`, `SCR-05` (3 rows).
+- **Windows 7 VM (decision needed):** `DESK-06` (1 row — flagged for project decision because the current installer requires Windows 10).
 
-- **Windows 11 24H2+ Sandbox / VM:** core startup errors, tray automation, desktop capture (`DESK-24`, `SET-57`), pause/input forwarding, GSMTC now-playing, screensaver automation, and silent Inno Setup / upstream upgrade (`INST-*`, `FIRST-25`).
-- **Multi-virtual-display VM (2 displays, secondary at negative X):** `TRAY-06`, `DESK-21`, `DESK-22`, `INP-06`, `SCR-12`, `SCR-13`.
-- **Windows 10 VM (single & dual display, plus clean 1903 snapshot):** `DESK-02`, `DESK-23`, `DESK-26`, `TASK-11`, `TASK-12`, `INST-13`, `SCR2-09`.
-- **Windows 7 VM:** `DESK-06`.
-- **No-WebView2 VM / Sandbox:** `UI-56`.
-- **Windows 10 22H2 MSIX VM:** `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08`.
-
-### 2.1 Core startup errors, lifecycle, watchdog, elevation & upgrade (3 rows)
-
-| ID | Target crate | Automated check |
-|---|---|---|
-| **START-15** | `lively-core` | VM/Sandbox automated: apply wallpaper with missing source file with UI closed then open; assert 4s "Error" tray balloon fires only when UI is closed. |
-| **LIB-14** | `lively-ui` | VM/Sandbox automated: launch core and UI elevated as administrator, open Add Wallpaper; assert drag-and-drop warning is shown and browse opens classic Win32 dialog. |
-| **LIB-29** | `lively-core, lively-ui` | VM/Sandbox automated: trigger video import preview in guest and inspect tray icon + UI busy flags while preview is active and after close. |
-
-### 2.2 Tray icon, menu & diagnostics (2 rows)
+### 2.1 Tray icon, menu & diagnostics (1 row)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **TRAY-06** | `lively-core` | VM/Sandbox automated: with wallpapers running on two virtual displays, invoke "Close wallpapers" from tray; assert all player processes exit. |
-| **TRAY-17** | `lively-core, lively-ui` | VM/Sandbox automated: point core at loopback release feed with newer version, inspect tray update item enabled state and invoke it; assert UI opens Updates page. |
 
-### 2.3 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (11 rows)
+### 2.2 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (10 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **PIC-03** | `lively-core` | VM/Sandbox automated: open DWM thumbnail preview of a running wallpaper; assert live DWM thumbnail registration and no second player process. |
 | **WEB-26** | `lively-core, lively-common` | VM/Sandbox automated: in MSIX VM, apply local web wallpaper and inspect player argv; assert paths resolve under `Packages\<family>\LocalCache\Local\Lively Wallpaper`. |
 | **DESK-02** | `lively-core, lively-common` | Unit test: window-tree search over a fake tree; VM/Sandbox automated: on Windows 10 VM, apply wallpaper and assert parent HWND is WorkerW after `SHELLDLL_DefView`. |
 | **DESK-06** | `lively-core` | VM/Sandbox automated: on Windows 7 VM, apply wallpaper and assert WorkerW is hidden and wallpaper parent HWND is Progman. |
@@ -94,7 +82,7 @@ Environment coverage required across Part 2:
 | **NP-01** | `lively-sysinfo` | VM/Sandbox automated: publish two tracks with distinct title, artist and thumbnail via a WinRT GSMTC test publisher; assert now-playing wallpaper receives both updates. |
 | **NP-03** | `lively-sysinfo` | VM/Sandbox automated: close the GSMTC test publisher session; assert now-playing wallpaper receives null track payload. |
 
-### 2.4 Screensaver & screensaver stub (5 rows)
+### 2.3 Screensaver & screensaver stub (5 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -104,15 +92,14 @@ Environment coverage required across Part 2:
 | **SCR2-08** | `lively-screensaver` | VM/Sandbox automated: in MSIX VM with no Inno install, run `Lively.scr` with package stopped then running; assert activation of `12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App` only when running. |
 | **SCR2-09** | `lively-screensaver` | VM/Sandbox automated: copy standalone `Lively.scr` to `System32` on clean VM, verify file size (few KiB target) and invoke `/p` without missing-runtime error. |
 
-### 2.5 Settings, theme, taskbar, localisation, fallback UI & tray widget in guest (3 rows)
+### 2.4 Taskbar accent theming on Windows 10 (2 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
 | **TASK-11** | `lively-core` | VM/Sandbox automated: on 2-monitor Windows 10 VM, assert accent policy applies to `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` and re-applies on 500 ms timer after Start opens/closes. |
 | **TASK-12** | `lively-core` | VM/Sandbox automated: on Windows 10 VM, set `SystemTaskbarTheme` to None and quit core; assert `WM_DWMCOMPOSITIONCHANGED` restores normal taskbar accent. |
-| **UI-56** | `lively-ui` | VM/Sandbox automated: on VM without WebView2 Runtime, open Updates page; assert fallback message and install-runtime button render. |
 
-### 2.6 MSIX packaged VM automation (4 rows)
+### 2.5 MSIX packaged VM automation (4 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -121,7 +108,7 @@ Environment coverage required across Part 2:
 | **PKG-05** | `lively-core, lively-player-web` | VM/Sandbox automated: on Windows 10 22H2 MSIX VM, apply web wallpaper and assert WebView2 user-data and temp directories reside in resolved package-local path. |
 | **PKG-08** | `lively-ui` | VM/Sandbox automated: in MSIX VM, trigger Show on Disk on local wallpaper and verify resolved path passed to Explorer launcher. |
 
-### 2.7 Installer VM automation (1 row)
+### 2.6 Installer VM automation (1 row)
 
 | ID | Target crate | Automated check |
 |---|---|---|

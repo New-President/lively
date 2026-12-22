@@ -519,11 +519,23 @@ mod tests {
                 CoTaskMemFree(Some(id.0.cast()));
                 text
             };
-            let default = id_of(
-                enumerator
-                    .GetDefaultAudioEndpoint(eRender, eMultimedia)
-                    .expect("this test needs an audio output device"),
-            );
+            let default_device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+                Ok(device) => device,
+                Err(err)
+                    if err.code() == windows::Win32::Foundation::ERROR_NOT_FOUND.to_hresult() =>
+                {
+                    // Headless CI runners have no audio output endpoints; verify fallback
+                    // reports an error cleanly rather than panicking when none exist.
+                    let devices = enumerator
+                        .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+                        .unwrap();
+                    assert_eq!(devices.GetCount().unwrap(), 0);
+                    assert!(render_device(&enumerator, None).is_err());
+                    return;
+                }
+                Err(err) => panic!("this test needs an audio output device: {err:?}"),
+            };
+            let default = id_of(default_device);
             for bogus in [None, Some(""), Some("{0.0.0.00000000}.{bogus}")] {
                 assert_eq!(id_of(render_device(&enumerator, bogus).unwrap()), default);
             }

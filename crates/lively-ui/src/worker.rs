@@ -1194,8 +1194,14 @@ impl Session {
                     crate::FileDeletion::Keep => {}
                 }
                 std::fs::remove_file(&path).map_err(internal)?;
+                let temp_dir = self.paths().ok();
+                crate::invalidate_folder_dropdown_cache(
+                    temp_dir.as_ref().map(|p| p.temp_dir.as_path()),
+                    &vm.wallpaper,
+                    &path,
+                );
                 vm.refresh_folder_items().map_err(ui)?;
-                vm.refresh_previews_in(self.paths().ok().as_ref().map(|p| p.temp_dir.as_path()));
+                vm.refresh_previews_in(temp_dir.as_ref().map(|p| p.temp_dir.as_path()));
                 self.customisation = Some(vm.clone());
                 Reply::Customise(Box::new(vm))
             }

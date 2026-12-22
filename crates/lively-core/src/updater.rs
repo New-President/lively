@@ -17,11 +17,29 @@ pub struct Repositories {
     pub stable: Option<String>,
     pub beta: Option<String>,
 }
+#[cfg(any(test, feature = "test-loopback-updater"))]
+fn loopback_releases_url() -> Option<String> {
+    let url = std::env::var("LIVELY_UPDATE_LOOPBACK_URL").ok()?;
+    let trimmed = url.trim();
+    (trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:"))
+        .then(|| trimmed.to_owned())
+}
+
+#[cfg(not(any(test, feature = "test-loopback-updater")))]
+fn loopback_releases_url() -> Option<String> {
+    None
+}
+
 impl Repositories {
     pub fn built_in() -> Self {
+        let loopback = loopback_releases_url().is_some();
         Self {
-            stable: option_env!("LIVELY_UPDATE_REPO").map(str::to_owned),
-            beta: option_env!("LIVELY_UPDATE_REPO_BETA").map(str::to_owned),
+            stable: option_env!("LIVELY_UPDATE_REPO")
+                .map(str::to_owned)
+                .or_else(|| loopback.then(|| "local/loopback".to_owned())),
+            beta: option_env!("LIVELY_UPDATE_REPO_BETA")
+                .map(str::to_owned)
+                .or_else(|| loopback.then(|| "local/loopback-beta".to_owned())),
         }
     }
     pub fn get(&self, channel: Channel) -> anyhow::Result<&str> {
@@ -52,9 +70,9 @@ pub trait Transport {
 }
 impl Transport for HttpDownloadService {
     fn releases(&self, repository: &str) -> anyhow::Result<Vec<Release>> {
-        Ok(self.get_json(&format!(
-            "https://api.github.com/repos/{repository}/releases"
-        ))?)
+        let url = loopback_releases_url()
+            .unwrap_or_else(|| format!("https://api.github.com/repos/{repository}/releases"));
+        Ok(self.get_json(&url)?)
     }
     fn download(&self, url: &str, destination: &Path) -> anyhow::Result<()> {
         Ok(self.download_file(url, destination, &AtomicBool::new(false), |_, _| {})?)

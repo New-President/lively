@@ -170,6 +170,9 @@ impl NotificationIcon for WinIcon {
         self.data.dwInfoFlags = NIIF_NONE;
         let result = self.notify(NIM_MODIFY);
         self.data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        if result.is_ok() {
+            tracing::info!(title, message, milliseconds, "tray balloon shown");
+        }
         result
     }
 }

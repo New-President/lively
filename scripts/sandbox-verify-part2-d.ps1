@@ -276,55 +276,98 @@ try {
     }
 
     Invoke-Check 'SET-03' {
-        Add-Type -AssemblyName System.Drawing
-        function Capture-UiWindowHash {
-            param([uint32]$UiPid)
-            $hwnd = Wait-Cond 'visible Lively.UI window' {
-                [Part2DWin32]::FindWindows($UiPid, $null) | Where-Object { [Part2DWin32]::IsWindowVisible($_) } | Select-Object -First 1
-            } -Seconds 15
-            Start-Sleep -Milliseconds 1500
-            $r = New-Object Part2DWin32+Rect
-            # Use GetWindowRect via P/Invoke or capture top-left 600x400 of primary screen where UI centers
-            $bmp = New-Object System.Drawing.Bitmap(800, 600)
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen(100, 80, 0, 0, $bmp.Size)
-            $g.Dispose()
-            $ms = New-Object System.IO.MemoryStream
-            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-            $bmp.Dispose()
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            $hash = [BitConverter]::ToString($sha.ComputeHash($ms.ToArray())).Replace('-', '')
-            $ms.Dispose()
-            return $hash
+        . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
+        if (-not $script:coreProc -or $script:coreProc.HasExited) {
+            if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
+            $script:coreProc = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
+            $null = Wait-Cond 'core IPC ready (SET-03 standalone)' { Test-CoreReady } -Seconds 45
+            Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            $script:shellHwnd = Wait-Cond 'LivelyRust.Shell.Window (SET-03)' {
+                [Part2DWin32]::FindWindows([uint32]$script:coreProc.Id, 'LivelyRust.Shell.Window') | Select-Object -First 1
+            } -Seconds 10
         }
-        # Ensure language is de-DE, open UI, capture rendered Slint UI frame
-        Invoke-Rpc @('set-language', 'de-DE') | Out-Null
+        # Seed a localized wallpaper in the Library to verify live wallpaper metadata re-localization
+        $locDir = Join-Path $dataDir 'Library\wallpapers\sandbox-set03-loc'
+        $null = New-Item -ItemType Directory -Path $locDir -Force
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [System.IO.File]::WriteAllText((Join-Path $locDir 'index.html'), '<!doctype html><html><body>SET-03</body></html>', $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $locDir 'LivelyInfo.json'), '{"AppVersion":"2.0.0.0","Title":"English Fixture Title","Desc":"English description","Type":1,"FileName":"index.html","IsAbsolutePath":false}', $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $locDir 'LivelyInfo.loc.json'), '{"Languages":{"de-DE":{"Title":"Deutscher Fixture Titel","Desc":"Deutsche Beschreibung"}}}', $utf8NoBom)
+
+        # Start in en-US and keep Lively.UI open (same PID) across en-US -> de-DE -> en-US
+        Invoke-Rpc @('set-language', 'en-US') | Out-Null
         Start-Sleep -Milliseconds 400
         Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 400
         & $cliExe app --showApp true | Out-Null
-        $uiDe = Wait-Cond 'Lively.UI running in de-DE' {
+        $uiProc = Wait-Cond 'Lively.UI running for live SET-03' {
             Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue | Select-Object -First 1
         } -Seconds 15
-        $hashDe = Capture-UiWindowHash -UiPid ([uint32]$uiDe.Id)
-        $uiDe | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 400
+        $uiPid = $uiProc.Id
+        $script:lastUia = ''
+        $uiHwnd = [IntPtr]::Zero
+        try {
+            $enTexts = Wait-Cond 'English UI labels and wallpaper metadata' {
+                $wins = [Part2DWin32]::FindWindows([uint32]$uiPid, $null) | Where-Object { [Part2DWin32]::IsWindowVisible($_) }
+                foreach ($w in $wins) {
+                    $t = (Get-LivelyUiaTexts -Hwnd $w) -join ' | '
+                    if (-not [string]::IsNullOrWhiteSpace($t)) {
+                        $script:lastUia = "hwnd=$w class=$([Part2DWin32]::ClassName($w)) texts=$t"
+                    }
+                    if ($t -match 'Library' -and $t -match 'General' -and $t -match 'Performance' -and $t -match 'English Fixture Title') {
+                        $script:set03Hwnd = $w
+                        return $t
+                    }
+                }
+                return $null
+            } -Seconds 20
+        } catch {
+            throw "$($_.Exception.Message); observed='$($script:lastUia)'"
+        }
+        $uiHwnd = $script:set03Hwnd
 
-        # Switch to en-US via RPC, verify tray HMENU + Settings.json + rendered Slint UI frame
+        # Switch to de-DE WITHOUT restarting Lively.UI
+        Invoke-Rpc @('set-language', 'de-DE') | Out-Null
+        $script:lastUia = ''
+        try {
+            $deTexts = Wait-Cond 'live German UI labels and wallpaper metadata (same PID)' {
+                $t = (Get-LivelyUiaTexts -Hwnd $uiHwnd) -join ' | '
+                $script:lastUia = $t
+                if ($t -match 'Bibliothek' -and $t -match 'Allgemein' -and $t -match 'Leistung' -and $t -match 'Deutscher Fixture Titel') { return $t }
+                return $null
+            } -Seconds 15
+        } catch {
+            throw "$($_.Exception.Message); observed='$($script:lastUia)'"
+        }
+        $uiNow = Get-Process -Id $uiPid -ErrorAction SilentlyContinue
+        if (-not $uiNow -or $uiNow.HasExited) { throw "Lively.UI PID=$uiPid restarted or exited during en-US -> de-DE switch" }
+        $deTray = (Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)) -join ' ; '
+        if ($deTray -match 'Open Lively' -or $deTray -notmatch 'Beenden') {
+            throw "Tray menu did not switch to de-DE: $deTray"
+        }
+
+        # Switch back to en-US WITHOUT restarting Lively.UI
         Invoke-Rpc @('set-language', 'en-US') | Out-Null
-        Start-Sleep -Milliseconds 400
-        $enLabels = Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)
-        $enJoin = $enLabels -join ' ; '
-        if ($enJoin -notmatch 'Open Lively') { throw "Tray did not revert to en-US: $enJoin" }
+        $script:lastUia = ''
+        try {
+            $enTexts2 = Wait-Cond 'live English UI labels and wallpaper metadata restored (same PID)' {
+                $t = (Get-LivelyUiaTexts -Hwnd $uiHwnd) -join ' | '
+                $script:lastUia = $t
+                if ($t -match 'Library' -and $t -match 'General' -and $t -match 'Performance' -and $t -match 'English Fixture Title') { return $t }
+                return $null
+            } -Seconds 15
+        } catch {
+            throw "$($_.Exception.Message); observed='$($script:lastUia)'"
+        }
+        $uiNow2 = Get-Process -Id $uiPid -ErrorAction SilentlyContinue
+        if (-not $uiNow2 -or $uiNow2.HasExited) { throw "Lively.UI PID=$uiPid restarted or exited during de-DE -> en-US switch" }
+        $enTray = (Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)) -join ' ; '
+        if ($enTray -notmatch 'Open Lively' -or $enTray -notmatch 'Exit') {
+            throw "Tray menu did not revert to en-US: $enTray"
+        }
         $savedLang = (Get-Content -LiteralPath (Join-Path $dataDir 'Settings.json') -Raw | ConvertFrom-Json).Language
         if ($savedLang -ne 'en-US') { throw "Settings.json Language=$savedLang, expected en-US" }
-        & $cliExe app --showApp true | Out-Null
-        $uiEn = Wait-Cond 'Lively.UI running in en-US' {
-            Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue | Select-Object -First 1
-        } -Seconds 15
-        $hashEn = Capture-UiWindowHash -UiPid ([uint32]$uiEn.Id)
-        if ($hashDe -eq $hashEn) { throw "Rendered Slint UI frame hash identical between de-DE and en-US ($hashEn)" }
-        return "Language switch de-DE -> en-US updated Settings.json, tray HMENU, and rendered Slint UI (hash $($hashDe.Substring(0,12)) -> $($hashEn.Substring(0,12)))"
+        return "Live language switch (same Lively.UI PID=$uiPid) updated UI labels (Library/General/Performance <-> Bibliothek/Allgemein/Leistung), wallpaper metadata (English Fixture Title <-> Deutscher Fixture Titel), and tray HMENU without restarting UI"
     }
 
     # 3. THEME-03: Switching Light/Dark with UI open restarts Lively.UI.exe with a new PID
@@ -471,13 +514,16 @@ report('init');
     Stop-AllLively
     try { $listener.Stop(); $listener.Close() } catch {}
     try { $listenerJob.Dispose() } catch {}
+    . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
     $summary = [ordered]@{
-        passed  = @($results | Where-Object { $_.status -eq 'PASS' }).Count
-        failed  = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
-        skipped = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
-        results = $results
+        completed_at     = [DateTimeOffset]::UtcNow.ToString('o')
+        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory -InstallerPath $InstallerPath -RpcToolPath $RpcToolPath)
+        passed           = @($results | Where-Object { $_.status -eq 'PASS' }).Count
+        failed           = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
+        skipped          = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
+        results          = @($results)
     }
-    ($summary | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
+    Write-LivelySandboxCompletion -OutputDirectory $OutputDirectory -Summary $summary
     Write-Host "SUMMARY: passed=$($summary.passed) failed=$($summary.failed) skipped=$($summary.skipped)"
     Stop-Transcript | Out-Null
 }

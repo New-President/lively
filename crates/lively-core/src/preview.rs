@@ -663,8 +663,9 @@ impl Drop for Preview {
     }
 }
 
-/// Upstream marks the UI busy for as long as a Create or Edit runs.
+/// Upstream marks the tray and UI busy for as long as a Create or Edit runs (`LIB-29`).
 fn busy(state: &mut State, on: bool) {
+    state.busy = on;
     if let Some(runner) = state.runner.as_mut() {
         let _ = runner.send(if on { "LM SHOWBUSY" } else { "LM HIDEBUSY" });
     }

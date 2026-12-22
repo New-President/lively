@@ -47,6 +47,8 @@ struct State {
     customise: Option<lively_ui::CustomiseViewModel>,
     /// The next property reply opens the panel.
     opening_customise: bool,
+    /// PROP-37: `--trayWidget` has already dispatched its initial Customise load.
+    tray_widget_opened: bool,
     /// The last slider position of a drag, not sent yet.
     live: Option<(String, String)>,
     thumbnails: std::collections::BTreeMap<String, lively_ui::thumbnails::Thumbnail>,
@@ -319,6 +321,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     let window = MainWindow::new()?;
+    window.set_running_as_admin(lively_ui::shell::is_elevated());
     if args.tray_widget {
         window.set_tray_widget(true);
         position_tray_widget(&window);
@@ -345,17 +348,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.set_nav_labels(ui_model::nav_labels(&resources));
     }
     connect(&window, &app);
+    if let Some(page) = args.start_page() {
+        window.invoke_navigate(page.into());
+    }
     app.send(Command::SettingsUi);
     app.send(Command::Running);
     window_events::update_status(&app);
     let events = window_events::listen(&app).map_err(|e| e.0)?;
     let weak = window.as_weak();
+    let stdin_app = app.clone();
     std::thread::Builder::new()
         .name("lively-ui-stdin".into())
         .spawn(move || {
             // Deliberately detached: stdin can remain blocked while the user
             // closes the window. Process teardown releases the OS read handle.
-            if let Err(error) = follow_core_commands(&weak, std::io::stdin().lock()) {
+            if let Err(error) =
+                follow_core_commands(&weak, Some(&stdin_app), std::io::stdin().lock())
+            {
                 eprintln!("UI command input: {error}");
             }
         })?;
@@ -374,9 +383,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// in order, until the stream ends or the event loop has closed.
 fn follow_core_commands(
     window: &slint::Weak<MainWindow>,
+    app: Option<&App>,
     input: impl std::io::BufRead,
 ) -> std::io::Result<()> {
     read_commands(input, |command| {
+        if command == CoreCommand::ReloadSettings {
+            if let Some(app) = app {
+                app.send(Command::SettingsUi);
+            }
+            return window.upgrade_in_event_loop(|_| {}).is_ok();
+        }
         window
             .upgrade_in_event_loop(move |ui| apply_core_command(&ui, command))
             .is_ok()
@@ -554,6 +570,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             state.running = running;
             window_events::show_running(ui, &state);
             drop(state);
+            maybe_open_tray_widget_customise(app, ui);
             window_screensaver::refresh(app);
         }
         Reply::FolderSize { folder, bytes } => {
@@ -812,8 +829,56 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
     }
     window_screensaver::refresh(app);
     window_gallery::start(app);
+    maybe_open_tray_widget_customise(app, ui);
     if let (true, Some(root)) = (rescan, root) {
         app.send(Command::Library { root });
+    }
+}
+
+/// PROP-37: when launched with `--trayWidget`, automatically open the standalone Customise
+/// view for the primary display's running customisable wallpaper (falling back to the first
+/// eligible running wallpaper).
+fn maybe_open_tray_widget_customise(app: &App, ui: &MainWindow) {
+    if !ui.get_tray_widget() {
+        return;
+    }
+    let command = {
+        let mut state = app.state();
+        if !state.ready || state.tray_widget_opened || state.opening_customise {
+            return;
+        }
+        let Some(library_root) = state.library_root() else {
+            return;
+        };
+        if let Some((wallpaper, selected)) =
+            lively_ui::property_target::select_tray_widget_target(&state.displays, &state.running)
+        {
+            if let Some(index) = state
+                .displays
+                .iter()
+                .position(|d| d.device_id == selected.device_id)
+            {
+                state.selected_display = index;
+                ui.set_display_index(index as i32);
+            }
+            ui.set_controls(ModelRc::default());
+            ui.set_property_empty(false);
+            state.tray_widget_opened = true;
+            state.opening_customise = true;
+            state.customise_return_page.clear();
+            Some(Command::OpenProperties {
+                wallpaper,
+                library_root,
+                selected,
+                arrangement: state.settings.wallpaper_arrangement,
+            })
+        } else {
+            ui.set_property_empty(true);
+            None
+        }
+    };
+    if let Some(command) = command {
+        app.send(command);
     }
 }
 
@@ -1507,6 +1572,10 @@ fn perform(app: &App, action: &str, id: &str) {
             _ => None,
         },
         "customise-back" => {
+            if ui.get_tray_widget() {
+                let _ = ui.hide();
+                return;
+            }
             let page = if state.customise_return_page.is_empty() {
                 "Library".to_owned()
             } else {
@@ -1631,8 +1700,14 @@ fn refresh_updates(ui: &MainWindow, state: &State) {
 /// to the default browser.
 #[cfg(windows)]
 fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
+    let available = lively_ui::changelog_webview::runtime_available();
+    ui.set_changelog_webview_missing(!available);
+    if !available {
+        tracing::info!("Updates page WebView2 runtime absent; showing fallback UI");
+        return;
+    }
     let owner = native_owner(ui);
-    if owner == 0 || !lively_ui::changelog_webview::runtime_available() {
+    if owner == 0 {
         return;
     }
     let override_url = std::env::var("LIVELY_CHANGELOG_URL").ok();
@@ -1810,15 +1885,20 @@ fn save_window_bounds(ui: &MainWindow, data_root: Option<&Path>) {
 /// `MainWindow.Window_Closed`: the first close explains the tray icon, and the
 /// update notice is dismissed by closing.
 fn close_requested(app: &App) -> slint::CloseRequestResponse {
-    if let Some(ui) = app.window.upgrade()
-        && !ui.get_preview_session().is_empty()
-    {
-        // LIB-38: during capture the preview dialog cannot be cancelled or closed.
-        if !ui.get_preview_pending() {
-            ui.set_preview_close_after(true);
-            preview_decision(app, false);
+    if let Some(ui) = app.window.upgrade() {
+        // PROP-37: the standalone tray widget exits immediately on close without saving
+        // full-shell window bounds or showing the first-run tray hint.
+        if ui.get_tray_widget() {
+            return slint::CloseRequestResponse::HideWindow;
         }
-        return slint::CloseRequestResponse::KeepWindowShown;
+        if !ui.get_preview_session().is_empty() {
+            // LIB-38: during capture the preview dialog cannot be cancelled or closed.
+            if !ui.get_preview_pending() {
+                ui.set_preview_close_after(true);
+                preview_decision(app, false);
+            }
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
     }
     // As upstream, a window with an open dialog does not close (UI-18).
     if app
@@ -2247,7 +2327,9 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
             };
             ui.set_settings(ModelRc::default());
             ui.set_page(page.into());
+            ui.invoke_navigate(page.into());
         }
+        CoreCommand::ReloadSettings => {}
     }
 }
 
@@ -2784,7 +2866,9 @@ mod command_integration {
                             done_tx.send(()).unwrap();
                             slint::quit_event_loop().unwrap();
                         }
-                        CoreCommand::LibraryPreview(_) | CoreCommand::LibraryPreviewClosed(_) => {}
+                        CoreCommand::LibraryPreview(_)
+                        | CoreCommand::LibraryPreviewClosed(_)
+                        | CoreCommand::ReloadSettings => {}
                         CoreCommand::Rect { width, height, .. } => {
                             assert_eq!(ui.window().size(), slint::PhysicalSize::new(width, height))
                         }
@@ -5863,7 +5947,7 @@ mod command_integration {
                 chunks,
                 pending: Default::default(),
             };
-            follow_core_commands(&weak, std::io::BufReader::new(input))
+            follow_core_commands(&weak, None, std::io::BufReader::new(input))
         });
         let send = |line: &str| feed.send(line.as_bytes().to_vec()).unwrap();
 
@@ -8025,6 +8109,31 @@ mod command_integration {
         vm_b.refresh_previews_in(Some(&temp_dir));
         assert_eq!(&vm_a.folder_previews["asset"].rgba[0..3], &[255, 0, 0]);
         assert_eq!(&vm_b.folder_previews["asset"].rgba[0..3], &[0, 0, 255]);
+
+        // PROP-31: removing and re-adding a video at the exact same path invalidates the
+        // stale cached thumbnail and loads the replacement preview.
+        std::fs::remove_file(&mp4_path_a).unwrap();
+        std::fs::write(&mp4_path_a, b"replacement-video-content-at-same-path").unwrap();
+        vm_a.refresh_previews_in(Some(&temp_dir));
+        let replaced = vm_a
+            .folder_previews
+            .get("asset")
+            .expect("replacement video preview loaded");
+        assert_ne!(
+            &replaced.rgba[0..3],
+            &[255, 0, 0],
+            "stale cached sentinel thumbnail must be invalidated when source changes"
+        );
+        // Also verify explicit invalidation removes the cache file on delete.
+        lively_ui::invalidate_folder_dropdown_cache(
+            Some(&temp_dir),
+            &wp1_dir.to_string_lossy(),
+            &mp4_path_a,
+        );
+        assert!(
+            !cached_a.exists(),
+            "explicit cache invalidation must remove the cached thumbnail file"
+        );
     }
 
     // GAL-10: Gallery sign-in against loopback endpoint returning access_denied shows error dialog.

@@ -325,6 +325,14 @@ impl Shell {
         }
     }
 
+    /// LIB-29: the core is busy (for example while an import preview dialog is active).
+    pub fn set_busy(&self, busy: bool) {
+        if let Some(result) = self.with_state(|state| state.tray.set_busy(busy)) {
+            tracing::info!(busy, "tray busy state changed");
+            self.after_icon(result);
+        }
+    }
+
     /// The running wallpapers changed: pass each one's property file path.
     pub fn wallpapers_changed<'a>(
         &self,

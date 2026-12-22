@@ -659,11 +659,22 @@ try {
         if ($rightDiff -gt 30 -or $bottomDiff -gt 30 -or $wDiff -gt 40 -or $hDiff -gt 60) {
             throw "Tray widget rect=($($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)) ${w}x${h} dpi=$dpi vs workArea=($($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom)) expected ~${expectedW}x${expectedH}"
         }
+        # Verify standalone Customise controls and primary-display selection via UI Automation (no navigation sidebar)
+        . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
+        $uiaTexts = Wait-Cond 'standalone Customise controls in trayWidget UIA tree' {
+            $t = Get-LivelyUiaTexts -Hwnd $uiHwnd
+            if (($t -join ' | ') -match 'Speed') { return $t }
+            return $null
+        } -Seconds 15
+        $uiaJoined = $uiaTexts -join ' | '
+        if ($uiaJoined -match '(^|\|\s*)Library(\s*\||$)' -or $uiaJoined -match '(^|\|\s*)Settings(\s*\||$)') {
+            throw "Tray widget rendered full shell navigation sidebar instead of standalone Customise view: $uiaJoined"
+        }
         [Part2BWin32]::PostMessageW($uiHwnd, [Part2BWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         $null = Wait-Cond 'Lively.UI exits on trayWidget close' {
             $uiProc.HasExited
         } -Seconds 10
-        return "cmd='--trayWidget', rect=${w}x${h} at bottom-right (dpi=$dpi, rightDiff=$rightDiff, bottomDiff=$bottomDiff), exited cleanly on close"
+        return "cmd='--trayWidget', standalone Customise view rendered 'Speed' control without nav sidebar, rect=${w}x${h} at bottom-right (dpi=$dpi, rightDiff=$rightDiff, bottomDiff=$bottomDiff), exited cleanly on close"
     }
 
     Invoke-Check 'TRAY-13' {
@@ -1030,14 +1041,16 @@ try {
     } catch {}
     try { $listener.Stop(); $listener.Close() } catch {}
     try { $listenerJob.Dispose() } catch {}
+    . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
     $summary = [ordered]@{
-        passed  = @($results | Where-Object { $_.status -eq 'PASS' }).Count
-        failed  = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
-        skipped = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
-        results = $results
+        completed_at     = [DateTimeOffset]::UtcNow.ToString('o')
+        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory -InstallerPath $InstallerPath)
+        passed           = @($results | Where-Object { $_.status -eq 'PASS' }).Count
+        failed           = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
+        skipped          = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
+        results          = @($results)
     }
-    $summaryPath = Join-Path $OutputDirectory 'results.json'
-    ($summary | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+    Write-LivelySandboxCompletion -OutputDirectory $OutputDirectory -Summary $summary
     Write-Host "SUMMARY: passed=$($summary.passed) failed=$($summary.failed) skipped=$($summary.skipped)"
     Stop-Transcript | Out-Null
 }

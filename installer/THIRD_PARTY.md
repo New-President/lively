@@ -27,6 +27,14 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 |---|---|---|
 | ab_glyph 0.2.33 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ab_glyph_rasterizer 0.1.10 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit 0.25.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_atspi_common 0.21.2 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_consumer 0.39.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_ios 0.3.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_macos 0.27.3 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_unix 0.24.2 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_windows 0.35.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| accesskit_winit 0.34.3 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ahash 0.8.17 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | aho-corasick 1.1.5 | Unlicense OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -60,6 +68,9 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | async-task 4.8.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | async-trait 0.1.92 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | atomic-waker 1.1.2 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| atspi 0.29.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| atspi-common 0.13.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| atspi-proxies 0.13.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | autocfg 1.5.2 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | axum 0.8.9 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | axum-core 0.5.6 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -108,8 +119,8 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | const-field-offset 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | const-field-offset-macro 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | convert_case 0.10.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| core-foundation 0.9.4 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | core-foundation 0.10.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| core-foundation 0.9.4 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | core-foundation-sys 0.8.7 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | core-graphics 0.23.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | core-graphics-types 0.1.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -286,9 +297,9 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | libseat-sys 0.2.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | libudev-sys 0.1.4 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | linebender_resource_handle 0.1.1 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| linux-raw-sys 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | linux-raw-sys 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | linux-raw-sys 0.9.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| linux-raw-sys 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | litemap 0.8.3 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | litrs 1.1.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | lock_api 0.4.14 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -387,6 +398,10 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | pem-rfc7468 1.0.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | percent-encoding 2.3.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | petgraph 0.8.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| phf 0.14.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| phf_generator 0.14.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| phf_macros 0.14.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| phf_shared 0.14.0 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | pico-args 0.5.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | pin-project 1.2.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | pin-project-internal 1.2.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -637,16 +652,16 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | windows-future 0.3.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-implement 0.60.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-interface 0.59.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| windows-link 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-link 0.100.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-link 0.101.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| windows-link 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-numerics 0.3.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-result 0.4.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-strings 0.5.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| windows-sys 0.101.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-sys 0.48.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-sys 0.52.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-sys 0.61.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| windows-sys 0.101.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-targets 0.48.5 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-targets 0.52.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows-threading 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -684,8 +699,11 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | yoke 0.8.4 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | yoke-derive 0.8.4 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zbus 5.19.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| zbus-lockstep 0.5.2 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| zbus-lockstep-macros 0.5.2 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zbus_macros 5.19.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zbus_names 4.3.5 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| zbus_xml 5.2.1 | unconfirmed | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zcheapstr 1.4.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zeno 0.3.3 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | zerocopy 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |

@@ -104,6 +104,10 @@ export component MainWindow inherits Window {
     // The wallpaper error bar; empty when there is none.
     in-out property <string> error-message;
     in-out property <bool> webview-missing;
+    // UI-56: Updates page changelog fallback when WebView2 Runtime is absent.
+    in property <bool> changelog-webview-missing: false;
+    // LIB-14: UI launched elevated as administrator (drag-and-drop unavailable).
+    in property <bool> running-as-admin: false;
     // The install button is running; the bar cannot be closed meanwhile.
     in-out property <bool> webview-installing;
     in property <string> import-label;
@@ -256,8 +260,8 @@ export component MainWindow inherits Window {
 
         HorizontalBox {
             padding: 16px;
-            spacing: 24px;
-            VerticalBox {
+            spacing: root.tray-widget ? 0px : 24px;
+            if !root.tray-widget: VerticalBox {
                 width: 192px;
                 spacing: 8px;
                 padding: 0;
@@ -469,6 +473,19 @@ export component MainWindow inherits Window {
                 if root.page == "Add wallpaper": VerticalBox {
                     padding: 0;
                     alignment: start;
+                    if root.running-as-admin: Card {
+                        background: Palette.accent-background;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            Text {
+                                text: root.text.admin-warning;
+                                color: Palette.accent-foreground;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
                     LinkRow {
                         title: root.text.browse-title;
                         description: root.text.browse-description;
@@ -590,7 +607,7 @@ export component MainWindow inherits Window {
                     padding: 0;
                     HorizontalLayout {
                         spacing: 8px;
-                        Button { text: root.text.back; clicked => { root.action("customise-back", ""); } }
+                        if !root.tray-widget: Button { text: root.text.back; clicked => { root.action("customise-back", ""); } }
                         ComboBox { horizontal-stretch: 1; model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
                     }
                     if root.property-error != "": LinkRow {
@@ -724,6 +741,23 @@ export component MainWindow inherits Window {
                         Button { text: root.text.check-update; enabled: !root.update-downloading; clicked => { root.action("check-update", ""); } }
                         Button { text: root.text.install-update; enabled: root.update-can-install && !root.update-downloading; clicked => { root.action("start-update", ""); } }
                         Rectangle { horizontal-stretch: 1; }
+                    }
+                    if root.changelog-webview-missing: Card {
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+                            Text { text: root.text.webview-required; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.webview-installing: ProgressIndicator { indeterminate: true; width: 120px; }
+                                Button {
+                                    text: root.text.download;
+                                    enabled: !root.webview-installing;
+                                    clicked => { root.activate("webview-install"); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
                     }
                 }
                 if root.page == "Confirm delete": VerticalBox {

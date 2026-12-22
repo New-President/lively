@@ -21,6 +21,7 @@ pub enum CoreCommand {
     /// Upstream calls this SHOWCUSTOMISEPANEL but opens the display control panel.
     ControlPanel,
     Updates,
+    ReloadSettings,
 }
 
 impl CoreCommand {
@@ -70,6 +71,8 @@ impl CoreCommand {
             Some(Self::ControlPanel)
         } else if command.eq_ignore_ascii_case("SHOWAPPUPDATEPAGE") {
             Some(Self::Updates)
+        } else if command.eq_ignore_ascii_case("RELOADSETTINGS") {
+            Some(Self::ReloadSettings)
         } else {
             None
         }

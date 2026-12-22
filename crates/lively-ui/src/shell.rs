@@ -63,6 +63,41 @@ fn without_verbatim_prefix(path: &std::path::Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }
 
+/// LIB-14: whether the UI process runs elevated as administrator (drag-and-drop unavailable).
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use std::mem::size_of;
+        use windows::Win32::{
+            Foundation::{CloseHandle, HANDLE},
+            Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+        let mut token = HANDLE::default();
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut length = 0;
+        // SAFETY: current process pseudo-handle and writable TOKEN_ELEVATION struct.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let read = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some((&raw mut elevation).cast()),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut length,
+            );
+            let _ = CloseHandle(token);
+            read.is_ok() && elevation.TokenIsElevated != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// A plain error box, for when there is no window yet.
 pub fn message_box(title: &str, text: &str) {
     #[cfg(windows)]

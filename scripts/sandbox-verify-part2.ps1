@@ -489,13 +489,14 @@ try {
 } catch {
     Add-Result -Row 'FATAL' -Status 'FAIL' -Detail $_.Exception.Message
 } finally {
+    . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
     $payload = [ordered]@{
-        completedAt = [DateTimeOffset]::UtcNow.ToString('o')
-        user        = $env:USERNAME
-        osVersion   = [Environment]::OSVersion.VersionString
-        results     = $results
+        completedAt      = [DateTimeOffset]::UtcNow.ToString('o')
+        user             = $env:USERNAME
+        osVersion        = [Environment]::OSVersion.VersionString
+        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory -InstallerPath $InstallerPath)
+        results          = $results
     }
-    $payload | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding utf8
-    Set-Content -LiteralPath (Join-Path $OutputDirectory 'DONE.marker') -Value 'done' -Encoding ascii
+    Write-LivelySandboxCompletion -OutputDirectory $OutputDirectory -Summary $payload
     Stop-Transcript | Out-Null
 }

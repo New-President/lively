@@ -24,6 +24,52 @@ struct ViewerMeta {
     title: String,
     please_wait: String,
     initialized: bool,
+    source_hwnd: Option<HWND>,
+    thumbnail_root: Option<HWND>,
+    thumbnail: Option<lively_desktop::thumbnail::Thumbnail>,
+}
+
+/// Compute `child`'s rectangle in the coordinate space of its top-level `root` window
+/// for `DwmUpdateThumbnailProperties` (`fSourceClientAreaOnly = false`).
+fn relative_source_rect(child: RECT, root: RECT) -> Option<RECT> {
+    let rect = RECT {
+        left: child.left - root.left,
+        top: child.top - root.top,
+        right: child.right - root.left,
+        bottom: child.bottom - root.top,
+    };
+    (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
+}
+
+/// Resolve the top-level window and source rectangle for DWM thumbnail registration.
+/// DWM requires a top-level source HWND; when a wallpaper is already parented to the
+/// desktop layer (`WorkerW`/`Progman`), register against `GetAncestor(src, GA_ROOT)`
+/// and crop `rcSource` to the wallpaper window's bounds within that top-level host.
+fn resolve_dwm_source(src: HWND) -> Option<(HWND, RECT)> {
+    // SAFETY: read-only window hierarchy and geometry queries on validated handles.
+    unsafe {
+        if !IsWindow(Some(src)).as_bool() {
+            return None;
+        }
+        let ancestor = GetAncestor(src, GA_ROOT);
+        let root = if !ancestor.is_invalid() && IsWindow(Some(ancestor)).as_bool() {
+            ancestor
+        } else {
+            src
+        };
+        let rect = if root == src {
+            let mut client = RECT::default();
+            GetClientRect(src, &mut client).ok()?;
+            (client.right > client.left && client.bottom > client.top).then_some(client)?
+        } else {
+            let mut child_rect = RECT::default();
+            let mut root_rect = RECT::default();
+            GetWindowRect(src, &mut child_rect).ok()?;
+            GetWindowRect(root, &mut root_rect).ok()?;
+            relative_source_rect(child_rect, root_rect)?
+        };
+        Some((root, rect))
+    }
 }
 
 thread_local! {
@@ -145,20 +191,29 @@ unsafe extern "system" fn procedure(
                 }
                 DefWindowProcW(window, message, wparam, lparam)
             }
-            // UI-64: resize the embedded player and show "WxH - title".
+            // UI-64: resize the embedded player (or DWM thumbnail) and show "WxH - title".
             WM_SIZE => {
+                let mut area = RECT::default();
+                let has_area = GetClientRect(window, &mut area).is_ok();
                 if let Ok(child) = GetWindow(window, GW_CHILD) {
                     let _ = fill(window, child);
-                    let mut area = RECT::default();
-                    if GetClientRect(window, &mut area).is_ok() {
-                        let formatted = VIEWERS.with(|map| {
-                            map.borrow().get(&(window.0 as isize)).map(|meta| {
-                                format_preview_title(area.right, area.bottom, &meta.title)
-                            })
-                        });
-                        if let Some(text) = formatted {
-                            let _ = SetWindowTextW(window, &HSTRING::from(text));
-                        }
+                }
+                if has_area {
+                    let formatted = VIEWERS.with(|map| {
+                        map.borrow().get(&(window.0 as isize)).map(|meta| {
+                            if let (Some(thumb), Some(src)) =
+                                (meta.thumbnail.as_ref(), meta.source_hwnd)
+                                && let Some((root, src_rect)) = resolve_dwm_source(src)
+                                && meta.thumbnail_root == Some(root)
+                                && let Err(error) = thumb.update(src_rect, area, true)
+                            {
+                                tracing::warn!(%error, "DWM thumbnail resize update failed");
+                            }
+                            format_preview_title(area.right, area.bottom, &meta.title)
+                        })
+                    });
+                    if let Some(text) = formatted {
+                        let _ = SetWindowTextW(window, &HSTRING::from(text));
                     }
                 }
                 LRESULT(0)
@@ -310,13 +365,82 @@ impl Viewers {
                 None,
             )?
         };
+        let mut area = RECT::default();
+        // SAFETY: writable rectangle of the window just created.
+        unsafe { GetClientRect(handle, &mut area)? };
+        // PIC-03: when this wallpaper is already running with a live window, show it via a
+        // live DWM thumbnail instead of spawning a second player process.
+        let running_source = state.wallpapers.as_ref().and_then(|wallpapers| {
+            let target = folder
+                .canonicalize()
+                .unwrap_or_else(|_| folder.to_path_buf());
+            wallpapers.running.values().find_map(|running| {
+                if !running.ready {
+                    return None;
+                }
+                let src = running.window?;
+                // SAFETY: read-only window validity check.
+                if !unsafe { IsWindow(Some(src)) }.as_bool() {
+                    return None;
+                }
+                let running_folder = running.model.lively_info_folder_path.as_deref()?;
+                let running_path = Path::new(running_folder)
+                    .canonicalize()
+                    .unwrap_or_else(|_| Path::new(running_folder).to_path_buf());
+                running_path
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&target.to_string_lossy())
+                    .then_some(src)
+            })
+        });
+        let dwm_thumb = running_source.and_then(|src| {
+            let (root, src_rect) = resolve_dwm_source(src)?;
+            let thumb = match lively_desktop::thumbnail::Thumbnail::register(root, handle) {
+                Ok(thumb) => thumb,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        source = src.0 as isize,
+                        root = root.0 as isize,
+                        dest = handle.0 as isize,
+                        "DWM thumbnail registration failed; falling back to preview player"
+                    );
+                    return None;
+                }
+            };
+            if let Err(error) = thumb.update(src_rect, area, true) {
+                tracing::warn!(
+                    %error,
+                    source = src.0 as isize,
+                    root = root.0 as isize,
+                    dest = handle.0 as isize,
+                    "DWM thumbnail initial update failed; falling back to preview player"
+                );
+                return None;
+            }
+            tracing::info!(
+                source = src.0 as isize,
+                root = root.0 as isize,
+                dest = handle.0 as isize,
+                "preview attached via DWM thumbnail without spawning second player"
+            );
+            Some((src, root, thumb))
+        });
+        let used_thumbnail = dwm_thumb.is_some();
+        let (source_hwnd, thumbnail_root, thumbnail) = match dwm_thumb {
+            Some((src, root, thumb)) => (Some(src), Some(root), Some(thumb)),
+            None => (None, None, None),
+        };
         VIEWERS.with(|map| {
             map.borrow_mut().insert(
                 handle.0 as isize,
                 ViewerMeta {
                     title: title_text,
                     please_wait,
-                    initialized: false,
+                    initialized: used_thumbnail,
+                    source_hwnd,
+                    thumbnail_root,
+                    thumbnail,
                 },
             );
         });
@@ -330,22 +454,21 @@ impl Viewers {
         players.start_ids_at(first..first + IDS_PER_WINDOW);
         self.opened += 1;
         let mut window = Window { handle, players };
-        let mut area = RECT::default();
-        // SAFETY: writable rectangle of the window just created.
-        unsafe { GetClientRect(handle, &mut area)? };
-        let monitor = display.device_id.clone().unwrap_or_default();
-        window.players.displays = vec![DisplayMonitor {
-            bounds: Rectangle::new(0, 0, area.right.max(1), area.bottom.max(1)),
-            ..display
-        }];
-        window.players.set(
-            &state.paths,
-            &state.settings,
-            folder,
-            &monitor,
-            // Ordinary windows even for a picture: the system wallpaper is left alone.
-            true,
-        )?;
+        if !used_thumbnail {
+            let monitor = display.device_id.clone().unwrap_or_default();
+            window.players.displays = vec![DisplayMonitor {
+                bounds: Rectangle::new(0, 0, area.right.max(1), area.bottom.max(1)),
+                ..display
+            }];
+            window.players.set(
+                &state.paths,
+                &state.settings,
+                folder,
+                &monitor,
+                // Ordinary windows even for a picture: the system wallpaper is left alone.
+                true,
+            )?;
+        }
         window.sync_initialized();
         // SAFETY: the window just created.
         unsafe {
@@ -404,5 +527,34 @@ mod tests {
             Rectangle::new(1120, 0, 800, 600)
         );
         assert_eq!(placement(work, work, (4000, 3000)), work);
+    }
+
+    #[test]
+    // PIC-03: child wallpaper bounds translate cleanly into top-level desktop host coordinates.
+    fn child_wallpaper_source_rect_maps_into_root_coordinates() {
+        let root = RECT {
+            left: -1920,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let child = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mapped = relative_source_rect(child, root).unwrap();
+        assert_eq!(
+            (mapped.left, mapped.top, mapped.right, mapped.bottom),
+            (1920, 0, 3840, 1080)
+        );
+        let empty = RECT {
+            left: 10,
+            top: 10,
+            right: 10,
+            bottom: 100,
+        };
+        assert!(relative_source_rect(empty, root).is_none());
     }
 }

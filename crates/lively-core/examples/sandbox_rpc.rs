@@ -80,6 +80,52 @@ fn main() -> anyhow::Result<()> {
                 };
                 client.set_wallpaper(req).await?;
             }
+            "check-update" => {
+                let mut client = lively_ipc::AppUpdaterClient::new(ch);
+                client.check_update(()).await?;
+                let st = client.get_update_status(()).await?.into_inner();
+                println!("status={}", st.status);
+                println!("version={}", st.version);
+                println!("file_name={}", st.file_name);
+            }
+            "get-update-status" => {
+                let mut client = lively_ipc::AppUpdaterClient::new(ch);
+                let st = client.get_update_status(()).await?.into_inner();
+                println!("status={}", st.status);
+                println!("version={}", st.version);
+            }
+            "create-wallpaper" => {
+                let file_path = args
+                    .get(1)
+                    .ok_or_else(|| anyhow::anyhow!("missing file_path"))?
+                    .clone();
+                let kind: i32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(5);
+                let mut client = lively_ipc::WinDesktopCoreClient::new(ch);
+                let resp = client
+                    .create_wallpaper(lively_ipc::desktop::CreateWallpaperRequest {
+                        file_path,
+                        category: kind,
+                        arguments: String::new(),
+                    })
+                    .await?
+                    .into_inner();
+                println!("is_success={}", resp.is_success);
+                println!("lively_info_path={}", resp.lively_info_path);
+            }
+            "automation" => {
+                let mut client = lively_ipc::CommandsClient::new(ch);
+                client
+                    .automation_command(lively_ipc::commands::AutomationCommandRequest {
+                        args: args[1..].to_vec(),
+                    })
+                    .await?;
+            }
+            "close-all" => {
+                let mut client = lively_ipc::WinDesktopCoreClient::new(ch);
+                #[allow(deprecated)]
+                let req = lively_ipc::desktop::CloseAllWallpapersRequest { terminate: true };
+                client.close_all_wallpapers(req).await?;
+            }
             other => anyhow::bail!("unknown subcommand: {other}"),
         }
         Ok(())

@@ -28,6 +28,8 @@ pub struct State {
     #[cfg(windows)]
     pub diagnostic: crate::diagnostic::Diagnostic,
     pub manual_pause: bool,
+    /// LIB-29: true while an import/edit preview session is running.
+    pub busy: bool,
     /// A screenshot a command line asked for, by wallpaper id and file name.
     pub pending_screenshot: Option<(String, String)>,
     #[cfg(windows)]
@@ -145,6 +147,7 @@ impl State {
             #[cfg(windows)]
             diagnostic: Default::default(),
             manual_pause: false,
+            busy: false,
             pending_screenshot: None,
             #[cfg(windows)]
             screensaver: None,

@@ -128,12 +128,17 @@ impl Query {
         // SAFETY: all output pointers reference live, aligned storage; strings are NUL terminated.
         unsafe {
             check(PdhOpenQueryW(std::ptr::null(), 0, &mut q.handle))?;
-            check(PdhAddEnglishCounterW(
+            // Headless VMs (e.g. CI runners without WDDM GPU counters) may not expose
+            // `\GPU Engine(*)`; keep CPU, memory, and network sampling working when absent.
+            if PdhAddEnglishCounterW(
                 q.handle,
                 wide(r"\GPU Engine(*)\Utilization Percentage").as_ptr(),
                 0,
                 &mut q.gpu,
-            ))?;
+            ) != 0
+            {
+                q.gpu = 0;
+            }
             if let Some(n) = network {
                 check(PdhAddEnglishCounterW(
                     q.handle,
@@ -148,60 +153,76 @@ impl Query {
                     &mut q.up,
                 ))?;
             }
-            check(PdhCollectQueryData(q.handle))?;
+            if q.gpu != 0 || q.down != 0 || q.up != 0 {
+                let _ = PdhCollectQueryData(q.handle);
+            }
         }
         Ok(q)
     }
     pub fn collect(&mut self) -> Result<(f64, f64, f64), String> {
+        if self.gpu == 0 && self.down == 0 && self.up == 0 {
+            self.adapter_usage.clear();
+            return Ok((0., 0., 0.));
+        }
         // SAFETY: query and counter handles remain owned until Drop. Buffer is u64 aligned and sized in bytes.
         unsafe {
             check(PdhCollectQueryData(self.handle))?;
-            let mut count = 0;
-            let mut bytes = (self.buffer.len() * 8) as u32;
-            let mut status = PdhGetFormattedCounterArrayW(
-                self.gpu,
-                0x200 | 0x8000,
-                &mut bytes,
-                &mut count,
-                self.buffer.as_mut_ptr().cast(),
-            );
-            if status == 0x800007d2 {
-                self.buffer.resize((bytes as usize).div_ceil(8), 0);
-                status = PdhGetFormattedCounterArrayW(
+            let mut gpu = 0.;
+            self.adapter_usage.clear();
+            if self.gpu != 0 {
+                let mut count = 0;
+                let mut bytes = (self.buffer.len() * 8) as u32;
+                let mut status = PdhGetFormattedCounterArrayW(
                     self.gpu,
                     0x200 | 0x8000,
                     &mut bytes,
                     &mut count,
                     self.buffer.as_mut_ptr().cast(),
                 );
-            }
-            check(status)?;
-            let mut gpu = 0.;
-            self.adapter_usage.clear();
-            for item in
-                std::slice::from_raw_parts(self.buffer.as_ptr().cast::<Item>(), count as usize)
-            {
-                if item.value.status <= 1 && !item.name.is_null() {
-                    let mut len = 0;
-                    while *item.name.add(len) != 0 {
-                        len += 1;
-                    }
-                    let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.name, len));
-                    if name.ends_with("engtype_3D") {
-                        let parts: Vec<_> = name.split('_').collect();
-                        if let Some(index) = parts.iter().position(|s| *s == "luid")
-                            && let (Some(hi), Some(lo)) =
-                                (parts.get(index + 1), parts.get(index + 2))
-                            && let (Ok(hi), Ok(lo)) = (
-                                u32::from_str_radix(hi.trim_start_matches("0x"), 16),
-                                u32::from_str_radix(lo.trim_start_matches("0x"), 16),
-                            )
-                        {
-                            *self.adapter_usage.entry((hi as i32, lo)).or_default() +=
-                                item.value.value;
+                if status == 0x800007d2 {
+                    self.buffer.resize((bytes as usize).div_ceil(8), 0);
+                    status = PdhGetFormattedCounterArrayW(
+                        self.gpu,
+                        0x200 | 0x8000,
+                        &mut bytes,
+                        &mut count,
+                        self.buffer.as_mut_ptr().cast(),
+                    );
+                }
+                // PDH_INVALID_DATA (0xc0000bc6), PDH_NO_DATA (0x800007d5), PDH_CSTATUS_NO_INSTANCE (0x800007d1):
+                // treat missing/unpopulated GPU engine instances as 0% rather than failing CPU/RAM sampling.
+                if status == 0 {
+                    for item in std::slice::from_raw_parts(
+                        self.buffer.as_ptr().cast::<Item>(),
+                        count as usize,
+                    ) {
+                        if item.value.status <= 1 && !item.name.is_null() {
+                            let mut len = 0;
+                            while *item.name.add(len) != 0 {
+                                len += 1;
+                            }
+                            let name = String::from_utf16_lossy(std::slice::from_raw_parts(
+                                item.name, len,
+                            ));
+                            if name.ends_with("engtype_3D") {
+                                let parts: Vec<_> = name.split('_').collect();
+                                if let Some(index) = parts.iter().position(|s| *s == "luid")
+                                    && let (Some(hi), Some(lo)) =
+                                        (parts.get(index + 1), parts.get(index + 2))
+                                    && let (Ok(hi), Ok(lo)) = (
+                                        u32::from_str_radix(hi.trim_start_matches("0x"), 16),
+                                        u32::from_str_radix(lo.trim_start_matches("0x"), 16),
+                                    )
+                                {
+                                    *self.adapter_usage.entry((hi as i32, lo)).or_default() +=
+                                        item.value.value;
+                                }
+                                gpu += item.value.value;
+                            }
                         }
-                        gpu += item.value.value;
                     }
+                } else if !matches!(status, 0xc0000bc6 | 0x800007d5 | 0x800007d1 | 0x800007d6) {
+                    check(status)?;
                 }
             }
             Ok((gpu, self.value(self.down)?, self.value(self.up)?))
@@ -216,14 +237,11 @@ impl Query {
             value: 0.,
         };
         // SAFETY: valid counter handle and writable output structure.
-        unsafe {
-            check(PdhGetFormattedCounterValue(
-                c,
-                0x200,
-                std::ptr::null_mut(),
-                &mut v,
-            ))?;
+        let status = unsafe { PdhGetFormattedCounterValue(c, 0x200, std::ptr::null_mut(), &mut v) };
+        if matches!(status, 0xc0000bc6 | 0x800007d5 | 0x800007d1 | 0x800007d6) {
+            return Ok(0.);
         }
+        check(status)?;
         if v.status > 1 {
             return Err(format!("Counter data status {}", v.status));
         }

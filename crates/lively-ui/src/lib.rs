@@ -634,10 +634,10 @@ pub struct StartArgs {
 }
 impl StartArgs {
     /// The page the window opens on (App.xaml.cs:88-119): the tray widget's flag wins over
-    /// the update flag, and neither leaves the library.
+    /// the update flag, opening directly into standalone Customise; neither leaves the library.
     pub fn start_page(&self) -> Option<&'static str> {
         if self.tray_widget {
-            Some("Control panel")
+            Some("Customise")
         } else if self.app_update {
             Some("Updates")
         } else {
@@ -784,9 +784,47 @@ pub fn folder_dropdown_cache_path(
     )
 }
 
+fn folder_dropdown_sig_path(cache_path: &Path) -> std::path::PathBuf {
+    let mut name = cache_path.as_os_str().to_os_string();
+    name.push(".sig");
+    std::path::PathBuf::from(name)
+}
+
+fn folder_dropdown_source_sig(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    let mut head = [0u8; 4096];
+    let n = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| f.read(&mut head).ok())
+        .unwrap_or(0);
+    // FNV-1a 64-bit over the first 4 KiB catches same-size, same-tick replacements.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &head[..n] {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(format!("{}:{mtime_nanos}:{hash:016x}", meta.len()))
+}
+
+/// Remove any cached folder-dropdown thumbnail (and its freshness signature) for `path`.
+pub fn invalidate_folder_dropdown_cache(temp_dir: Option<&Path>, wallpaper: &str, path: &Path) {
+    if let Some(cache_path) = temp_dir.and_then(|t| folder_dropdown_cache_path(t, wallpaper, path))
+    {
+        let _ = std::fs::remove_file(&cache_path);
+        let _ = std::fs::remove_file(folder_dropdown_sig_path(&cache_path));
+    }
+}
+
 /// PROP-31: folder dropdown preview — pictures/GIFs decode directly; other files
 /// (such as videos) load a Windows shell thumbnail and cache it under
-/// `temp\folderDropdown\<wallpaper>-<hash>\<file>.png`.
+/// `temp\folderDropdown\<wallpaper>-<hash>\<file>.png`, invalidating the cache
+/// whenever the source file changes.
 fn folder_entry_preview(
     path: &Path,
     temp_dir: Option<&Path>,
@@ -806,10 +844,33 @@ fn folder_entry_preview(
             .or_else(|| shell_image::load(path, 96, false).ok());
     }
     let cache_path = temp_dir.and_then(|temp| folder_dropdown_cache_path(temp, wallpaper, path));
-    if let Some(cached) = cache_path.as_deref().filter(|p| p.is_file())
-        && let Ok(thumb) = thumbnails::decode(cached, 96, 96)
-    {
-        return Some(thumb);
+    let source_sig = folder_dropdown_source_sig(path);
+    if let Some(cached) = cache_path.as_deref().filter(|p| p.is_file()) {
+        let sig_path = folder_dropdown_sig_path(cached);
+        let fresh = match (
+            source_sig.as_deref(),
+            std::fs::read_to_string(&sig_path).ok(),
+        ) {
+            (Some(current), Some(stored)) => stored.trim() == current,
+            _ => {
+                // Legacy cache without a .sig sidecar: treat as fresh only if cached >= source mtime.
+                match (
+                    std::fs::metadata(cached).and_then(|m| m.modified()),
+                    std::fs::metadata(path).and_then(|m| m.modified()),
+                ) {
+                    (Ok(c_t), Ok(s_t)) => c_t >= s_t,
+                    _ => false,
+                }
+            }
+        };
+        if fresh {
+            if let Ok(thumb) = thumbnails::decode(cached, 96, 96) {
+                return Some(thumb);
+            }
+        } else {
+            let _ = std::fs::remove_file(cached);
+            let _ = std::fs::remove_file(&sig_path);
+        }
     }
     let thumb = shell_image::load(path, 96, false).ok()?;
     if let Some(dest) = cache_path
@@ -817,8 +878,10 @@ fn folder_entry_preview(
         && std::fs::create_dir_all(parent).is_ok()
         && let Some(img) =
             image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.rgba.to_vec())
+        && img.save(&dest).is_ok()
+        && let Some(sig) = source_sig
     {
-        let _ = img.save(&dest);
+        let _ = std::fs::write(folder_dropdown_sig_path(&dest), sig);
     }
     Some(thumb)
 }

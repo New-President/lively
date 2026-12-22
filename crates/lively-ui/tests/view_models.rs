@@ -446,8 +446,8 @@ fn library_search_matches_fields_and_ignores_blank_queries() {
     assert_eq!(vm.filtered().len(), 2);
 }
 
-// UI-22: `--appUpdate` opens the update page, `--trayWidget` the control panel and wins when both
-// are given (App.xaml.cs:88-119); no flag leaves the library.
+// UI-22, PROP-37: `--appUpdate` opens the update page, `--trayWidget` opens the standalone
+// Customise view and wins when both are given (App.xaml.cs:88-119); no flag leaves the library.
 #[test]
 fn start_flags_choose_the_first_page() {
     let page = |args: &[&str]| {
@@ -457,10 +457,7 @@ fn start_flags_choose_the_first_page() {
     };
     assert_eq!(page(&[]), None);
     assert_eq!(page(&["--appUpdate"]), Some("Updates"));
-    assert_eq!(page(&["--trayWidget"]), Some("Control panel"));
-    assert_eq!(
-        page(&["--appUpdate", "--trayWidget"]),
-        Some("Control panel")
-    );
+    assert_eq!(page(&["--trayWidget"]), Some("Customise"));
+    assert_eq!(page(&["--appUpdate", "--trayWidget"]), Some("Customise"));
     assert_eq!(page(&["--appUpdate", "false"]), None);
 }

@@ -154,6 +154,7 @@ pub struct Glue {
     events: Rc<RefCell<VecDeque<ShellEvent>>>,
     applied: Applied,
     paused: bool,
+    busy: bool,
     properties: Vec<String>,
     captures: WallpaperCaptures,
     picture_accent: Option<lively_desktop::contract::WallpaperId>,
@@ -216,6 +217,7 @@ impl Glue {
             events,
             applied,
             paused: false,
+            busy: false,
             properties: Vec::new(),
             captures: WallpaperCaptures::default(),
             picture_accent: None,
@@ -304,6 +306,10 @@ impl Glue {
         if state.manual_pause != self.paused {
             self.paused = state.manual_pause;
             self.shell.set_paused(self.paused);
+        }
+        if state.busy != self.busy {
+            self.busy = state.busy;
+            self.shell.set_busy(self.busy);
         }
         let properties: Vec<String> = state
             .wallpapers

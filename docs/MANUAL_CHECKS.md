@@ -2,7 +2,7 @@
 
 These **7 sessions** cover the **49** open rows in [PARITY.md](PARITY.md) that
 genuinely require human visual/audio judgment, interactive Windows OS prompts,
-or physical hardware. The other **161** open rows are automated and tracked in
+or physical hardware. The other **23** open rows are automated and tracked in
 [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md).
 
 Run one session at a time and record what you observe for each row. If a

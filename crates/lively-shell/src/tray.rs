@@ -199,6 +199,7 @@ pub struct Tray<I: NotificationIcon> {
     menu: Menu,
     icon: I,
     visible: bool,
+    busy: bool,
     update_notified: bool,
 }
 
@@ -209,6 +210,7 @@ impl<I: NotificationIcon> Tray<I> {
             menu: Menu::new(packaged),
             icon,
             visible,
+            busy: false,
             update_notified: false,
         }
     }
@@ -219,7 +221,7 @@ impl<I: NotificationIcon> Tray<I> {
 
     /// Push the current state to the icon, re-adding it after Explorer restarts.
     pub fn refresh(&mut self) -> io::Result<()> {
-        self.icon.set(self.visible, self.menu.paused)
+        self.icon.set(self.visible, self.menu.paused || self.busy)
     }
 
     pub fn set_visible(&mut self, visible: bool) -> io::Result<()> {
@@ -230,6 +232,12 @@ impl<I: NotificationIcon> Tray<I> {
     /// Call for every change of the playback policy, whatever changed it.
     pub fn set_paused(&mut self, paused: bool) -> io::Result<()> {
         self.menu.paused = paused;
+        self.refresh()
+    }
+
+    /// LIB-29: show the tray icon as busy while an import preview dialog is running.
+    pub fn set_busy(&mut self, busy: bool) -> io::Result<()> {
+        self.busy = busy;
         self.refresh()
     }
 

@@ -1172,6 +1172,10 @@ pub fn run() -> anyhow::Result<()> {
                             Err(error) => glue.wallpaper_error(&state, &error.to_string()),
                             _ => {}
                         }
+                    } else if call.method == "desktop.set_wallpaper"
+                        && let Err(error) = &response
+                    {
+                        glue.wallpaper_error(&state, error.message());
                     }
                     if call.method == "update.check_update"
                         || call.method == "update.switch_release_channel"
@@ -1186,15 +1190,20 @@ pub fn run() -> anyhow::Result<()> {
                 if player_changed || removed {
                     notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
                 }
-                if call.method == "__player.event"
+                if (call.method == "__player.event" || call.method == "desktop.set_wallpaper")
                     && let Err(error) = &response
                 {
+                    let msg = if call.method == "desktop.set_wallpaper" {
+                        error.message().to_owned()
+                    } else {
+                        error.to_string()
+                    };
                     notify_bytes(
                         &mut subscribers,
                         "desktop.subscribe_wallpaper_error",
                         desktop::WallpaperErrorResponse {
-                            error: crate::plugins::error_category(&error.to_string()),
-                            error_msg: error.to_string(),
+                            error: crate::plugins::error_category(&msg),
+                            error_msg: msg,
                         }
                         .encode_to_vec(),
                     );
@@ -2012,6 +2021,9 @@ fn handle_with(
                     .resources
                     .set_culture(state.settings.language.as_deref().unwrap_or_default())
                     .map_err(internal)?;
+                if let Some(runner) = state.runner.as_mut() {
+                    let _ = runner.send("LM RELOADSETTINGS");
+                }
             }
             if let Some(screensaver) = state.screensaver.as_mut() {
                 screensaver.sync(&state.settings).map_err(internal)?;

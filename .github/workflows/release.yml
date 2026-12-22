@@ -71,6 +71,9 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build release binaries
+        env:
+          LIVELY_UPDATE_REPO: ${{ github.repository }}
+          LIVELY_UPDATE_REPO_BETA: ${{ github.repository }}
         run: cargo build --release --locked --workspace
 
       - name: Stage package (with runtimes) or binary fallback

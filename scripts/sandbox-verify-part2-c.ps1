@@ -286,9 +286,22 @@ try {
         $upg.WaitForExit(120000) | Out-Null
         if (-not $upg.HasExited) { throw "Silent upgrade timed out after core exited" }
         if ($upg.ExitCode -ne 0) { throw "Silent upgrade failed exit=$($upg.ExitCode)" }
-        # Re-copy latest staged Lively.exe in case installer had an older copy
-        Copy-Item -Force (Join-Path $PackageDirectory 'Lively.exe') $instCore
-        return "Silent upgrade waited while core ran, then completed exit=0 without prompts after core shutdown (PID=$($coreBefore.Id))"
+        # Verify installed payload binaries match the candidate staged package SHA-256 hashes (no overwriting)
+        foreach ($bin in @('Lively.exe', 'Lively.UI.exe', 'Livelycu.exe', 'Lively.Watchdog.exe', 'Lively.Player.Media.exe', 'Lively.Player.Web.exe')) {
+            $stagedBin = Join-Path $PackageDirectory $bin
+            $instBin   = Join-Path $perUserDir $bin
+            if (Test-Path -LiteralPath $stagedBin -PathType Leaf) {
+                if (-not (Test-Path -LiteralPath $instBin -PathType Leaf)) {
+                    throw "Installed payload missing expected binary after upgrade: $instBin"
+                }
+                $hStaged = (Get-FileHash -LiteralPath $stagedBin -Algorithm SHA256).Hash.ToLowerInvariant()
+                $hInst   = (Get-FileHash -LiteralPath $instBin   -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($hStaged -ne $hInst) {
+                    throw "Installed payload hash mismatch for ${bin}: installed=$hInst vs candidate=$hStaged"
+                }
+            }
+        }
+        return "Silent upgrade waited while core ran, completed exit=0 without prompts after core shutdown (PID=$($coreBefore.Id)), and verified installed payload SHA-256 hashes match candidate binaries"
     }
 
     # 4. START-13: Windows Restart Manager closes and relaunches Lively.exe via RegisterApplicationRestart
@@ -486,13 +499,16 @@ public static class Program {
     Stop-AllLively
     try { $listener.Stop(); $listener.Close() } catch {}
     try { $listenerJob.Dispose() } catch {}
+    . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
     $summary = [ordered]@{
-        passed  = @($results | Where-Object { $_.status -eq 'PASS' }).Count
-        failed  = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
-        skipped = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
-        results = $results
+        completed_at     = [DateTimeOffset]::UtcNow.ToString('o')
+        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory -InstallerPath $InstallerPath)
+        passed           = @($results | Where-Object { $_.status -eq 'PASS' }).Count
+        failed           = @($results | Where-Object { $_.status -eq 'FAIL' }).Count
+        skipped          = @($results | Where-Object { $_.status -eq 'SKIP' }).Count
+        results          = @($results)
     }
-    ($summary | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
+    Write-LivelySandboxCompletion -OutputDirectory $OutputDirectory -Summary $summary
     Write-Host "SUMMARY: passed=$($summary.passed) failed=$($summary.failed) skipped=$($summary.skipped)"
     Stop-Transcript | Out-Null
 }

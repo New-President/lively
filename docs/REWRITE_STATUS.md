@@ -1,5 +1,39 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-22 — Part 2 Windows 11 Sandbox Batch D-2, Product Fixes & Validation Hardening (6 rows verified)
+
+All six rows of Part 2 Batch D-2 (`START-15`, `TRAY-17`, `UI-56`, `LIB-14`,
+`PIC-03`, `LIB-29`) and all strengthened candidate-binary Sandbox checks
+(`SET-03`, `PROP-37`, `DESK-24`, `INST-11`, `START-13`) passed live inside
+clean Windows 11 Sandbox guests with SHA-256 candidate hash verification. The
+ledger now has **717 of 789** rows verified. The **72** open rows include
+**0** host-automated, **23** VM/Sandbox-automated, and **49** manual checks.
+See the [automated backlog](AUTOMATED_CHECKS.md) and
+[reviewed evidence](PARITY_VERIFIED.md#2026-12-22-part-2-windows-11-sandbox-batch-d-2--strengthened-evidence-start-15-tray-17-ui-56-lib-14-pic-03-lib-29--set-03-prop-37-desk-24-inst-11-start-13-prop-31-ui-60).
+
+- **Validation & release hardening**: Unified `scripts/run-sandbox-tests.ps1`
+  and all guest scripts via `scripts/sandbox-common.ps1` (`DONE.marker` +
+  `results.json`, fresh output per run, `-RpcToolPath` forwarding, expected row
+  ID and candidate SHA-256 hash verification); gated `LIVELY_UPDATE_LOOPBACK_URL`
+  behind `test-loopback-updater` / `cfg(test)` and configured
+  `.github/workflows/release.yml` for the `New-President/lively` update channel;
+  fixed CI runner assumptions in `lively-sysinfo`, `lively-player-media`, and
+  `lively-ui`.
+- **Product fixes verified (with mutation checks on `DESK-24`, `PROP-37`, `UI-60`)**:
+  `DESK-24` (`crates/lively-desktop/src/picture.rs`), `PIC-03`
+  (`crates/lively-core/src/viewer.rs`), `LIB-29`
+  (`crates/lively-core/src/preview.rs`, `crates/lively-shell`, `crates/lively-ui`),
+  `PROP-37` (`crates/lively-ui/src/property_target.rs`, `main.rs`, `ui/main.slint`),
+  `PROP-31` (`crates/lively-ui/src/lib.rs`), and `UI-60`
+  (`crates/lively-core/src/diagnostic.rs`).
+- **Remaining 23 automated VM checks**: All single-display Windows 11
+  Sandbox-automatable rows are now verified. Outstanding rows require:
+  - 2-virtual-display VM (secondary at negative X): `TRAY-06`, `DESK-21`, `DESK-22`, `INP-06`, `SCR-12`, `SCR-13` (6 rows)
+  - Windows 10 VM (single/dual display + clean 1903 snapshot): `DESK-02`, `DESK-23`, `DESK-26`, `TASK-11`, `TASK-12`, `INST-13`, `SCR2-09` (7 rows)
+  - Windows 10 22H2 MSIX VM: `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08` (6 rows)
+  - WinRT GSMTC test publisher guest: `NP-01`, `NP-03`, `SCR-05` (3 rows)
+  - Windows 7 VM (flagged for decision — current installer requires Windows 10): `DESK-06` (1 row)
+
 ## Checkpoint 2026-12-21 — Part 2 Windows 11 Sandbox Batch D-1 (7 rows verified)
 
 All seven rows of Part 2 Batch D-1 passed live inside a clean Windows 11 Sandbox

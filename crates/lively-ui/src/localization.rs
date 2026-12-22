@@ -136,6 +136,7 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("learn_more", "TextLearnMore.Text"),
     ("close", "TextClose"),
     ("webview_required", "WebViewRequired.Message"),
+    ("admin_warning", "RunningAsAdminWarning.Message"),
     ("download", "TextDownload.Content"),
     ("delete_permanent", "DescriptionDeleteConfirmation"),
     ("app_rules", "AppRules.Header"),
