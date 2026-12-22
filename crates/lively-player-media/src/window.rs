@@ -31,6 +31,8 @@ pub enum Event {
     MfPlay { event: i32, result: i32 },
     /// The media engine's event, with its error kind and code.
     Engine { event: i32, kind: i32, error: i32 },
+    /// The same from the engine that plays a video's sound.
+    Sound(i32),
     /// The time asked for has come, with the number of the request.
     Tick(u64),
     /// libVLC started playing.

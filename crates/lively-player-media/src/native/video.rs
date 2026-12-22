@@ -2,51 +2,27 @@
 //! the desktop compositor through its own swap chain, so this process does nothing for a frame.
 
 use super::colour::{BT601, BT709, BT2020, Luma};
-use super::source::{Endless, Extension, Media, Native, SECOND};
+use super::engine::{Origin, create};
+use super::source::{Endless, Native, PICTURE, SECOND, Timeline};
 use super::surface::Surface;
 use crate::geometry::{self, Area};
 use crate::picture::Bitmap;
-use crate::window::{Event, Queue};
+use crate::window::Queue;
 use lively_models::WallpaperScaler;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use windows::Win32::Foundation::{E_POINTER, RECT};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{BSTR, Interface, Result};
-use windows_core::ComObject;
-
-#[windows_core::implement(IMFMediaEngineNotify)]
-struct Notify(Queue);
-
-impl IMFMediaEngineNotify_Impl for Notify_Impl {
-    fn EventNotify(&self, event: u32, first: usize, second: u32) -> Result<()> {
-        // The engine also reports its progress several times a second. Nobody needs that.
-        if matches!(
-            MF_MEDIA_ENGINE_EVENT(event as i32),
-            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY
-                | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE
-                | MF_MEDIA_ENGINE_EVENT_ERROR
-        ) {
-            self.0.push(Event::Engine {
-                event: event as i32,
-                error: second as i32,
-                kind: first as i32,
-            });
-        }
-        Ok(())
-    }
-}
+use windows::core::Result;
 
 pub struct Video {
     engine: IMFMediaEngineEx,
     device: ID3D11Device,
     /// Absent for a stream address, which the engine opens itself.
-    endless: Option<Endless>,
+    file: Option<(Arc<Timeline>, Endless)>,
     luma: Luma,
-    sound: bool,
     _manager: IMFDXGIDeviceManager,
 }
 
@@ -56,7 +32,7 @@ impl Drop for Video {
         unsafe {
             let _ = self.engine.Shutdown();
         }
-        if let Some(endless) = &self.endless {
+        if let Some((_, endless)) = &self.file {
             endless.shutdown();
         }
     }
@@ -88,59 +64,51 @@ impl Video {
         queue: Queue,
         path: &str,
         hardware_decoding: bool,
-        sound: bool,
     ) -> Result<Self> {
-        let address = path.contains("://");
-        let (endless, luma) = if address {
+        let (file, luma) = if path.contains("://") {
             (None, BT709)
         } else {
-            let media = Native::open(path)?;
-            let luma = luma(&media.kinds()[0]);
-            (Some(Endless::new(Arc::new(media), sound)?), luma)
+            let timeline = Timeline::new(Box::new(Native::open(path)?));
+            let luma = luma(timeline.kind(PICTURE));
+            let endless = Endless::new(timeline.clone(), PICTURE, 0)?;
+            (Some((timeline, endless)), luma)
         };
         // SAFETY: plain object creation; every interface is kept by the returned value.
-        unsafe {
+        let manager = unsafe {
             let (mut token, mut manager) = (0, None);
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
             let manager = manager.ok_or(E_POINTER)?;
             manager.ResetDevice(device, token)?;
+            manager
+        };
+        let origin = match &file {
+            Some((_, endless)) => Origin::Endless(endless),
+            None => Origin::Address(path),
+        };
+        // Without the device the engine decodes on the processor.
+        let engine = create(&origin, queue, false, hardware_decoding.then_some(&manager))?;
+        Ok(Self {
+            engine,
+            device: device.clone(),
+            file,
+            luma,
+            _manager: manager,
+        })
+    }
 
-            let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 4)?;
-            let attributes = attributes.ok_or(E_POINTER)?;
-            let notify: IMFMediaEngineNotify = Notify(queue).into();
-            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-            attributes.SetUINT32(
-                &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
-                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
-            )?;
-            if let Some(endless) = &endless {
-                let extension =
-                    ComObject::new(Extension(Mutex::new(Some(endless.source().clone()))));
-                attributes.SetUnknown(
-                    &MF_MEDIA_ENGINE_EXTENSION,
-                    &extension.to_interface::<IMFMediaEngineExtension>(),
-                )?;
-            }
-            // Without the device the engine decodes on the processor.
-            if hardware_decoding {
-                attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
-            }
-            let factory: IMFMediaEngineClassFactory =
-                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-            let engine: IMFMediaEngineEx = factory.CreateInstance(0, &attributes)?.cast()?;
-            engine.EnableWindowlessSwapchainMode(true)?;
-            engine.EnableTimeUpdateTimer(false)?;
-            engine.SetLoop(true)?;
-            engine.SetSource(&BSTR::from(if address { path } else { "lively://file" }))?;
-            Ok(Self {
-                engine,
-                device: device.clone(),
-                endless,
-                luma,
-                sound,
-                _manager: manager,
-            })
+    /// The file, if its sound has to be played separately.
+    pub fn separate_sound(&self) -> Option<&Arc<Timeline>> {
+        let (timeline, _) = self.file.as_ref()?;
+        timeline.has_sound().then_some(timeline)
+    }
+
+    /// Where the picture is in the file.
+    pub fn position(&self) -> Result<i64> {
+        // SAFETY: a query on a live engine.
+        let time = unsafe { self.engine.GetCurrentTime() };
+        match &self.file {
+            Some((_, endless)) => endless.local(time),
+            None => Ok((time * SECOND as f64) as i64),
         }
     }
 
@@ -222,19 +190,11 @@ impl Video {
         Ok(Some((target, scale)))
     }
 
-    /// Volume from 0 to 100. A sound stream nobody hears is not decoded.
-    pub fn volume(&mut self, volume: i32) -> Result<()> {
-        let sound = volume > 0;
+    /// Volume from 0 to 100, for a stream address.
+    pub fn volume(&self, volume: i32) -> Result<()> {
         // SAFETY: live engine and scalar values.
         unsafe {
-            if sound != self.sound {
-                self.sound = sound;
-                if self.engine.GetNumberOfStreams().unwrap_or(0) > 1 {
-                    self.engine.SetStreamSelection(1, sound)?;
-                    self.engine.ApplyStreamSelections()?;
-                }
-            }
-            self.engine.SetMuted(!sound)?;
+            self.engine.SetMuted(volume <= 0)?;
             self.engine
                 .SetVolume(f64::from(volume.clamp(0, 100)) / 100.0)
         }
@@ -264,7 +224,7 @@ impl Video {
         // SAFETY: live engine and scalar values.
         unsafe {
             let now = self.engine.GetCurrentTime();
-            let Some(endless) = &self.endless else {
+            let Some((_, endless)) = &self.file else {
                 let length = self.engine.GetDuration();
                 if !length.is_finite() {
                     return Ok(());
@@ -274,12 +234,8 @@ impl Video {
                     .engine
                     .SetCurrentTime((from + share * length).clamp(0.0, length));
             };
-            let length = endless.length();
-            let from = if relative {
-                endless.local((now * SECOND as f64) as i64)
-            } else {
-                0
-            };
+            let length = endless.length()?;
+            let from = if relative { endless.local(now)? } else { 0 };
             let target = (from + (share * length as f64) as i64).clamp(0, (length - 1).max(0));
             endless.aim(target);
             // The time line goes on; only the place in the file changes.

@@ -1,10 +1,10 @@
 //! A media source that plays a file again and again on one time line that never ends, so the
-//! media engine never sees the end, never seeks and never empties its decoder. Each stream reads
-//! the file on its own, without decoding it.
+//! media engine never sees the end, never seeks and never empties its decoder. The picture and the
+//! sound each have a source of their own, so sound can start and stop without touching the picture.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows::Win32::Foundation::{E_POINTER, S_OK};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToInt64};
@@ -19,6 +19,10 @@ pub const SECOND: i64 = 10_000_000;
 const FOREVER: i64 = 1000 * 365 * 24 * 3600 * SECOND;
 /// Sound may last this much longer than the picture without making the loop longer.
 const SOUND_TAIL: i64 = SECOND / 4;
+
+/// Numbers of the streams in [`Media::kinds`].
+pub const PICTURE: usize = 0;
+pub const SOUND: usize = 1;
 
 /// One stream of a file, read from its start to its end.
 pub trait Track {
@@ -51,7 +55,7 @@ fn span(sample: &IMFSample) -> (i64, i64) {
     }
 }
 
-/// One start of the source: where it lies on the two time lines, and how long a round takes.
+/// One start of the source: where it lies on the two time lines.
 struct Run {
     /// Time on the endless line to start from.
     time: i64,
@@ -59,31 +63,44 @@ struct Run {
     target: Option<i64>,
     /// The run before, to go on from where that one was.
     before: Option<Arc<Run>>,
-    /// Sound is played, so it may decide the length.
-    sound: bool,
     /// Position in the file that is played at `time`. Finding it can mean reading the file, which
-    /// must not happen on the engine's threads, so the first stream that needs it does that.
+    /// must not happen on the engine's threads, so the stream's own thread does that.
     local: OnceLock<i64>,
-    period: OnceLock<i64>,
 }
 
-struct Shared {
-    media: Arc<dyn Media>,
+/// The file and the length of a round, the same for its picture and its sound.
+pub struct Timeline {
+    media: Box<dyn Media>,
     /// Time of the first picture in the file, which becomes 0.
     origin: OnceLock<i64>,
     /// End of the last picture, from the origin.
     end: OnceLock<i64>,
-    run: Mutex<Option<Arc<Run>>>,
-    /// Where the next seek goes in the file, or -1.
-    target: AtomicI64,
+    period: OnceLock<i64>,
 }
 
-impl Shared {
+impl Timeline {
+    pub fn new(media: Box<dyn Media>) -> Arc<Self> {
+        Arc::new(Self {
+            media,
+            origin: OnceLock::new(),
+            end: OnceLock::new(),
+            period: OnceLock::new(),
+        })
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.media.kinds().len() > SOUND
+    }
+
+    pub fn kind(&self, index: usize) -> &IMFMediaType {
+        &self.media.kinds()[index]
+    }
+
     fn origin(&self) -> Result<i64> {
         if let Some(origin) = self.origin.get() {
             return Ok(*origin);
         }
-        let first = self.media.open(0)?.read()?;
+        let first = self.media.open(PICTURE)?.read()?;
         Ok(*self
             .origin
             .get_or_init(|| first.map_or(0, |sample| span(&sample).0)))
@@ -95,7 +112,7 @@ impl Shared {
             return Ok(*end);
         }
         let origin = self.origin()?;
-        let mut track = self.media.open(0)?;
+        let mut track = self.media.open(PICTURE)?;
         track.seek((self.media.duration() - SECOND / 2).max(0))?;
         let mut end = 0;
         while let Some(sample) = track.read()? {
@@ -104,84 +121,105 @@ impl Shared {
         Ok(*self.end.get_or_init(|| end))
     }
 
+    /// How long a round takes: as long as the picture, or the sound if that goes on well after it.
+    pub fn period(&self) -> Result<i64> {
+        if let Some(period) = self.period.get() {
+            return Ok(*period);
+        }
+        let end = self.end()?;
+        let longest = self.media.duration();
+        let sound = self.has_sound() && longest - end > SOUND_TAIL;
+        let period = if sound { longest } else { end };
+        // A file without lengths still has to move forward.
+        Ok(*self.period.get_or_init(|| period.max(SECOND / 100)))
+    }
+}
+
+struct Shared {
+    timeline: Arc<Timeline>,
+    run: Mutex<Option<Arc<Run>>>,
+    /// Where the next start goes in the file, or -1.
+    target: AtomicI64,
+    /// Time to add to the next round, to bring sound back in step.
+    shift: AtomicI64,
+    /// Sum of these since the last start.
+    shifted: AtomicI64,
+    index: usize,
+}
+
+impl Shared {
     fn local(&self, run: &Run) -> Result<i64> {
         if let Some(local) = run.local.get() {
             return Ok(*local);
         }
         let local = match (&run.target, &run.before) {
-            (Some(target), _) => (*target).min(run.time),
+            // Pictures start from a key frame, whose time must not lie before 0.
+            (Some(target), _) if self.index == PICTURE => (*target).min(run.time),
+            (Some(target), _) => *target,
             (None, Some(before)) => {
                 let base = before.time - self.local(before)?;
-                (run.time - base).rem_euclid(self.period(before)?)
+                (run.time - base).rem_euclid(self.timeline.period()?)
             }
-            (None, None) if run.time > 0 => {
-                run.time.rem_euclid(self.media.duration().max(SECOND / 100))
-            }
+            (None, None) if run.time > 0 => run.time.rem_euclid(self.timeline.period()?),
             (None, None) => 0,
         };
         Ok(*run.local.get_or_init(|| local))
-    }
-
-    fn period(&self, run: &Run) -> Result<i64> {
-        if let Some(period) = run.period.get() {
-            return Ok(*period);
-        }
-        let end = self.end()?;
-        let longest = self.media.duration();
-        let period = if run.sound && longest - end > SOUND_TAIL {
-            longest
-        } else {
-            end
-        };
-        // A file without lengths still has to move forward.
-        Ok(*run.period.get_or_init(|| period.max(SECOND / 100)))
     }
 }
 
 /// Moves samples of one stream to the endless line.
 struct Loop {
     shared: Arc<Shared>,
-    index: usize,
     track: Option<Box<dyn Track>>,
-    run: Option<Arc<Run>>,
     base: i64,
     /// Furthest end seen in this round.
     end: i64,
+    /// Sound before this time of the endless line is left out.
+    from: i64,
 }
 
 impl Loop {
     fn start(&mut self, run: Arc<Run>) -> Result<()> {
+        let timeline = &self.shared.timeline;
         let mut track = match self.track.take() {
             Some(track) => track,
-            None => self.shared.media.open(self.index)?,
+            None => timeline.media.open(self.shared.index)?,
         };
-        let origin = self.shared.origin()?;
         let local = self.shared.local(&run)?;
-        track.seek(if local == 0 { 0 } else { local + origin })?;
+        track.seek(if local == 0 {
+            0
+        } else {
+            local + timeline.origin()?
+        })?;
         self.track = Some(track);
         self.base = run.time - local;
+        self.from = run.time;
+        self.shared.shifted.store(0, Ordering::Release);
         self.end = 0;
-        self.run = Some(run);
         Ok(())
     }
 
     fn next(&mut self) -> Result<Option<IMFSample>> {
-        let (Some(track), Some(run)) = (self.track.as_mut(), self.run.as_ref()) else {
+        let Some(track) = self.track.as_mut() else {
             return Ok(None);
         };
-        let origin = self.shared.origin()?;
+        let timeline = &self.shared.timeline;
+        let picture = self.shared.index == PICTURE;
+        let origin = timeline.origin()?;
         let mut rewound = false;
         loop {
-            let sample = track.read()?;
-            let Some(sample) = sample else {
+            let Some(sample) = track.read()? else {
                 if rewound {
                     // Nothing in the whole file: this stream has no samples.
                     return Ok(None);
                 }
-                if self.index == 0 && self.end > 0 {
-                    let _ = self.shared.end.set(self.end);
+                if picture && self.end > 0 {
+                    let _ = timeline.end.set(self.end);
                 }
-                self.base += self.shared.period(run)?;
+                let shift = self.shared.shift.swap(0, Ordering::AcqRel);
+                self.shared.shifted.fetch_add(shift, Ordering::AcqRel);
+                self.base += timeline.period()? + shift;
+                self.from = self.base;
                 self.end = 0;
                 track.seek(0)?;
                 rewound = true;
@@ -189,12 +227,13 @@ impl Loop {
             };
             let (start, end) = span(&sample);
             let (start, end) = (start - origin, end - origin);
-            // Pictures before the first key frame need one that is not there. Sound that would
-            // run past the end of the round is left out.
-            if start < 0 && self.index == 0 {
-                continue;
-            }
-            if self.index != 0 && start >= self.shared.period(run)? {
+            if picture {
+                // Pictures before the first key frame need one that is not there.
+                if start < 0 {
+                    continue;
+                }
+            } else if start + self.base < self.from || start >= timeline.period()? {
+                // Sound outside the round would overlap the next one.
                 continue;
             }
             self.end = self.end.max(end);
@@ -304,7 +343,6 @@ fn serve(work: Receiver<Shareable<Work>>, mut stream: Loop, events: Shareable<IM
 
 #[windows_core::implement(IMFMediaStream)]
 struct Stream {
-    index: usize,
     descriptor: IMFStreamDescriptor,
     events: IMFMediaEventQueue,
     shared: Arc<Shared>,
@@ -321,11 +359,10 @@ impl Stream {
                 let (send, receive) = channel();
                 let stream = Loop {
                     shared: self.shared.clone(),
-                    index: self.index,
                     track: None,
-                    run: None,
                     base: 0,
                     end: 0,
+                    from: 0,
                 };
                 let events = Shareable(self.events.clone());
                 let stream = Shareable(stream);
@@ -424,26 +461,20 @@ struct LoopSource {
     events: IMFMediaEventQueue,
     shared: Arc<Shared>,
     presentation: IMFPresentationDescriptor,
-    streams: Vec<ComObject<Stream>>,
-    /// The state, and which streams have been given to the listener and are selected.
-    state: Mutex<(State, Vec<(bool, bool)>)>,
+    stream: ComObject<Stream>,
+    state: Mutex<State>,
+    /// The listener knows the stream already.
+    known: AtomicBool,
     rate: Mutex<f32>,
 }
 
 impl LoopSource {
-    fn running(&self) -> Result<std::sync::MutexGuard<'_, (State, Vec<(bool, bool)>)>> {
+    fn running(&self) -> Result<MutexGuard<'_, State>> {
         let state = self.state.lock().unwrap();
-        if state.0 == State::Shut {
+        if *state == State::Shut {
             return Err(MF_E_SHUTDOWN.into());
         }
         Ok(state)
-    }
-
-    fn announce(&self, state: &[(bool, bool)], event: MF_EVENT_TYPE) -> Result<()> {
-        for (stream, _) in self.streams.iter().zip(state).filter(|(_, s)| s.1) {
-            stream.send(Work::Event(event))?;
-        }
-        Ok(())
     }
 }
 
@@ -477,120 +508,97 @@ impl IMFMediaSource_Impl for LoopSource_Impl {
             }
         };
         let mut state = self.running()?;
-        let mut selected = vec![false; self.streams.len()];
-        // SAFETY: queries on a live descriptor.
-        unsafe {
-            for at in 0..presentation.GetStreamDescriptorCount()? {
-                let (mut on, mut descriptor) = Default::default();
-                presentation.GetStreamDescriptorByIndex(at, &mut on, &mut descriptor)?;
-                let index = descriptor.ok_or(E_POINTER)?.GetStreamIdentifier()? as usize;
-                *selected.get_mut(index).ok_or(MF_E_INVALIDSTREAMNUMBER)? = on.as_bool();
-            }
-        }
-        let resumes = time.is_none() && state.0 == State::Paused;
-        let seeks = time.is_some() && state.0 != State::Stopped;
-        let run = if resumes {
-            None
+        let selected = {
+            let (mut on, mut descriptor) = Default::default();
+            // SAFETY: writable outputs; the source has one stream.
+            unsafe { presentation.GetStreamDescriptorByIndex(0, &mut on, &mut descriptor)? };
+            on.as_bool()
+        };
+        let resumes = time.is_none() && *state == State::Paused;
+        let seeks = time.is_some() && *state != State::Stopped;
+        let work = if resumes {
+            Work::Event(MEStreamStarted)
         } else {
             let target = self.shared.target.swap(-1, Ordering::AcqRel);
             let mut run = self.shared.run.lock().unwrap();
-            let before = run.take().map(|run| {
+            let before = run.take().map(|run| match (run.local.get(), &run.before) {
                 // Once a run knows its own place it does not need the one before.
-                match (run.local.get(), &run.before) {
-                    (Some(local), Some(_)) => Arc::new(Run {
-                        time: run.time,
-                        target: None,
-                        before: None,
-                        sound: run.sound,
-                        local: OnceLock::from(*local),
-                        period: run.period.clone(),
-                    }),
-                    _ => run,
-                }
+                (Some(local), Some(_)) => Arc::new(Run {
+                    time: run.time,
+                    target: None,
+                    before: None,
+                    local: OnceLock::from(*local),
+                }),
+                _ => run,
             });
             let next = Arc::new(Run {
                 time: time.unwrap_or(0),
                 target: (target >= 0).then_some(target),
                 before,
-                sound: selected.iter().skip(1).any(|on| *on),
                 local: OnceLock::new(),
-                period: OnceLock::new(),
             });
             *run = Some(next.clone());
-            Some(next)
-        };
-        for ((stream, on), known) in self.streams.iter().zip(&selected).zip(&mut state.1) {
-            if *on {
-                let event = if known.0 {
-                    MEUpdatedStream
+            Work::Start {
+                run: next,
+                event: if seeks {
+                    MEStreamSeeked
                 } else {
-                    MENewStream
-                };
-                let interface: IMFMediaStream = stream.to_interface();
-                // SAFETY: the queue keeps its own reference to the stream.
-                unsafe {
-                    self.events.QueueEventParamUnk(
-                        event.0 as u32,
-                        &GUID::zeroed(),
-                        S_OK,
-                        &interface,
-                    )?;
-                }
-                known.0 = true;
-            }
-            known.1 = *on;
-        }
-        state.0 = State::Started;
-        let value = time.map_or_else(PROPVARIANT::default, PROPVARIANT::from);
-        queue_event(
-            &self.events,
-            if seeks {
-                MESourceSeeked
-            } else {
-                MESourceStarted
-            },
-            &value,
-        );
-        for (stream, _) in self.streams.iter().zip(&selected).filter(|(_, on)| **on) {
-            stream.send(match &run {
-                Some(run) => Work::Start {
-                    run: run.clone(),
-                    event: if seeks {
-                        MEStreamSeeked
-                    } else {
-                        MEStreamStarted
-                    },
+                    MEStreamStarted
                 },
-                None => Work::Event(MEStreamStarted),
-            })?;
+            }
+        };
+        if selected {
+            let event = if self.known.swap(true, Ordering::AcqRel) {
+                MEUpdatedStream
+            } else {
+                MENewStream
+            };
+            let interface: IMFMediaStream = self.stream.to_interface();
+            // SAFETY: the queue keeps its own reference to the stream.
+            unsafe {
+                self.events.QueueEventParamUnk(
+                    event.0 as u32,
+                    &GUID::zeroed(),
+                    S_OK,
+                    &interface,
+                )?;
+            }
+        }
+        *state = State::Started;
+        let value = time.map_or_else(PROPVARIANT::default, PROPVARIANT::from);
+        let event = if seeks {
+            MESourceSeeked
+        } else {
+            MESourceStarted
+        };
+        queue_event(&self.events, event, &value);
+        if selected {
+            self.stream.send(work)?;
         }
         Ok(())
     }
 
     fn Stop(&self) -> Result<()> {
-        let mut state = self.running()?;
-        state.0 = State::Stopped;
-        self.announce(&state.1, MEStreamStopped)?;
+        *self.running()? = State::Stopped;
+        self.stream.send(Work::Event(MEStreamStopped))?;
         queue_event(&self.events, MESourceStopped, &PROPVARIANT::default());
         Ok(())
     }
 
     fn Pause(&self) -> Result<()> {
         let mut state = self.running()?;
-        if state.0 != State::Started {
+        if *state != State::Started {
             return Err(MF_E_INVALID_STATE_TRANSITION.into());
         }
-        state.0 = State::Paused;
-        self.announce(&state.1, MEStreamPaused)?;
+        *state = State::Paused;
+        self.stream.send(Work::Event(MEStreamPaused))?;
         queue_event(&self.events, MESourcePaused, &PROPVARIANT::default());
         Ok(())
     }
 
     fn Shutdown(&self) -> Result<()> {
-        self.running()?.0 = State::Shut;
-        for stream in &self.streams {
-            stream.shutdown();
-        }
+        *self.running()? = State::Shut;
+        self.stream.shutdown();
         // SAFETY: the queue belongs to this source.
         unsafe { self.events.Shutdown() }
     }
@@ -682,63 +690,51 @@ impl IMFRateControl_Impl for LoopSource_Impl {
     }
 }
 
-/// The endless form of a file, and where it is.
+/// The endless form of one stream, and where it is.
 pub struct Endless {
     source: IMFMediaSource,
     shared: Arc<Shared>,
 }
 
 impl Endless {
-    /// With `sound` false the engine starts without the sound stream.
-    pub fn new(media: Arc<dyn Media>, sound: bool) -> Result<Self> {
+    /// `from` is where the first start goes in the file.
+    pub fn new(timeline: Arc<Timeline>, index: usize, from: i64) -> Result<Self> {
+        let kind = timeline.kind(index).clone();
         let shared = Arc::new(Shared {
-            media: media.clone(),
-            origin: OnceLock::new(),
-            end: OnceLock::new(),
+            timeline,
             run: Mutex::new(None),
-            target: AtomicI64::new(-1),
+            target: AtomicI64::new(from),
+            shift: AtomicI64::new(0),
+            shifted: AtomicI64::new(0),
+            index,
         });
-        let mut streams = Vec::new();
-        let mut descriptors = Vec::new();
         // SAFETY: plain object creation; the new objects keep what they are given.
         unsafe {
-            for (index, kind) in media.kinds().iter().enumerate() {
-                let descriptor = MFCreateStreamDescriptor(index as u32, &[Some(kind.clone())])?;
-                descriptor
-                    .GetMediaTypeHandler()?
-                    .SetCurrentMediaType(kind)?;
-                descriptors.push(Some(descriptor.clone()));
-                streams.push(ComObject::new(Stream {
-                    index,
-                    descriptor,
-                    events: MFCreateEventQueue()?,
-                    shared: shared.clone(),
-                    source: Mutex::new(None),
-                    work: Mutex::new(None),
-                }));
-            }
-            let presentation = MFCreatePresentationDescriptor(Some(&descriptors))?;
-            for index in 0..descriptors.len() {
-                if index == 0 || sound {
-                    presentation.SelectStream(index as u32)?;
-                } else {
-                    presentation.DeselectStream(index as u32)?;
-                }
-            }
+            let descriptor = MFCreateStreamDescriptor(0, &[Some(kind.clone())])?;
+            descriptor
+                .GetMediaTypeHandler()?
+                .SetCurrentMediaType(&kind)?;
+            let presentation = MFCreatePresentationDescriptor(Some(&[Some(descriptor.clone())]))?;
+            presentation.SelectStream(0)?;
             presentation.SetUINT64(&MF_PD_DURATION, FOREVER as u64)?;
-            let state = Mutex::new((State::Stopped, vec![(false, false); streams.len()]));
+            let stream = ComObject::new(Stream {
+                descriptor,
+                events: MFCreateEventQueue()?,
+                shared: shared.clone(),
+                source: Mutex::new(None),
+                work: Mutex::new(None),
+            });
             let source = ComObject::new(LoopSource {
                 events: MFCreateEventQueue()?,
                 shared: shared.clone(),
                 presentation,
-                streams,
-                state,
+                stream,
+                state: Mutex::new(State::Stopped),
+                known: AtomicBool::new(false),
                 rate: Mutex::new(1.0),
             });
             let interface: IMFMediaSource = source.to_interface();
-            for stream in &source.streams {
-                *stream.source.lock().unwrap() = Some(interface.clone());
-            }
+            *source.stream.source.lock().unwrap() = Some(interface.clone());
             Ok(Self {
                 source: interface,
                 shared,
@@ -759,23 +755,30 @@ impl Endless {
     }
 
     /// Length of one round, in 100 ns.
-    pub fn length(&self) -> i64 {
-        let run = self.shared.run.lock().unwrap().clone();
-        run.and_then(|run| self.shared.period(&run).ok())
-            .unwrap_or_else(|| self.shared.media.duration())
+    pub fn length(&self) -> Result<i64> {
+        self.shared.timeline.period()
     }
 
-    /// Position in the file for a time of the engine.
-    pub fn local(&self, time: i64) -> i64 {
-        let length = self.length().max(1);
+    /// Position in the file for a time of the engine in seconds.
+    pub fn local(&self, time: f64) -> Result<i64> {
+        let time = (time * SECOND as f64) as i64;
         let run = self.shared.run.lock().unwrap().clone();
-        let base = run.map_or(0, |run| run.time - self.shared.local(&run).unwrap_or(0));
-        (time - base).rem_euclid(length)
+        let base = match run {
+            Some(run) => run.time - self.shared.local(&run)?,
+            None => 0,
+        };
+        let base = base + self.shared.shifted.load(Ordering::Acquire);
+        Ok((time - base).rem_euclid(self.length()?))
     }
 
     /// Make the next seek of the engine go to this position in the file.
     pub fn aim(&self, local: i64) {
         self.shared.target.store(local, Ordering::Release);
+    }
+
+    /// Move the next round, and all after it, by this much.
+    pub fn shift(&self, time: i64) {
+        self.shared.shift.store(time, Ordering::Release);
     }
 }
 

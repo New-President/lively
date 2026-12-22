@@ -102,6 +102,20 @@ impl Player {
         })
     }
 
+    /// Close, and return what follows `start` in the log.
+    fn close_with_log(mut self, start: &str) -> Option<String> {
+        self.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+        assert_eq!(self.process.exit_code(Duration::from_secs(5)), Some(0));
+        self.process.drain(Duration::from_millis(50));
+        assert_eq!(self.process.errors(), Vec::<String>::new());
+        self.process.seen.iter().find_map(|message| match message {
+            IpcMessage::LivelyMessageConsole(m) => {
+                Some(m.message.as_deref()?.strip_prefix(start)?.to_owned())
+            }
+            _ => None,
+        })
+    }
+
     fn close(mut self) {
         self.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
         assert_eq!(self.process.exit_code(Duration::from_secs(5)), Some(0));
@@ -178,7 +192,7 @@ fn sound_can_come_and_go_without_a_freeze() {
     let path = media.path("sound.mp4");
     // The track is silent, so this test makes no noise.
     write_video_with_silent_audio(&path);
-    let mut player = Player::start(&path, &["--stretch", "3"]);
+    let mut player = Player::start(&path, &["--stretch", "3", "--verbose-log"]);
     let mut worst = Vec::new();
     for volume in [0, 60, 0, 30] {
         player.volume(volume);
@@ -198,8 +212,13 @@ fn sound_can_come_and_go_without_a_freeze() {
         longest(&seen)
     );
     assert!(longest(&seen) < 100, "{seen:?}");
-    assert!(worst.iter().all(|time| *time < 250), "{worst:?}");
-    player.close();
+    assert!(worst.iter().all(|time| *time < 100), "{worst:?}");
+    let ahead = player
+        .close_with_log("Sound ahead of the picture: ")
+        .unwrap();
+    println!("sound ahead: {ahead}");
+    let ahead: f64 = ahead.trim_end_matches(" ms").parse().unwrap();
+    assert!(ahead.abs() < 60.0, "{ahead}");
 }
 
 #[test]
@@ -491,75 +510,4 @@ fn an_animated_picture_keeps_hard_pixels_and_its_time() {
     assert_eq!(picture.pixel(161, 60), [200, 0, 0]);
     assert!(player.screenshot(&media.path("shot.jpg")));
     player.close();
-}
-
-#[test]
-fn zz_debug() {
-    let media = Media::new();
-    let video = media.video(30, Pattern::Colour);
-    let mut player = Player::start(&video, &["--stretch", "1"]);
-    let show = |player: &Player, name: &str| {
-        std::thread::sleep(Duration::from_millis(400));
-        let c = capture(player.window);
-        println!(
-            "{name} {:?}",
-            (0..16)
-                .map(|i| u8::from(c.pixel(i * 40, 180)[0] > 40))
-                .collect::<Vec<_>>()
-        );
-    };
-    show(&player, "start");
-    for value in [1, 0, 1, 2, 1, 3] {
-        player.send(IpcMessage::LivelyDropdownScaler(LivelyDropdownScaler {
-            value,
-            ..Default::default()
-        }));
-        show(&player, &value.to_string());
-    }
-    for width in [800, 640] {
-        place(player.window, -9999, 0, width, 360);
-        show(&player, &format!("width {width}"));
-    }
-    player.close();
-}
-
-fn private(pid: u32) -> usize {
-    use windows::Win32::System::{ProcessStatus::*, Threading::*};
-    unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
-        let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
-        K32GetProcessMemoryInfo(
-            p,
-            (&mut c as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
-            size_of_val(&c) as u32,
-        )
-        .unwrap();
-        c.PrivateUsage / 1024
-    }
-}
-
-#[test]
-fn zz_exit() {
-    let media = Media::new();
-    let (gif, bmp) = (media.path("animation.gif"), media.path("a.bmp"));
-    write_gif(&gif);
-    write_bmp(&bmp, 320, 240, [200, 100, 50]);
-    for path in [&gif, &bmp] {
-        for wait in [100, 1500] {
-            let mut player = Player::start(path, &["--stretch", "1"]);
-            std::thread::sleep(Duration::from_millis(wait));
-            let (cpu, memory) = (
-                cpu_time(player.process.pid()),
-                private(player.process.pid()),
-            );
-            let started = Instant::now();
-            player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
-            let code = player.process.exit_code(Duration::from_secs(9));
-            println!(
-                "{:?} {wait}: {code:?} after {:?}, cpu {cpu:?}, {memory} KB",
-                path.extension().unwrap(),
-                started.elapsed()
-            );
-        }
-    }
 }

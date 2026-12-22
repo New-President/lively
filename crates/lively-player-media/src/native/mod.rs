@@ -3,9 +3,12 @@
 //! nothing runs.
 
 mod colour;
+mod engine;
 mod gif;
+mod sound;
 mod source;
 mod surface;
+mod ticker;
 mod video;
 
 use crate::args::NativeArgs;
@@ -13,15 +16,17 @@ use crate::window::{Event, HostWindow};
 use crate::wmf::{MediaFoundation, common, console, report_load_error, scaler_of};
 use crate::{geometry, ipc, launch, picture, window};
 use colour::Colour;
-use gif::{Gif, Ticker};
+use gif::Gif;
 use lively_models::{
     ConsoleMessageType, ControlModel, IpcMessage, LivelyMessageScreenshot, LivelyProperties,
     WallpaperScaler, WallpaperType,
 };
 use serde_json::Value;
+use sound::{Next, Sound};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use surface::Surface;
+use ticker::Ticker;
 use video::Video;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -78,8 +83,8 @@ fn device(video: bool) -> Result<ID3D11Device> {
 }
 
 enum Content {
-    Video(Video),
-    Animation { gif: Gif, ticker: Ticker },
+    Video { video: Video, sound: Option<Sound> },
+    Animation(Gif),
     Picture,
 }
 
@@ -89,6 +94,7 @@ struct Player<'a> {
     property: Option<PathBuf>,
     surface: Surface,
     content: Content,
+    ticker: Ticker,
     scaler: WallpaperScaler,
     colour: Colour,
     speed: f64,
@@ -109,10 +115,7 @@ impl<'a> Player<'a> {
         let content = if options.path.contains("://") {
             None
         } else if kind == WallpaperType::gif {
-            Some(Content::Animation {
-                gif: Gif::open(path)?,
-                ticker: Ticker::new(host.queue()),
-            })
+            Some(Content::Animation(Gif::open(path)?))
         } else if kind == WallpaperType::picture {
             Some(Content::Picture)
         } else {
@@ -121,13 +124,15 @@ impl<'a> Player<'a> {
         let device = device(content.is_none())?;
         let content = match content {
             Some(content) => content,
-            None => Content::Video(Video::new(
-                &device,
-                host.queue(),
-                &options.path,
-                options.hardware_decoding,
-                options.volume > 0,
-            )?),
+            None => Content::Video {
+                video: Video::new(
+                    &device,
+                    host.queue(),
+                    &options.path,
+                    options.hardware_decoding,
+                )?,
+                sound: None,
+            },
         };
         let mut player = Self {
             host,
@@ -135,6 +140,7 @@ impl<'a> Player<'a> {
             property: options.property.clone(),
             surface: Surface::new(&device, host.hwnd())?,
             content,
+            ticker: Ticker::new(host.queue()),
             scaler: scaler_of(options.stretch),
             colour: Colour::default(),
             speed: 1.0,
@@ -153,23 +159,76 @@ impl<'a> Player<'a> {
 
     fn start(&mut self) -> Result<()> {
         match &mut self.content {
-            Content::Video(video) => video.pause(false),
-            Content::Animation { .. } => self.next_frame(),
+            Content::Video { video, .. } => video.pause(false),
+            Content::Animation(_) => self.next_frame(),
             Content::Picture => self.place(),
         }
     }
 
     fn apply_volume(&mut self) -> Result<()> {
-        let volume = if self.mute { 0 } else { self.volume };
-        match &mut self.content {
-            Content::Video(video) => video.volume(volume),
-            _ => Ok(()),
+        let volume = self.audible();
+        match &self.content {
+            Content::Video { video, .. } if video.separate_sound().is_none() => {
+                video.volume(volume)
+            }
+            Content::Video {
+                sound: Some(sound), ..
+            } if volume > 0 => sound.volume(volume),
+            _ => self.start_sound(0, Duration::ZERO),
+        }
+    }
+
+    fn audible(&self) -> i32 {
+        if self.mute { 0 } else { self.volume }
+    }
+
+    /// Start the sound of a video where the picture is, or end it if it cannot be heard.
+    fn start_sound(&mut self, attempt: u32, delay: Duration) -> Result<()> {
+        let volume = self.audible();
+        let Content::Video { video, sound } = &mut self.content else {
+            return Ok(());
+        };
+        if sound.take().is_some() {
+            self.ticker.cancel();
+        }
+        if let Some(timeline) = video.separate_sound()
+            && self.shown
+            && !self.paused
+            && volume > 0
+        {
+            let position = video.position()?;
+            let queue = self.host.queue();
+            *sound = Some(Sound::new(
+                queue, timeline, position, self.speed, volume, attempt, delay,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Let the sound follow an event of its own. A failure ends the sound, not the picture.
+    fn follow(&mut self, ready: bool) -> Result<()> {
+        let Content::Video {
+            video,
+            sound: Some(sound),
+        } = &mut self.content
+        else {
+            return Ok(());
+        };
+        let position = video.position()?;
+        let next = if ready {
+            sound.ready(position, &mut self.ticker)?
+        } else {
+            sound.tick(position, &mut self.ticker)?
+        };
+        match next {
+            Next::Nothing => Ok(()),
+            Next::Again { attempt, delay } => self.start_sound(attempt, delay),
         }
     }
 
     fn apply_colour(&self) -> Result<()> {
         let luma = match &self.content {
-            Content::Video(video) => Some(video.luma()),
+            Content::Video { video, .. } => Some(video.luma()),
             _ => None,
         };
         self.surface.colour(&self.colour, luma)
@@ -179,7 +238,7 @@ impl<'a> Player<'a> {
     fn place(&mut self) -> Result<()> {
         match &self.content {
             // The engine's own border is dark grey, so it only gets the size of the picture.
-            Content::Video(video) if self.shown => {
+            Content::Video { video, .. } if self.shown => {
                 let Some((area, scale)) = video.place(self.scaler, self.size)? else {
                     return Ok(());
                 };
@@ -188,8 +247,8 @@ impl<'a> Player<'a> {
                 self.surface
                     .place(scale, (area.x as f32, area.y as f32), false)
             }
-            Content::Video(_) => Ok(()),
-            Content::Animation { gif, .. } => {
+            Content::Video { .. } => Ok(()),
+            Content::Animation(gif) => {
                 let Some(layout) = geometry::layout(self.scaler, gif.size(), self.size) else {
                     return Ok(());
                 };
@@ -214,7 +273,7 @@ impl<'a> Player<'a> {
 
     /// Show the next frame of an animation and ask to be called for the one after it.
     fn next_frame(&mut self) -> Result<()> {
-        let Content::Animation { gif, ticker } = &mut self.content else {
+        let Content::Animation(gif) = &mut self.content else {
             return Ok(());
         };
         let delay = gif.advance()?;
@@ -224,7 +283,7 @@ impl<'a> Player<'a> {
             let delay = delay.div_f64(self.speed);
             // After a stop the clock starts again instead of catching up.
             self.due = (self.due + delay).max(now);
-            ticker.at(self.due);
+            self.ticker.at(self.due);
         }
         Ok(())
     }
@@ -234,15 +293,18 @@ impl<'a> Player<'a> {
             return Ok(());
         }
         self.paused = paused;
-        match &mut self.content {
-            Content::Video(video) => video.pause(paused),
-            Content::Animation { ticker, .. } if paused => {
-                ticker.cancel();
-                Ok(())
+        match &self.content {
+            Content::Video { video, .. } => {
+                video.pause(paused)?;
+                self.start_sound(0, Duration::ZERO)
             }
-            Content::Animation { ticker, .. } => {
-                self.due = Instant::now();
-                ticker.at(self.due);
+            Content::Animation(_) => {
+                if paused {
+                    self.ticker.cancel();
+                } else {
+                    self.due = Instant::now();
+                    self.ticker.at(self.due);
+                }
                 Ok(())
             }
             Content::Picture => Ok(()),
@@ -253,14 +315,17 @@ impl<'a> Player<'a> {
     fn seek(&mut self, percent: f64, relative: bool) -> Result<()> {
         let share = percent / 100.0;
         match &mut self.content {
-            Content::Video(video) => video.seek(share, relative),
-            Content::Animation { gif, ticker } => {
+            Content::Video { video, .. } => {
+                video.seek(share, relative)?;
+                self.start_sound(0, Duration::ZERO)
+            }
+            Content::Animation(gif) => {
                 let from = if relative { gif.position() } else { 0.0 };
                 let delay = gif.seek(from + share)?;
                 self.surface.draw(gif.canvas())?;
                 if gif.is_animated() && !self.paused {
                     self.due = Instant::now() + delay.div_f64(self.speed);
-                    ticker.at(self.due);
+                    self.ticker.at(self.due);
                 }
                 Ok(())
             }
@@ -292,7 +357,10 @@ impl<'a> Player<'a> {
             ("speed", Some(speed), _) if speed > 0.0 => {
                 self.speed = speed.clamp(0.01, 100.0);
                 match &self.content {
-                    Content::Video(video) => video.speed(self.speed),
+                    Content::Video { video, .. } => {
+                        video.speed(self.speed)?;
+                        self.start_sound(0, Duration::ZERO)
+                    }
                     _ => Ok(()),
                 }
             }
@@ -347,8 +415,8 @@ impl<'a> Player<'a> {
             target.as_mut_os_string().push(".jpg");
         }
         let (mut bitmap, luma) = match &self.content {
-            Content::Video(video) => (video.picture()?, Some(video.luma())),
-            Content::Animation { .. } => {
+            Content::Video { video, .. } => (video.picture()?, Some(video.luma())),
+            Content::Animation(_) => {
                 return picture::save_first_frame_jpeg(self.path, &target, SCREENSHOT_WIDTH);
             }
             Content::Picture => {
@@ -409,21 +477,27 @@ impl<'a> Player<'a> {
                 self.size = self.host.size();
                 self.place()
             }
-            Event::Tick(number) => match &self.content {
-                Content::Animation { ticker, .. } if ticker.is_current(*number) => {
-                    self.next_frame()
-                }
-                _ => Ok(()),
+            Event::Tick(number) if self.ticker.is_current(*number) => match &self.content {
+                Content::Animation(_) => self.next_frame(),
+                _ => self.follow(false),
             },
+            Event::Sound(event) => {
+                if MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_ERROR {
+                    console(ConsoleMessageType::error, "The sound cannot be played.");
+                    return Ok(());
+                }
+                self.follow(true)
+            }
             Event::Engine { event, .. } => {
-                let Content::Video(video) = &self.content else {
+                let Content::Video { video, .. } = &self.content else {
                     return Ok(());
                 };
                 match MF_MEDIA_ENGINE_EVENT(*event) {
                     MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
-                        self.shown = true;
+                        let first = !std::mem::replace(&mut self.shown, true);
                         video.show(&self.surface)?;
-                        self.place()
+                        self.place()?;
+                        if first { self.apply_volume() } else { Ok(()) }
                     }
                     _ => Ok(()),
                 }
@@ -471,7 +545,7 @@ pub fn run(options: NativeArgs) -> i32 {
         .inspect_err(|error| report_load_error(path, &error.to_string()))
         .ok();
     if let Some(player) = &player
-        && !matches!(player.content, Content::Video(_))
+        && !matches!(player.content, Content::Video { .. })
     {
         announced = true;
         ipc::send_to_parent(&ipc::loaded(true));
@@ -508,7 +582,7 @@ pub fn run(options: NativeArgs) -> i32 {
     });
     if options.verbose_log
         && let Some(Player {
-            content: Content::Video(video),
+            content: Content::Video { video, sound },
             ..
         }) = &player
     {
@@ -517,6 +591,15 @@ pub fn run(options: NativeArgs) -> i32 {
             ConsoleMessageType::log,
             format!("Frames shown: {shown}, dropped: {dropped}"),
         );
+        if let (Some(sound), Ok(position)) = (sound, video.position())
+            && let Ok(ahead) = sound.offset(position)
+        {
+            let ahead = ahead as f64 / 10_000.0;
+            console(
+                ConsoleMessageType::log,
+                format!("Sound ahead of the picture: {ahead:.1} ms"),
+            );
+        }
     }
     code
 }
