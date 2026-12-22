@@ -79,6 +79,45 @@ public static class Picture {
 }
 "@
 function Get-DesktopSource { [string]@([Picture]::All())[0] }
+# Every path ending in a given name that a process holds in its memory. The player gets its wallpaper
+# over a pipe, not on the command line.
+Add-Type -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Memory {
+    [StructLayout(LayoutKind.Sequential)] struct Area { public IntPtr Base, Allocation; public uint First, Pad; public IntPtr Size; public uint State, Protect, Type, Pad2; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint a, bool i, int p);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr VirtualQueryEx(IntPtr p, IntPtr a, out Area m, IntPtr n);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr a, byte[] b, IntPtr n, out IntPtr r);
+    static void Scan(byte[] b, int n, byte[] want, int step, HashSet<string> found) {
+        for (int i = 0; (i = Array.IndexOf(b, want[0], i, n - i)) >= 0 && i + want.Length <= n; i++) {
+            int k = 1; while (k < want.Length && b[i + k] == want[k]) k++;
+            if (k < want.Length) continue;
+            int from = i; var text = new StringBuilder();
+            while (from >= step && i - from < 400 * step && b[from - step] >= 32 && b[from - step] < 127 && b[from - step] != 34 && (step == 1 || b[from - 1] == 0)) from -= step;
+            for (int j = from; j < i + want.Length; j += step) text.Append((char)b[j]);
+            found.Add(text.ToString().Replace("\\\\", "\\"));
+        }
+    }
+    public static string[] Paths(int pid, string tail) {
+        IntPtr p = OpenProcess(0x410, false, pid); if (p == IntPtr.Zero) throw new Exception("OpenProcess " + Marshal.GetLastWin32Error());
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var wants = new[] { tail, tail.Replace("\\", "\\\\") };
+        try {
+            Area m; long a = 0;
+            while (VirtualQueryEx(p, (IntPtr)a, out m, (IntPtr)Marshal.SizeOf(typeof(Area))) != IntPtr.Zero) {
+                long size = (long)m.Size;
+                if (m.State == 0x1000 && m.Type == 0x20000 && (m.Protect & 0x101) == 0 && size < 268435456) {
+                    var b = new byte[size]; IntPtr r;
+                    if (ReadProcessMemory(p, m.Base, b, m.Size, out r)) foreach (var w in wants) { Scan(b, (int)r, Encoding.ASCII.GetBytes(w), 1, found); Scan(b, (int)r, Encoding.Unicode.GetBytes(w), 2, found); }
+                }
+                a = (long)m.Base + size; if (a <= 0 || a >= 0x7fffffff0000) break;
+            }
+        } finally { CloseHandle(p); }
+        var l = new List<string>(found); l.Sort(); return l.ToArray();
+    }
+}
+"@
 function Get-CommandLines([string]$Name) {
     @(Get-CimInstance Win32_Process -Filter "Name='$Name'" | ForEach-Object CommandLine | Where-Object { $_ })
 }
@@ -166,13 +205,16 @@ try {
         $null = Wait-Cond 'the page to load' { Get-Events | Where-Object { $_ -like 'web loaded*' } } -Seconds 60
         # Left of the interface, which may be open, and below the icons.
         $null = Wait-Cond 'the page on the desktop' { Test-Near (Get-Color 40 400) @(40, 60, 200) }
-        $real = "$packageData\Library\wallpapers\web\index.html"
-        $log = Get-ChildItem "$packageData\logs\*.txt" | Sort-Object LastWriteTime | Select-Object -Last 1
-        $lines = Get-CommandLines 'Lively.Player.Web.exe'
-        $urls = @(Get-CommandLines 'msedgewebview2.exe') + $lines
-        $urls | Set-Content -LiteralPath (Join-Path $script:OutputDirectory 'web-command-lines.txt')
-        if (-not ($lines -like "*$real*")) { throw "The player got: $lines (log $($log.Name))" }
-        "Asked for the wallpaper under $env:LOCALAPPDATA\Lively Wallpaper, the player was started with $real and it is on the desktop"
+        $real = "$packageData\Library\wallpapers\web"
+        Get-CommandLines 'msedgewebview2.exe' | Set-Content -LiteralPath (Join-Path $script:OutputDirectory 'web-command-lines.txt')
+        $player = @(Get-Process -Name 'Lively.Player.Web')
+        if ($player.Count -ne 1) { throw "$($player.Count) web players" }
+        $held = [Memory]::Paths($player[0].Id, '\Library\wallpapers\web')
+        $held | Set-Content -LiteralPath (Join-Path $script:OutputDirectory 'web-player-paths.txt')
+        $whole = @($held | Where-Object { $_ -match '^(\\\\\?\\)?[A-Z]:\\' })
+        if (-not @($whole | Where-Object { $_ -like "*$real" }).Count) { throw "The player holds: $($held -join '; ')" }
+        if (@($whole | Where-Object { $_ -notlike "*$real" }).Count) { throw "The player also holds an unresolved path: $($whole -join '; ')" }
+        "Asked for the wallpaper under $env:LOCALAPPDATA\Lively Wallpaper; the player was handed $real only, and the page is on the desktop"
     }
 
     Invoke-Check 'PKG-05' {
@@ -217,16 +259,14 @@ try {
         $ui = Wait-Cond 'the interface' { Get-Ui } -Seconds 60
         $card = Find-Card $ui 'mine'
         [Guest]::RightClickAt([int]($card.Rect.X + $card.Rect.Width / 2), [int]($card.Rect.Y + $card.Rect.Height / 2))
-        $item = Wait-Cond 'the menu' {
-            foreach ($p in @(Get-Process -Name 'Lively.UI')) {
-                foreach ($w in [Guest]::TopLevel($p.Id, $null)) {
-                    Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -eq 'Open file location' -and $_.Rect.Width -gt 0 } | Select-Object -First 1
-                }
-            }
-        } -Seconds 10
+        # A menu of Windows itself, not one that UI Automation finds in the window.
+        $popup = Wait-Cond 'the menu' { $h = [Guest]::FindWindowW('#32768', $null); if ($h -ne [IntPtr]::Zero -and [Guest]::IsWindowVisible($h)) { $h } } -Seconds 15
+        $menu = [Guest]::SendMessageW($popup, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero)
+        $item = 0..([Guest]::MenuCount($menu) - 1) | Where-Object { [Guest]::MenuText($menu, $_) -like 'Open file location*' } | Select-Object -First 1
+        if ($null -eq $item) { throw "No such item in: $((0..([Guest]::MenuCount($menu) - 1) | ForEach-Object { [Guest]::MenuText($menu, $_) }) -join ' | ')" }
         Save-Screen 'library-menu'
-        $item = @($item)[0]
-        [Guest]::ClickAt([int]($item.Rect.X + $item.Rect.Width / 2), [int]($item.Rect.Y + $item.Rect.Height / 2))
+        $r = [Guest]::MenuRect($menu, $item)
+        [Guest]::ClickAt([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2))
         $folder = Wait-Cond 'an Explorer window' {
             foreach ($w in @($shell.Windows())) { try { $w.Document.Folder.Self.Path } catch {} }
         } -Seconds 20
