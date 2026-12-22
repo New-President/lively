@@ -8,6 +8,8 @@ use std::path::PathBuf;
 /// Which player to run, with its options.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Player {
+    /// The app's own player.
+    Native(NativeArgs),
     /// Media Foundation player.
     Wmf(WmfArgs),
     /// libVLC player.
@@ -27,6 +29,19 @@ pub struct WmfArgs {
     pub property: Option<PathBuf>,
     /// `--verbose-log`.
     pub verbose_log: bool,
+}
+
+/// Options of the app's own player.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeArgs {
+    /// `--path`: file or stream address.
+    pub path: String,
+    /// `--stretch`: a `WallpaperScaler` number.
+    pub stretch: i32,
+    /// `--volume`: 0 to 100.
+    pub volume: i32,
+    /// `--hardware-decoding [true|false]`, on when absent.
+    pub hardware_decoding: bool,
 }
 
 /// Options of the libVLC player.
@@ -162,10 +177,34 @@ pub fn parse<I: IntoIterator<Item = String>>(arguments: I) -> Result<Player, Arg
         items: rest.into_iter().peekable(),
     };
     match player.as_str() {
+        "native" => parse_native(options).map(Player::Native),
         "wmf" => parse_wmf(options).map(Player::Wmf),
         "vlc" => parse_vlc(options).map(Player::Vlc),
         _ => Err(ArgError::Player),
     }
+}
+
+fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
+    let mut path = None;
+    let mut result = NativeArgs {
+        path: String::new(),
+        stretch: 0,
+        volume: 100,
+        hardware_decoding: true,
+    };
+    while let Some((name, attached)) = options.next_option()? {
+        match name.as_str() {
+            "path" => path = Some(options.value(&name, attached)?),
+            "stretch" => result.stretch = number(&name, options.value(&name, attached)?)?,
+            "volume" => result.volume = number(&name, options.value(&name, attached)?)?,
+            "hardware-decoding" => result.hardware_decoding = options.flag(&name, attached)?,
+            _ => return Err(ArgError::Unknown(format!("--{name}"))),
+        }
+    }
+    result.path = path
+        .filter(|p| !p.is_empty())
+        .ok_or(ArgError::Required("--path"))?;
+    Ok(result)
 }
 
 fn parse_wmf(mut options: Options) -> Result<WmfArgs, ArgError> {

@@ -29,6 +29,8 @@ pub enum Event {
     Resized,
     /// A native MFPlay callback, copied before its borrowed header expires.
     MfPlay { event: i32, result: i32 },
+    /// The media engine's event, with its error kind and code.
+    Engine { event: i32, kind: i32, error: i32 },
     /// libVLC started playing.
     VlcPlaying,
     /// libVLC created a video output that can accept filters and snapshots.
@@ -109,6 +111,11 @@ impl HostWindow {
         Self::create(title, size, background, None)
     }
 
+    /// Like `new`, for a window that only shows DirectComposition content.
+    pub fn composed(title: &str, size: (i32, i32)) -> windows::core::Result<Self> {
+        Self::create_with(title, size, [0; 3], None, WS_EX_NOREDIRECTIONBITMAP)
+    }
+
     /// An owned child render surface. Its events wake the parent's loop.
     pub fn child(parent: &Self, background: [u8; 3]) -> windows::core::Result<Self> {
         let child = Self::create("Video", (1, 1), background, Some(parent.hwnd()))?;
@@ -121,6 +128,16 @@ impl HostWindow {
         size: (i32, i32),
         background: [u8; 3],
         parent: Option<HWND>,
+    ) -> windows::core::Result<Self> {
+        Self::create_with(title, size, background, parent, WINDOW_EX_STYLE(0))
+    }
+
+    fn create_with(
+        title: &str,
+        size: (i32, i32),
+        background: [u8; 3],
+        parent: Option<HWND>,
+        style: WINDOW_EX_STYLE,
     ) -> windows::core::Result<Self> {
         let [red, green, blue] = background.map(u32::from);
         // SAFETY: Creates a brush from a scalar colour; freed in Drop.
@@ -146,7 +163,7 @@ impl HostWindow {
             // A second window in the same process finds the class registered.
             RegisterClassExW(&class);
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | style,
                 CLASS,
                 &HSTRING::from(title),
                 if parent.is_some() {
