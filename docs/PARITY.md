@@ -17,8 +17,8 @@ How to read a row:
   installer/MSIX scripts) or `Manual:` (requires human visual/audio judgment,
   interactive OS prompts or physical hardware). Tests that need the real
   desktop are `#[ignore]` with the reason, as `docs/AGENT_RULES.md` requires.
-  Open automated rows are grouped in `docs/AUTOMATED_CHECKS.md` (22 rows) and
-  open manual rows in `docs/MANUAL_CHECKS.md` (49 rows).
+  Open automated rows are grouped in `docs/AUTOMATED_CHECKS.md` and
+  open manual rows in `docs/MANUAL_CHECKS.md`.
 - **Status** is `todo` until somebody has run the check and seen it pass.
   `verified` means the entire row's stated check passed and its evidence was
   reviewed. `dropped` means explicitly excluded from the Windows 10+ rewrite
@@ -466,7 +466,7 @@ Type order in JSON and on the wire: app, web, webaudio, url, bizhawk, unity, god
 | SCR-02 | With an idle delay set, the screensaver starts once user input has been idle that long (checked by a timer). | `Lively/Core/WinDesktopCore.cs:1302-1350` `Lively/Helpers/SystemIdleUtil.cs:21-37` | lively-core | Unit test: fake idle clock. | verified |
 | SCR-03 | Changing the idle delay starts, restarts or stops the timer without a restart of the app. | `Lively/RPC/UserSettingsServer.cs:127-135` | lively-core | Integration test: set settings over RPC and observe the timer state. | verified |
 | SCR-04 | Idle start is suppressed while an exclusive Direct3D fullscreen app runs. | `Lively/Core/WinDesktopCore.cs:1325-1345` `Lively/Helpers/SystemIdleUtil.cs:40-58` | lively-core | Unit test: decision function. | verified |
-| SCR-05 | Idle start is suppressed while any system media session is playing (query limited to 5 s). | `Lively/Core/WinDesktopCore.cs:1325-1345` `Lively/Helpers/SystemIdleUtil.cs:61-83` | lively-core, lively-sysinfo | Unit test: decision function; VM/Sandbox automated: run GSMTC test publisher through idle timeout, then stop it; assert screensaver suppresses during playback and starts after. | todo |
+| SCR-05 | Idle start is suppressed while any system media session is playing (query limited to 5 s). | `Lively/Core/WinDesktopCore.cs:1325-1345` `Lively/Helpers/SystemIdleUtil.cs:61-83` | lively-core, lively-sysinfo | Unit test: decision function; VM/Sandbox automated: run GSMTC test publisher through idle timeout, then stop it; assert screensaver suppresses during playback and starts after. | verified |
 | SCR-06 | With `ScreensaverAudioIdleCheck` on, idle start is also suppressed while a process other than a wallpaper is producing sound. | `Lively/Core/WinDesktopCore.cs:1335-1337` `Lively/Helpers/SystemIdleUtil.cs:86-122` | lively-core, lively-sysinfo | Unit test: pid sets. | verified |
 | SCR-07 | `ScreensaverType` wallpaper shows the current wallpaper layout and arrangement. | `Lively/Services/ScreensaverService.cs:199-204` | lively-core | Unit test: layout selection. | verified |
 | SCR-08 | `ScreensaverType` different shows the layout stored in `ScreenSaverLayout.json` for `ScreensaverArragement`. | `Lively/Services/ScreensaverService.cs:205-218` | lively-core, lively-models | Unit test: load an upstream file and select the entry. | verified |
@@ -754,9 +754,9 @@ Upstream gRPC over named pipe `Grpc_LIVELY:DESKTOPWALLPAPERSYSTEM{user name}`.
 
 | ID | Behaviour | Upstream source | Target crate | How to verify | Status |
 |---|---|---|---|---|---|
-| NP-01 | The track of the current system media session is reported, and updates when title, artist or artwork change. | `Lively.Common.Services/NpsmNowPlayingService.cs:38-105` | lively-sysinfo | VM/Sandbox automated: publish two tracks with distinct title, artist and thumbnail via a WinRT GSMTC test publisher; assert now-playing wallpaper receives both updates. | todo |
+| NP-01 | The track of the current system media session is reported, and updates when title, artist or artwork change. | `Lively.Common.Services/NpsmNowPlayingService.cs:38-105` | lively-sysinfo | VM/Sandbox automated: publish two tracks with distinct title, artist and thumbnail via a WinRT GSMTC test publisher; assert now-playing wallpaper receives both updates. | verified |
 | NP-02 | Tracks without a title are ignored. | `Lively.Common.Services/NpsmNowPlayingService.cs:76-78` | lively-sysinfo | Unit test: filter. | verified |
-| NP-03 | When the last session ends a null track is reported. | `Lively.Common.Services/NpsmNowPlayingService.cs:118-124` | lively-sysinfo | VM/Sandbox automated: close the GSMTC test publisher session; assert now-playing wallpaper receives null track payload. | todo |
+| NP-03 | When the last session ends a null track is reported. | `Lively.Common.Services/NpsmNowPlayingService.cs:118-124` | lively-sysinfo | VM/Sandbox automated: close the GSMTC test publisher session; assert now-playing wallpaper receives null track payload. | verified |
 | NP-04 | On Windows 10, artwork with transparent borders is cropped to the 233x233 picture area. | `Lively.Common.Services/NpsmNowPlayingService.cs:128-159` | lively-sysinfo | Unit test: fixture image with alpha corner. | verified |
 
 ## Updater (UPD)

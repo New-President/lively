@@ -70,12 +70,21 @@ $scriptMeta = @{
         NeedsInstaller = $false
         Rows           = @('START-15','TRAY-17','UI-56','LIB-14','PIC-03','LIB-29')
     }
+    'sandbox-verify-gsmtc.ps1' = @{
+        NeedsRpc       = $true
+        NeedsInstaller = $true
+        NeedsWebView2  = $true
+        Rows           = @('NP-01','NP-03','SCR-05')
+    }
 }
 
 $meta = $scriptMeta[$VerifyScript]
 if ($meta) {
     if ($meta.NeedsRpc -and -not $RpcToolPath) {
         throw "$VerifyScript requires -RpcToolPath (path to sandbox_rpc.exe)."
+    }
+    if ($meta['NeedsWebView2'] -and -not $WebView2Path) {
+        throw "$VerifyScript requires -WebView2Path (a fixed WebView2 runtime folder)."
     }
     if ($meta.NeedsInstaller -and -not $InstallerPath) {
         throw "$VerifyScript requires -InstallerPath (path to candidate Inno Setup installer)."

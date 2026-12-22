@@ -1,5 +1,16 @@
 # Rust rewrite checkpoint
 
+## Checkpoint 2026-12-22 (afternoon) — media sessions, test VM
+
+**720 of 788** active rows are verified (`DESK-06`, Windows 7, is dropped). Open: 19 rows that need
+a Windows 10 or two-display VM and 49 manual rows.
+
+- `NP-01`, `NP-03` and `SCR-05` passed in Windows Sandbox through the running app
+  ([evidence](PARITY_VERIFIED.md)).
+- `scripts/vm/` creates the Windows 10 test VM in VMware Workstation without input.
+- In progress: a paired benchmark of upstream 2.2.1.0 and the rewrite inside Windows Sandbox, the
+  MSIX package, and Setup without the VC++ redistributable.
+
 ## Checkpoint 2026-12-22 — Part 2 Windows 11 Sandbox Batch D-2, Product Fixes & Validation Hardening (6 rows verified)
 
 All six rows of Part 2 Batch D-2 (`START-15`, `TRAY-17`, `UI-56`, `LIB-14`,

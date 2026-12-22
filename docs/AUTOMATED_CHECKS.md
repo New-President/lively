@@ -1,6 +1,6 @@
 ﻿# Automated parity verification backlog
 
-This backlog tracks the **22** open rows in [PARITY.md](PARITY.md) that can be
+This backlog tracks the **19** open rows in [PARITY.md](PARITY.md) that can be
 verified automatically without human visual/audio judgment or physical hardware.
 The remaining **49** open rows require a human or physical hardware and live in
 [MANUAL_CHECKS.md](MANUAL_CHECKS.md) (`DESK-06` for Windows 7 was dropped by
@@ -11,8 +11,8 @@ until its automated check is implemented, executed, and reviewed in
 | Tier | Open rows | Execution environment |
 |---|---:|---|
 | **Part 1 — Host-automated** | 0 | All host-automated checks verified (`cargo test --workspace --locked` + opt-in core/UI tests) |
-| **Part 2 — VM / Sandbox-automated** | 22 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
-| **Total automated open** | **22** | |
+| **Part 2 — VM / Sandbox-automated** | 19 | Unattended guest runs inside Windows Sandbox (`scripts/run-sandbox-tests.ps1` / `scripts/sandbox-verify*.ps1`) or disposable Windows 11 / 10 / MSIX VMs using Win32, UIA, `SendInput`, GSMTC publishers and silent Inno Setup |
+| **Total automated open** | **19** | |
 
 ---
 
@@ -41,7 +41,7 @@ cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver
 
 ---
 
-## Part 2: VM / Sandbox-automated checks (22 rows)
+## Part 2: VM / Sandbox-automated checks (19 rows)
 
 Run unattended inside Windows Sandbox or disposable VMs (never on a live desktop
 profile). Guest Rust tests that touch the real desktop, Explorer, registry, or
@@ -54,13 +54,12 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory 'dist\<staged-folder>
 This harness runs the available staged Windows 11 checks and writes per-group
 results. Setup supplies the VC++ runtime on a clean guest. All single-display
 Windows 11 Sandbox-automatable Part 2 checks are now verified; the remaining
-**22** rows require specialized VM guests or a GSMTC test publisher (`DESK-06`
+**19** rows require specialized VM guests (`DESK-06`
 for Windows 7 was dropped by project decision):
 
 - **Multi-virtual-display VM (2 displays, secondary at negative X):** `TRAY-06`, `DESK-21`, `DESK-22`, `INP-06`, `SCR-12`, `SCR-13` (6 rows).
 - **Windows 10 VM (single & dual display, plus clean 1903 snapshot):** `DESK-02`, `DESK-23`, `DESK-26`, `TASK-11`, `TASK-12`, `INST-13`, `SCR2-09` (7 rows).
 - **Windows 10 22H2 MSIX VM:** `WEB-26`, `SCR2-08`, `PKG-02`, `PKG-03`, `PKG-05`, `PKG-08` (6 rows).
-- **WinRT GSMTC test publisher guest (Windows 10/11 VM or Sandbox with WinRT media session publisher):** `NP-01`, `NP-03`, `SCR-05` (3 rows).
 
 ### 2.1 Tray icon, menu & diagnostics (1 row)
 
@@ -68,7 +67,7 @@ for Windows 7 was dropped by project decision):
 |---|---|---|
 | **TRAY-06** | `lively-core` | VM/Sandbox automated: with wallpapers running on two virtual displays, invoke "Close wallpapers" from tray; assert all player processes exit. |
 
-### 2.2 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (9 rows)
+### 2.2 Desktop layer, WorkerW, WinAPI picture, pause, input & now playing (7 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
@@ -79,14 +78,11 @@ for Windows 7 was dropped by project decision):
 | **DESK-23** | `lively-core` | VM/Sandbox automated: on classic desktop VM with `DesktopAutoWallpaper` off, apply and close video; assert player exits and desktop redraws cleanly. |
 | **DESK-26** | `lively-core` | VM/Sandbox automated: on Windows 10 VM with Wallpaper taskbar theme, apply two differently coloured wallpapers and assert taskbar accent colour updates from primary wallpaper. |
 | **INP-06** | `lively-core, lively-common` | Unit test: lParam bits; VM/Sandbox automated: enable keyboard forwarding on 2-virtual-display VM in Per Display and Span modes, send keys over desktop; assert scan code and key state arrive on target fixture. |
-| **NP-01** | `lively-sysinfo` | VM/Sandbox automated: publish two tracks with distinct title, artist and thumbnail via a WinRT GSMTC test publisher; assert now-playing wallpaper receives both updates. |
-| **NP-03** | `lively-sysinfo` | VM/Sandbox automated: close the GSMTC test publisher session; assert now-playing wallpaper receives null track payload. |
 
-### 2.3 Screensaver & screensaver stub (5 rows)
+### 2.3 Screensaver & screensaver stub (4 rows)
 
 | ID | Target crate | Automated check |
 |---|---|---|
-| **SCR-05** | `lively-core, lively-sysinfo` | Unit test: decision function; VM/Sandbox automated: run GSMTC test publisher through idle timeout, then stop it; assert screensaver suppresses during playback and starts after. |
 | **SCR-12** | `lively-core` | VM/Sandbox automated: on 2-virtual-display VM with Span layout, start screensaver; assert single window spans virtual desktop. |
 | **SCR-13** | `lively-core` | VM/Sandbox automated: on 2-virtual-display VM with Duplicate layout, start screensaver; assert matching wallpaper windows cover both displays. |
 | **SCR2-08** | `lively-screensaver` | VM/Sandbox automated: in MSIX VM with no Inno install, run `Lively.scr` with package stopped then running; assert activation of `12030rocksdanister.LivelyWallpaper_97hta09mmv6hy!App` only when running. |

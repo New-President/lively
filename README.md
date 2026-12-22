@@ -11,7 +11,7 @@
 <p align="center">
   <strong>Platform:</strong> Windows 10 1903+ / 11 x64 ·
   <strong>Toolchain:</strong> Rust 2024 Edition ·
-  <strong>Parity:</strong> 717 / 788 verified (1 dropped) ·
+  <strong>Parity:</strong> 720 / 788 verified (1 dropped) ·
   <strong>CI:</strong> <a href=".github/workflows/ci.yml">GitHub Actions (Windows)</a> ·
   <strong>License:</strong> <a href="LICENSE">GPL-3.0</a>
 </p>
@@ -22,8 +22,8 @@
 
 The Rust rewrite builds on Windows x64. Feature parity, performance validation, and installer verification are in progress.
 
-* **Parity:** **717 / 788** active rows marked verified in [docs/PARITY.md](docs/PARITY.md) (`DESK-06` for Windows 7 dropped by project decision). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
-* **Open checks (71 remaining)** include 22 automated rows (0 host, 22 VM/Sandbox) in [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md) and 49 manual rows in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md).
+* **Parity:** **720 / 788** active rows marked verified in [docs/PARITY.md](docs/PARITY.md) (`DESK-06` for Windows 7 dropped by project decision). See [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md) for the scope of the evidence.
+* **Open checks (68 remaining)** include 19 VM-automated rows in [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md) and 49 manual rows in [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md).
 * **Repository branches:**
   * **`lively-rs`** *(default branch)* — Active Rust rewrite.
   * **`old-lively`** — Original upstream C# Lively Wallpaper 2.2.1.0 codebase (`core-separation`).

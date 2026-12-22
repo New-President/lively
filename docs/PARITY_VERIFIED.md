@@ -1,5 +1,16 @@
 # Reviewed parity evidence
 
+## 2026-12-22 System media sessions in Windows Sandbox (NP-01, NP-03, SCR-05)
+
+`scripts/sandbox-verify-gsmtc.ps1` passed 3 of 3 against the staged release binaries, with their
+SHA-256 hashes checked. A test program publishes real media sessions; only the app is observed.
+
+| Row | Production entry point | Proving assertion |
+|---|---|---|
+| NP-01 | `now_playing::source` through `telemetry.rs` and the web player's `livelyCurrentTrack` | A running web wallpaper with `--system-nowplaying` received two tracks with their own title, artist and artwork. The page decoded each picture and reported its colour (`220,20,60`, then `65,105,225`). |
+| NP-03 | The same path | After the only session closed, the last call the wallpaper received was a `null` track. |
+| SCR-05 | `screensaver.rs` (`activity`, idle timer) | With a one-minute delay the screensaver window stayed away for 173 s of idle time while a session played. It appeared 19.9 s after the session closed, with no input in between. |
+
 ## 2026-12-22 Part 2 Windows 11 Sandbox Batch D-2 & Strengthened Evidence (START-15, TRAY-17, UI-56, LIB-14, PIC-03, LIB-29 + SET-03, PROP-37, DESK-24, INST-11, START-13, PROP-31, UI-60)
 
 All six rows of Part 2 Batch D-2 (`START-15`, `TRAY-17`, `UI-56`, `LIB-14`,
