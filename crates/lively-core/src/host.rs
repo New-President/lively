@@ -728,34 +728,29 @@ pub fn run() -> anyhow::Result<()> {
             if matches!(
                 broadcast,
                 WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED
-            ) {
+            ) && let Some(displays) = changed_displays(&state, || {
+                Ok(if let Some(path) = virtual_display_file.as_ref() {
+                    lively_common::JsonStorage::load(path)?
+                } else {
+                    lively_desktop::display::enumerate()?
+                        .into_iter()
+                        .map(|d| d.monitor)
+                        .collect()
+                })
+            })? {
                 // DISP-11: wallpapers play and pause evaluation waits until the layout is
                 // settled; the deferral closes on every path out of the body, errors included.
                 playback.deferred(
                     &mut state,
                     |state| state.wallpapers.as_mut(),
                     |playback, state| {
-                        let displays = if let Some(path) = virtual_display_file.as_ref() {
-                            lively_common::JsonStorage::load(path)?
-                        } else {
-                            lively_desktop::display::enumerate()?
-                                .into_iter()
-                                .map(|d| d.monitor)
-                                .collect::<Vec<_>>()
-                        };
                         if let Some(layer) = real_layer.as_ref() {
                             layer.borrow_mut().displays = displays.clone();
                         }
                         if let Some(runner) = state.runner.as_mut() {
                             runner.displays.clone_from(&displays);
                         }
-                        if state
-                            .wallpapers
-                            .as_ref()
-                            .is_some_and(|w| w.displays != displays)
-                        {
-                            state.with_screensaver(|s, state| s.stop(state))?;
-                        }
+                        state.with_screensaver(|s, state| s.stop(state))?;
                         if let Some(wallpapers) = state.wallpapers.as_mut() {
                             for error in wallpapers.update_displays(
                                 displays,
@@ -1618,6 +1613,20 @@ fn handle_explorer_actions(
         tracing::warn!(%error, "cannot save the layout after Explorer restarted");
     }
     Ok(outcome)
+}
+
+/// The displays as Windows reports them now, or `None` when the wallpapers already have them.
+/// Windows sends these messages for many settings that do not concern a display.
+fn changed_displays(
+    state: &State,
+    enumerate: impl FnOnce() -> anyhow::Result<Vec<lively_models::DisplayMonitor>>,
+) -> anyhow::Result<Option<Vec<lively_models::DisplayMonitor>>> {
+    let next = enumerate()?;
+    let changed = state
+        .wallpapers
+        .as_ref()
+        .is_none_or(|wallpapers| wallpapers.displays != next);
+    Ok(changed.then_some(next))
 }
 
 fn restart_after_unlock(reason: usize, settings: &lively_models::SettingsModel) -> bool {
@@ -3688,6 +3697,37 @@ mod tests {
             lively_common::JsonStorage::load(&state.paths.user_settings_path).unwrap();
         assert!(saved.startup);
         assert_eq!(saved.audio_volume_global, 34);
+    }
+
+    #[test]
+    // PAUSE-04, PAUSE-06, PAUSE-07: Windows announces many settings with the message for a
+    // display change; only another list of displays counts.
+    fn unchanged_displays_are_not_a_display_change() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        let display = |width| lively_models::DisplayMonitor {
+            device_id: Some("one".into()),
+            bounds: lively_models::Rectangle {
+                width,
+                height: 600,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+        state.wallpapers = Some(crate::wallpapers::Wallpapers::new(
+            vec![display(800)],
+            Box::new(crate::wallpapers::WindowLayer),
+            sender,
+        ));
+        assert_eq!(
+            changed_displays(&state, || Ok(vec![display(800)])).unwrap(),
+            None
+        );
+        assert_eq!(
+            changed_displays(&state, || Ok(vec![display(900)])).unwrap(),
+            Some(vec![display(900)])
+        );
     }
 
     #[test]
