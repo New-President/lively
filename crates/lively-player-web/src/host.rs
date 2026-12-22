@@ -65,6 +65,39 @@ thread_local! {
 fn wide(s: &str) -> HSTRING {
     HSTRING::from(s)
 }
+/// The browser log of this start (`Cef\\logfile.txt`), which the log export includes. WebView2's own
+/// `--enable-logging` is not used: it opens a console window on the desktop.
+struct BrowserLog {
+    file: std::fs::File,
+    left: usize,
+}
+static BROWSER_LOG: std::sync::Mutex<Option<BrowserLog>> = std::sync::Mutex::new(None);
+/// A page that logs every frame must not fill the disk.
+const BROWSER_LOG_LIMIT: usize = 1 << 20;
+fn write_browser_log(id: &Option<String>, kind: &str, text: &str) {
+    let mut log = BROWSER_LOG.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(log) = log.as_mut() {
+        // SAFETY: plain query without arguments.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let line = format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}|{kind}|{}|{text}\n",
+            t.wYear,
+            t.wMonth,
+            t.wDay,
+            t.wHour,
+            t.wMinute,
+            t.wSecond,
+            t.wMilliseconds,
+            id.as_deref().unwrap_or_default(),
+        );
+        if line.len() <= log.left {
+            log.left -= line.len();
+            let _ = log.file.write_all(line.as_bytes());
+        } else {
+            log.left = 0;
+        }
+    }
+}
 fn emit(id: &Option<String>, v: Value) {
     let v = match id {
         Some(id) => json!({"id":id,"msg":v}),
@@ -74,14 +107,15 @@ fn emit(id: &Option<String>, v: Value) {
     let _ = writeln!(out, "{v}");
 }
 fn error(id: &Option<String>, e: impl std::fmt::Display) {
-    emit(id, json!({"Type":1,"Category":1,"Message":e.to_string()}));
+    let message = e.to_string();
+    write_browser_log(id, "ERROR", &message);
+    emit(id, json!({"Type":1,"Category":1,"Message":message}));
 }
 /// A message for the core's log that is not a failure of the wallpaper.
 fn log(id: &Option<String>, message: impl std::fmt::Display) {
-    emit(
-        id,
-        json!({"Type":1,"Category":0,"Message":message.to_string()}),
-    );
+    let message = message.to_string();
+    write_browser_log(id, "INFO", &message);
+    emit(id, json!({"Type":1,"Category":0,"Message":message}));
 }
 const SHADERTOY_CLEANUP: &str = "(()=>{const c=document.querySelector('canvas');\
 if(c){c.style.cursor='auto';c.ondblclick=()=>{}}for(const s of ['#shaderInfo','#playerBar']){\
@@ -430,13 +464,9 @@ fn memory_target(web: &ICoreWebView2, low: bool) -> Result<()> {
     }
     Ok(())
 }
-fn environment(args: &StartArgs, browser_log: Option<&Path>) -> Result<ICoreWebView2Environment> {
+fn environment(args: &StartArgs) -> Result<ICoreWebView2Environment> {
     let options = CoreWebView2EnvironmentOptions::default();
-    let mut flags = browser_arguments(&args.browser_flags);
-    if let Some(path) = browser_log {
-        use std::fmt::Write as _;
-        write!(flags, " --enable-logging --log-file=\"{}\"", path.display())?;
-    }
+    let flags = browser_arguments(&args.browser_flags);
     // SAFETY: options are not shared and remain on this STA.
     unsafe {
         options.set_additional_browser_arguments(flags);
@@ -471,7 +501,42 @@ fn environment(args: &StartArgs, browser_log: Option<&Path>) -> Result<ICoreWebV
             Ok(())
         }),
     )?;
-    Ok(rx.recv()??)
+    let environment = rx.recv()??;
+    let mut version = windows::core::PWSTR::null();
+    // SAFETY: a live environment on its STA; the returned string is freed by its wrapper.
+    let version = unsafe {
+        environment.BrowserVersionString(&mut version)?;
+        CoTaskMemPWSTR::from(version).to_string()
+    };
+    write_browser_log(&None, "INFO", &format!("WebView2 {version}"));
+    Ok(environment)
+}
+/// Writes the page's console messages and uncaught exceptions to the browser log.
+fn log_console(web: &ICoreWebView2, id: &Option<String>) -> Result<()> {
+    // SAFETY: COM calls and event registrations on the WebView's owning STA.
+    unsafe {
+        for event in ["Runtime.consoleAPICalled", "Runtime.exceptionThrown"] {
+            let id = id.clone();
+            web.GetDevToolsProtocolEventReceiver(&wide(event))?
+                .add_DevToolsProtocolEventReceived(
+                    &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, e| {
+                        if let Some(e) = e {
+                            let mut json = windows::core::PWSTR::null();
+                            e.ParameterObjectAsJson(&mut json)?;
+                            let json = CoTaskMemPWSTR::from(json).to_string();
+                            if let Ok(value) = serde_json::from_str::<Value>(&json) {
+                                let (kind, text) = console_entry(&value);
+                                write_browser_log(&id, &kind, &text);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut 0,
+                )?;
+        }
+        web.CallDevToolsProtocolMethod(w!("Runtime.enable"), w!("{}"), None)?;
+    }
+    Ok(())
 }
 impl Player {
     fn create_window(args: &StartArgs) -> Result<(Window, i32, i32)> {
@@ -666,6 +731,9 @@ impl Player {
                 })),
                 &mut token,
             )?;
+            if BROWSER_LOG.lock().is_ok_and(|log| log.is_some()) {
+                log_console(&self.web, &id)?;
+            }
             let in_view = self.args.wallpaper_popups_in_view;
             let superseded = std::rc::Rc::new(std::cell::Cell::new(false));
             let popup_superseded = superseded.clone();
@@ -1174,8 +1242,12 @@ pub fn run(args: StartArgs) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::File::create(path)
+        let file = std::fs::File::create(path)
             .with_context(|| format!("creating browser log {}", path.display()))?;
+        *BROWSER_LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(BrowserLog {
+            file,
+            left: BROWSER_LOG_LIMIT,
+        });
     }
     enable_dpi_awareness();
     // SAFETY: main thread initializes and owns the COM STA until all players drop.
@@ -1209,7 +1281,7 @@ pub fn run(args: StartArgs) -> Result<()> {
     let created_controllers: std::rc::Rc<std::cell::RefCell<Vec<CreatedController>>> =
         Default::default();
     if !args.multi {
-        let env = environment(&args, browser_log.as_deref())?;
+        let env = environment(&args)?;
         players.insert(String::new(), Player::create(args.clone(), env, None)?);
     }
     let (tx, rx) = mpsc::channel();
@@ -1510,7 +1582,7 @@ pub fn run(args: StartArgs) -> Result<()> {
                                     actual.wallpaper_user_data =
                                         Some(root.join(hash).to_string_lossy().into_owned());
                                 }
-                                let env = environment(&actual, browser_log.as_deref())?;
+                                let env = environment(&actual)?;
                                 environments.insert(key, env.clone());
                                 env
                             };

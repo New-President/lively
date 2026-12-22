@@ -353,8 +353,8 @@ fn input_signed_coordinates_and_exclusions() {
         (20, 10)
     );
     // Scan code in bits 16-23, extended bit 24; release also sets bits 30 and 31.
-    assert_eq!(keyboard_lparam(30, true) as u32, 0x011e0001);
-    assert_eq!(keyboard_lparam(30, false) as u32, 0xc11e0001);
+    assert_eq!(keyboard_lparam(30, false, true) as u32, 0x001e0001);
+    assert_eq!(keyboard_lparam(30, true, false) as u32, 0xc11e0001);
     assert!(is_excluded_desktop_class("workerw"));
     assert!(!is_excluded_desktop_class("ordinary"));
 }
@@ -1925,8 +1925,8 @@ fn keyboard_lparam_bits_and_forward_keyboard_match_upstream() {
 
     // Verify every individual lParam bit field from InputUtil.cs:62-70 across scan codes.
     for scan_code in [0x00u8, 0x01, 0x1e, 0x39, 0x53, 0xff] {
-        for pressed in [true, false] {
-            let raw = keyboard_lparam(scan_code, pressed);
+        for (extended, pressed) in [(false, true), (false, false), (true, true), (true, false)] {
+            let raw = keyboard_lparam(scan_code, extended, pressed);
             let bits = raw as u64;
             assert_eq!(
                 bits >> 32,
@@ -1938,8 +1938,8 @@ fn keyboard_lparam_bits_and_forward_keyboard_match_upstream() {
             assert_eq!(low & 0xffff, 1, "repeat count for scan={scan_code:#x}");
             // bits 16..=23: OEM scan code
             assert_eq!((low >> 16) & 0xff, u32::from(scan_code));
-            // bit 24: extended key = 1
-            assert_eq!((low >> 24) & 1, 1);
+            // bit 24: extended key (upstream always sets it)
+            assert_eq!((low >> 24) & 1, u32::from(extended));
             // bits 25..=28: reserved = 0
             assert_eq!((low >> 25) & 0xf, 0);
             // bit 29: context code = 0
@@ -1982,18 +1982,20 @@ fn keyboard_lparam_bits_and_forward_keyboard_match_upstream() {
             None,
         )
         .unwrap();
-        lively_common::platform::forward_keyboard(hwnd, WM_KEYDOWN, 0x41, 0x1e, true).unwrap();
-        lively_common::platform::forward_keyboard(hwnd, WM_KEYUP, 0x41, 0x1e, false).unwrap();
+        lively_common::platform::forward_keyboard(hwnd, WM_KEYDOWN, 0x41, 0x1e, false, true)
+            .unwrap();
+        lively_common::platform::forward_keyboard(hwnd, WM_KEYUP, 0x41, 0x1e, false, false)
+            .unwrap();
 
         let mut down = MSG::default();
         assert!(PeekMessageW(&mut down, Some(hwnd), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE).as_bool());
         assert_eq!(down.wParam.0, 0x41);
-        assert_eq!(down.lParam.0 as u64, 0x011e_0001);
+        assert_eq!(down.lParam.0 as u64, 0x001e_0001);
 
         let mut up = MSG::default();
         assert!(PeekMessageW(&mut up, Some(hwnd), WM_KEYUP, WM_KEYUP, PM_REMOVE).as_bool());
         assert_eq!(up.wParam.0, 0x41);
-        assert_eq!(up.lParam.0 as u64, 0xc11e_0001);
+        assert_eq!(up.lParam.0 as u64, 0xc01e_0001);
 
         let _ = DestroyWindow(hwnd);
     }

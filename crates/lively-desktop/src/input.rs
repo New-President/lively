@@ -2,6 +2,7 @@
 use crate::contract::WallpaperId;
 use lively_models::{InputForwardMode, Rectangle, WallpaperArrangement};
 use std::collections::BTreeMap;
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::WM_LBUTTONDOWN};
 pub fn allowed(
     mode: InputForwardMode,
     desktop: bool,
@@ -122,6 +123,8 @@ pub enum RawEvent {
 pub struct InputForwarder {
     moves: MoveCoalescer,
     held: usize,
+    /// The web page that takes keys. The pages share one browser, so only one has the focus.
+    focused: Option<HWND>,
 }
 pub struct InputContext<'a> {
     pub mode: InputForwardMode,
@@ -186,6 +189,12 @@ impl InputForwarder {
                         self.moves.push(surface.id, x, y);
                     }
                     if allowed(context.mode, context.desktop, false, false, false) {
+                        let pressed = button_events
+                            .iter()
+                            .any(|(message, _)| *message == WM_LBUTTONDOWN);
+                        if pressed && is_web_page(surface.category) {
+                            self.focused = Some(window); // the press focuses the page
+                        }
                         for &(message, state) in &button_events {
                             lively_common::platform::forward_mouse(window, x, y, message, state)?;
                         }
@@ -198,11 +207,16 @@ impl InputForwarder {
                     flags,
                 } => {
                     if allowed(context.mode, context.desktop, false, true, false) {
+                        if is_web_page(surface.category) && self.focused != Some(window) {
+                            lively_common::platform::forward_focus(window)?;
+                            self.focused = Some(window);
+                        }
                         lively_common::platform::forward_keyboard(
                             window,
                             message,
                             key as usize,
                             scan_code as u8,
+                            flags & 2 != 0, // RI_KEY_E0
                             flags & 1 == 0,
                         )?;
                     }
@@ -239,6 +253,16 @@ impl InputForwarder {
         });
         result
     }
+}
+
+fn is_web_page(kind: lively_models::WallpaperType) -> bool {
+    use lively_models::WallpaperType;
+    [
+        WallpaperType::web,
+        WallpaperType::webaudio,
+        WallpaperType::url,
+    ]
+    .contains(&kind)
 }
 
 /// Messages for one raw packet's button bits. Only the primary button is

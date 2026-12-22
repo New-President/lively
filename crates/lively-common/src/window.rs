@@ -136,9 +136,10 @@ pub fn is_excluded_desktop_class(class: &str) -> bool {
 pub fn mouse_lparam(x: i32, y: i32) -> isize {
     ((x as u16 as u32) | ((y as u16 as u32) << 16)) as isize
 }
-/// Pack scan code and key transition flags for a forwarded keyboard message.
-pub fn keyboard_lparam(scan_code: u8, pressed: bool) -> isize {
-    let base = 1u32 | ((scan_code as u32) << 16) | (1 << 24);
+/// Pack scan code and key transition flags for a forwarded keyboard message. Upstream marks every
+/// key as extended; pages then get an empty `KeyboardEvent.code` for letters.
+pub fn keyboard_lparam(scan_code: u8, extended: bool, pressed: bool) -> isize {
+    let base = 1u32 | ((scan_code as u32) << 16) | (u32::from(extended) << 24);
     (base | if pressed { 0 } else { 3 << 30 }) as isize
 }
 /// Translate global mouse coordinates into display- or span-local coordinates.

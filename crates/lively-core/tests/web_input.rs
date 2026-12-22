@@ -135,10 +135,14 @@ addEventListener('keyup',e=>set('keyup',e.key));</script>"#,
                 mouse(60, WM_MOUSEMOVE, 0);
                 mouse(60, WM_LBUTTONDOWN, 1);
                 mouse(60, WM_LBUTTONUP, 0);
-                lively_common::platform::forward_keyboard(target, WM_KEYDOWN, 0x41, 0x1e, true)
-                    .unwrap();
-                lively_common::platform::forward_keyboard(target, WM_KEYUP, 0x41, 0x1e, false)
-                    .unwrap();
+                lively_common::platform::forward_keyboard(
+                    target, WM_KEYDOWN, 0x41, 0x1e, false, true,
+                )
+                .unwrap();
+                lively_common::platform::forward_keyboard(
+                    target, WM_KEYUP, 0x41, 0x1e, false, false,
+                )
+                .unwrap();
                 let pass = std::time::Instant::now();
                 while pass.elapsed() < Duration::from_millis(600)
                     && !complete(&title(surface.window))

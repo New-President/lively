@@ -319,6 +319,49 @@ mod tests {
     }
 
     #[test]
+    // INP-06: a page is told once that it has the keyboard, again when keys move to it from
+    // another page, and not after a press, which focuses the page itself. The click that brings
+    // the desktop to the front arrives as a release only.
+    fn pages_get_the_focus_before_the_first_key() {
+        let progman = HWND(std::ptr::dangling_mut());
+        let settings = SettingsModel {
+            input_forward: InputForwardMode::mousekeyboard,
+            ..Default::default()
+        };
+        let (_root, receivers, wallpapers) = two_displays(WallpaperArrangement::per);
+        let mut input = Input::new(receivers[0].handle());
+        input.desktop_windows[0] = progman;
+        let key = RawEvent::Keyboard {
+            message: WM_KEYDOWN,
+            key: 65,
+            scan_code: 30,
+            flags: 0,
+        };
+        let mouse = |x, buttons| RawEvent::Mouse { x, y: 50, buttons };
+        // SAFETY: a read-only query of the button setting.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let (press, release) = if swapped { (4, 8) } else { (1, 2) };
+        for (event, x, focused) in [
+            (mouse(50, release), 50, [false, false]),
+            (key, 50, [true, false]),
+            (key, 50, [false, false]),
+            (key, 400, [false, true]),
+            (key, 50, [true, false]),
+            (mouse(400, press), 400, [false, false]),
+            (key, 400, [false, false]),
+        ] {
+            let point = POINT { x, y: 50 };
+            input
+                .route(event, point, progman, &settings, &wallpapers)
+                .unwrap();
+            for (receiver, focused) in receivers.iter().zip(focused) {
+                let got = received_with(receiver.handle(), WM_SETFOCUS).is_some();
+                assert_eq!(got, focused, "cursor {x}");
+            }
+        }
+    }
+
+    #[test]
     // INP-06: a key goes, with its scan code and state in `lParam`, to the wallpaper on the
     // cursor's display, to the spanning wallpaper wherever the cursor is, and to none off the
     // desktop.
@@ -347,9 +390,12 @@ mod tests {
             let mut input = Input::new(receivers[0].handle());
             input.desktop_windows[0] = progman;
             let point = POINT { x: cursor_x, y: 50 };
-            for (message, flags, bits) in
-                [(WM_KEYDOWN, 0, 0x011e0001_u32), (WM_KEYUP, 1, 0xc11e0001)]
-            {
+            for (message, flags, bits) in [
+                (WM_KEYDOWN, 0, 0x001e0001_u32),
+                (WM_KEYUP, 1, 0xc01e0001),
+                (WM_KEYDOWN, 2, 0x011e0001),
+                (WM_KEYUP, 3, 0xc11e0001),
+            ] {
                 input
                     .route(
                         key(message, flags),

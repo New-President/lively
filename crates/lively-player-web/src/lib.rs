@@ -353,6 +353,32 @@ pub fn resolve_mirror_placement(
         display: None,
     })
 }
+/// Level and text of a DevTools `Runtime.consoleAPICalled` or `Runtime.exceptionThrown` event.
+pub fn console_entry(event: &serde_json::Value) -> (String, String) {
+    let details = &event["exceptionDetails"];
+    if details.is_object() {
+        let text = details["exception"]["description"]
+            .as_str()
+            .or(details["text"].as_str());
+        return ("EXCEPTION".into(), text.unwrap_or_default().into());
+    }
+    let text = event["args"].as_array().map(|args| {
+        args.iter()
+            .map(|arg| match (&arg["value"], &arg["description"]) {
+                (serde_json::Value::String(text), _) | (_, serde_json::Value::String(text)) => {
+                    text.clone()
+                }
+                (serde_json::Value::Null, _) => arg["type"].as_str().unwrap_or_default().into(),
+                (value, _) => value.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    (
+        format!("CONSOLE.{}", event["type"].as_str().unwrap_or("log")),
+        text.unwrap_or_default(),
+    )
+}
 pub fn browser_arguments(extra: &str) -> String {
     let mut disabled = vec!["HardwareMediaKeyHandling"];
     let mut rest = Vec::new();
@@ -656,6 +682,22 @@ mod tests {
         assert_eq!(
             local_url("h.localhost", "50% #1?.html"),
             "https://h.localhost/50%25 %231%3F.html"
+        );
+    }
+    #[test]
+    fn console_events_become_log_lines() {
+        let entry = |event| console_entry(&event);
+        assert_eq!(
+            entry(serde_json::json!({"type":"warning","args":[
+                {"type":"string","value":"a"}, {"type":"number","value":2,"description":"2"},
+                {"type":"boolean","value":true}, {"type":"undefined"},
+                {"type":"object","description":"Object"}]})),
+            ("CONSOLE.warning".into(), "a 2 true undefined Object".into())
+        );
+        assert_eq!(
+            entry(serde_json::json!({"exceptionDetails":{"text":"Uncaught",
+                "exception":{"description":"Error: x"}}})),
+            ("EXCEPTION".into(), "Error: x".into())
         );
     }
     #[test]

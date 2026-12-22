@@ -1,0 +1,84 @@
+<#
+.SYNOPSIS
+Runs one check script inside the disposable test VM and brings its results back.
+.DESCRIPTION
+Reverts the VM to its snapshot, starts it, copies the input files, runs the script in the guest's
+desktop session, copies the results out and stops the VM. The host's desktop and apps are not used.
+.EXAMPLE
+pwsh -File scripts/vm/run-guest.ps1 -Vmx D:\vm\win10\win10.vmx -Script verify-win10.ps1 -Files lively_installer.exe,sandbox_rpc.exe,sample.mp4 -OutputDirectory .runs/win10
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Vmx,
+    [Parameter(Mandatory)][string]$Script,
+    [Parameter(Mandatory)][string[]]$Files,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string[]]$Only = @(),
+    [string]$Snapshot = 'clean',
+    [switch]$KeepRunning,
+    # Run again in a VM left on by -KeepRunning; only the scripts are copied.
+    [switch]$Reuse,
+    [string]$VMware = "$env:ProgramFiles\VMware\VMware Workstation"
+)
+$ErrorActionPreference = 'Stop'
+$vmrun = Join-Path $VMware 'vmrun.exe'
+$Vmx = (Resolve-Path -LiteralPath $Vmx).Path
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath (Join-Path $OutputDirectory 'results.json')) { throw "$OutputDirectory already has results" }
+$null = New-Item -ItemType Directory -Path $OutputDirectory -Force
+$Files = @($Files | ForEach-Object { $_ -split ',' } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+
+function Invoke-Vmrun {
+    param([string[]]$Words, [switch]$AllowFailure)
+    $out = & $vmrun -T ws -gu tester -gp tester @Words 2>&1
+    if ($LASTEXITCODE -ne 0 -and -not $AllowFailure) { throw "vmrun $($Words[0]) failed: $out" }
+    return $out
+}
+$powershell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+try {
+    if (-not $Reuse) {
+        $null = Invoke-Vmrun revertToSnapshot, $Vmx, $Snapshot
+        # The inputs go in as a CD: vmrun copies less than 1 MB/s.
+        $inputs = Join-Path $OutputDirectory 'inputs'
+        $null = New-Item -ItemType Directory -Path $inputs -Force
+        Copy-Item -LiteralPath (@($Files) + @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter *.ps1).FullName + (Join-Path $PSScriptRoot '../sandbox-common.ps1')) -Destination $inputs
+        & (Join-Path $VMware 'mkisofs.exe') -quiet -J -r -V INPUT -o "$OutputDirectory\inputs.iso" $inputs
+        if ($LASTEXITCODE -ne 0) { throw 'mkisofs failed' }
+        Remove-Item -LiteralPath $inputs -Recurse
+        $config = (Get-Content -LiteralPath $Vmx) -notmatch '^sata0:2\.'
+        $config + 'sata0:2.present = "TRUE"', 'sata0:2.deviceType = "cdrom-image"', "sata0:2.fileName = `"$OutputDirectory\inputs.iso`"" | Set-Content -LiteralPath $Vmx -Encoding utf8NoBOM
+        $null = Invoke-Vmrun start, $Vmx, nogui
+        # Interactive programs need the desktop session, which exists once Explorer runs.
+        $deadline = [DateTime]::UtcNow.AddMinutes(6)
+        while (-not ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe')) {
+            if ([DateTime]::UtcNow -gt $deadline) { throw 'The guest did not reach its desktop' }
+            Start-Sleep -Seconds 5
+        }
+        Start-Sleep -Seconds 15
+        foreach ($directory in 'C:\in', 'C:\out') { $null = Invoke-Vmrun createDirectoryInGuest, $Vmx, $directory -AllowFailure }
+    } else {
+        foreach ($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter *.ps1)) { $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, $file.FullName, "C:\in\$($file.Name)" }
+    }
+    # A file, because vmrun does not keep quotes in arguments.
+    $command = "& 'C:\in\$Script' -InputDirectory C:\in -OutputDirectory C:\out"
+    if ($Only.Count) { $command += " -Only $($Only -join ',')" }
+    $launcher = New-TemporaryFile
+    Set-Content -LiteralPath $launcher -Value $(if ($Reuse) { 'Remove-Item C:\out\* -Recurse -Force' } else { 'Copy-Item -Path ((Get-Volume -FileSystemLabel INPUT).DriveLetter + ":\*") -Destination C:\in; attrib -r C:\in\*' }), "try { $command *> C:\out\transcript.log } catch { `$_ | Out-String | Add-Content C:\out\transcript.log -Encoding Unicode; `$_.ScriptStackTrace | Add-Content C:\out\transcript.log -Encoding Unicode }", 'Compress-Archive -Path C:\out\* -DestinationPath C:\in\out.zip -Force', '[Environment]::Exit(0)'
+    $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, $launcher.FullName, 'C:\in\run.ps1'
+    Remove-Item -LiteralPath $launcher
+    $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1' -AllowFailure
+    $zip = Join-Path $OutputDirectory 'out.zip'
+    $null = Invoke-Vmrun copyFileFromGuestToHost, $Vmx, 'C:\in\out.zip', $zip
+    Expand-Archive -LiteralPath $zip -DestinationPath $OutputDirectory -Force
+    Remove-Item -LiteralPath $zip
+} finally {
+    if (-not $KeepRunning) { $null = Invoke-Vmrun stop, $Vmx, hard -AllowFailure }
+    if (-not $KeepRunning) { Remove-Item -LiteralPath "$OutputDirectory\inputs.iso" -ErrorAction SilentlyContinue }
+}
+$results = Join-Path $OutputDirectory 'results.json'
+if (-not (Test-Path -LiteralPath $results)) { throw "The guest wrote no results; see $OutputDirectory\transcript.log" }
+$report = Get-Content -LiteralPath $results -Raw | ConvertFrom-Json
+Write-Host "Guest Windows $($report.os), core SHA-256 $($report.core_sha256)"
+$report.results | Format-Table -Wrap row, status, detail
+if ($report.results | Where-Object status -ne 'PASS') { exit 1 }

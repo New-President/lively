@@ -196,6 +196,7 @@ pub fn forward_keyboard(
     message: u32,
     key: usize,
     scan_code: u8,
+    extended: bool,
     pressed: bool,
 ) -> Result<()> {
     // SAFETY: Keyboard message parameters are scalar values, not borrowed memory.
@@ -204,9 +205,15 @@ pub fn forward_keyboard(
             Some(hwnd),
             message,
             WPARAM(key),
-            LPARAM(crate::window::keyboard_lparam(scan_code, pressed)),
+            LPARAM(crate::window::keyboard_lparam(scan_code, extended, pressed)),
         )?;
     }
+    Ok(())
+}
+/// Tell a web page's input window that it has the keyboard, without taking the real focus.
+pub fn forward_focus(hwnd: HWND) -> Result<()> {
+    // SAFETY: the message carries no memory; a stale handle only fails.
+    unsafe { PostMessageW(Some(hwnd), WM_SETFOCUS, WPARAM(0), LPARAM(0))? };
     Ok(())
 }
 /// SetParent can succeed with a null previous parent: use GetLastError to distinguish it.

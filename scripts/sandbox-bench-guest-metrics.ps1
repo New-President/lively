@@ -364,6 +364,7 @@ function Measure-BenchState([string]$State) {
         foreach ($field in $unavailable.Keys) { $row[$field] = $null }
     }
     @{
+        startUtc = $begin.ToString('o'); endUtc = $end.ToString('o')
         elapsed = $elapsed; samples = $count; cpuPercent = $cpu; cpuRemainder = $cpuRemainder
         jobNewProcesses = $after.TotalProcesses - $before.TotalProcesses
         jobStartProcesses = $before.ActiveProcesses; jobEndProcesses = $after.ActiveProcesses
