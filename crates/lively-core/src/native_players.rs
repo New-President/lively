@@ -274,7 +274,7 @@ async fn run(
     loop {
         let started = Instant::now();
         let end = match &launch {
-            Launch::Process(options) => process(id, options, &mut inbox, emit).await,
+            Launch::Process(options) => process(id, options, &mut inbox, emit, session).await,
             Launch::Mpv(options, scaler) => mpv(id, options, *scaler, &mut inbox, emit).await,
         };
         // Errors from the helpers come after their process and job guards have been dropped.
@@ -426,6 +426,7 @@ async fn process(
     options: &ProcessLaunch,
     inbox: &mut mpsc::UnboundedReceiver<Input>,
     emit: &Emit,
+    session: &session_end::Watch,
 ) -> anyhow::Result<End> {
     anyhow::ensure!(
         options.executable.is_file(),
@@ -472,7 +473,14 @@ async fn process(
                 };
                 let command = match command {
                     None | Some(IpcMessage::LivelyCloseCmd(_)) => {
-                        break close_process(&mut child, input.take(), &mut output, options).await?;
+                        let close = close_process(&mut child, input.take(), &mut output, options);
+                        break tokio::select! {
+                            result = close => result?,
+                            () = async {
+                                session.ended().await;
+                                tokio::time::sleep(session_end::CLOSE_GRACE).await;
+                            } => End::Closed,
+                        };
                     }
                     Some(command) => command,
                 };

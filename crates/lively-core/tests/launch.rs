@@ -183,7 +183,7 @@ fn session_end_closes_the_players_before_it_is_answered() {
     let data = Data::new(2, |settings| {
         settings.video_player = lively_models::LivelyMediaPlayer::wmf;
     });
-    let (folder, file) = data.wallpaper("video", VIDEO, "clean.mp4");
+    let (folder, file) = data.wallpaper("video", VIDEO, "hang-on-close.mp4");
     std::fs::write(file, "stand-in").unwrap();
     let (web, file) = data.wallpaper("web", WEB, "index.html");
     std::fs::write(file, "<html></html>").unwrap();

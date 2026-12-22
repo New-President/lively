@@ -316,6 +316,11 @@ impl WebHost {
 
     /// End a host that holds nothing wanted: close its input, then the job.
     async fn stop(&mut self) {
+        let timeout = if self.session.ending() {
+            session_end::CLOSE_GRACE
+        } else {
+            EXIT_TIMEOUT
+        };
         let Some(mut process) = self.process.take() else {
             return;
         };
@@ -325,8 +330,8 @@ impl WebHost {
             while let Ok(Some(_)) = process.output.next_line().await {}
             let _ = process.child.wait().await;
         };
-        let _ = tokio::time::timeout(EXIT_TIMEOUT, drained).await;
-        process.job.terminate_and_wait(EXIT_TIMEOUT).await;
+        let _ = tokio::time::timeout(timeout, drained).await;
+        process.job.terminate_and_wait(timeout).await;
         drop(process.job);
         let _ = process.child.wait().await;
         if let Some(pid) = pid {
@@ -578,6 +583,7 @@ impl WebHost {
             let process = self.process.as_mut();
             tokio::select! {
                 biased;
+                () = self.session.ended() => break,
                 command = self.commands.recv() => {
                     let Some(command) = command else {
                         break;
@@ -609,7 +615,6 @@ impl WebHost {
                         None => std::future::pending().await,
                     }
                 } => self.restart().await?,
-                () = self.session.ended() => break,
                 () = async {
                     match deadline {
                         Some(due) => tokio::time::sleep_until(due).await,
@@ -620,7 +625,7 @@ impl WebHost {
             self.stop_if_idle().await?;
         }
         // The core is stopping. Give pending closes their answer, then end the host.
-        while !self.closing.is_empty() {
+        while !self.session.ending() && !self.closing.is_empty() {
             let due = self
                 .closing
                 .values()

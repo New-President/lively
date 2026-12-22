@@ -5,6 +5,7 @@ use tokio::sync::watch;
 
 /// How long `WM_ENDSESSION` waits for the players. After five seconds Windows calls a program
 /// hung.
+pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(1);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,7 +86,9 @@ pub fn called_off() {
 
 /// `WM_ENDSESSION`: returns when the players are gone or have taken too long.
 pub fn end() {
-    set(Phase::Ended);
+    if !set(Phase::Ended) {
+        return;
+    }
     SESSION.with_borrow(|session| {
         if let Some(session) = session
             && session.watched.recv_timeout(CLOSE_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout)
@@ -103,19 +106,18 @@ pub fn has_ended() -> bool {
     })
 }
 
-fn set(phase: Phase) {
+fn set(phase: Phase) -> bool {
     SESSION.with_borrow(|session| {
-        if let Some(session) = session {
+        session.as_ref().is_some_and(|session| {
             session.phase.send_if_modified(|current| {
-                // Windows tells every window; an ended session stays ended.
                 let changed = *current != phase && *current != Phase::Ended;
                 if changed {
                     *current = phase;
                 }
                 changed
-            });
-        }
-    });
+            })
+        })
+    })
 }
 
 #[cfg(test)]
