@@ -628,7 +628,8 @@ pub fn run(options: NativeArgs) -> i32 {
         .ok()
         .and_then(|()| MediaFoundation::start())
         .and_then(|platform| {
-            HostWindow::composed("MediaPlayer", window::screen_size()).map(|h| (platform, h))
+            HostWindow::composed("MediaPlayer", window::screen_size(), options.windowed)
+                .map(|h| (platform, h))
         });
     let (_platform, host) = match started {
         Ok(started) => started,
@@ -694,6 +695,15 @@ pub fn run(options: NativeArgs) -> i32 {
             ..
         }) = &player
     {
+        if video.hdr().is_some() {
+            console(
+                ConsoleMessageType::log,
+                format!(
+                    "HDR is mapped to SDR. Requested ColorSpaceMode: {:?}",
+                    options.color_space
+                ),
+            );
+        }
         let (shown, dropped) = video.counts();
         console(
             ConsoleMessageType::log,

@@ -2,7 +2,7 @@
 //! missing-codec contract. Arguments are returned unquoted, one per element,
 //! for `std::process::Command::args`.
 
-use lively_models::{AppTheme, WallpaperScaler};
+use lively_models::{AppTheme, TargetColorspaceHintMode, WallpaperScaler};
 use std::path::Path;
 
 /// File name of the player executable once packaged.
@@ -41,6 +41,19 @@ pub fn wmf_player_args(path: &str, volume: i32, scaler: WallpaperScaler) -> Vec<
     ])
 }
 
+/// Whether the native player can apply a LivelyProperties control that mpv applies.
+pub fn native_supports_control(name: &str, control: &lively_models::ControlModel) -> bool {
+    match control {
+        lively_models::ControlModel::SliderModel(_) => matches!(
+            name,
+            "volume" | "speed" | "brightness" | "contrast" | "saturation" | "hue" | "gamma"
+        ),
+        lively_models::ControlModel::CheckboxModel(_) => matches!(name, "mute" | "pause"),
+        // The scaler is implemented. mpv does not act on other control types.
+        _ => true,
+    }
+}
+
 /// Arguments for the app's own player. It starts without sound, as mpv does, and applies the
 /// saved properties itself.
 pub fn native_player_args(
@@ -48,6 +61,8 @@ pub fn native_player_args(
     property_path: Option<&Path>,
     scaler: WallpaperScaler,
     hardware_decoding: bool,
+    color_space: TargetColorspaceHintMode,
+    windowed: bool,
 ) -> Vec<String> {
     let mut args = strings([
         "--player",
@@ -60,7 +75,12 @@ pub fn native_player_args(
         &scaler.0.to_string(),
         "--hardware-decoding",
         if hardware_decoding { "true" } else { "false" },
+        "--color-space-mode",
+        &color_space.0.to_string(),
     ]);
+    if windowed {
+        args.push("--windowed".into());
+    }
     if let Some(property) = property_path {
         args.push("--property".into());
         args.push(property.to_string_lossy().into_owned());

@@ -440,6 +440,23 @@ fn a_file_without_a_codec_is_reported() {
 }
 
 #[test]
+fn the_native_player_has_a_caption_only_in_windowed_mode() {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, WS_CAPTION};
+
+    let media = Media::new();
+    let path = media.path("border.bmp");
+    write_bmp(&path, 32, 32, [200, 100, 50]);
+    for windowed in [false, true] {
+        let args = if windowed { &["--windowed"][..] } else { &[] };
+        let player = Player::start(&path, args);
+        // SAFETY: read the style of the live window owned by this fixture.
+        let style = unsafe { GetWindowLongPtrW(player.window, GWL_STYLE) } as u32;
+        assert_eq!(style & WS_CAPTION.0 == WS_CAPTION.0, windowed);
+        player.close();
+    }
+}
+
+#[test]
 fn a_picture_is_shown_with_its_colours() {
     let media = Media::new();
     let path = media.path("picture.bmp");
@@ -529,6 +546,31 @@ fn an_animated_picture_keeps_hard_pixels_and_its_time() {
     assert_eq!(picture.pixel(158, 60), [0, 0, 200]);
     assert_eq!(picture.pixel(161, 60), [200, 0, 0]);
     assert!(player.screenshot(&media.path("shot.jpg")));
+    player.close();
+}
+
+#[test]
+fn transparent_gif_pixels_keep_the_previous_frame() {
+    let media = Media::new();
+    let path = media.path("transparent.gif");
+    // The first frame is blue. In the second, index 0 is transparent and index 1 is green.
+    std::fs::write(
+        &path,
+        [
+            &b"GIF89a\x02\0\x01\0\xf1\0\0"[..],
+            b"\xff\0\0\0\xc8\0\0\0\xc8\0\0\0",
+            b"\x21\xf9\x04\x04\x0a\0\0\0\x2c\0\0\0\0\x02\0\x01\0\0\x02\x02\x94\x0a\0",
+            b"\x21\xf9\x04\x05\x0a\0\0\0\x2c\0\0\0\0\x02\0\x01\0\0\x02\x02\x44\x0a\0\x3b",
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let mut player = Player::start(&path, &["--stretch", "1"]);
+    player.send(suspend(true));
+    player.send(seek(75.0, false));
+    let green = [0, 200, 0];
+    assert_eq!(player.until(480, 180, |pixel| pixel == green), green);
+    assert_eq!(player.pixel(160, 180), [0, 0, 200]);
     player.close();
 }
 

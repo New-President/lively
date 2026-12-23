@@ -2,7 +2,7 @@
 //! options of upstream's `StartArgs` classes
 //! (`Lively.Player.Wmf/StartArgs.cs`, `Lively.Player.Vlc/StartArgs.cs`).
 
-use lively_models::AppTheme;
+use lively_models::{AppTheme, TargetColorspaceHintMode};
 use std::path::PathBuf;
 
 /// Which player to run, with its options.
@@ -42,6 +42,10 @@ pub struct NativeArgs {
     pub volume: i32,
     /// `--hardware-decoding [true|false]`, on when absent.
     pub hardware_decoding: bool,
+    /// The requested target colours applied when the output supports them.
+    pub color_space: TargetColorspaceHintMode,
+    /// Whether to use a bordered preview window.
+    pub windowed: bool,
     /// `--property`: the wallpaper's `LivelyProperties.json` copy.
     pub property: Option<PathBuf>,
     /// `--verbose-log`: also report how playback went when the player closes.
@@ -195,6 +199,8 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
         stretch: 0,
         volume: 100,
         hardware_decoding: true,
+        color_space: TargetColorspaceHintMode::target,
+        windowed: false,
         property: None,
         verbose_log: false,
     };
@@ -204,6 +210,11 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
             "stretch" => result.stretch = number(&name, options.value(&name, attached)?)?,
             "volume" => result.volume = number(&name, options.value(&name, attached)?)?,
             "hardware-decoding" => result.hardware_decoding = options.flag(&name, attached)?,
+            "windowed" => result.windowed = options.flag(&name, attached)?,
+            "color-space-mode" => {
+                result.color_space =
+                    TargetColorspaceHintMode(number(&name, options.value(&name, attached)?)?);
+            }
             "property" => result.property = non_empty(options.value(&name, attached)?),
             "verbose-log" => result.verbose_log = options.flag(&name, attached)?,
             _ => return Err(ArgError::Unknown(format!("--{name}"))),

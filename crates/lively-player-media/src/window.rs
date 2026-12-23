@@ -121,7 +121,7 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
-/// A borderless window that starts off screen, stays out of the taskbar and
+/// A player window that starts off screen, stays out of the taskbar and
 /// never takes focus. The core moves it onto the desktop.
 pub struct HostWindow {
     hwnd: HWND,
@@ -137,8 +137,13 @@ impl HostWindow {
     }
 
     /// Like `new`, for a window that only shows DirectComposition content.
-    pub fn composed(title: &str, size: (i32, i32)) -> windows::core::Result<Self> {
-        Self::create_with(title, size, [0; 3], None, WS_EX_NOREDIRECTIONBITMAP)
+    pub fn composed(title: &str, size: (i32, i32), windowed: bool) -> windows::core::Result<Self> {
+        let style = if windowed {
+            WS_OVERLAPPEDWINDOW
+        } else {
+            WS_POPUP
+        };
+        Self::create_with(title, size, [0; 3], None, style, WS_EX_NOREDIRECTIONBITMAP)
     }
 
     /// An owned child render surface. Its events wake the parent's loop.
@@ -154,7 +159,14 @@ impl HostWindow {
         background: [u8; 3],
         parent: Option<HWND>,
     ) -> windows::core::Result<Self> {
-        Self::create_with(title, size, background, parent, WINDOW_EX_STYLE(0))
+        Self::create_with(
+            title,
+            size,
+            background,
+            parent,
+            WS_POPUP,
+            WINDOW_EX_STYLE(0),
+        )
     }
 
     fn create_with(
@@ -162,7 +174,8 @@ impl HostWindow {
         size: (i32, i32),
         background: [u8; 3],
         parent: Option<HWND>,
-        style: WINDOW_EX_STYLE,
+        style: WINDOW_STYLE,
+        extended: WINDOW_EX_STYLE,
     ) -> windows::core::Result<Self> {
         let [red, green, blue] = background.map(u32::from);
         // SAFETY: Creates a brush from a scalar colour; freed in Drop.
@@ -188,13 +201,13 @@ impl HostWindow {
             // A second window in the same process finds the class registered.
             RegisterClassExW(&class);
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | style,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extended,
                 CLASS,
                 &HSTRING::from(title),
                 if parent.is_some() {
                     WS_CHILD | WS_CLIPCHILDREN | WS_VISIBLE
                 } else {
-                    WS_POPUP | WS_CLIPCHILDREN
+                    style | WS_CLIPCHILDREN
                 },
                 if parent.is_some() { 0 } else { -9999 },
                 0,

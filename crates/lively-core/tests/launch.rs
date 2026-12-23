@@ -122,6 +122,87 @@ fn native_player_receives_absolute_and_relative_seek_through_the_core() {
 }
 
 #[test]
+#[ignore = "requires the fake_media and fake_mpv examples in a private core"]
+fn native_opt_in_preserves_mpv_settings_and_recovers_from_a_load_failure() {
+    let data = Data::new(1, |_| {});
+    let (unreadable, unreadable_file) = data.wallpaper("unreadable", VIDEO, "load-fail.mp4");
+    let (custom, custom_file) = data.wallpaper("custom", VIDEO, "custom.mp4");
+    let (configured, configured_file) = data.wallpaper("configured", VIDEO, "configured.mp4");
+    for file in [&unreadable_file, &custom_file, &configured_file] {
+        std::fs::write(file, "stand-in").unwrap();
+    }
+    std::fs::write(
+        custom_file.with_file_name("LivelyProperties.json"),
+        r#"{"deband":{"type":"checkbox","value":true}}"#,
+    )
+    .unwrap();
+    let native = example("fake_media");
+    let mpv = example("fake_mpv");
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start_with(
+            &data,
+            "NativeMpvFallback",
+            &[("LIVELY_MEDIA_PLAYER", &native), ("LIVELY_MPV", &mpv)],
+            &["--player", "native"],
+        )
+        .await;
+        let cases = [
+            (&unreadable, &unreadable_file, true),
+            (&custom, &custom_file, false),
+            (&configured, &configured_file, false),
+        ];
+        for (folder, file, native_attempt) in cases {
+            if file == &configured_file {
+                std::fs::create_dir_all(data.temp.path().join("Mpv/portable_config")).unwrap();
+            }
+            core.set(folder, 1).await.unwrap();
+            assert!(core.players("fake_media.exe").is_empty());
+            let fallback = core.players("fake_mpv.exe");
+            assert_eq!(fallback.len(), 1);
+            assert_eq!(file.with_extension("mp4.args").exists(), native_attempt);
+            core.close(1).await.unwrap();
+            for process in fallback {
+                assert!(process.exited(0));
+                process.release();
+            }
+        }
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "requires the fake_media example in a private core"]
+fn native_startup_reports_initialization_and_file_errors_without_mpv() {
+    let data = Data::new(1, |_| {});
+    let (initialization, initialization_file) = data.wallpaper("init-error", VIDEO, "exit-87.mp4");
+    let (unreadable, unreadable_file) = data.wallpaper("file-error", VIDEO, "load-fail.mp4");
+    for file in [initialization_file, unreadable_file] {
+        std::fs::write(file, "stand-in").unwrap();
+    }
+    let native = example("fake_media");
+    let missing = data.temp.path().join("absent-mpv.exe");
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start_with(
+            &data,
+            "NativeStartupErrors",
+            &[("LIVELY_MEDIA_PLAYER", &native), ("LIVELY_MPV", &missing)],
+            &["--player", "native"],
+        )
+        .await;
+        for (wallpaper, expected) in [
+            (initialization, "WallpaperPluginFail"),
+            (unreadable, "WallpaperFile"),
+        ] {
+            let error = core.set(&wallpaper, 1).await.unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        core.shut_down().await;
+    });
+}
+
+#[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
 // START-01, START-03, RUN-01, RUN-02, RUN-05, CLI-08, CLI-14, CLI-41: a second launch shows
 // the one UI of the running core; closing it does not wait for a UI that ignores it.
