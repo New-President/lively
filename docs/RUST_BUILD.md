@@ -1,91 +1,222 @@
-# Rust development build
+# Rust build, packaging, and test guide
 
-[The parity ledger](PARITY.md) lists what is verified; open rows are in
-[Automated checks](AUTOMATED_CHECKS.md) and [Manual checks](MANUAL_CHECKS.md). The C# source in
-`src/` and on the `old-lively` branch remains the behavior reference.
+This guide covers building, staging, packaging, running isolated, and testing `lively-rs` on Windows x64. For process design and crate responsibilities, see [ARCHITECTURE.md](ARCHITECTURE.md). For parity status (731 of 788 active rows verified, 1 dropped), see [PARITY.md](PARITY.md).
 
-Build on Windows x64 with the stable Rust MSVC toolchain, Visual Studio C++ build
-tools and Windows SDK, and PowerShell 7.2 or later. Web wallpapers require the
-Evergreen WebView2 Runtime. The executables need no separate Visual C++ runtime;
-a release package carries the DLLs that mpv and ONNX Runtime need. The web loader is statically linked; no WebView2Loader.dll is
-required. UI locale files are external and must stay beside the UI in `resources/`.
-A release package also needs mpv and its notices in one
-folder, passed as `-RuntimeDirectory`; the script names every file that is missing.
-The same folder holds upstream's themes in `bundle/themes` and, in `bundle/wallpapers`, the
-`0.zip` and `download.json` that `scripts/build-wallpaper-packs.py` makes from upstream's
-wallpapers. Publish the script's other files at the address given to it, as a prerelease.
+## Prerequisites
 
-The script never builds. From the repository root, build first, then package:
+- **OS:** Windows 10 version 1903 (build 18362) or later, x64.
+- **Rust:** Stable MSVC toolchain (`rustfmt`, `clippy`, Rust 2024 edition).
+- **C++ toolchain and SDK:** Visual Studio C++ Build Tools (x64 toolset and x64 CRT redistributable, used by `dumpbin.exe` and `installer/AppLocalCrt.ps1` during release staging) and Windows SDK (also provides `makeappx.exe` and `signtool.exe` for MSIX builds).
+- **PowerShell:** PowerShell 7.2 or later (`pwsh`).
+- **WebView2:** Evergreen WebView2 Runtime for web wallpapers. No `WebView2Loader.dll` is packaged.
+- **Python:** Python 3 for `scripts/build-wallpaper-packs.py` and the `bench/` and `installer/tests/` unit test suites.
+- **Optional:** Inno Setup 6 (`ISCC.exe`) for building `lively_installer.exe`; Windows Sandbox (`wsb.exe` or `WindowsSandbox.exe`) or VMware Workstation (`vmrun.exe`) for Sandbox and VM parity checks.
 
-```powershell
-cargo build --release
-pwsh -File scripts/package.ps1 -RuntimeDirectory 'D:\path\to\runtimes'
-```
+`.cargo/config.toml` sets `jobs = 2` and static CRT linking (`-C target-feature=+crt-static`) for `x86_64-pc-windows-msvc`. Rust executables need no separate Visual C++ runtime. Depth estimation uses pure-Rust `rten` in `crates/lively-ml`, so no ONNX Runtime DLLs are required or shipped.
 
-The script stages a new directory under `dist/`, maps Cargo binary names to their
-runtime filenames, copies locale files and the GPL license, and writes SHA-256
-hashes to `package.json`. VLC is left out, as in upstream's releases: Settings offers the two
-VLC players once a VLC is in `<app>/plugins/vlc`. `-IncludeVlc` packages it from
-`plugins/vlc` and `libvlc/win-x64` of the runtime folder.
-It fails on a missing input and never replaces an older package. Use `-Plan` to
-inspect the mapping without building or writing files. See
-[installer/SIZE_REPORT.md](../installer/SIZE_REPORT.md) and
-[bench/RESULTS.md](../bench/RESULTS.md) for measured sizes and performance, and
-`.github/workflows/ci.yml` for automated CI checks.
+## Build
 
-If each crate was built into its own `target-<crate>` directory, stage those binaries with:
+Run all commands from the repository root:
 
 ```powershell
-pwsh -File scripts/package.ps1 -Profile debug -UseAgentTargets
+# Debug build
+cargo build --workspace --locked
+
+# Release build
+cargo build --release --locked --workspace
 ```
 
-All seven executables must exist for the selected profile. Component tests and
-integration checks remain separate from packaging. Do not launch a regular build
-against installed user data while developing.
+Optional build-time settings for release builds:
 
-`-CoreExecutable <path>` takes `Lively.exe` from another place than the rest.
+- Set `LIVELY_UPDATE_REPO` (and optionally `LIVELY_UPDATE_REPO_BETA`) to `owner/repo` before `cargo build --release` if you want the updater to check a fork's GitHub Releases. Without these variables, the updater makes no network requests.
+- `target\release\lively-screensaver.exe` (`Lively.scr`) has no Rust runtime and stays under 32 KB (checked by `.github/workflows/release.yml`).
 
-Run a staged build with an empty profile and private pipe, opening ordinary
-wallpaper windows rather than attaching to Explorer:
+## Stage a package
+
+`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies UI locale files from `crates/lively-ui/resources` to `resources/` (which must stay beside `Lively.UI.exe`), copies `LICENSE`, `installer/THIRD_PARTY.md`, `docs/RUST_BUILD.md`, and `docs/REWRITE_STATUS.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
+
+### Runtime directory layout
+
+Release staging (`-Profile release`) requires `-RuntimeDirectory` containing only allowed top-level entries (`plugins`, `libvlc`, `THIRD_PARTY_NOTICES.txt`, `bundle`, `licenses`):
+
+- `plugins/mpv/mpv.exe`
+- `THIRD_PARTY_NOTICES.txt`
+- `bundle/themes/` (upstream theme archives)
+- `bundle/wallpapers/` (`0.zip` and `download.json`)
+- If `-IncludeVlc` is passed: `plugins/vlc/vlc.exe`, `libvlc/win-x64/libvlc.dll`, `libvlc/win-x64/libvlccore.dll`, and `libvlc/win-x64/plugins` from matching VLC and libVLC builds. Without `-IncludeVlc`, VLC is omitted (matching upstream releases); Settings offers the VLC players when VLC is placed in `<app>\plugins\vlc`.
+
+To generate `bundle/wallpapers` from upstream's wallpaper archives so only three small wallpapers ship in `0.zip` and the rest download on first start:
 
 ```powershell
-pwsh -File scripts/run-isolated.ps1 -PackageDirectory 'D:\path\to\package' -ShowUi
+python scripts/build-wallpaper-packs.py '<upstream-wallpapers-dir>' '<packs-output-dir>' '<download-base-url>'
 ```
 
-The launcher prints the new profile path, leaves it available for inspection, and
-cleans up its own processes when the core exits or the run is interrupted. It
-refuses an existing profile directory. `-Plan` shows the launch configuration
-without starting processes or creating the profile. The test profile starts with
-an empty wallpaper library.
+Copy `<packs-output-dir>\bundle\0.zip` and `download.json` into `<runtime-dir>\bundle\wallpapers\`, and host `<packs-output-dir>\packs\*.zip` at `<download-base-url>`.
 
-The upstream baseline lives in `bench/results/baseline-upstream-*.json`. Web-player
-smoke tests validate rendering and callbacks; short smoke measurements are not
-performance results. The synthetic-feed web comparison measures the player and
-browser processes. A whole-app improvement claim additionally requires the real
-core, telemetry sources and helper processes under the same wallpaper, display
-and rendering settings. Frame caps and mirroring are reported separately.
+During release staging, `installer/AppLocalCrt.ps1` scans every `.exe`, `.dll`, and `.scr` in the package with `dumpbin.exe` and copies any required MSVC x64 CRT DLLs (for native payloads such as `mpv`) into the package app-locally.
+
+### Staging commands
+
+```powershell
+# Release stage with side-by-side identity (default: -Identity Rust)
+pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory '<runtime-dir>'
+
+# Release stage for replacing an upstream Lively install (writes Lively.identity)
+pwsh -File scripts/package.ps1 -Profile release -Identity Upstream -RuntimeDirectory '<runtime-dir>'
+
+# Release stage with VLC included and an explicit output folder
+pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory '<runtime-dir>' -IncludeVlc -OutputDirectory '<output-dir>'
+
+# Debug stage (no -RuntimeDirectory required)
+pwsh -File scripts/package.ps1 -Profile debug
+
+# Preview source and destination paths without writing files
+pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory '<runtime-dir>' -Plan
+```
+
+Additional `scripts/package.ps1` parameters:
+
+- `-TargetDirectory '<dir>'` reads Cargo output from a custom target folder.
+- `-CoreExecutable '<path>'` takes `Lively.exe` from another path than the rest.
+- `-UseAgentTargets` reads per-crate `target-<crate>` folders (`Livelycu.exe`, `lively-watchdog.exe`, and `lively-screensaver.exe` are read from `target-lively-cli`).
+
+## Build the installer
+
+`installer/lively.iss` requires Inno Setup 6 (`ISCC.exe`) and a prerequisites folder containing the Evergreen WebView2 bootstrapper `MicrosoftEdgeWebview2Setup.exe` (size `<= 10 MiB`; offline runtimes are rejected at compile time). No `VC_redist.x64.exe` is used.
+
+Pass an absolute staged path for `/DPackageDir` and choose exactly one identity define:
+
+```powershell
+# Side-by-side installer (requires a package staged with -Identity Rust, no Lively.identity)
+ISCC.exe /DSideBySide /DPackageDir='<staged-dir>' /DPrerequisitesDir='<prereq-dir>' /O'<output-dir>' installer\lively.iss
+
+# Release replacement installer (requires a package staged with -Identity Upstream)
+ISCC.exe /DRelease /DPackageDir='<staged-dir>' /DPrerequisitesDir='<prereq-dir>' /O'<output-dir>' installer\lively.iss
+```
+
+Pass `/DAppVersion='<version>'` to override the default version (`3.0.0-alpha.1`). Both modes output `lively_installer.exe` in `<output-dir>`.
+
+## Build the MSIX
+
+`scripts/package-msix.ps1` packs a release staged with `scripts/package.ps1 -Profile release -Identity Upstream` using `installer/AppxManifest.xml`, icons from `src/Lively/Lively.UI.WinUI/Assets`, and the Windows SDK's `makeappx.exe` (plus `signtool.exe` when signing). It does not install or register packages or certificates.
+
+```powershell
+# Build an unsigned MSIX
+pwsh -File scripts/package-msix.ps1 -PackageDirectory '<staged-dir>' -OutputPath '<output-dir>\lively.msix'
+
+# Build and sign with a four-part version (set $env:LIVELY_MSIX_PFX_PASSWORD if the PFX needs one)
+pwsh -File scripts/package-msix.ps1 -PackageDirectory '<staged-dir>' -OutputPath '<output-dir>\lively.msix' -Version 3.0.0.0 -PfxPath '<cert.pfx>'
+
+# Inspect manifest settings and layout without writing files
+pwsh -File scripts/package-msix.ps1 -PackageDirectory '<staged-dir>' -Plan
+```
+
+Only upstream's publisher certificate can sign an MSIX that upgrades the Microsoft Store package.
+
+## Run isolated beside an installed Lively
+
+Do not launch a development build against your live `%LOCALAPPDATA%\Lively Wallpaper` profile. Use `scripts/run-isolated.ps1` to start the core with `--no-desktop`, a fresh data folder, an empty wallpaper library, ordinary windows instead of Explorer attachment, and a private named pipe:
+
+```powershell
+pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi
+```
+
+Optional parameters: `-DataDirectory '<new-dir>'` (must not exist yet and must be outside `%LOCALAPPDATA%\Lively Wallpaper`) and `-Plan` (prints the launch configuration without starting processes or creating folders). The script prints the profile path and pipe name, leaves the profile on disk for inspection, and stops its UI and core processes when the core exits or on Ctrl+C.
+
+To reopen only the UI against that running isolated core from a second PowerShell window, set the printed values and start `Lively.UI.exe`:
+
+```powershell
+$env:LIVELY_DATA_DIR = '<printed-profile-dir>'
+$env:LIVELY_UI_TEST_PIPE = '<printed-pipe-name>'
+$env:LIVELY_UI_TEST_LIBRARY = Join-Path $env:LIVELY_DATA_DIR 'Library/wallpapers'
+& (Join-Path '<staged-dir>' 'Lively.UI.exe')
+```
+
+## Tests
+
+### Normal host checks
+
+These match `.github/workflows/ci.yml` and do not touch an installed Lively or the real desktop:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+python -m unittest discover -s bench -p "test_*.py" -v
+python -m unittest discover -s installer/tests -p "test_*.py" -v
+```
+
+### Opt-in tests
+
+Tests that spawn helper processes, open windows, play audio, or need external binaries or models are marked `#[ignore]` with the reason. Build workspace binaries and examples first:
+
+```powershell
+cargo build --workspace --bins --examples --locked
+```
+
+Common opt-in test commands:
+
+```powershell
+# Core RPC and process lifecycle tests
+cargo test -p lively-core --locked --test rpc -- --ignored --test-threads=1
+
+# First-run splash, preview window, debug log viewer, and screensaver dialog preview
+cargo test -p lively-core --locked --test startup first_run_shows_and_closes_splash_while_installing_bundle -- --ignored
+cargo test -p lively-core --locked --test windows wallpaper_preview_centers_on_ui_or_work_area -- --ignored
+cargo test -p lively-core --locked --test windows debug_log_viewer_single_instance_cap_and_live_append -- --ignored
+cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver_dialog -- --ignored
+
+# MiDaS depth model parity against upstream reference files
+pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination '<midas-dir>'
+$env:LIVELY_MIDAS_MODEL = Join-Path '<midas-dir>' 'model.onnx'
+cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1
+```
+
+Additional opt-in suites and their environment variables are listed in [ARCHITECTURE.md](ARCHITECTURE.md#opt-in-tests) (`lively-core` `web_real`, `web_e2e`, `web_close`, `web_input`, `native_media`; `lively-player-media` `native_players`; `lively-common` `upstream_metadata`; `lively-sysinfo` `hardware` and `audio`; and `lively-desktop` `supervised_create_real_workerw` for disposable Windows sessions only).
+
+### Windows Sandbox checks
+
+`scripts/run-sandbox-tests.ps1` maps a staged package read-only into Windows Sandbox, runs a guest verification script, verifies candidate SHA-256 hashes, and prints a pass/fail summary:
+
+```powershell
+# Default Sandbox suite (sandbox-verify.ps1)
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>'
+
+# Installer checks inside Sandbox
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -InstallerPath '<installer-path>' -VerifyScript sandbox-verify-part2-c.ps1
+
+# Script requiring sandbox_rpc.exe (build first with: cargo build -p lively-core --example sandbox_rpc --locked)
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -RpcToolPath 'target\debug\examples\sandbox_rpc.exe' -VerifyScript sandbox-verify-part2-d.ps1
+
+# Preview the generated .wsb manifest without starting Sandbox
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -Plan
+```
+
+All `scripts/run-sandbox-tests.ps1` parameters: `-PackageDirectory`, `-InstallerPath`, `-WebView2Path`, `-RpcToolPath`, `-OutputDirectory`, `-VerifyScript` (default `sandbox-verify.ps1`; also `sandbox-verify-part2.ps1`, `sandbox-verify-part2-b.ps1`, `sandbox-verify-part2-c.ps1`, `sandbox-verify-part2-d.ps1`, `sandbox-verify-part2-d2.ps1`, `sandbox-verify-win11.ps1`, `sandbox-verify-gsmtc.ps1`), `-Only`, `-ExpectedRows`, `-TimeoutSeconds` (default `300`), and `-Plan`.
+
+### Disposable VM checks
+
+The 8 remaining automated parity rows require disposable Windows 10 VMs under VMware Workstation (see [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md)). Create a VM with a `clean` snapshot and run a guest script:
+
+```powershell
+# Create a disposable Windows 10 VM with a 'clean' snapshot
+pwsh -File scripts/vm/new-vm.ps1 -Iso '<win10.iso>' -Directory '<vm-dir>'
+
+# Run clean-setup checks (INST-13, SCR2-09)
+pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-clean-setup.ps1 -Files '<out>\lively_installer.exe','<staged-dir>\Lively.scr','<dir>\sample.mp4' -OutputDirectory '<out-dir>'
+
+# Run MSIX checks (WEB-26, SCR2-08, PKG-02, PKG-03, PKG-05, PKG-08)
+pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-msix.ps1 -Files '<dir>\lively.msix','<dir>\lively-test.cer','<dir>\lively-test.pfx','<dir>\upstream.exe','<dir>\webview-offline.exe','<staged-dir>\Livelycu.exe','<staged-dir>\Lively.scr','installer\AppxManifest.xml','<dir>\sdk.zip' -OutputDirectory '<out-dir>'
+```
+
+Optional `scripts/vm/run-guest.ps1` parameters: `-Only`, `-Snapshot` (default `clean`), `-KeepRunning`, `-Reuse`, `-Displays` (default `0`), `-Minutes` (default `45`), and `-VMware`. Optional `scripts/vm/new-vm.ps1` parameters: `-MemoryMB` (default `4096`) and `-VMware`.
+
+For the 49 manual checks, see [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
+
+## Benchmarks
+
+The runtime performance comparison against upstream Lively 2.2.1.0 is not measured yet. See [bench/RESULTS.md](../bench/RESULTS.md) for current status and [bench/WHOLE_APP.md](../bench/WHOLE_APP.md) for the measurement workflow.
 
 ## Contributing
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) first.
-
-- The C# code in `src/` defines the behaviour. Read it before you port something,
-  and do not edit it.
-- Port behaviour, not bugs. Say so in the pull request when you differ from
-  upstream on purpose, and add it to ARCHITECTURE.md if a maintainer could trip over it.
-- Tests must not touch an installed Lively, its data folder, the registry Run keys
-  or the real wallpaper. Use temporary folders and private pipes. A test that needs
-  the real desktop is `#[ignore]`, with the reason.
-- Do not leave stubs, silent fallbacks or tests that assert nothing. Leave out what
-  does not work, and say so.
-- Every `unsafe` block has a `// SAFETY:` comment. Handles are closed by `Drop`.
-- Do not build or test while `bench/QUIET` exists: a measurement is running. A file
-  older than 25 minutes is left over and can be ignored.
-
-Before you open a pull request:
-
-```powershell
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for contribution rules and pre-PR checks. Tests must not touch an installed Lively, its data folder, the Windows Run keys, or the live desktop wallpaper; any test that needs the real desktop must stay `#[ignore]` with a reason.
