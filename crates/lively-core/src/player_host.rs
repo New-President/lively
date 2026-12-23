@@ -389,7 +389,7 @@ impl WebHost {
         }
         if kind == Some(5) {
             self.desired.remove(&id);
-            self.deadlines.remove(&id);
+            let loading = self.deadlines.remove(&id);
             if self.process.is_none() {
                 // Waiting for a restart: there is no instance to destroy.
                 self.unconfirmed.remove(&id);
@@ -397,7 +397,7 @@ impl WebHost {
                 return Ok(());
             }
             self.closing
-                .insert(id.clone(), Instant::now() + CLOSE_TIMEOUT);
+                .insert(id.clone(), close_deadline(loading, Instant::now()));
         }
         // A wallpaper that was given up has no instance to tell.
         let running = self.process.is_some() && self.desired.contains_key(&id);
@@ -540,7 +540,7 @@ impl WebHost {
         for id in late {
             self.closing.remove(&id);
             (self.emit)(
-                json!({"id":id,"close_failed":"player did not acknowledge teardown within five seconds"}),
+                json!({"id":id,"close_failed":"player did not acknowledge teardown in time"}),
             );
             self.unconfirmed.insert(id);
         }
@@ -625,13 +625,9 @@ impl WebHost {
             self.stop_if_idle().await?;
         }
         // The core is stopping. Give pending closes their answer, then end the host.
+        let latest = Instant::now() + CLOSE_TIMEOUT;
         while !self.session.ending() && !self.closing.is_empty() {
-            let due = self
-                .closing
-                .values()
-                .copied()
-                .min()
-                .unwrap_or_else(Instant::now);
+            let due = self.closing.values().copied().fold(latest, Instant::min);
             let Some(process) = self.process.as_mut() else {
                 break;
             };
@@ -649,9 +645,26 @@ impl WebHost {
     }
 }
 
+/// When a close that is asked for `now` counts as failed. A wallpaper that still loads
+/// (until `loading`) can only answer once WebView2 has finished starting it.
+fn close_deadline(loading: Option<Instant>, now: Instant) -> Instant {
+    let due = now + CLOSE_TIMEOUT;
+    loading.map_or(due, |loading| due.max(loading))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    // Setting another wallpaper right after a slow start showed an error message.
+    fn a_wallpaper_that_still_loads_has_its_loading_time_to_close() {
+        let now = Instant::now();
+        let after = |seconds| now + Duration::from_secs(seconds);
+        assert_eq!(close_deadline(None, now), after(5));
+        assert_eq!(close_deadline(Some(after(17)), now), after(17));
+        assert_eq!(close_deadline(Some(after(1)), now), after(5));
+    }
 
     #[test]
     // The shared web player is started without a console window.

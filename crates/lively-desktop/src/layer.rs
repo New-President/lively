@@ -272,21 +272,17 @@ impl WinDesktopLayer {
         let parent = HWND(selection.parent as *mut _);
         lively_common::platform::set_parent(surface.window, Some(parent))
             .map_err(|_| LayerError::WindowGone)?;
-        let mut points = [POINT {
-            x: area.x,
-            y: area.y,
-        }];
-        // SAFETY: points is a writable bounded slice; desktop and parent handles are borrowed.
-        unsafe {
-            windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(parent), &mut points);
-        }
+        // The parent covers the whole virtual screen, so its corner is that of the display
+        // list (`WinDesktopCore.cs:799-805`). Its window is not asked: after a display
+        // change Explorer moves it later than this runs, and would take the wallpapers along.
+        let origin = virtual_bounds(&self.displays).ok_or(LayerError::ScreenNotFound)?;
         // SAFETY: The caller explicitly requested placement of this wallpaper window.
         unsafe {
             SetWindowPos(
                 surface.window,
                 selection.insert_after.map(|h| HWND(h as *mut _)),
-                points[0].x,
-                points[0].y,
+                area.x - origin.x,
+                area.y - origin.y,
                 area.width,
                 area.height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,

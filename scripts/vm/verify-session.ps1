@@ -28,6 +28,12 @@ public static class Session {
         if (!WTSQuerySessionInformationW(IntPtr.Zero, -1, 25, out p, out n)) throw new Exception("WTSQuerySessionInformation failed");
         try { return Marshal.ReadInt32(p, 16) == 0; } finally { WTSFreeMemory(p); }
     }
+    /// When Windows last told the programs of this session that it is unlocked, which is later than the flag above.
+    public static DateTime Told = DateTime.MinValue;
+    public static void Listen() {
+        var t = new System.Threading.Thread(() => Microsoft.Win32.SystemEvents.SessionSwitch += (o, e) => { if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Told = DateTime.Now; });
+        t.SetApartmentState(System.Threading.ApartmentState.MTA); t.Start(); t.Join();
+    }
 }
 "@
 
@@ -69,7 +75,8 @@ function Get-MpvProperty {
             $line = $reader.ReadLineAsync()
             if (-not $line.Wait(3000)) { break }
             $answer = $line.Result | ConvertFrom-Json
-            if ($answer.PSObject.Properties['request_id'] -and $answer.request_id -eq 77) { return $answer.data }
+            # While a file loads mpv answers without a value: 'property unavailable'.
+            if ($answer.PSObject.Properties['request_id'] -and $answer.request_id -eq 77) { if ($answer.PSObject.Properties['data']) { return $answer.data }; return $null }
         }
         throw "mpv did not answer for $Name"
     } finally { $pipe.Dispose() }
@@ -82,10 +89,13 @@ function Get-Bars {
         [pscustomobject]@{ Window = $bar; X = [int]($r.Left + ($r.Right - $r.Left) * 0.58); Y = [int](($r.Top + $r.Bottom) / 2); Above = $r.Top - 6 }
     }
 }
+# Read from a picture of the whole screen: of a small area Windows blurs only what lies inside it, so that a
+# strip of 160x1 pixels has other colours than the acrylic a user sees (range 57 instead of 11, TASK-09).
 function Get-Row {
     param([int]$X, [int]$Y, [int]$Width = 160)
-    $bmp = Get-Screen $X $Y $Width 1
-    $row = @(foreach ($i in 0..($Width - 1)) { $p = $bmp.GetPixel($i, 0); , @([int]$p.R, [int]$p.G, [int]$p.B) })
+    $left = [Guest]::GetSystemMetrics(76); $top = [Guest]::GetSystemMetrics(77)
+    $bmp = Get-Screen $left $top ([Guest]::GetSystemMetrics(78)) ([Guest]::GetSystemMetrics(79))
+    $row = @(foreach ($i in 0..($Width - 1)) { $p = $bmp.GetPixel($X - $left + $i, $Y - $top); , @([int]$p.R, [int]$p.G, [int]$p.B) })
     $bmp.Dispose()
     return , $row
 }
@@ -151,6 +161,7 @@ try {
         foreach ($one in $m) { if ($Page -ne $grey -and $one.Above.Range -lt 200) { throw "The page shows no stripes above the taskbar: $($one.Above.Text)" } }
         return , $m
     }
+    [Session]::Listen()
     Invoke-Check 'TASK-04' {
         $plain = Get-Look $fine 0
         if ($plain[0].Bar.Contrast -gt 25) { throw "The normal taskbar already shows the page: $($plain[0].Bar.Text)" }
@@ -206,6 +217,12 @@ try {
         $text = foreach ($p in @($orange, @(230, 120, 20)), @($blue, @(20, 60, 220))) {
             $solid = Get-Look $p[0] 5
             $tinted = Get-Look $p[0] 6
+            # Kept as proof of the note at Get-Row: the same pixels, taken as a strip.
+            $strips = foreach ($b in @(Get-Bars)) {
+                $bmp = Get-Screen $b.X $b.Y 160 1
+                (Measure-Row @(foreach ($i in 0..159) { $q = $bmp.GetPixel($i, 0); , @([int]$q.R, [int]$q.G, [int]$q.B) })).Text; $bmp.Dispose()
+            }
+            Write-Host "the same as strips of 160x1: $($strips -join ' | ')"
             $clean = Get-Look $p[0] 3
             $average = Get-PageAverage $p[1]
             foreach ($i in 0..($tinted.Count - 1)) {
@@ -248,6 +265,7 @@ try {
         Lock-Session
         $null = Wait-Cond 'the player to pause' { Get-MpvProperty 'pause' } -Seconds 6
         $first = Get-MpvProperty 'time-pos'; Start-Sleep -Seconds 2; $second = Get-MpvProperty 'time-pos'
+        if ($null -eq $first -or $null -eq $second) { throw 'mpv tells no position while the session is locked' }
         if ($first -ne $second) { throw "The video ran on from $first to $second" }
         Unlock-Session
         $null = Wait-Cond 'the player to go on' { (Get-MpvProperty 'pause') -eq $false } -Seconds 6
@@ -259,24 +277,32 @@ try {
         $null = Start-Lively @{ IsRestartAfterLockscreen = $false }
         Invoke-Cli @('setwp', '--file', $clip)
         $old = Wait-Cond 'mpv' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 40
-        # The core restarts a crashed player three times, after 1, 2 and 4 s. Then it is really gone.
-        $kills = 0; $until = [DateTime]::Now.AddSeconds(50); $quiet = [Diagnostics.Stopwatch]::StartNew()
-        while ($quiet.Elapsed.TotalSeconds -lt 9) {
-            $now = @(Get-Process mpv -ErrorAction SilentlyContinue)
-            if ($now) { Start-Sleep -Milliseconds 700; $now | Stop-Process -Force -ErrorAction SilentlyContinue; $kills++; $quiet.Restart() }
-            if ([DateTime]::Now -gt $until) { throw "The player still came back after $kills kills" }
-            Start-Sleep -Milliseconds 100
+        # Three times, because one slow start on a busy computer proves nothing.
+        $delays = foreach ($round in 1..3) {
+            # The core restarts a crashed player three times, after 1, 2 and 4 s. Then it is really gone.
+            $kills = 0; $until = [DateTime]::Now.AddSeconds(50); $quiet = [Diagnostics.Stopwatch]::StartNew()
+            while ($quiet.Elapsed.TotalSeconds -lt 9) {
+                $now = @(Get-Process mpv -ErrorAction SilentlyContinue)
+                if ($now) { Start-Sleep -Milliseconds 700; $now | Stop-Process -Force -ErrorAction SilentlyContinue; $kills++; $quiet.Restart() }
+                if ([DateTime]::Now -gt $until) { throw "The player still came back after $kills kills" }
+                Start-Sleep -Milliseconds 100
+            }
+            Lock-Session
+            Start-Sleep -Seconds 3
+            if (Get-Process mpv -ErrorAction SilentlyContinue) { throw 'The player came back while the session was locked' }
+            [Session]::Told = [DateTime]::MinValue
+            Unlock-Session
+            $open = [DateTime]::Now
+            $new = Wait-Cond 'the player to come back' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 30 -PollMs 30
+            $start = $new.StartTime
+            $told = Wait-Cond 'the message about unlocking' { if ([Session]::Told -ne [DateTime]::MinValue) { [Session]::Told } } -Seconds 10
+            Write-Host "DESK-15 round $round`: ended $kills times, open $($open.ToString('HH:mm:ss.fff')), told $($told.ToString('HH:mm:ss.fff')), player $($start.ToString('HH:mm:ss.fff'))"
+            # mpv opens its pipe a moment after it has started.
+            $null = Wait-Cond 'the video to play' { try { (Get-MpvProperty 'time-pos') -gt 0 } catch { $false } } -Seconds 20
+            [Math]::Round(($start - $told).TotalSeconds, 2)
         }
-        Lock-Session
-        Start-Sleep -Seconds 3
-        if (Get-Process mpv -ErrorAction SilentlyContinue) { throw 'The player came back while the session was locked' }
-        Unlock-Session
-        $unlocked = [DateTime]::Now
-        $new = Wait-Cond 'the player to come back' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 20 -PollMs 30
-        $delay = [Math]::Round(($new.StartTime - $unlocked).TotalSeconds, 2)
-        if ($delay -lt 0.6 -or $delay -gt 4) { throw "It came back $delay s after unlocking" }
-        $null = Wait-Cond 'the video to play' { (Get-MpvProperty 'time-pos') -gt 0 } -Seconds 20
-        "Ended $kills times, the player stayed away for 9 s before and 3 s during the lock, and came back $delay s after unlocking"
+        if (@($delays | Where-Object { $_ -lt 0.6 -or $_ -gt 4 }).Count) { throw "It came back $($delays -join ', ') s after Windows reported the unlocking" }
+        "Three times the player stayed away for 9 s before and 3 s during the lock, and came back $($delays -join ', ') s after Windows reported the unlocking"
     }
     # Stops the screensaver as a user does: by moving the mouse.
     function Invoke-Saver {

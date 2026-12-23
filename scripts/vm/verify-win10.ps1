@@ -58,19 +58,7 @@ function Compare-Rects {
 }
 
 try {
-    function Get-InstalledApp {
-        Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-            ForEach-Object { $_.GetValue('Inno Setup: App Path') } | Where-Object { $_ -and (Test-Path (Join-Path $_ 'Lively.exe')) } | Select-Object -First 1
-    }
-    $app = Get-InstalledApp
-    if (-not $app) {
-        $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
-        if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
-        $app = Get-InstalledApp
-    }
-    if (-not $app) { throw 'Setup left no installed app' }
-    $script:Core = Join-Path $app 'Lively.exe'
-    $script:Cli = Join-Path $app 'Livelycu.exe'
+    Install-Candidate $InputDirectory
     Stop-Lively
 
     # Two displays, the secondary one left of the primary.

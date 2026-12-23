@@ -33,11 +33,11 @@ interface ISessions { int Count(out int n); int Get(int i, [MarshalAs(UnmanagedT
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")]
 interface IControl { int State(out int s); int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int Pid(out uint p); }
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8")]
-interface IVolume { int Set(float v, ref Guid c); int Get(out float v); int SetMute(bool m, ref Guid c); int GetMute(out bool m); }
+interface IVolume { int Set(float v, ref Guid c); int Get(out float v); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid c); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")]
 interface IMeter { int Peak(out float p); }
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
-interface IEndpoint { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int SetMute(bool m, ref Guid c); }
+interface IEndpoint { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid c); }
 public class Session { public uint Pid; public float Volume, Peak; public bool Mute; public int State; }
 public static class Audio {
     static object Open(string id) {
@@ -88,14 +88,15 @@ function Invoke-Page {
     if (-not $page) { throw 'The player shows no page' }
     $socket = [Net.WebSockets.ClientWebSocket]::new(); $stop = [Threading.CancellationTokenSource]::new($Seconds * 1000)
     try {
-        $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl, $stop.Token).GetAwaiter().GetResult()
+        $null = $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl, $stop.Token).GetAwaiter().GetResult()
         $ask = @{ id = 1; method = $Method; params = $(if ($Script) { @{ expression = $Script; returnByValue = $true; awaitPromise = $true } } else { @{} }) } | ConvertTo-Json -Depth 5 -Compress
         $null = $socket.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($ask)), 'Text', $true, $stop.Token).GetAwaiter().GetResult()
         $buffer = [byte[]]::new(65536); $text = ''
         do { $got = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $stop.Token).GetAwaiter().GetResult(); $text += [Text.Encoding]::UTF8.GetString($buffer, 0, $got.Count) } until ($got.EndOfMessage)
         $answer = $text | ConvertFrom-Json
-        if ($answer.result.exceptionDetails) { throw "The page answered: $($answer.result.exceptionDetails.exception.description)" }
-        return $answer.result.result.value
+        if ($answer.PSObject.Properties['error']) { throw "The browser answered: $($answer.error.message)" }
+        if ($answer.result.PSObject.Properties['exceptionDetails']) { throw "The page answered: $($answer.result.exceptionDetails.exception.description)" }
+        if ($answer.result.PSObject.Properties['result'] -and $answer.result.result.PSObject.Properties['value']) { return $answer.result.result.value }
     } finally { $socket.Dispose(); $stop.Dispose() }
 }
 function Start-Site {
@@ -103,12 +104,16 @@ function Start-Site {
     Stop-Lively
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort"
     $null = Start-Lively @{ AudioVolumeGlobal = 75 }
-    Invoke-Cli @('setwp', '--file', $Url)
-    $null = Wait-Cond 'the page' { try { (Invoke-Page 'document.readyState') -eq 'complete' } catch { $script:Why = "$_" } } -Seconds 60 -PollMs 1000
+    # The command line takes files and folders only, as the original's does. This is what the library keeps for a link.
+    $site = Join-Path $script:Library 'wallpapers\site'; $null = New-Item -ItemType Directory -Path $site -Force
+    [IO.File]::WriteAllText("$site\LivelyInfo.json", (@{ AppVersion = '1.0.0.0'; Title = 'site'; Thumbnail = ''; Preview = ''; Desc = ''; Author = ''; License = ''; Contact = ''; Type = 3; FileName = $Url; IsAbsolutePath = $true; Arguments = '' } | ConvertTo-Json))
+    Invoke-Cli @('setwp', '--file', $site)
+    $script:Why = ''
+    try { $null = Wait-Cond 'the page' { try { (Invoke-Page 'document.readyState') -eq 'complete' } catch { $script:Why = "$_" } } -Seconds 60 -PollMs 1000 } catch { throw "$_ ($script:Why)" }
     $line = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*--autoplay-policy*' -and $_.CommandLine -notlike '*--type=*' })[0].CommandLine
     if ($line -notlike '*HardwareMediaKeyHandling*') { throw "The app's own browser arguments are gone: $line" }
 }
-function Test-Internet { param([string]$Url) try { $null = Invoke-WebRequest $Url -UseBasicParsing -TimeoutSec 25; $true } catch { if ($_.Exception.Response) { $true } else { $false } } }
+function Test-Internet { param([string]$Url) try { $null = Invoke-WebRequest $Url -UseBasicParsing -TimeoutSec 25; $true } catch { $_.Exception -is [Net.WebException] -and $null -ne $_.Exception.Response } }
 
 try {
     Install-Candidate $InputDirectory
@@ -116,6 +121,8 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
     [Audio]::MuteSpeakers()
     Start-EventServer
+    # WebView2 itself listens on the network for some sites; Windows' question about it would cover the wallpaper.
+    Start-Process netsh.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList 'advfirewall set allprofiles settings inboundusernotification disable'
     $null = New-Item -ItemType Directory -Path "$script:Library\wallpapers" -Force
 
     Invoke-Check 'APP-06' {
@@ -132,11 +139,12 @@ static class Program { [STAThread] static void Main() {
         [IO.File]::WriteAllText("$dir\LivelyInfo.json", (@{ AppVersion = '1.0.0.0'; Title = 'sounding'; Thumbnail = ''; Preview = ''; Desc = ''; Author = ''; License = ''; Contact = ''; Type = 0; FileName = 'sounding.exe'; IsAbsolutePath = $false; Arguments = '' } | ConvertTo-Json))
         $null = Start-Lively @{ AudioVolumeGlobal = 60 }
         Invoke-Cli @('setwp', '--file', $dir)
-        $id = Wait-Cond 'the program' { (Get-Process sounding -ErrorAction SilentlyContinue).Id } -Seconds 30
+        $id = Wait-Cond 'the program' { @(Get-Process sounding -ErrorAction SilentlyContinue | ForEach-Object Id)[0] } -Seconds 30
         $null = Wait-Cond "the program's audio session" { @([Audio]::Sessions() | Where-Object Pid -EQ $id).Count } -Seconds 20
         $text = foreach ($value in 80, 25, 0, 100) {
-            Set-Number 'AudioVolumeGlobal' $value
-            try { $null = Wait-Cond 'the mixer' { $script:Now = @([Audio]::Sessions() | Where-Object Pid -EQ $id)[0].Volume; [Math]::Abs($script:Now - $value / 100) -lt 0.006 } -Seconds 10 }
+            Invoke-Cli @('app', '--volume', "$value")
+            $script:Now = -1
+            try { $null = Wait-Cond 'the mixer' { foreach ($s in [Audio]::Sessions()) { if ($s.Pid -eq $id) { $script:Now = $s.Volume } }; [Math]::Abs($script:Now - $value / 100) -lt 0.006 } -Seconds 10 }
             catch { throw "Volume $value`: the program's session is at $script:Now" }
             "$value -> $([Math]::Round($script:Now, 2)) (peak $(Get-Peak $id 1.5))"
         }
@@ -205,10 +213,12 @@ static class Program { [STAThread] static void Main() {
         if ($canvas -eq '[]') { throw "No canvas; title '$title', text: $(Invoke-Page 'document.body.innerText.slice(0, 200)')" }
         $bar = Invoke-Page '(() => { const b = document.querySelector("#playerBar"); if (!b) return "absent"; const r = b.getBoundingClientRect(); return getComputedStyle(b).display == "none" || getComputedStyle(b).visibility == "hidden" || r.height == 0 || r.top >= innerHeight ? "hidden" : "visible " + r.top + " " + r.height })()'
         if ($bar -like 'visible*') { throw "The control bar is $bar" }
-        $seen = @{}; foreach ($i in 1..12) { $seen[(Get-Color 500 420 4) -join ','] = 1; Start-Sleep -Milliseconds 250 }
-        if ($seen.Count -lt 4) { throw "The shader does not move: $($seen.Keys -join ' ')" }
+        # Without a real graphics card the shader takes a while to start.
+        try { $null = Wait-Cond 'movement' { $script:Seen = @{}; foreach ($i in 1..12) { $script:Seen[(Get-Color 500 420 4) -join ','] = 1; Start-Sleep -Milliseconds 250 }; $script:Seen.Count -ge 4 } -Seconds 40 }
+        catch { throw "The shader does not move: $($script:Seen.Keys -join ' '); title '$title', canvas $canvas, the page says: $(Invoke-Page 'document.body.innerText.slice(0, 200)')" }
+        Save-Screen 'shadertoy-moving'
         $peak = Get-Peak (Get-WebIds); if ($peak -gt 0) { throw "It sounds ($peak)" }
-        "$url, title '$title', canvas $canvas, control bar $bar, $($seen.Count) different colours at one place in 3 s, no sound"
+        "$url, title '$title', canvas $canvas, control bar $bar, $($script:Seen.Count) different colours at one place in 3 s, no sound"
     }
 
     $video = 'JSON.stringify((v => v && { paused: v.paused, time: v.currentTime, length: v.duration, ready: v.readyState, muted: v.muted })(document.querySelector("video")))'
@@ -231,28 +241,31 @@ static class Program { [STAThread] static void Main() {
         $referrer = Invoke-Page 'document.referrer'
         # It starts again by itself.
         $last = (Get-Video).time; $again = $null; $until = [DateTime]::Now.AddSeconds(50)
-        while ([DateTime]::Now -lt $until -and $null -eq $again) { Start-Sleep -Milliseconds 700; $v = Get-Video; if ($v.time -lt $last - 5) { $again = "$([Math]::Round($last, 1)) s to $([Math]::Round($v.time, 1)) s" }; $last = $v.time }
+        while ([DateTime]::Now -lt $until -and $null -eq $again) { Start-Sleep -Milliseconds 700; $v = Get-Video; if (-not $v) { continue }; if ($v.time -lt $last - 5) { $again = "$([Math]::Round($last, 1)) s to $([Math]::Round($v.time, 1)) s" }; $last = $v.time }
         if (-not $again) { throw "It did not start again; now at $last" }
         "$url played by itself, controls hidden, no error, referrer '$referrer', went from $again of $([Math]::Round((Get-Video).length, 1)) s"
     }
     Invoke-Check 'WEB-17' {
         Open-Video
-        $settings = Get-Content -LiteralPath "$script:Data\Settings.json" -Raw | ConvertFrom-Json
         $loud = Get-Peak (Get-WebIds) 4
         if ($loud -le 0) { throw "The video makes no sound before pausing ($loud)" }
         Invoke-Cli @('app', '--play', 'false'); Start-Sleep -Seconds 3
         $silent = Get-Peak (Get-WebIds) 4
         # The page's own processes may be suspended while paused, and then answer only afterwards.
-        $during = try { $v = Get-Video; "paused $($v.paused) at $([Math]::Round($v.time, 2))" } catch { 'the page is suspended' }
+        $still = $null; $why = ''
+        try { $still = Get-Video } catch { $why = "$_" }
+        $during = if ($still) { "video paused $($still.paused) at $([Math]::Round($still.time, 2)) s" } else { "the page does not answer ($why)" }
         if ($silent -gt 0.001) { throw "Paused, but the sound goes on: $silent (before $loud); $during" }
-        if ($during -like 'paused False*') { throw "Only the rendering stopped: $during" }
-        $before = $v.time; Start-Sleep -Seconds 4
-        if ($during -like 'paused*' -and [Math]::Abs((Get-Video).time - $before) -gt 0.05) { throw 'The video time goes on' }
+        if ($still) {
+            if (-not $still.paused) { throw "Only the rendering stopped: $during" }
+            Start-Sleep -Seconds 4
+            if ([Math]::Abs((Get-Video).time - $still.time) -gt 0.05) { throw 'The video time goes on' }
+        }
         Invoke-Cli @('app', '--play', 'true')
-        $null = Wait-Cond 'the video to go on' { -not (Get-Video).paused } -Seconds 15
+        $null = Wait-Cond 'the video to go on' { try { $v = Get-Video; $v -and -not $v.paused } catch { $false } } -Seconds 30 -PollMs 500
         $again = Get-Peak (Get-WebIds) 4
         if ($again -le 0) { throw 'It stayed silent after resuming' }
-        "Peak $loud while playing; paused: $silent, $during; resumed: $again (PauseWebMedia setting: $($settings.PauseWebMedia))"
+        "Peak $loud while playing; paused: $silent, $during; resumed: $again"
     }
 } catch {
     Save-Screen 'fatal'

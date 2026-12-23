@@ -13,6 +13,7 @@ public struct Rect {
     public int Left, Top, Right, Bottom;
     public override string ToString() { return Left + "," + Top + " " + (Right - Left) + "x" + (Bottom - Top); }
 }
+public class Display { public string Name; public bool Primary; public Rect Bounds, Work; }
 public static class Guest {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     delegate bool MonitorProc(IntPtr m, IntPtr dc, ref Rect r, IntPtr l);
@@ -33,6 +34,8 @@ public static class Guest {
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc p, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MonitorInfo { public int Size; public Rect Bounds, Work; public uint Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr m, ref MonitorInfo i);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string d, uint i, ref Device o, uint f);
@@ -46,7 +49,9 @@ public static class Guest {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, StringBuilder s, int n, uint f);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
     [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint i, out Rect r);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")] static extern IntPtr FindWindowRaw(string c, string t);
+    /// PowerShell hands over $null as an empty text, which would find only windows without a title.
+    public static IntPtr FindWindowW(string c, string t) { return FindWindowRaw(c, String.IsNullOrEmpty(t) ? null : t); }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
     /// The real parent; GetParent gives the owner for the players' popup-style windows.
@@ -89,6 +94,16 @@ public static class Guest {
     public static Rect[] Monitors() {
         var l = new List<Rect>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref Rect r, IntPtr x) => { l.Add(r); return true; }, IntPtr.Zero);
+        return l.ToArray();
+    }
+    /// The displays as they are now. Windows Forms' Screen keeps an old list until its thread reads messages.
+    public static Display[] Displays() {
+        var l = new List<Display>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref Rect r, IntPtr x) => {
+            var i = new MonitorInfo(); i.Size = Marshal.SizeOf(typeof(MonitorInfo));
+            if (GetMonitorInfoW(m, ref i)) l.Add(new Display { Name = i.Name, Primary = (i.Flags & 1) != 0, Bounds = i.Bounds, Work = i.Work });
+            return true;
+        }, IntPtr.Zero);
         return l.ToArray();
     }
     /// Places the named displays; null when Windows accepted it.
@@ -203,6 +218,17 @@ function Request-Host {
 function Stop-EdgeUpdate {
     Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c reg add HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate /v UpdateDefault /t REG_DWORD /d 0 /f & taskkill /f /im MicrosoftEdgeUpdate.exe /im MicrosoftEdge_X64*'
 }
+# Setup downloads the WebView2 runtime when it is missing, which can take ten minutes. With
+# webview-offline.exe among the inputs it is there already; verify-clean-setup.ps1 never does this.
+function Install-WebViewOffline {
+    param([string]$InputDirectory)
+    $file = Join-Path $InputDirectory 'webview-offline.exe'
+    $places = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe", "$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe"
+    if (-not (Test-Path -LiteralPath $file) -or (Test-Path -Path $places) -contains $true) { return }
+    Stop-EdgeUpdate
+    $setup = Start-Process -FilePath $file -ArgumentList '/silent /install' -PassThru -Wait
+    $null = Wait-Cond "the WebView2 runtime (its setup ended with $($setup.ExitCode))" { (Test-Path -Path $places) -contains $true } -Seconds 240 -PollMs 1000
+}
 # Install the candidate if it is not there yet, and find its programs.
 function Install-Candidate {
     param([string]$InputDirectory)
@@ -213,12 +239,20 @@ function Install-Candidate {
     $app = & $find
     if (-not $app) {
         Stop-EdgeUpdate
+        Install-WebViewOffline $InputDirectory
         $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
         if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
         $app = & $find
     }
     if (-not $app) { throw 'Setup left no installed app' }
     $script:Core = Join-Path $app 'Lively.exe'
+    # A core built after the candidate, to try a fix before the next one; the results name its hash.
+    $newer = Join-Path $InputDirectory 'Lively.exe'
+    if (Test-Path -LiteralPath $newer) {
+        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y `"$newer`" `"$script:Core`""
+        if ((Get-FileHash -LiteralPath $newer).Hash -ne (Get-FileHash -LiteralPath $script:Core).Hash) { throw 'The newer core was not put in place' }
+        Write-Host 'The installed core was replaced by a newer one'
+    }
     $script:Cli = Join-Path $app 'Livelycu.exe'
 }
 # Lay out the virtual displays: each is 'x y width height', the primary one at 0 0 first.
@@ -376,7 +410,7 @@ function Write-GuestResults {
     [ordered]@{
         completed_at = [DateTimeOffset]::UtcNow.ToString('o')
         os           = [string](Get-CimInstance Win32_OperatingSystem).Version
-        core_sha256  = $(if (Test-Path $script:Core) { (Get-FileHash $script:Core).Hash.ToLowerInvariant() })
+        core_sha256  = $(if ($script:Core -and (Test-Path -LiteralPath $script:Core)) { (Get-FileHash -LiteralPath $script:Core).Hash.ToLowerInvariant() })
         results      = @($script:Results)
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $script:OutputDirectory 'results.json') -Encoding UTF8
 }
