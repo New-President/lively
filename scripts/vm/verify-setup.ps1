@@ -9,6 +9,7 @@ appicon.ico (crates/lively-shell/assets).
 #>
 param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
 . (Join-Path $PSScriptRoot 'guest-common.ps1')
+. (Join-Path $PSScriptRoot 'sandbox-common.ps1')
 if ($env:COMPUTERNAME -ne 'LIVELYTEST') { throw 'Run this only inside the test VM.' }
 $script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $script:Data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
@@ -73,11 +74,26 @@ function Save-Window {
     $r = [Guest]::RectOf($Window); $b = Get-Screen $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top)
     $b.Save((Join-Path $OutputDirectory "$Name.png")); return $b
 }
+# Started without a word about it, Setup first asks for whom to install. Gives the dialog's texts and
+# answers "for me only" with a click; the wizard has to follow. Everything else here uses /CURRENTUSER.
+function Get-ModeDialog {
+    param([string]$Setup)
+    Stop-Setup
+    $null = Start-Process -FilePath (Join-Path $InputDirectory $Setup) -ArgumentList '/LANG=english' -PassThru
+    $dialog = Find-Window '#32770'
+    $link = Wait-Cond "the choice of the install mode in $Setup" { Get-LivelyUiaNodes -Hwnd $dialog | Where-Object { $_.Name -like 'Install for me only*' -and $_.Rect.Width -gt 100 } | Select-Object -First 1 }
+    $texts = @(Get-LivelyUiaTexts -Hwnd $dialog)
+    $null = Save-Window $dialog "mode-$Setup"
+    [Guest]::ClickAt([int]($link.Rect.X + $link.Rect.Width / 2), [int]($link.Rect.Y + $link.Rect.Height / 2))
+    $null = Find-Window 'TWizardForm'
+    Stop-Setup
+    return ($texts -join ' | ')
+}
 # Walk from Welcome to the page before copying, with Next. Gives each page's texts.
 function Get-Pages {
     param([string]$Setup, [string]$Language, [string]$Label)
     Stop-Setup
-    $null = Start-Process -FilePath (Join-Path $InputDirectory $Setup) -ArgumentList "/LANG=$Language" -PassThru
+    $null = Start-Process -FilePath (Join-Path $InputDirectory $Setup) -ArgumentList "/CURRENTUSER /LANG=$Language" -PassThru
     $window = Find-Window 'TWizardForm'
     $pages = [Collections.Generic.List[object]]::new()
     foreach ($step in 0..9) {
@@ -123,6 +139,8 @@ function Get-Difference {
 
 try {
     Invoke-Check 'INST-06' {
+        $mode = Get-ModeDialog 'lively_installer.exe'; $theirMode = Get-ModeDialog 'upstream.exe'
+        if ($mode -ne $theirMode) { throw "The install mode dialog says '$mode', the original's '$theirMode'" }
         $c = Compare-Pages 'english'
         $first = $c.OurText[0]
         if ($first -notmatch 'Welcome') { throw "The first page is: $first" }
@@ -136,12 +154,12 @@ try {
         $large = Get-Difference $a $b 20 60 120 200
         $small = Get-Difference $c.Ours[2].Image $c.Theirs[2].Image ($a.Width - 60) 36 40 40
         if ($large -gt 3 -or $small -gt 3) { throw "The pictures differ from the original's: large $large, small $small of 255" }
-        "English: $($c.Ours.Count) pages as in the original, Welcome first, a licence page, no program-group page; the wizard pictures match the original's (difference $large and $small of 255)"
+        "English: first the original's question for whom to install, then $($c.Ours.Count) pages as in the original, Welcome first, a licence page, no program-group page; the wizard pictures match the original's (difference $large and $small of 255)"
     }
     Invoke-Check 'INST-07' {
         $lists = foreach ($setup in 'lively_installer.exe', 'upstream.exe') {
             Stop-Setup
-            $null = Start-Process -FilePath (Join-Path $InputDirectory $setup) -PassThru
+            $null = Start-Process -FilePath (Join-Path $InputDirectory $setup) -ArgumentList '/CURRENTUSER' -PassThru
             $dialog = Find-Window 'TSelectLanguageForm'
             $combo = @(Get-Controls $dialog | Where-Object Class -EQ 'TNewComboBox')[0]
             $null = Save-Window $dialog "languages-$setup"
@@ -151,7 +169,7 @@ try {
         # Pick two in the dialog, as a user does.
         $picked = foreach ($index in @([Array]::IndexOf($lists[0], 'Deutsch'), ($lists[0].Count - 4))) {
             Stop-Setup
-            $null = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -PassThru
+            $null = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/CURRENTUSER' -PassThru
             $dialog = Find-Window 'TSelectLanguageForm'
             $controls = @(Get-Controls $dialog)
             [Wizard]::Choose(@($controls | Where-Object Class -EQ 'TNewComboBox')[0].Handle, $index)
@@ -230,7 +248,9 @@ try {
             if ($asked -ne $want) { throw "$language asks '$asked', expected '$want'" }
             # 7 is No.
             if ([Wizard]::DefaultButton($question) -ne 7) { throw "$language`: the default button is $([Wizard]::DefaultButton($question)), not No" }
-            $null = [Wizard]::SetForegroundWindow($question)
+            # A click on its title puts the question in front, so that Enter goes there.
+            $r = [Guest]::RectOf($question); [Guest]::ClickAt([int](($r.Left + $r.Right) / 2), $r.Top + 14); Start-Sleep -Milliseconds 300
+            if ([Guest]::GetForegroundWindow() -ne $question) { throw "$language`: the question is not in front" }
             [Guest]::Press(0x0D, $false, $false); [Guest]::Press(0x0D, $false, $true)
             # Then "was removed": any button.
             $done = Wait-Cond 'the last message' { @([Guest]::TopLevel(0, '#32770') | Where-Object { $_ -ne $question -and [Guest]::IsWindowVisible($_) })[0] } -Seconds 60
