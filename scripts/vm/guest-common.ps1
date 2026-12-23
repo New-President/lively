@@ -1,6 +1,7 @@
 # Shared by the checks that run inside the disposable test VM (Windows PowerShell 5.1).
 $ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
+# Not Latest: that also refuses @(...)[0] of nothing, which the checks wait on.
+Set-StrictMode -Version 2.0
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @"
@@ -119,6 +120,10 @@ public static class Guest {
         var i = new Input[1]; i[0].Type = 1; i[0].K.Vk = vk; i[0].K.Scan = (ushort)MapVirtualKeyW(vk, 0);
         i[0].K.Flags = (extended ? 1u : 0) | (up ? 2u : 0);
         if (SendInput(1, i, Marshal.SizeOf(typeof(Input))) != 1) throw new Exception("SendInput failed");
+    }
+    /// SetCursorPos alone does not reach programs that follow the mouse itself.
+    public static void MoveTo(int x, int y) {
+        SetCursorPos(x, y); mouse_event(1, 1, 0, 0, IntPtr.Zero); mouse_event(1, -1, 0, 0, IntPtr.Zero); SetCursorPos(x, y);
     }
     public static void ClickAt(int x, int y) {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(80);
@@ -331,6 +336,8 @@ function Start-Lively {
     $all = @{
         IsFirstRun = $false; WallpaperDir = $script:Library; SysTrayIcon = $true; Startup = $false
         AppFocusPause = 1; AppFullscreenPause = 1; RemoteDesktopPause = 1; DesktopAutoWallpaper = $false
+        # As if the other built-in wallpapers were there: no download in the middle of a check.
+        WallpaperBundleVersion = 1000
     }
     foreach ($k in $Settings.Keys) { $all[$k] = $Settings[$k] }
     # The settings are read at the start only.

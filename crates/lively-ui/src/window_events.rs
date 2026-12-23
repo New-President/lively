@@ -119,23 +119,29 @@ pub fn watch(window: &MainWindow, app: &App) {
     });
 }
 
-/// Whether a wallpaper started that was not in the last list, for the control-panel button's
-/// hop (UI-09). Not for one wallpaper duplicated on several displays, as upstream, and not in
-/// the lite interface.
-pub fn started(state: &State, running: &[lively_ipc::desktop::GetWallpapersResponse]) -> bool {
+/// Whether the active wallpapers changed, for the control-panel button's hop (UI-09).
+/// Matches upstream: bounces on every change (start, replace, close) except in duplicate mode
+/// with two or more wallpapers, and not on the initial read or in the lite interface.
+pub fn changed(state: &State, running: &[lively_ipc::desktop::GetWallpapersResponse]) -> bool {
     let same = |a: &lively_ipc::desktop::GetWallpapersResponse,
                 b: &lively_ipc::desktop::GetWallpapersResponse| {
         a.lively_info_path == b.lively_info_path
             && a.screen.as_ref().map(|screen| &screen.device_id)
                 == b.screen.as_ref().map(|screen| &screen.device_id)
     };
+    let differs = running.len() != state.running.len()
+        || running
+            .iter()
+            .any(|new| !state.running.iter().any(|old| same(old, new)))
+        || state
+            .running
+            .iter()
+            .any(|old| !running.iter().any(|new| same(old, new)));
     state.running_read
         && state.settings.ui_mode.0 == UI_MODE_NORMAL
         && !(state.settings.wallpaper_arrangement == lively_models::WallpaperArrangement::duplicate
-            && running.len() > 1)
-        && running
-            .iter()
-            .any(|new| !state.running.iter().any(|old| same(old, new)))
+            && running.len() >= 2)
+        && differs
 }
 
 /// The control-panel badge and the marked tiles (UI-09, LIB-43).

@@ -682,6 +682,7 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | windows_x86_64_msvc 0.48.5 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | windows_x86_64_msvc 0.52.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | winit 0.30.13 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| winresource 0.1.34 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | winnow 1.0.5 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | write-fonts 0.50.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | writeable 0.6.4 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |

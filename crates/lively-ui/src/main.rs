@@ -69,7 +69,7 @@ struct State {
     /// read that was under way when the flag was stored can bring the old value back, so the
     /// window also remembers by itself.
     control_panel_tip_shown: bool,
-    /// The running wallpapers were read once: later ones have just started.
+    /// The running wallpapers were read once: later changes bounce the control-panel button.
     running_read: bool,
     rules: lively_ipc::settings::AppRulesSettings,
     rules_ready: bool,
@@ -583,12 +583,12 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
         Reply::Edited(entry) => show_saved(app, ui, entry),
         Reply::Running(running) => {
             let mut state = app.state();
-            let started = window_events::started(&state, &running);
+            let changed = window_events::changed(&state, &running);
             state.running = running;
             state.running_read = true;
             window_events::show_running(ui, &state);
             drop(state);
-            if started && lively_ui::shell::animations_enabled() {
+            if changed && lively_ui::shell::animations_enabled() {
                 ui.set_hops(ui.get_hops() + 1);
             }
             maybe_open_tray_widget_customise(app, ui);
