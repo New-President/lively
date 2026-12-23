@@ -88,7 +88,7 @@ function Invoke-Page {
     if (-not $page) { throw 'The player shows no page' }
     $socket = [Net.WebSockets.ClientWebSocket]::new(); $stop = [Threading.CancellationTokenSource]::new($Seconds * 1000)
     try {
-        $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl, $stop.Token).GetAwaiter().GetResult()
+        $null = $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl, $stop.Token).GetAwaiter().GetResult()
         $ask = @{ id = 1; method = $Method; params = $(if ($Script) { @{ expression = $Script; returnByValue = $true; awaitPromise = $true } } else { @{} }) } | ConvertTo-Json -Depth 5 -Compress
         $null = $socket.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($ask)), 'Text', $true, $stop.Token).GetAwaiter().GetResult()
         $buffer = [byte[]]::new(65536); $text = ''
@@ -121,6 +121,8 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
     [Audio]::MuteSpeakers()
     Start-EventServer
+    # WebView2 itself listens on the network for some sites; Windows' question about it would cover the wallpaper.
+    Start-Process netsh.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList 'advfirewall set allprofiles settings inboundusernotification disable'
     $null = New-Item -ItemType Directory -Path "$script:Library\wallpapers" -Force
 
     Invoke-Check 'APP-06' {
@@ -211,10 +213,12 @@ static class Program { [STAThread] static void Main() {
         if ($canvas -eq '[]') { throw "No canvas; title '$title', text: $(Invoke-Page 'document.body.innerText.slice(0, 200)')" }
         $bar = Invoke-Page '(() => { const b = document.querySelector("#playerBar"); if (!b) return "absent"; const r = b.getBoundingClientRect(); return getComputedStyle(b).display == "none" || getComputedStyle(b).visibility == "hidden" || r.height == 0 || r.top >= innerHeight ? "hidden" : "visible " + r.top + " " + r.height })()'
         if ($bar -like 'visible*') { throw "The control bar is $bar" }
-        $seen = @{}; foreach ($i in 1..12) { $seen[(Get-Color 500 420 4) -join ','] = 1; Start-Sleep -Milliseconds 250 }
-        if ($seen.Count -lt 4) { throw "The shader does not move: $($seen.Keys -join ' ')" }
+        # Without a real graphics card the shader takes a while to start.
+        try { $null = Wait-Cond 'movement' { $script:Seen = @{}; foreach ($i in 1..12) { $script:Seen[(Get-Color 500 420 4) -join ','] = 1; Start-Sleep -Milliseconds 250 }; $script:Seen.Count -ge 4 } -Seconds 40 }
+        catch { throw "The shader does not move: $($script:Seen.Keys -join ' '); title '$title', canvas $canvas, the page says: $(Invoke-Page 'document.body.innerText.slice(0, 200)')" }
+        Save-Screen 'shadertoy-moving'
         $peak = Get-Peak (Get-WebIds); if ($peak -gt 0) { throw "It sounds ($peak)" }
-        "$url, title '$title', canvas $canvas, control bar $bar, $($seen.Count) different colours at one place in 3 s, no sound"
+        "$url, title '$title', canvas $canvas, control bar $bar, $($script:Seen.Count) different colours at one place in 3 s, no sound"
     }
 
     $video = 'JSON.stringify((v => v && { paused: v.paused, time: v.currentTime, length: v.duration, ready: v.readyState, muted: v.muted })(document.querySelector("video")))'
