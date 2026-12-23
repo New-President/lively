@@ -92,7 +92,15 @@ pub fn write_video_as(
             false,
         )
     };
-    std::panic::catch_unwind(write).is_ok()
+    let written = std::panic::catch_unwind(write).is_ok();
+    // The writer can create the file before it finds out the encoder is missing.
+    if !written
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("could not remove incomplete video fixture: {error}");
+    }
+    written
 }
 
 /// Mark an H.264 MP4 of the Windows encoder as BT.2020 with the PQ curve.
