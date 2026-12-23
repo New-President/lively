@@ -193,16 +193,34 @@ pub fn evaluate(settings: &SettingsModel, state: &Snapshot) -> Vec<PlaybackComma
 #[derive(Default)]
 pub struct CommandChanges {
     previous: Vec<(DisplayMonitor, Option<bool>, Option<i32>)>,
+    pause_without_display: Option<bool>,
 }
 impl CommandChanges {
     pub fn reset(&mut self) {
         self.previous.clear();
+        self.pause_without_display = None;
     }
     pub fn update(
         &mut self,
         displays: &[DisplayState],
         commands: Vec<PlaybackCommand>,
     ) -> Vec<PlaybackCommand> {
+        if displays.is_empty() {
+            // A spanning wallpaper stays alive when a session switch removes every display.
+            self.previous.clear();
+            return commands
+                .into_iter()
+                .filter(|command| {
+                    let paused = match command {
+                        PlaybackCommand::Pause(Target::All) => true,
+                        PlaybackCommand::Play(Target::All) => false,
+                        _ => return false,
+                    };
+                    self.pause_without_display.replace(paused) != Some(paused)
+                })
+                .collect();
+        }
+        self.pause_without_display = None;
         self.previous.retain(|(old, _, _)| {
             displays.iter().any(|d| {
                 crate::display::same_display(old, &d.display, DisplayIdentificationMode::deviceId)

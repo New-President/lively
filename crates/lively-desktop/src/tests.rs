@@ -299,6 +299,58 @@ fn dedup_all_to_display() {
         1
     );
 }
+
+#[test]
+// PAUSE-06: a spanning wallpaper can still be running without an enumerated display.
+fn remote_pause_reaches_a_span_during_a_display_gap() {
+    let settings = SettingsModel {
+        wallpaper_arrangement: WallpaperArrangement::span,
+        display_pause_settings: DisplayPause::all,
+        process_monitor_algorithm: ProcessMonitorAlgorithm::foreground,
+        app_fullscreen_pause: AppRules::ignore,
+        remote_desktop_pause: AppRules::pause,
+        ..Default::default()
+    };
+    let mut state = snapshot();
+    state.foreground_valid = false;
+    let mut changes = playback::CommandChanges::default();
+    assert!(
+        changes
+            .update(&state.displays, playback::evaluate(&settings, &state))
+            .contains(&PlaybackCommand::Play(Target::All))
+    );
+
+    let console_displays = std::mem::take(&mut state.displays);
+    state.remote = true;
+    assert_eq!(
+        changes.update(&state.displays, playback::evaluate(&settings, &state)),
+        vec![PlaybackCommand::Pause(Target::All)]
+    );
+    assert!(
+        changes
+            .update(&state.displays, playback::evaluate(&settings, &state))
+            .is_empty()
+    );
+    changes.reset();
+    assert_eq!(
+        changes.update(&state.displays, playback::evaluate(&settings, &state)),
+        vec![PlaybackCommand::Pause(Target::All)]
+    );
+
+    state.remote = false;
+    assert!(
+        changes
+            .update(&state.displays, playback::evaluate(&settings, &state))
+            .contains(&PlaybackCommand::Play(Target::All))
+    );
+    state.displays = console_displays;
+    assert!(
+        changes
+            .update(&state.displays, playback::evaluate(&settings, &state))
+            .contains(&PlaybackCommand::Play(Target::All))
+    );
+}
+
 #[test]
 // DESK-21, DESK-22, DISP-15: physical pixels, negative origins and portrait.
 fn negative_portrait_layout() {
