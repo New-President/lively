@@ -21,6 +21,7 @@ use windows::{
             Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH, HDC, ScreenToClient},
         },
         System::{
+            LibraryLoader::GetModuleHandleW,
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::GetCurrentThreadId,
         },
@@ -32,7 +33,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::w,
+    core::{PCWSTR, w},
 };
 
 /// The height of the strip, in logical pixels: as tall as the caption buttons.
@@ -254,6 +255,41 @@ fn scaled(window: HWND, value: i32) -> i32 {
     value * dpi(window) as i32 / 96
 }
 
+/// The program's own icon, for the title bar, the taskbar and Alt+Tab. winit's window class has
+/// none, and Windows does not look into the program by itself.
+fn set_icons(window: HWND) {
+    let dpi = dpi(window);
+    // SAFETY: icon 1 is a resource of this program (build.rs). The window keeps the new icon
+    // until the next one replaces it; the one it gives back was made here.
+    unsafe {
+        let Ok(program) = GetModuleHandleW(None) else {
+            return;
+        };
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            let name = PCWSTR(std::ptr::without_provenance(1));
+            if let Ok(icon) = LoadImageW(
+                Some(program.into()),
+                name,
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            ) {
+                let old = SendMessageW(
+                    window,
+                    WM_SETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+                if old.0 != 0 {
+                    let _ = DestroyIcon(HICON(old.0 as *mut _));
+                }
+            }
+        }
+    }
+}
+
 fn borders(window: HWND) -> (i32, i32) {
     let dpi = dpi(window);
     // SAFETY: queries only.
@@ -333,6 +369,7 @@ unsafe extern "system" fn procedure(
         WM_CREATE => {
             let result = next();
             apply(window);
+            set_icons(window);
             return result;
         }
         // The transparency, theme or contrast setting may have changed. winit has just
@@ -340,6 +377,12 @@ unsafe extern "system" fn procedure(
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             let result = next();
             apply(window);
+            return result;
+        }
+        WM_DPICHANGED => {
+            let result = next();
+            apply(window);
+            set_icons(window);
             return result;
         }
         _ if !OWN.get() => return next(),
@@ -391,11 +434,6 @@ unsafe extern "system" fn procedure(
                 );
             }
             LRESULT(1)
-        }
-        WM_DPICHANGED => {
-            let result = next();
-            apply(window);
-            result
         }
         _ => next(),
     }

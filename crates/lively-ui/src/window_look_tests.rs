@@ -575,6 +575,19 @@ fn the_real_window_has_its_own_title_bar() {
         assert_eq!(window.get_backdrop() == 0, build < 22000);
         // SAFETY: a read-only query; this test window must never take focus.
         assert_ne!(unsafe { GetForegroundWindow() }, native);
+        // The title bar, the taskbar and Alt+Tab show the app's icon, not a blank program's.
+        for kind in [ICON_SMALL, ICON_BIG] {
+            // SAFETY: a query on this thread's own window.
+            let icon = unsafe {
+                SendMessageW(
+                    native,
+                    WM_GETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(0)),
+                )
+            };
+            assert_ne!(icon.0, 0, "icon {kind}");
+        }
         if window.get_backdrop() == 2 {
             let mut backdrop = DWM_SYSTEMBACKDROP_TYPE::default();
             // SAFETY: DWM writes the attribute into the local enumeration.
