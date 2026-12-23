@@ -82,10 +82,13 @@ function Get-Bars {
         [pscustomobject]@{ Window = $bar; X = [int]($r.Left + ($r.Right - $r.Left) * 0.58); Y = [int](($r.Top + $r.Bottom) / 2); Above = $r.Top - 6 }
     }
 }
+# Read from a picture of the whole screen: of a small area Windows blurs only what lies inside it, so that a
+# strip of 160x1 pixels has other colours than the acrylic a user sees (range 57 instead of 11, TASK-09).
 function Get-Row {
     param([int]$X, [int]$Y, [int]$Width = 160)
-    $bmp = Get-Screen $X $Y $Width 1
-    $row = @(foreach ($i in 0..($Width - 1)) { $p = $bmp.GetPixel($i, 0); , @([int]$p.R, [int]$p.G, [int]$p.B) })
+    $left = [Guest]::GetSystemMetrics(76); $top = [Guest]::GetSystemMetrics(77)
+    $bmp = Get-Screen $left $top ([Guest]::GetSystemMetrics(78)) ([Guest]::GetSystemMetrics(79))
+    $row = @(foreach ($i in 0..($Width - 1)) { $p = $bmp.GetPixel($X - $left + $i, $Y - $top); , @([int]$p.R, [int]$p.G, [int]$p.B) })
     $bmp.Dispose()
     return , $row
 }
@@ -206,6 +209,12 @@ try {
         $text = foreach ($p in @($orange, @(230, 120, 20)), @($blue, @(20, 60, 220))) {
             $solid = Get-Look $p[0] 5
             $tinted = Get-Look $p[0] 6
+            # Kept as proof of the note at Get-Row: the same pixels, taken as a strip.
+            $strips = foreach ($b in @(Get-Bars)) {
+                $bmp = Get-Screen $b.X $b.Y 160 1
+                (Measure-Row @(foreach ($i in 0..159) { $q = $bmp.GetPixel($i, 0); , @([int]$q.R, [int]$q.G, [int]$q.B) })).Text; $bmp.Dispose()
+            }
+            Write-Host "the same as strips of 160x1: $($strips -join ' | ')"
             $clean = Get-Look $p[0] 3
             $average = Get-PageAverage $p[1]
             foreach ($i in 0..($tinted.Count - 1)) {

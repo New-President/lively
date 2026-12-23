@@ -44,6 +44,11 @@ public static class Look {
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, uint a, ref int v, int n);
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref Rect margins);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Pt { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt p);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Pt p);
+    /// The window that a click at the pointer goes to, and where the pointer is.
+    public static IntPtr UnderPointer(out string where) { Pt p; GetCursorPos(out p); where = p.X + "," + p.Y; return WindowFromPoint(p); }
     /// The place of the caption buttons, relative to the window.
     public static Rect Buttons(IntPtr h) {
         Rect r; int e = DwmGetWindowAttribute(h, 5, out r, Marshal.SizeOf(typeof(Rect)));
@@ -143,6 +148,8 @@ try {
             $hit = [Guest]::SendMessageW($w, 0x84, [IntPtr]::Zero, [IntPtr](($y -shl 16) -bor ($x -band 0xffff)))
             Write-Host "caption button $Index`: window $r, buttons $($b.Left),$($b.Top)-$($b.Right),$($b.Bottom), click $x,$y, hit $hit"
             [Guest]::ClickAt($x, $y)
+            $where = $null; $under = [Look]::UnderPointer([ref]$where); $front = [Guest]::GetForegroundWindow()
+            Write-Host "  pointer at $where over $([Guest]::ClassOf($under)) of process $([Guest]::PidOf($under)), in front $([Guest]::ClassOf($front)); the interface is process $([Guest]::PidOf($w))"
         }
         Press-Caption 0
         $null = Wait-Cond 'the window to minimise' { [Look]::IsIconic($w) } -Seconds 15

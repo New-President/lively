@@ -74,7 +74,7 @@ try {
         Start-Sleep -Seconds 15
         foreach ($directory in 'C:\in', 'C:\out') { $null = Invoke-Vmrun createDirectoryInGuest, $Vmx, $directory -AllowFailure }
     } else {
-        foreach ($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter *.ps1)) { $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, $file.FullName, "C:\in\$($file.Name)" }
+        foreach ($name in $Script, 'guest-common.ps1') { $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, (Join-Path $PSScriptRoot $name), "C:\in\$name" }
     }
     # A file, because vmrun does not keep quotes in arguments.
     $command = "& 'C:\in\$Script' -InputDirectory C:\in -OutputDirectory C:\out"
