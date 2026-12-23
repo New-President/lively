@@ -120,7 +120,7 @@ function Get-Pages {
     return , $pages.ToArray()
 }
 # A page's texts without the names that differ on purpose.
-function Get-Text { param($Page) (($Page.Texts -join ' | ') -replace '\d+(\.\d+)+(-[\w.]+)?', '#' -replace '\s+', ' ').Trim() }
+function Get-Text { param($Page) (($Page.Texts -join ' | ') -replace '\d+(\.\d+)+(-[A-Za-z0-9.]+)?', '#' -replace '\s+', ' ').Trim() }
 function Compare-Pages {
     param([string]$Language)
     $ours = Get-Pages 'lively_installer.exe' $Language 'candidate'
