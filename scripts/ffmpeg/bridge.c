@@ -37,7 +37,11 @@ typedef struct {
     struct SwsContext *scale;
     SwrContext *resample;
     AVChannelLayout layout;
+    // What the resampler was made for. A file can change it on the way.
+    AVChannelLayout from_layout;
+    int from_format, from_rate, rate;
     int stream, format, ending;
+    int width, height; // Of every picture given out, even if the file changes its size on the way.
     int64_t next; // Where the next sample should start if it does not say.
 } Reader;
 
@@ -48,6 +52,7 @@ EXPORT void bridge_close(Reader *r) {
     sws_freeContext(r->scale);
     swr_free(&r->resample);
     av_channel_layout_uninit(&r->layout);
+    av_channel_layout_uninit(&r->from_layout);
     av_frame_free(&r->frame);
     av_packet_free(&r->packet);
     avcodec_free_context(&r->codec);
@@ -122,7 +127,7 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
             av_channel_layout_default(&r->layout, 2);
         else
             av_channel_layout_default(&r->layout, r->codec->ch_layout.nb_channels);
-        info->sample_rate = r->codec->sample_rate;
+        info->sample_rate = r->rate = r->codec->sample_rate;
         info->channels = r->layout.nb_channels;
         return 0;
     }
@@ -131,8 +136,8 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
     // Halved chroma needs even sizes.
     r->format = output_format(r->codec->pix_fmt);
     int even = r->format == BGRX ? ~0 : ~1;
-    info->width = r->codec->width & even;
-    info->height = r->codec->height & even;
+    info->width = r->width = r->codec->width & even;
+    info->height = r->height = r->codec->height & even;
     info->aspect_across = aspect.num > 0 ? aspect.num : 1;
     info->aspect_down = aspect.num > 0 ? aspect.den : 1;
     info->rate = rate.num;
@@ -167,6 +172,22 @@ EXPORT Reader *bridge_open(const char *path, int sound, int threads, ID3D11Devic
     return r;
 }
 
+// The sound always leaves with the layout and rate the file began with.
+static int prepare_resampler(Reader *r) {
+    AVFrame *f = r->frame;
+    if (r->resample && f->format == r->from_format && f->sample_rate == r->from_rate &&
+        !av_channel_layout_compare(&f->ch_layout, &r->from_layout))
+        return 0;
+    swr_free(&r->resample);
+    int error = av_channel_layout_copy(&r->from_layout, &f->ch_layout);
+    if (error < 0) return error;
+    r->from_format = f->format;
+    r->from_rate = f->sample_rate;
+    error = swr_alloc_set_opts2(&r->resample, &r->layout, AV_SAMPLE_FMT_FLT, r->rate, &f->ch_layout, f->format,
+                                f->sample_rate, 0, NULL);
+    return error < 0 ? error : swr_init(r->resample);
+}
+
 // Decode the next picture or piece of sound. Returns its size in bytes, 0 at the end.
 EXPORT int bridge_next(Reader *r, int64_t *time, int64_t *duration) {
     for (;;) {
@@ -195,9 +216,14 @@ EXPORT int bridge_next(Reader *r, int64_t *time, int64_t *duration) {
                                     : 0;
     }
     r->next = *time + *duration;
-    if (sound) return f->nb_samples * r->layout.nb_channels * (int)sizeof(float);
-    int even = r->format == BGRX ? ~0 : ~1;
-    return av_image_get_buffer_size(pixel_format(r->format), r->codec->width & even, r->codec->height & even, 1);
+    if (sound) {
+        int error = prepare_resampler(r);
+        if (error < 0) return error;
+        return swr_get_out_samples(r->resample, f->nb_samples) * r->layout.nb_channels * (int)sizeof(float);
+    }
+    // A picture on the graphics card is copied as it is, so it must be large enough.
+    if (f->format == AV_PIX_FMT_D3D11 && (f->width < r->width || f->height < r->height)) return AVERROR_PATCHWELCOME;
+    return av_image_get_buffer_size(pixel_format(r->format), r->width, r->height, 1);
 }
 
 // The texture array that holds what `bridge_next` decoded and the place in it, or NULL if that is in
@@ -208,20 +234,15 @@ EXPORT ID3D11Texture2D *bridge_texture(Reader *r, int *index) {
     return (ID3D11Texture2D *)r->frame->data[0];
 }
 
-// Copy what `bridge_next` decoded into memory, without gaps between rows.
+// Copy what `bridge_next` decoded into memory, without gaps between rows. Returns the bytes written.
 EXPORT int bridge_copy(Reader *r, uint8_t *target, int size) {
     AVFrame *f = r->frame;
     if (r->codec->codec_type == AVMEDIA_TYPE_AUDIO) {
-        if (!r->resample) {
-            int error = swr_alloc_set_opts2(&r->resample, &r->layout, AV_SAMPLE_FMT_FLT, f->sample_rate,
-                                            &f->ch_layout, f->format, f->sample_rate, 0, NULL);
-            if (error < 0 || (error = swr_init(r->resample)) < 0) return error;
-        }
-        return swr_convert(r->resample, &target, size / (r->layout.nb_channels * (int)sizeof(float)),
-                           (const uint8_t **)f->extended_data, f->nb_samples);
+        int samples = swr_convert(r->resample, &target, size / (r->layout.nb_channels * (int)sizeof(float)),
+                                  (const uint8_t **)f->extended_data, f->nb_samples);
+        return samples < 0 ? samples : samples * r->layout.nb_channels * (int)sizeof(float);
     }
-    int even = r->format == BGRX ? ~0 : ~1;
-    int width = r->codec->width & even, height = r->codec->height & even;
+    int width = r->width, height = r->height;
     enum AVPixelFormat format = pixel_format(r->format);
     uint8_t *planes[4];
     int strides[4];
@@ -236,7 +257,8 @@ EXPORT int bridge_copy(Reader *r, uint8_t *target, int size) {
     int full = f->color_range == AVCOL_RANGE_JPEG;
     const int *matrix = sws_getCoefficients(f->colorspace == AVCOL_SPC_UNSPECIFIED ? SWS_CS_DEFAULT : (int)f->colorspace);
     sws_setColorspaceDetails(r->scale, matrix, full, matrix, format == AV_PIX_FMT_BGRA ? 1 : full, 0, 1 << 16, 1 << 16);
-    return sws_scale(r->scale, (const uint8_t *const *)f->data, f->linesize, 0, f->height, planes, strides);
+    error = sws_scale(r->scale, (const uint8_t *const *)f->data, f->linesize, 0, f->height, planes, strides);
+    return error < 0 ? error : size;
 }
 
 // Go to the last key frame at or before `time`.

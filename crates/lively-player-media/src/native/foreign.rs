@@ -250,7 +250,7 @@ impl Reader {
             if copied < 0 {
                 return Err(MF_E_INVALID_FILE_FORMAT.into());
             }
-            buffer.SetCurrentLength(size as u32)?;
+            buffer.SetCurrentLength(copied as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             Ok(sample)
