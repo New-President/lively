@@ -53,10 +53,10 @@ function Get-Ui {
 # The card of a wallpaper. Only visible cards exist, so search for it first.
 function Find-Card([IntPtr]$Ui, [string]$Title) {
     Add-Type -AssemblyName System.Windows.Forms
-    $box = Wait-Cond 'the search box' { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -eq 'Search' -and $_.ControlType -eq 'ControlType.Edit' } | Select-Object -First 1 } -Seconds 30
+    $box = Wait-Cond 'the search box' { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -like 'Search*' -and $_.ControlType -eq 'ControlType.Edit' } | Select-Object -First 1 } -Seconds 30
     [Guest]::ClickAt([int]($box.Rect.X + $box.Rect.Width / 2), [int]($box.Rect.Y + $box.Rect.Height / 2))
     [Windows.Forms.SendKeys]::SendWait('^a' + $Title)
-    Wait-Cond "the card '$Title'" { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -eq $Title -and $_.ControlType -ne 'ControlType.Edit' -and $_.Rect.Width -gt 0 } | Select-Object -First 1 } -Seconds 30 -PollMs 1000
+    Wait-Cond "the card '$Title'" { Get-LivelyUiaNodes -Hwnd $Ui | Where-Object { $_.Name -eq $Title -and $_.ControlType -eq 'ControlType.ListItem' -and $_.Rect.Width -gt 0 } | Select-Object -First 1 } -Seconds 30 -PollMs 1000
 }
 # The files Windows says it shows as desktop pictures, asked from outside the package. The registry's
 # TranscodedImageCache does not change when a picture is set for one display.
