@@ -64,7 +64,7 @@ function Find-Window {
     Wait-Cond "a window of class $Class" { @([Guest]::TopLevel(0, $Class) | Where-Object { [Guest]::IsWindowVisible($_) })[0] } -Seconds $Seconds -PollMs 200
 }
 function Stop-Setup {
-    Get-Process | Where-Object { $_.ProcessName -match '^(lively_installer|upstream|_unins|unins000|_iu14D2N)' } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process | Where-Object { $_.ProcessName -match '^(lively_installer|upstream|_unins|unins\d{3}|_iu14D2N)' } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
 }
 function Get-Controls { param([IntPtr]$Window) @([Wizard]::Controls($Window) | ForEach-Object { [pscustomobject]@{ Class = $_[0]; Enabled = $_[1] -eq '1'; Text = $_[2]; Handle = $_[3] } }) }
@@ -230,7 +230,7 @@ try {
             $entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('Inno Setup: App Path') -and $_.PSChildName -match 'E3E43E1B' } | Select-Object -First 1
             return $entry.GetValue('UninstallString').Trim('"')
         }
-        function Wait-Gone { param([string]$Program) $null = Wait-Cond 'the uninstaller to end' { -not (Test-Path -LiteralPath $Program) -and -not (Get-Process | Where-Object ProcessName -Match '^(_unins|unins000|_iu14D2N)') } -Seconds 60 }
+        function Wait-Gone { param([string]$Program) $null = Wait-Cond 'the uninstaller to end' { -not (Test-Path -LiteralPath $Program) -and -not (Get-Process | Where-Object ProcessName -Match '^(_unins|unins\d{3}|_iu14D2N)') } -Seconds 60 }
         foreach ($language in 'english', 'russian', 'spanish', 'chinese', 'korean') {
             $program = Install-In $language
             $null = Start-Process -FilePath $program -PassThru

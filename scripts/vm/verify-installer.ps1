@@ -20,6 +20,9 @@ $views = [ordered]@{
     machine32 = "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$name"
 }
 function Get-Installed { return @($views.Keys | Where-Object { Test-Path -LiteralPath $views[$_] }) }
+# The uninstaller that Windows' list of apps starts. Its number may be 001: the original's uninstaller
+# reports its end a moment before it deletes its own unins000 files.
+function Get-Uninstaller([string]$View) { return (Get-ItemProperty -LiteralPath $views[$View]).UninstallString.Trim('"') }
 function Get-AppFolder([string]$View) { return (Get-ItemProperty -LiteralPath $views[$View]).'Inno Setup: App Path' }
 function Invoke-Setup {
     param([string]$File, [string]$Mode = '/CURRENTUSER')
@@ -36,7 +39,10 @@ function Assert-RewriteOnly {
     $app = (Get-AppFolder 'user').TrimEnd('\')
     $listed = @((Get-Content -Raw -LiteralPath (Join-Path $app 'package.json') | ConvertFrom-Json).files | ForEach-Object { $_.path.Replace('/', '\') })
     $present = @(Get-ChildItem -LiteralPath $app -Recurse -File | ForEach-Object { $_.FullName.Substring($app.Length + 1) })
-    $extra = @($present | Where-Object { $_ -notin $listed -and $_ -notlike 'unins000.*' -and $_ -ne 'package.json' })
+    $own = [IO.Path]::GetFileNameWithoutExtension((Get-Uninstaller 'user'))
+    if ("$own.exe" -notin $present -or "$own.dat" -notin $present) { throw "The registered uninstaller $own is not there" }
+    # Any other uninstaller is one of the original's.
+    $extra = @($present | Where-Object { $_ -notin $listed -and $_ -notlike "$own.*" -and $_ -ne 'package.json' })
     $missing = @($listed | Where-Object { $_ -notin $present })
     if ($extra.Count -or $missing.Count) { throw "Left over: $($extra -join ', '); missing: $($missing -join ', ')" }
     $script:Core = Join-Path $app 'Lively.exe'
@@ -108,7 +114,7 @@ try {
         Assert-UserData
         $lines += 'over itself: the same'
 
-        Start-Process -FilePath (Join-Path (Get-AppFolder 'user') 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+        Start-Process -FilePath (Get-Uninstaller 'user') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
         Invoke-Setup 'upstream.exe' '/ALLUSERS'
         if (((Get-Installed) -join ',') -notmatch '^machine') { throw "The original is not installed for all users: $((Get-Installed) -join ',')" }
         $kind = (Get-Installed) -join ','
@@ -118,7 +124,7 @@ try {
         $lines += "for all users ($kind): the same"
 
         # The 32-bit registry view: an old 32-bit installer wrote its entry there.
-        Start-Process -FilePath (Join-Path (Get-AppFolder 'user') 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+        Start-Process -FilePath (Get-Uninstaller 'user') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
         $stub = Join-Path $env:TEMP 'old32.exe'
         Add-Type -OutputAssembly $stub -OutputType ConsoleApplication -TypeDefinition @'
 static class P { static int Main(string[] a) { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "old32.txt"), string.Join(" ", a)); return 0; } }
@@ -143,7 +149,7 @@ static class P { static int Main(string[] a) { System.IO.File.WriteAllText(Syste
         Invoke-Cli @('setwp', '--file', $script:Mine)
         $null = Wait-Cond 'the wallpaper' { @(Get-Events) -match '^mine loaded' } -Seconds 60
         $app = Get-AppFolder 'user'
-        $uninstall = Start-Process -FilePath (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+        $uninstall = Start-Process -FilePath (Get-Uninstaller 'user') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
         if ($uninstall.ExitCode -ne 0) { throw "The uninstaller exited with $($uninstall.ExitCode)" }
         if (-not $core.HasExited) { throw 'The core still runs' }
         $null = Wait-Cond 'the players to end' { (Get-Players).Count -eq 0 } -Seconds 20
