@@ -1,3 +1,6 @@
+// Without a console, so that Windows starts no conhost.exe beside the interface.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 slint::include_modules!();
 #[cfg(all(test, windows))]
 #[allow(dead_code)]
