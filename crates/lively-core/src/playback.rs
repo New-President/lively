@@ -579,7 +579,7 @@ mod tests {
         playback.reconcile(true, false, true).unwrap();
         assert_eq!(
             playback.period, 50,
-            "the core makes a new one for another period"
+            "the setting is read once, at the start"
         );
         drop(playback);
         let mut playback = Playback::new(window.handle(), &settings).unwrap();

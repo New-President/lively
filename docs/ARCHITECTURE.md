@@ -268,7 +268,6 @@ repeat them, except to give a missing reason.
 | Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
 | The core looks at the pause rules when Windows reports a changed window, and at most once per `ProcessTimerInterval`. Upstream looks twice a second all the time. | Nothing wakes the core while nothing changes, and a wallpaper pauses sooner. Every ten seconds the core looks anyway. |
 | The core listens to the mouse and the keyboard only while a wallpaper runs that reacts to them. Upstream always does. | Moving the mouse costs nothing while a video or a picture is shown. |
-| A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |
 | The chosen idle delay is stored in minutes. Upstream stores the position in the list. | In upstream, a choice of 10 minutes became 5. |
 | The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
 | The gallery address uses HTTPS. The server's name no longer exists (2026-12-22), so the gallery finds nothing in upstream either. | Sign-in tokens must not travel unencrypted. |
