@@ -1,0 +1,236 @@
+<#
+.SYNOPSIS
+What only Windows 11 shows: the own title bar (UI-02), Mica (THEME-14) and the desktop layer (DESK-01).
+.DESCRIPTION
+Runs inside Windows Sandbox only (see run-sandbox-tests.ps1), which has the host's Windows version.
+Uses the staged package as a person does: real mouse input, and the colours on the screen.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$PackageDirectory,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string[]]$Only = @()
+)
+$null = New-Item -ItemType Directory -Path $OutputDirectory -Force
+Start-Transcript -Path (Join-Path $OutputDirectory 'transcript.log') -Force | Out-Null
+if ($env:USERNAME -ne 'WDAGUtilityAccount') {
+    Stop-Transcript | Out-Null
+    throw 'Refusing to run outside Windows Sandbox.'
+}
+. (Join-Path $PSScriptRoot 'sandbox-common.ps1')
+. (Join-Path $PSScriptRoot 'vm/guest-common.ps1')
+$script:OutputDirectory = $OutputDirectory
+$script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$script:Data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
+$script:Library = Join-Path $script:Data 'Library'
+$script:Core = Join-Path $PackageDirectory 'Lively.exe'
+$script:Cli = Join-Path $PackageDirectory 'Livelycu.exe'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+public static class Look {
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int g, bool p);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint a, uint n, string s, uint f);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, uint a, out Rect r, int n);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, uint a, ref int v, int n);
+    [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref Rect margins);
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    /// The place of the caption buttons, relative to the window.
+    public static Rect Buttons(IntPtr h) {
+        Rect r; int e = DwmGetWindowAttribute(h, 5, out r, Marshal.SizeOf(typeof(Rect)));
+        if (e != 0) throw new Exception("DWMWA_CAPTION_BUTTON_BOUNDS 0x" + e.ToString("X8"));
+        return r;
+    }
+    public static bool Background(string path) { return SystemParametersInfoW(20, 0, path, 3); }
+    public static void Drag(int x, int y, int dx, int dy) {
+        SetCursorPos(x, y); Thread.Sleep(100); mouse_event(2, 0, 0, 0, IntPtr.Zero); Thread.Sleep(100);
+        for (int i = 1; i <= 10; i++) { SetCursorPos(x + dx * i / 10, y + dy * i / 10); Thread.Sleep(30); }
+        mouse_event(4, 0, 0, 0, IntPtr.Zero);
+    }
+    /// An empty window with the same material, made by this script: what Mica looks like on this PC.
+    static Form control;
+    public static IntPtr Control() {
+        var ready = new ManualResetEvent(false); IntPtr handle = IntPtr.Zero;
+        var t = new Thread(() => {
+            control = new Form { Text = "Mica control", BackColor = System.Drawing.Color.Black, StartPosition = FormStartPosition.Manual, Left = 40, Top = 20, Width = 900, Height = 640 };
+            control.Shown += (s, e) => {
+                int kind = 2, light = 0; var all = new Rect { Left = -1, Top = -1, Right = -1, Bottom = -1 };
+                DwmSetWindowAttribute(control.Handle, 20, ref light, 4);
+                DwmExtendFrameIntoClientArea(control.Handle, ref all);
+                DwmSetWindowAttribute(control.Handle, 38, ref kind, 4);
+                handle = control.Handle; ready.Set();
+            };
+            Application.Run(control);
+        });
+        t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); ready.WaitOne(20000);
+        return handle;
+    }
+    public static void EndControl() { if (control != null) control.BeginInvoke((Action)(() => control.Close())); }
+}
+"@
+
+function Get-Ui {
+    foreach ($p in @(Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue)) {
+        $w = @([Guest]::TopLevel($p.Id, $null) | Where-Object { [Guest]::IsWindowVisible($_) -and ([Look]::IsIconic($_) -or ([Guest]::RectOf($_).Right - [Guest]::RectOf($_).Left) -gt 300) }) | Select-Object -First 1
+        if ($w) { return $w }
+    }
+}
+function Open-Ui {
+    Invoke-Cli @('app', '--showApp', 'true')
+    $w = Wait-Cond 'the interface' { Get-Ui } -Seconds 60
+    $null = [Look]::MoveWindow($w, 40, 20, 900, 720, $true)
+    $null = [Look]::SetForegroundWindow($w)
+    $null = Wait-Cond 'the interface to answer' { @(Get-LivelyUiaNodes -Hwnd $w).Count -gt 5 } -Seconds 30
+    Start-Sleep -Seconds 1
+    return $w
+}
+# The most common colour of a free part at the window's lower left, and how many there are.
+function Get-PageColor {
+    param([IntPtr]$Window)
+    $r = [Guest]::RectOf($Window); $bmp = Get-Screen ($r.Left + 20) ($r.Bottom - 90) 160 60; $count = @{}
+    for ($x = 0; $x -lt 160; $x += 4) { for ($y = 0; $y -lt 60; $y += 4) { $p = $bmp.GetPixel($x, $y); $k = "$($p.R),$($p.G),$($p.B)"; $count[$k] = 1 + $count[$k] } }
+    $bmp.Dispose(); $top = $count.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+    return [pscustomobject]@{ Color = [int[]]($top.Key -split ','); Kinds = $count.Count }
+}
+function New-Background {
+    param([string]$Name, [int]$R, [int]$G, [int]$B)
+    $path = Join-Path $env:TEMP "$Name.bmp"
+    $bmp = [Drawing.Bitmap]::new(640, 400); $g2 = [Drawing.Graphics]::FromImage($bmp)
+    $g2.Clear([Drawing.Color]::FromArgb($R, $G, $B)); $g2.Dispose(); $bmp.Save($path, [Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose()
+    return $path
+}
+# The colour over a red and over a blue desktop picture. Mica takes its tint from there.
+function Get-Tints {
+    param([IntPtr]$Window)
+    foreach ($picture in $red, $blue) {
+        if (-not [Look]::Background($picture)) { throw 'Windows refused the desktop picture' }
+        $null = [Look]::SetForegroundWindow($Window)
+        Start-Sleep -Seconds 3
+        Get-PageColor $Window
+    }
+}
+function Get-Distance { param($A, $B) (0..2 | ForEach-Object { [Math]::Abs($A.Color[$_] - $B.Color[$_]) } | Measure-Object -Maximum).Maximum }
+
+try {
+    $null = New-Item -ItemType Directory -Path "$script:Library\wallpapers" -Force
+    $red = New-Background 'red' 220 30 30; $blue = New-Background 'blue' 30 60 220
+    $settings = @{ ControlPanelOpened = $true; ApplicationTheme = 1; ApplicationThemeBackground = 0; ApplicationThemeBackgroundPath = '' }
+
+    Invoke-Check 'UI-02' {
+        $null = Start-Lively $settings
+        $w = Open-Ui
+        Save-Screen 'title-bar'
+        $start = [Guest]::RectOf($w)
+        $strip = $start.Top + 14
+        # The page draws the strip: the app's name is part of the page, not a caption above it.
+        $title = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'Lively*' -and $_.Rect.Y -lt $start.Top + 40 }).Count
+        [Look]::Drag($start.Left + 400, $strip, 120, 60)
+        $null = Wait-Cond 'the window to follow the title bar' { $r = [Guest]::RectOf($w); [Math]::Abs($r.Left - $start.Left - 120) -le 4 -and [Math]::Abs($r.Top - $start.Top - 60) -le 4 } -Seconds 15
+        # Left to right: minimise, maximise, close.
+        function Press-Caption { param([int]$Index)
+            $r = [Guest]::RectOf($w); $b = [Look]::Buttons($w); $each = ($b.Right - $b.Left) / 3
+            $x = [int]($r.Left + $b.Left + $each * ($Index + 0.5)); $y = [int]($r.Top + ($b.Top + $b.Bottom) / 2)
+            # What Windows is told lies there: 8 minimise, 9 maximise, 20 close.
+            $hit = [Guest]::SendMessageW($w, 0x84, [IntPtr]::Zero, [IntPtr](($y -shl 16) -bor ($x -band 0xffff)))
+            Write-Host "caption button $Index`: window $r, buttons $($b.Left),$($b.Top)-$($b.Right),$($b.Bottom), click $x,$y, hit $hit"
+            [Guest]::ClickAt($x, $y)
+        }
+        Press-Caption 0
+        $null = Wait-Cond 'the window to minimise' { [Look]::IsIconic($w) } -Seconds 15
+        $null = [Look]::ShowWindow($w, 9); $null = [Look]::SetForegroundWindow($w)
+        $null = Wait-Cond 'the window to come back' { -not [Look]::IsIconic($w) } -Seconds 15
+        Start-Sleep -Seconds 1
+        Press-Caption 1
+        $null = Wait-Cond 'the window to maximise' { [Look]::IsZoomed($w) } -Seconds 15
+        Start-Sleep -Seconds 1; Save-Screen 'title-bar-maximised'
+        Press-Caption 1
+        $null = Wait-Cond 'the window to shrink again' { -not [Look]::IsZoomed($w) } -Seconds 15
+        Start-Sleep -Seconds 1
+        $r = [Guest]::RectOf($w)
+        [Guest]::ClickAt($r.Left + 400, $r.Top + 14); [Guest]::ClickAt($r.Left + 400, $r.Top + 14)
+        $null = Wait-Cond 'a double click to maximise' { [Look]::IsZoomed($w) } -Seconds 15
+        $null = [Look]::ShowWindow($w, 9); Start-Sleep -Seconds 1
+        Press-Caption 2
+        $null = Wait-Cond 'the window to close' { -not (Get-Ui) } -Seconds 10
+        if (-not (Get-Process -Name Lively -ErrorAction SilentlyContinue)) { throw 'Closing the window ended the app' }
+        "Dragged by 120,60, minimised, maximised, restored, maximised by a double click and closed from the title bar ($title app name in the strip); the app went on"
+    }
+
+    Invoke-Check 'THEME-14' {
+        $control = [Look]::Control()
+        if ($control -eq [IntPtr]::Zero) { throw 'The control window did not open' }
+        $sample = @(Get-Tints $control); Save-Screen 'mica-control'
+        [Look]::EndControl()
+        $want = Get-Distance $sample[0] $sample[1]
+        $text = foreach ($theme in 1, 2) {
+            $own = $settings.Clone(); $own.ApplicationTheme = $theme
+            $null = Start-Lively $own
+            $w = Open-Ui
+            $seen = @(Get-Tints $w); Save-Screen "mica-$theme"
+            foreach ($one in $seen) { if ($one.Kinds -gt 12) { throw "Theme $theme`: $($one.Kinds) colours where the plain material should be" } }
+            $dark = ($seen[0].Color | Measure-Object -Maximum).Maximum
+            if (($theme -eq 1) -ne ($dark -gt 160)) { throw "Theme $theme shows $($seen[0].Color -join ',')" }
+            $shift = Get-Distance $seen[0] $seen[1]
+            if ($want -ge 3 -and $shift -lt 3) { throw "Theme $theme takes no tint from the desktop ($($seen[0].Color -join ',') and $($seen[1].Color -join ',')), the control window does ($want)" }
+            "$(if ($theme -eq 1) { 'light' } else { 'dark' }) $($seen[0].Color -join ',') over red, $($seen[1].Color -join ',') over blue"
+        }
+        # Without a tint in the control window this session shows Windows' plain replacement for Mica.
+        if ($want -lt 3) { throw "Mica is off in this session (control window: $($sample[0].Color -join ',') and $($sample[1].Color -join ',')). The page: $($text -join '; ')" }
+        "$($text -join '; '); control window differs by $want"
+    }
+
+    Invoke-Check 'DESK-01' {
+        $null = [Look]::Background($blue)
+        Set-Content -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'check.txt') -Value 'icon'
+        $clip = Join-Path $env:TEMP 'clip.avi'; New-Clip $clip 60
+        $null = Start-Lively @{}
+        $before = Get-Color 700 400
+        # A new Windows reads mpv from the mapped folder for the first time here, which can outlast its start limit.
+        try { Invoke-Cli @('setwp', '--file', $clip) } catch { Write-Host "first try: $_"; Invoke-Cli @('setwp', '--file', $clip) }
+        $null = Wait-Cond 'the video on the desktop' { -not (Test-Near (Get-Color 700 400) $before) } -Seconds 40
+        $list = Wait-Cond 'the desktop icon' {
+            $progman = [Guest]::FindWindowW('Progman', $null)
+            foreach ($w in @($progman) + @([Guest]::TopLevel(0, 'WorkerW'))) {
+                $n = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'check*' -and $_.Rect.Width -gt 10 })[0]
+                if ($n) { return $n }
+            }
+        } -Seconds 20
+        $r = $list.Rect; $colors = @{}; $over = 0
+        foreach ($i in 1..8) {
+            $plain = Get-Color ([int]($r.X + $r.Width / 2)) ([int]($r.Bottom + 200)) 2
+            $colors[$plain -join ','] = 1
+            $bmp = Get-Screen ([int]$r.X) ([int]$r.Y) ([int]$r.Width) ([int]$r.Height); $own = 0
+            for ($x = 0; $x -lt $bmp.Width; $x += 2) { for ($y = 0; $y -lt $bmp.Height; $y += 2) { $p = $bmp.GetPixel($x, $y); if (-not (Test-Near @($p.R, $p.G, $p.B) $plain 40)) { $own++ } } }
+            $bmp.Dispose()
+            if ($own -gt 60) { $over++ }
+            Start-Sleep -Milliseconds 900
+        }
+        Save-Screen 'desktop'
+        if ($colors.Count -lt 3) { throw "The picture does not move: $($colors.Keys -join ' ')" }
+        if ($over -lt 8) { throw "The icon was over the picture in $over of 8 looks" }
+        $holder = $null; $null = [Guest]::WallpaperWorker([ref]$holder)
+        "$($colors.Count) colours of the video in 8 looks with the icon in front each time; icons live in $(if ($holder) { $holder } else { 'an unknown window' }), Windows $([Environment]::OSVersion.Version)"
+    }
+} catch {
+    Save-Screen 'fatal'
+    $script:Results.Add([ordered]@{ row = 'FATAL'; status = 'FAIL'; detail = "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" })
+} finally {
+    Stop-Lively
+    $logs = Join-Path $script:Data 'logs'
+    if (Test-Path $logs) { Copy-Item -Path $logs -Destination (Join-Path $OutputDirectory 'core_logs') -Recurse -Force }
+    Write-LivelySandboxCompletion -OutputDirectory $OutputDirectory -Summary ([ordered]@{
+        completed_at     = [DateTimeOffset]::UtcNow.ToString('o')
+        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory)
+        results          = @($script:Results)
+    })
+    Stop-Transcript | Out-Null
+}

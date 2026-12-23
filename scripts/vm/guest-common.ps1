@@ -1,6 +1,7 @@
 # Shared by the checks that run inside the disposable test VM (Windows PowerShell 5.1).
 $ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
+# Not Latest: that also refuses @(...)[0] of nothing, which the checks wait on.
+Set-StrictMode -Version 2.0
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @"
