@@ -20,7 +20,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - Rows that need a Windows 10, two-display or MSIX virtual machine:
   [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md). The scripts are in `scripts/vm/`.
 - Rows that need a person or real hardware: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
-- An own video player that replaces mpv is in work, for a smaller package and less load.
+- The app has a video player of its own (`--player native`). It starts faster and needs less memory
+  than mpv. Next it becomes the default, and mpv is fetched only for wallpapers that need it.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
   proven. The comparison in Windows Sandbox is ready and has not been run in full. See
   [RESULTS.md](../bench/RESULTS.md).
