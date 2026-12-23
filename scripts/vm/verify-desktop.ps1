@@ -55,6 +55,8 @@ public static class Desk {
     }
 
     // Looks for visible top-level windows of the players on the screen, as often as it can.
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
     static Thread watcher; static volatile bool stop; static List<string> seen; static int rounds; static HashSet<string> all;
     static long longest; public static double LongestGapMs { get { return longest * 1000.0 / Stopwatch.Frequency; } }
     public static void Watch(string[] processes) {
@@ -62,7 +64,7 @@ public static class Desk {
         var wanted = new HashSet<string>(processes, StringComparer.OrdinalIgnoreCase);
         var names = new Dictionary<uint, string>(); var known = new Dictionary<IntPtr, string>(); var last = new Dictionary<IntPtr, Box>(); var shown = new Dictionary<IntPtr, bool>();
         int left = GetSystemMetrics(76), top = GetSystemMetrics(77), right = left + GetSystemMetrics(78), bottom = top + GetSystemMetrics(79);
-        var clock = Stopwatch.StartNew();
+        var clock = Stopwatch.StartNew(); IntPtr desktop = GetDesktopWindow();
         watcher = new Thread(() => {
             long before = Stopwatch.GetTimestamp();
             while (!stop) {
@@ -70,13 +72,16 @@ public static class Desk {
                     uint pid; string name; GetWindowThreadProcessId(h, out pid);
                     if (!names.TryGetValue(pid, out name)) { try { name = Process.GetProcessById((int)pid).ProcessName; } catch { name = ""; } names[pid] = name; }
                     if (!wanted.Contains(name)) return true;
+                    // EnumWindows walks a list made before: a window can be on the desktop by now, and is then no window of its own any more.
+                    bool own = GetAncestor(h, 1) == desktop;
                     Box r; GetWindowRect(h, out r); bool visible = IsWindowVisible(h);
+                    own = own && GetAncestor(h, 1) == desktop;
                     Box old; bool was; string cls;
-                    if (last.TryGetValue(h, out old) && shown.TryGetValue(h, out was) && was == visible && old.Left == r.Left && old.Top == r.Top && old.Right == r.Right && old.Bottom == r.Bottom) return true;
-                    last[h] = r; shown[h] = visible;
+                    if (last.TryGetValue(h, out old) && shown.TryGetValue(h, out was) && was == (visible && own) && old.Left == r.Left && old.Top == r.Top && old.Right == r.Right && old.Bottom == r.Bottom) return true;
+                    last[h] = r; shown[h] = visible && own;
                     if (!known.TryGetValue(h, out cls)) known[h] = cls = ClassOf(h);
-                    all.Add(name + " " + cls + (visible ? " shown at " : " hidden at ") + r);
-                    if (visible && r.Left < right && r.Right > left && r.Top < bottom && r.Bottom > top && r.Right > r.Left && r.Bottom > r.Top)
+                    all.Add(name + " " + cls + (own ? "" : " already on the desktop,") + (visible ? " shown at " : " hidden at ") + r);
+                    if (visible && own && r.Left < right && r.Right > left && r.Top < bottom && r.Bottom > top && r.Right > r.Left && r.Bottom > r.Top)
                         if (seen.Count < 50) seen.Add(clock.ElapsedMilliseconds + "ms " + name + " " + cls + " " + r);
                     return true;
                 }, IntPtr.Zero);
@@ -491,14 +496,16 @@ try {
 
     Invoke-Check 'SCR-24' {
         Set-Displays '0 0 1280 800'
-        $null = Start-Lively
+        # Windows starts Lively.scr for the preview, and that a short-lived second Lively.exe.
+        $core = @(Start-Lively)[-1]
         Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr %SystemRoot%\System32\Lively.scr"
         Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'SCRNSAVE.EXE' "$env:SystemRoot\System32\Lively.scr"
         Start-Process rundll32.exe 'shell32.dll,Control_RunDLL desk.cpl,,1'
         $dialog = Wait-Cond "Windows' screen saver settings" { @([Guest]::TopLevel(0, '#32770') | Where-Object { [Guest]::IsWindowVisible($_) -and @([Desk]::Children($_, 'SSDemoParent')).Count })[0] } -Seconds 30
         $box = @([Desk]::Children($dialog, 'SSDemoParent'))[0]
         $preview = Wait-Cond "Lively's preview" { @([Desk]::Children($box, 'LivelyRust.Screensaver.Preview'))[0] } -Seconds 30
-        if ([Guest]::PidOf($preview) -ne @(Get-Process Lively)[0].Id) { throw 'The preview is not a window of the core' }
+        $owner = [Guest]::PidOf($preview)
+        if ($owner -ne $core.Id) { throw "The preview belongs to process $owner, the core is $($core.Id); running: $(@(Get-Process Lively* | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ', ')" }
         $r = [Desk]::RectOf($preview)
         if ("$r" -ne "$([Desk]::RectOf($box))") { throw "The preview is $r, the box $([Desk]::RectOf($box))" }
         # The same place at different times: a picture that turns once in ten seconds.
