@@ -30,8 +30,8 @@ pub const FIRST_ID: u64 = 1 << 32;
 /// Timers on the core's message window.
 pub const IDLE_TIMER: usize = 0x5353;
 pub const TICK_TIMER: usize = 0x5354;
-/// How often the idle wait looks at the user's last input. Tests count the beats.
-const IDLE_PERIOD_MS: u32 = if cfg!(test) { 40 } else { 30_000 };
+/// The least time until the idle wait looks at the user's last input again.
+const IDLE_RETRY_MS: u32 = 30_000;
 const TICK_MS: u32 = 50;
 /// While a fade runs.
 const FADE_TICK_MS: u32 = 16;
@@ -57,6 +57,15 @@ pub struct Activity {
 /// Whether the user has been away long enough for the idle checks to begin.
 pub fn idle_due(idle: Duration, minutes: i32, exclusive_fullscreen: bool) -> bool {
     minutes > 0 && !exclusive_fullscreen && idle >= Duration::from_secs(minutes as u64 * 60)
+}
+
+/// How long to wait before looking again: until the delay can have passed at the earliest, or a
+/// while longer if it has passed but something keeps the screensaver from starting.
+fn idle_wait(idle: Duration, minutes: i32) -> u32 {
+    let delay = Duration::from_secs(u64::try_from(minutes).unwrap_or(0) * 60);
+    u32::try_from(delay.saturating_sub(idle).as_millis())
+        .unwrap_or(u32::MAX)
+        .max(IDLE_RETRY_MS)
 }
 
 /// The preview belongs only inside the dialog of a single-display system.
@@ -464,9 +473,19 @@ impl Screensaver {
             } else {
                 tracing::info!("Stopping screensaver idle wait..");
             }
-            self.timer(IDLE_TIMER, (minutes > 0).then_some(IDLE_PERIOD_MS))?;
+            self.wait_for_idle()?;
         }
         Ok(())
+    }
+
+    fn wait_for_idle(&self) -> anyhow::Result<()> {
+        // Tests count the beats, so theirs come quickly.
+        let wait = if cfg!(test) {
+            40
+        } else {
+            idle_wait(idle_time(), self.idle_minutes)
+        };
+        self.timer(IDLE_TIMER, (self.idle_minutes > 0).then_some(wait))
     }
 
     pub fn start(&mut self, state: &State, fade: bool) -> anyhow::Result<()> {
@@ -713,6 +732,9 @@ impl Screensaver {
 
     /// The idle timer fired. The slow checks run on their own thread, which wakes `thread`.
     pub fn idle(&mut self, state: &State, thread: u32) {
+        if let Err(error) = self.wait_for_idle() {
+            tracing::warn!(%error, "screensaver idle wait");
+        }
         if self.active() || self.checking.is_some() || self.idle_minutes <= 0 {
             return;
         }
@@ -1045,6 +1067,11 @@ mod tests {
         assert!(idle_due(minutes(5), 5, false));
         assert!(!idle_due(minutes(50), 0, false));
         assert!(!idle_due(minutes(50), 5, true));
+        // Nothing wakes the core before the delay can have passed.
+        assert_eq!(idle_wait(Duration::ZERO, 5), 300_000);
+        assert_eq!(idle_wait(minutes(4), 5), 60_000);
+        assert_eq!(idle_wait(minutes(5), 5), IDLE_RETRY_MS);
+        assert_eq!(idle_wait(minutes(50), 5), IDLE_RETRY_MS);
     }
 
     #[test]
