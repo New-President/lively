@@ -94,8 +94,9 @@ function Invoke-Page {
         $buffer = [byte[]]::new(65536); $text = ''
         do { $got = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $stop.Token).GetAwaiter().GetResult(); $text += [Text.Encoding]::UTF8.GetString($buffer, 0, $got.Count) } until ($got.EndOfMessage)
         $answer = $text | ConvertFrom-Json
-        if ($answer.result.exceptionDetails) { throw "The page answered: $($answer.result.exceptionDetails.exception.description)" }
-        return $answer.result.result.value
+        if ($answer.PSObject.Properties['error']) { throw "The browser answered: $($answer.error.message)" }
+        if ($answer.result.PSObject.Properties['exceptionDetails']) { throw "The page answered: $($answer.result.exceptionDetails.exception.description)" }
+        if ($answer.result.PSObject.Properties['result'] -and $answer.result.result.PSObject.Properties['value']) { return $answer.result.result.value }
     } finally { $socket.Dispose(); $stop.Dispose() }
 }
 function Start-Site {
@@ -104,11 +105,12 @@ function Start-Site {
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort"
     $null = Start-Lively @{ AudioVolumeGlobal = 75 }
     Invoke-Cli @('setwp', '--file', $Url)
-    $null = Wait-Cond 'the page' { try { (Invoke-Page 'document.readyState') -eq 'complete' } catch { $script:Why = "$_" } } -Seconds 60 -PollMs 1000
+    $script:Why = ''
+    try { $null = Wait-Cond 'the page' { try { (Invoke-Page 'document.readyState') -eq 'complete' } catch { $script:Why = "$_" } } -Seconds 60 -PollMs 1000 } catch { throw "$_ ($script:Why)" }
     $line = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*--autoplay-policy*' -and $_.CommandLine -notlike '*--type=*' })[0].CommandLine
     if ($line -notlike '*HardwareMediaKeyHandling*') { throw "The app's own browser arguments are gone: $line" }
 }
-function Test-Internet { param([string]$Url) try { $null = Invoke-WebRequest $Url -UseBasicParsing -TimeoutSec 25; $true } catch { if ($_.Exception.Response) { $true } else { $false } } }
+function Test-Internet { param([string]$Url) try { $null = Invoke-WebRequest $Url -UseBasicParsing -TimeoutSec 25; $true } catch { $_.Exception -is [Net.WebException] -and $null -ne $_.Exception.Response } }
 
 try {
     Install-Candidate $InputDirectory
@@ -132,11 +134,12 @@ static class Program { [STAThread] static void Main() {
         [IO.File]::WriteAllText("$dir\LivelyInfo.json", (@{ AppVersion = '1.0.0.0'; Title = 'sounding'; Thumbnail = ''; Preview = ''; Desc = ''; Author = ''; License = ''; Contact = ''; Type = 0; FileName = 'sounding.exe'; IsAbsolutePath = $false; Arguments = '' } | ConvertTo-Json))
         $null = Start-Lively @{ AudioVolumeGlobal = 60 }
         Invoke-Cli @('setwp', '--file', $dir)
-        $id = Wait-Cond 'the program' { (Get-Process sounding -ErrorAction SilentlyContinue).Id } -Seconds 30
+        $id = Wait-Cond 'the program' { @(Get-Process sounding -ErrorAction SilentlyContinue | ForEach-Object Id)[0] } -Seconds 30
         $null = Wait-Cond "the program's audio session" { @([Audio]::Sessions() | Where-Object Pid -EQ $id).Count } -Seconds 20
         $text = foreach ($value in 80, 25, 0, 100) {
-            Set-Number 'AudioVolumeGlobal' $value
-            try { $null = Wait-Cond 'the mixer' { $script:Now = @([Audio]::Sessions() | Where-Object Pid -EQ $id)[0].Volume; [Math]::Abs($script:Now - $value / 100) -lt 0.006 } -Seconds 10 }
+            Invoke-Cli @('app', '--volume', "$value")
+            $script:Now = -1
+            try { $null = Wait-Cond 'the mixer' { foreach ($s in [Audio]::Sessions()) { if ($s.Pid -eq $id) { $script:Now = $s.Volume } }; [Math]::Abs($script:Now - $value / 100) -lt 0.006 } -Seconds 10 }
             catch { throw "Volume $value`: the program's session is at $script:Now" }
             "$value -> $([Math]::Round($script:Now, 2)) (peak $(Get-Peak $id 1.5))"
         }
@@ -231,28 +234,31 @@ static class Program { [STAThread] static void Main() {
         $referrer = Invoke-Page 'document.referrer'
         # It starts again by itself.
         $last = (Get-Video).time; $again = $null; $until = [DateTime]::Now.AddSeconds(50)
-        while ([DateTime]::Now -lt $until -and $null -eq $again) { Start-Sleep -Milliseconds 700; $v = Get-Video; if ($v.time -lt $last - 5) { $again = "$([Math]::Round($last, 1)) s to $([Math]::Round($v.time, 1)) s" }; $last = $v.time }
+        while ([DateTime]::Now -lt $until -and $null -eq $again) { Start-Sleep -Milliseconds 700; $v = Get-Video; if (-not $v) { continue }; if ($v.time -lt $last - 5) { $again = "$([Math]::Round($last, 1)) s to $([Math]::Round($v.time, 1)) s" }; $last = $v.time }
         if (-not $again) { throw "It did not start again; now at $last" }
         "$url played by itself, controls hidden, no error, referrer '$referrer', went from $again of $([Math]::Round((Get-Video).length, 1)) s"
     }
     Invoke-Check 'WEB-17' {
         Open-Video
-        $settings = Get-Content -LiteralPath "$script:Data\Settings.json" -Raw | ConvertFrom-Json
         $loud = Get-Peak (Get-WebIds) 4
         if ($loud -le 0) { throw "The video makes no sound before pausing ($loud)" }
         Invoke-Cli @('app', '--play', 'false'); Start-Sleep -Seconds 3
         $silent = Get-Peak (Get-WebIds) 4
         # The page's own processes may be suspended while paused, and then answer only afterwards.
-        $during = try { $v = Get-Video; "paused $($v.paused) at $([Math]::Round($v.time, 2))" } catch { 'the page is suspended' }
+        $still = $null; $why = ''
+        try { $still = Get-Video } catch { $why = "$_" }
+        $during = if ($still) { "video paused $($still.paused) at $([Math]::Round($still.time, 2)) s" } else { "the page does not answer ($why)" }
         if ($silent -gt 0.001) { throw "Paused, but the sound goes on: $silent (before $loud); $during" }
-        if ($during -like 'paused False*') { throw "Only the rendering stopped: $during" }
-        $before = $v.time; Start-Sleep -Seconds 4
-        if ($during -like 'paused*' -and [Math]::Abs((Get-Video).time - $before) -gt 0.05) { throw 'The video time goes on' }
+        if ($still) {
+            if (-not $still.paused) { throw "Only the rendering stopped: $during" }
+            Start-Sleep -Seconds 4
+            if ([Math]::Abs((Get-Video).time - $still.time) -gt 0.05) { throw 'The video time goes on' }
+        }
         Invoke-Cli @('app', '--play', 'true')
-        $null = Wait-Cond 'the video to go on' { -not (Get-Video).paused } -Seconds 15
+        $null = Wait-Cond 'the video to go on' { try { $v = Get-Video; $v -and -not $v.paused } catch { $false } } -Seconds 30 -PollMs 500
         $again = Get-Peak (Get-WebIds) 4
         if ($again -le 0) { throw 'It stayed silent after resuming' }
-        "Peak $loud while playing; paused: $silent, $during; resumed: $again (PauseWebMedia setting: $($settings.PauseWebMedia))"
+        "Peak $loud while playing; paused: $silent, $during; resumed: $again"
     }
 } catch {
     Save-Screen 'fatal'

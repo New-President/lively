@@ -13,6 +13,7 @@ public struct Rect {
     public int Left, Top, Right, Bottom;
     public override string ToString() { return Left + "," + Top + " " + (Right - Left) + "x" + (Bottom - Top); }
 }
+public class Display { public string Name; public bool Primary; public Rect Bounds, Work; }
 public static class Guest {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     delegate bool MonitorProc(IntPtr m, IntPtr dc, ref Rect r, IntPtr l);
@@ -33,6 +34,8 @@ public static class Guest {
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc p, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MonitorInfo { public int Size; public Rect Bounds, Work; public uint Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr m, ref MonitorInfo i);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string d, uint i, ref Device o, uint f);
@@ -89,6 +92,16 @@ public static class Guest {
     public static Rect[] Monitors() {
         var l = new List<Rect>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref Rect r, IntPtr x) => { l.Add(r); return true; }, IntPtr.Zero);
+        return l.ToArray();
+    }
+    /// The displays as they are now. Windows Forms' Screen keeps an old list until its thread reads messages.
+    public static Display[] Displays() {
+        var l = new List<Display>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref Rect r, IntPtr x) => {
+            var i = new MonitorInfo(); i.Size = Marshal.SizeOf(typeof(MonitorInfo));
+            if (GetMonitorInfoW(m, ref i)) l.Add(new Display { Name = i.Name, Primary = (i.Flags & 1) != 0, Bounds = i.Bounds, Work = i.Work });
+            return true;
+        }, IntPtr.Zero);
         return l.ToArray();
     }
     /// Places the named displays; null when Windows accepted it.

@@ -220,8 +220,8 @@ try {
     Invoke-Check 'UI-32' {
         # One display above and one to the left of the primary one.
         Set-Displays '0 0 1280 800', '1280 0 1024 768', '2304 0 800 600'
-        $screens = @([Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary })
-        $moved = [Guest]::MoveDisplays(@($screens[0].DeviceName, $screens[1].DeviceName), @(-1024, 200), @(40, -600)); if ($moved) { throw $moved }
+        $screens = @([Guest]::Displays() | Where-Object { -not $_.Primary })
+        $moved = [Guest]::MoveDisplays(@($screens[0].Name, $screens[1].Name), @(-1024, 200), @(40, -600)); if ($moved) { throw $moved }
         Start-Sleep -Seconds 3
         $monitors = @([Guest]::Monitors())
         if ($monitors.Count -ne 3 -or -not @($monitors | Where-Object Left -LT 0).Count -or -not @($monitors | Where-Object Top -LT 0).Count) { throw "Displays: $($monitors -join '; ')" }
