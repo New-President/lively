@@ -88,7 +88,10 @@ try {
         "$($script:Round.Name): $script:Story"
     }
     Invoke-Check 'START-14' {
-        if ($script:CoreEnd.Code -ne '0') { throw "$($script:Round.Name): the core ended with $($script:CoreEnd.Code). $script:Story" }
+        # The core quits inside WM_ENDSESSION (session_end.rs, the end handler in host.rs). Windows may end
+        # the process once that has returned; anything else is a crash or a kill.
+        if ($script:CoreEnd.Code -notin '0', '1073807364') { throw "$($script:Round.Name): the core ended with $($script:CoreEnd.Code). $script:Story" }
+        if ($script:Player.Time -gt $script:CoreEnd.Time) { throw "$($script:Round.Name): the core ended before the player. $script:Story" }
         $left = @(Get-Process -Name 'Lively*', 'mpv' -ErrorAction SilentlyContinue)
         if ($left.Count) { throw "Running after signing in: $($left.ProcessName -join ', ')" }
         $now = Get-Color 900 300
@@ -96,7 +99,7 @@ try {
         $log = Get-ChildItem (Join-Path $script:Data 'logs\*.txt') | Sort-Object LastWriteTime | Select-Object -Last 1
         $bad = @(Get-Content -LiteralPath $log.FullName | Where-Object { $_ -match '\|(ERROR|FATAL)\||still closing' })
         if ($bad.Count) { throw "The core logged: $($bad -join ' / ')" }
-        "$($script:Round.Name): player and core ended with 0, the player first; after signing in no window or process is left and the user's own desktop shows. $script:Story"
+        "$($script:Round.Name): the player ended first, then the core with $($script:CoreEnd.Code); after signing in no window or process is left and the user's own desktop shows. $script:Story"
     }
     Write-GuestResults
     if ($script:Before.Round + 1 -lt $rounds.Count) { $signingOut = $true; Start-Round ($script:Before.Round + 1) }
