@@ -66,6 +66,8 @@ $package = (New-Item -ItemType Directory -Path (Join-Path $work 'package')).Full
 $baseFlags = @('/nologo', '/c', '/kernel', '/O2', '/GS', '/Gy', '/Zl', '/Zp8', '/GR-', '/wd4986',
     '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINVER=0x0A00', '/D_WIN32_WINNT=0x0A00',
     '/DNTDDI_VERSION=0x0A000008', '/DUNICODE', '/D_UNICODE', '/DPOOL_NX_OPTIN=1',
+    # Without these the driver asks for KMDF version 0xFFFFFFFF and its entry point fails.
+    "/DKMDF_VERSION_MAJOR=$($kmdf.Split('.')[0])", "/DKMDF_VERSION_MINOR=$($kmdf.Split('.')[1])",
     "/I$wdk\Include\$kit\km", "/I$wdk\Include\$kit\km\crt", "/I$msvcInclude",
     "/I$sdk\Include\$kit\shared", "/I$sdk\Include\$kit\ucrt", "/I$wdk\Include\wdf\kmdf\$kmdf")
 
