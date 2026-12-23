@@ -1,8 +1,9 @@
 name: FFmpeg for the video player
 
 on:
+  workflow_dispatch:
   push:
-    branches: [video-player]
+    branches: [lively-rs, video-player]
     paths: ['scripts/ffmpeg/**', '.github/workflows/ffmpeg.yml']
 
 permissions:
