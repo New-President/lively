@@ -115,6 +115,52 @@ fn open(
     Video::new(device, host.queue(), &options.path, hardware, foreign)
 }
 
+/// How often a seek that ends without a picture starts again.
+const SEEK_TRIES: u32 = 10;
+
+/// Seeks of a video, one after the other.
+#[derive(Debug, Default)]
+struct Seeks {
+    /// The engine has shown its first picture and is not on its way to another place.
+    idle: bool,
+    /// Where the last seek goes, until it is there.
+    target: Option<i64>,
+    /// The engine does not know the target yet.
+    waiting: bool,
+    /// How often the engine has ended this seek without a picture.
+    missed: u32,
+}
+
+impl Seeks {
+    /// Take a new target. Returns whether the engine can go there now.
+    fn go(&mut self, target: i64) -> bool {
+        self.target = Some(target);
+        self.missed = 0;
+        self.waiting = !std::mem::take(&mut self.idle);
+        !self.waiting
+    }
+
+    /// The engine has ended what it did, perhaps without a picture. Returns where it has to go
+    /// next.
+    fn arrived(&mut self, picture: bool) -> Option<i64> {
+        let waiting = std::mem::take(&mut self.waiting);
+        let again = !waiting && !picture && self.missed < SEEK_TRIES;
+        if again {
+            self.missed += 1;
+        }
+        if !waiting && !again {
+            self.target = None;
+        }
+        self.idle = self.target.is_none();
+        self.target
+    }
+    /// A new engine takes over and starts from the beginning.
+    fn restart(&mut self) {
+        self.idle = false;
+        self.waiting = self.target.is_some();
+    }
+}
+
 enum Content {
     Video {
         video: Video,
@@ -145,6 +191,7 @@ struct Player<'a> {
     size: (i32, i32),
     /// The first picture is there.
     shown: bool,
+    seeks: Seeks,
     /// When the next frame of an animation is due.
     due: Instant,
 }
@@ -193,6 +240,7 @@ impl<'a> Player<'a> {
             sound_delay: Duration::ZERO,
             size: host.size(),
             shown: false,
+            seeks: Seeks::default(),
             due: Instant::now(),
         };
         player.apply_volume()?;
@@ -270,6 +318,7 @@ impl<'a> Player<'a> {
         match open(&self.device, self.host, self.options, true) {
             Ok(other) => {
                 *video = other;
+                self.seeks.restart();
                 self.apply_volume()
                     .and_then(|()| match &self.content {
                         Content::Video { video, .. } => {
@@ -430,8 +479,18 @@ impl<'a> Player<'a> {
         let share = percent / 100.0;
         match &mut self.content {
             Content::Video { video, .. } => {
-                video.seek(share, relative)?;
-                self.start_sound(0)
+                let from = match (relative, self.seeks.target) {
+                    (false, _) => 0,
+                    (true, Some(target)) => target,
+                    (true, None) => video.position()?,
+                };
+                match video.target(share, from)? {
+                    Some(target) if self.seeks.go(target) => {
+                        video.seek(target)?;
+                        self.start_sound(0)
+                    }
+                    _ => Ok(()),
+                }
             }
             Content::Animation(gif) => {
                 let from = if relative { gif.position() } else { 0.0 };
@@ -445,6 +504,20 @@ impl<'a> Player<'a> {
             }
             Content::Picture => Ok(()),
         }
+    }
+
+    /// The engine is free again: go on to a place that was asked for meanwhile.
+    fn next_seek(&mut self) -> Result<()> {
+        let Content::Video { video, .. } = &self.content else {
+            return Ok(());
+        };
+        // While it plays, the next picture comes by itself.
+        let picture = !self.paused || video.has_picture();
+        if let Some(target) = self.seeks.arrived(picture) {
+            video.seek(target)?;
+            self.start_sound(0)?;
+        }
+        Ok(())
     }
 
     fn set_scaler(&mut self, scaler: WallpaperScaler) -> Result<()> {
@@ -621,8 +694,12 @@ impl<'a> Player<'a> {
                         self.apply_colour()?;
                         self.apply_volume()?;
                     }
+                    if MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY {
+                        return self.next_seek();
+                    }
                     Ok(())
                 }
+                MF_MEDIA_ENGINE_EVENT_SEEKED => self.next_seek(),
                 _ => Ok(()),
             },
             _ => Ok(()),
@@ -737,4 +814,45 @@ pub fn run(options: NativeArgs) -> i32 {
         }
     }
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEEK_TRIES, Seeks};
+
+    #[test]
+    fn seeks_wait_for_the_engine_and_only_the_last_one_counts() {
+        let mut seeks = Seeks::default();
+        // Before the first picture nothing goes to the engine.
+        assert!(!seeks.go(10));
+        assert!(!seeks.go(20));
+        assert_eq!(seeks.arrived(true), Some(20));
+        // While it is on its way, the next one waits.
+        assert!(!seeks.go(30));
+        assert_eq!(seeks.arrived(true), Some(30));
+        assert_eq!(seeks.arrived(true), None);
+        assert_eq!(seeks.target, None);
+        assert!(seeks.go(40));
+        // Another decoder takes over before it was there.
+        seeks.restart();
+        assert_eq!(seeks.arrived(true), Some(40));
+        assert_eq!(seeks.arrived(true), None);
+        assert!(seeks.idle);
+    }
+
+    #[test]
+    fn a_seek_without_a_picture_starts_again_but_not_for_ever() {
+        let mut seeks = Seeks::default();
+        assert_eq!(seeks.arrived(false), None);
+        assert!(seeks.go(10));
+        assert_eq!(seeks.arrived(false), Some(10));
+        // A newer target replaces the one that was missed.
+        assert!(!seeks.go(20));
+        assert_eq!(seeks.arrived(false), Some(20));
+        for _ in 0..SEEK_TRIES {
+            assert_eq!(seeks.arrived(false), Some(20));
+        }
+        assert_eq!(seeks.arrived(false), None);
+        assert!(seeks.idle);
+    }
 }

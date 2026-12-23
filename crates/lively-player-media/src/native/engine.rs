@@ -30,6 +30,7 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
                 None,
                 MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY
                 | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE
+                | MF_MEDIA_ENGINE_EVENT_SEEKED
                 | MF_MEDIA_ENGINE_EVENT_ERROR,
             ) => {
                 self.queue.push(Event::Engine {

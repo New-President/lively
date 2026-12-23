@@ -281,29 +281,48 @@ impl Video {
         }
     }
 
-    /// Seek to a share of the length, from the start or from here.
-    pub fn seek(&self, share: f64, relative: bool) -> Result<()> {
+    /// Where a seek by a share of the length goes, from the start or from a position. A stream
+    /// without an end has no such place.
+    pub fn target(&self, share: f64, from: i64) -> Result<Option<i64>> {
+        let length = match &self.file {
+            Some((_, endless)) => endless.length()?,
+            None => {
+                // SAFETY: a query on a live engine.
+                let length = unsafe { self.engine.GetDuration() };
+                if !length.is_finite() {
+                    return Ok(None);
+                }
+                (length * SECOND as f64) as i64
+            }
+        };
+        let target = from + (share * length as f64).round() as i64;
+        Ok(Some(target.clamp(0, (length - 1).max(0))))
+    }
+
+    /// Start a seek to a position. The engine ends it with an event, and must have ended the one
+    /// before: it can lose a seek that starts earlier.
+    pub fn seek(&self, target: i64) -> Result<()> {
         // SAFETY: live engine and scalar values.
         unsafe {
-            let now = self.engine.GetCurrentTime();
-            let Some((_, endless)) = &self.file else {
-                let length = self.engine.GetDuration();
-                if !length.is_finite() {
-                    return Ok(());
+            let time = match &self.file {
+                Some((_, endless)) => {
+                    let length = endless.length()? as f64 / SECOND as f64;
+                    endless.aim(target);
+                    // The time line goes on; only the place in the file changes.
+                    self.engine.GetCurrentTime().max(length) + 1.0
                 }
-                let from = if relative { now } else { 0.0 };
-                return self
-                    .engine
-                    .SetCurrentTime((from + share * length).clamp(0.0, length));
+                None => target as f64 / SECOND as f64,
             };
-            let length = endless.length()?;
-            let from = if relative { endless.local(now)? } else { 0 };
-            let target = (from + (share * length as f64) as i64).clamp(0, (length - 1).max(0));
-            endless.aim(target);
-            // The time line goes on; only the place in the file changes.
-            self.engine
-                .SetCurrentTime(now.max(length as f64 / SECOND as f64) + 1.0)
+            self.engine.SetCurrentTime(time)
         }
+    }
+
+    /// Whether a picture has come since the last seek. While it is paused, the engine sometimes
+    /// takes a picture that it decodes on the way to the target for the target and drops it.
+    pub fn has_picture(&self) -> bool {
+        // SAFETY: a query on a live engine. A stream address has its own ways to seek.
+        self.file.is_none()
+            || unsafe { self.engine.OnVideoStreamTick() }.is_ok_and(|time| time >= 0)
     }
 
     /// The picture that is on the screen, in the size of the video.

@@ -376,7 +376,8 @@ impl PlayerProcess {
 
     /// Read until a message matches, or panic with what arrived.
     pub fn wait_for<T>(&mut self, mut pick: impl FnMut(&IpcMessage) -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(30);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.next(left) {
@@ -385,12 +386,17 @@ impl PlayerProcess {
                         return found;
                     }
                 }
-                None => panic!(
-                    "expected message did not arrive from PID {} (status {:?}), received {:#?}",
-                    self.child.id(),
-                    self.child.try_wait(),
-                    self.seen
-                ),
+                None => {
+                    // Its output closes a moment before a player that ends has its exit code.
+                    std::thread::sleep(Duration::from_secs(1));
+                    panic!(
+                        "expected message did not arrive from PID {} in {:?} (status {:?}), received {:#?}",
+                        self.child.id(),
+                        started.elapsed(),
+                        self.child.try_wait(),
+                        self.seen
+                    )
+                }
             }
         }
     }
