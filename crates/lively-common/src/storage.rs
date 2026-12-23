@@ -1,7 +1,11 @@
 //! JSON loading with BOM support and same-directory atomic replacement.
 use crate::Result;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{io::Write, path::Path};
+use std::{
+    io::{ErrorKind, Write},
+    path::Path,
+    time::Duration,
+};
 /// Stateless JSON storage. Unknown fields are preserved by lively-models.
 pub struct JsonStorage;
 impl JsonStorage {
@@ -22,7 +26,28 @@ impl JsonStorage {
         serde_json::to_writer_pretty(&mut temp, data)?;
         temp.write_all(b"\n")?;
         temp.as_file().sync_all()?;
-        temp.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        replace(temp, path)
+    }
+}
+
+/// Put a finished temporary file in the place of `path`. Virus scanners, search indexers and our
+/// own programs open files for a moment, which must not lose what is saved: `rename` replaces a
+/// file that others read, and one that is blocked for longer is tried again for a second.
+pub(crate) fn replace(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    let (file, from) = temp.keep().map_err(|e| e.error)?;
+    drop(file);
+    let mut pause = 10;
+    loop {
+        match std::fs::rename(&from, path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied && pause < 1000 => {
+                std::thread::sleep(Duration::from_millis(pause));
+                pause *= 2;
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&from);
+                return Err(error.into());
+            }
+        }
     }
 }
