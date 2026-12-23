@@ -2,11 +2,20 @@
 use lively_desktop::{
     contract::{PlaybackCommand, Target},
     monitor::PlaybackMonitor,
+    playback::Snapshot,
     session::SessionNotifications,
 };
 use lively_models::{AppRules, ApplicationRulesModel, SettingsModel};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 pub const TIMER: usize = 0x4c52;
+
+pub fn session_changed(state: &mut Snapshot, reason: usize) {
+    lively_desktop::session::apply_change(state, reason);
+    // SessionSwitchReason.SessionUnlock in upstream's Suspend/Playback.cs.
+    if reason == 8 {
+        tracing::info!("Lockscreen Session ended!");
+    }
+}
 
 /// PlaybackDeferrer: while any deferral is open the evaluation timer is stopped and the
 /// wallpapers play; the last one to close brings the timer back if it was running.
@@ -212,6 +221,22 @@ mod tests {
     use super::*;
     use crate::message_window::MessageWindow;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_unlock_is_logged_without_a_wallpaper_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = lively_shell::logging::RunLog::open(directory.path(), "20260101_000000").unwrap();
+        let mut state = Snapshot::default();
+        tracing::dispatcher::with_default(&log.dispatch(), || {
+            session_changed(&mut state, 7);
+            assert!(state.locked);
+            session_changed(&mut state, 8);
+            assert!(!state.locked);
+        });
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("|INFO|lively_core::playback|Lockscreen Session ended!"));
+    }
 
     #[test]
     // DISP-11: the deferral state machine; the timer returns only if it was running, and only
