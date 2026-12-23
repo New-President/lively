@@ -406,6 +406,9 @@ pub fn run() -> anyhow::Result<()> {
         let mut desktop_reset = DesktopReset::default();
         let mut pending_sets = std::collections::VecDeque::new();
         let mut loads: Vec<PendingLoad> = Vec::new();
+        // As upstream, a wallpaper that replaces others is one change: it is told when the new
+        // one is up on every display, not when the old ones close.
+        let mut untold_change = false;
         let mut closes: Vec<PendingClose> = Vec::new();
         let mut glue = if private_profile {
             None
@@ -1209,9 +1212,7 @@ pub fn run() -> anyhow::Result<()> {
                     && matches!(&response, Ok(value) if value == &[1]);
                 let removed =
                     state.wallpapers.as_ref().map_or(0, |w| w.running.len()) < running_before;
-                if player_changed || removed {
-                    notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
-                }
+                untold_change |= player_changed || removed;
                 if (call.method == "__player.event" || call.method == "desktop.set_wallpaper")
                     && let Err(error) = &response
                 {
@@ -1255,7 +1256,7 @@ pub fn run() -> anyhow::Result<()> {
                     if let Err(error) = persist_running_layout(&mut state) {
                         response = Err(error);
                     } else {
-                        notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
+                        untold_change = true;
                     }
                 }
                 let new_ids = before.map_or_else(Default::default, |before| {
@@ -1296,6 +1297,10 @@ pub fn run() -> anyhow::Result<()> {
                     screenshots.insert(key, call.reply);
                 } else {
                     let _ = call.reply.send(response);
+                }
+                if untold_change && loads.is_empty() {
+                    untold_change = false;
+                    notify(&mut subscribers, "desktop.subscribe_wallpaper_changed");
                 }
             }
             playback.reconcile(
