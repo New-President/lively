@@ -21,4 +21,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg
-          path: out
+          path: target/ffmpeg/out
+          if-no-files-found: error
