@@ -320,14 +320,7 @@ fn create(context: &Context) -> anyhow::Result<HWND> {
     // second time fails harmlessly and window creation reports a missing class.
     unsafe {
         let module = GetModuleHandleW(None)?;
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(procedure),
-            hInstance: module.into(),
-            hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: PCWSTR(class.as_ptr()),
-            ..Default::default()
-        });
+        RegisterClassW(&diagnostic_class(module.into(), PCWSTR(class.as_ptr()))?);
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             &class,
@@ -377,6 +370,22 @@ fn create(context: &Context) -> anyhow::Result<HWND> {
             );
         }
         Ok(window)
+    }
+}
+
+fn diagnostic_class(module: HINSTANCE, name: PCWSTR) -> windows::core::Result<WNDCLASSW> {
+    // SAFETY: build.rs embeds application icon group 1. Both handles are shared.
+    unsafe {
+        Ok(WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: module,
+            hIcon: LoadIconW(Some(module), PCWSTR(std::ptr::without_provenance(1)))
+                .unwrap_or_default(),
+            hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: name,
+            ..Default::default()
+        })
     }
 }
 
@@ -886,6 +895,18 @@ fn paint_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_title_bar_uses_the_embedded_application_icon() {
+        // SAFETY: both handles are borrowed from the running test executable or the system.
+        unsafe {
+            let module = GetModuleHandleW(None).unwrap();
+            let class = diagnostic_class(module.into(), w!("DiagnosticTest")).unwrap();
+            assert!(!class.hIcon.is_invalid());
+            assert_ne!(class.hIcon, LoadIconW(None, IDI_APPLICATION).unwrap());
+        }
+    }
+
     #[test]
     // DISP-21: the overlay marks exactly the tiles a window touches, on its own display.
     fn overlay_tiles() {

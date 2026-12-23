@@ -744,7 +744,7 @@ pub fn run() -> anyhow::Result<()> {
                         }
                     }
                 }
-                lively_desktop::session::apply_change(&mut playback.monitor.state, detail);
+                crate::playback::session_changed(&mut playback.monitor.state, detail);
                 playback.monitor.invalidate();
             }
             if matches!(

@@ -210,6 +210,8 @@ keeps the file at about 15 KB. Keep new dependencies out of it.
 Tray icon, menu, taskbar themes, startup entry, logging and system messages.
 
 - The tray window reserves messages `WM_APP+0x150` to `WM_APP+0x160`.
+- The next start removes a dead tray icon using the previous run's saved callback
+  window. Upstream removes the icon on normal exit through `Systray.Dispose`.
 - Work for `ReleaseInstance` and `EndSession` must finish inside the handler.
   Windows may end the process right after it.
 - Taskbar themes work only below build 10.0.22621.1343. The UI has a copy of this

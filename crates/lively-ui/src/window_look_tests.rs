@@ -780,8 +780,8 @@ fn the_real_window_has_its_own_title_bar() {
         return;
     }
     use windows::Win32::{
-        Foundation::{LPARAM, RECT, WPARAM},
-        Graphics::Dwm::*,
+        Foundation::{LPARAM, POINT, RECT, WPARAM},
+        Graphics::{Dwm::*, Gdi::ClientToScreen},
         UI::WindowsAndMessaging::*,
     };
     with_real_window(|window, native| {
@@ -901,6 +901,19 @@ fn the_real_window_has_its_own_title_bar() {
             let top = area.rgrc[0].top - outer.top;
             assert_eq!(top, area.rgrc[0].left - outer.left);
             assert!(top > 0);
+            let mut origin = POINT::default();
+            assert!(ClientToScreen(native, &mut origin).as_bool());
+            let (_, client) = rects();
+            let hit_client = |x, y| {
+                let point = ((origin.y + y) as u16 as isize) << 16 | (origin.x + x) as u16 as isize;
+                SendMessageW(native, WM_NCHITTEST, None, Some(LPARAM(point))).0 as u32
+            };
+            for y in [-top, 0, scaled(48.0) - 1] {
+                assert_eq!(hit_client(client.right - scaled(115.0), y), HTMINBUTTON);
+                assert_eq!(hit_client(client.right - scaled(69.0), y), HTMAXBUTTON);
+                assert_eq!(hit_client(client.right + top - 1, y), HTCLOSE);
+            }
+            assert_eq!(hit_client(client.right - 1, scaled(48.0)), HTCLIENT);
             SetWindowLongPtrW(native, GWL_STYLE, style);
         }
     });

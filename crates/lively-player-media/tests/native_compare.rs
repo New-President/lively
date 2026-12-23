@@ -24,6 +24,22 @@ const WARM_UP: Duration = Duration::from_secs(2);
 const MEASURE: Duration = Duration::from_secs(5);
 const ROUNDS: usize = 3;
 
+#[test]
+fn unavailable_encoder_removes_the_partial_fixture() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("unsupported.mp4");
+    // Seed the partial output so this test also covers hosts that reject the
+    // unsupported subtype before the sink writer creates the file itself.
+    std::fs::write(&output, b"partial").unwrap();
+    assert!(!write_video_as(
+        &output,
+        windows::core::GUID::from_u128(0),
+        (320, 240),
+        30,
+    ));
+    assert!(!output.exists());
+}
+
 #[derive(Default, Clone)]
 struct Sample {
     start_ms: f64,

@@ -169,6 +169,15 @@ impl Glue {
         release_instance: impl Fn() + 'static,
     ) -> anyhow::Result<Self> {
         let applied = Applied::from(state);
+        let tray_owner = state.paths.app_data_dir.join("TrayWindow.json");
+        let backends = lively_shell::Backends {
+            icon: Box::new(move |window, message| {
+                let icon = lively_shell::native::icon::WinIcon::new(window, message)?;
+                icon.remember_owner(&tray_owner);
+                Ok(Box::new(icon))
+            }),
+            ..lively_shell::Backends::windows()
+        };
         Self::with_backends(
             state,
             ShellConfig {
@@ -178,7 +187,7 @@ impl Glue {
                 app_theme: applied.app_theme,
                 taskbar_theme: applied.taskbar_theme,
             },
-            lively_shell::Backends::windows(),
+            backends,
             end_session,
             release_instance,
         )

@@ -352,6 +352,7 @@ struct Layout {
     height: i32,
     /// The resize borders at the sides and at the top and bottom; 0 while maximised.
     border: (i32, i32),
+    maximized: bool,
     dpi: u32,
     search: (f32, f32),
 }
@@ -361,14 +362,12 @@ impl Layout {
         let mut area = RECT::default();
         // SAFETY: the client bounds are written to a local rectangle.
         let _ = unsafe { GetClientRect(window, &mut area) };
+        let maximized = maximized(window);
         Self {
             width: area.right,
             height: area.bottom,
-            border: if maximized(window) {
-                (0, 0)
-            } else {
-                borders(window)
-            },
+            border: if maximized { (0, 0) } else { borders(window) },
+            maximized,
             dpi: dpi(window),
             search: SEARCH.get(),
         }
@@ -378,7 +377,13 @@ impl Layout {
         (value * self.dpi as f32 / 96.).round() as i32
     }
 
-    fn hit(&self, point: POINT) -> u32 {
+    fn hit(&self, mut point: POINT) -> u32 {
+        // ScreenToClient can leave a sliver of the maximised frame outside the
+        // client. Extend the caption to those pixels without moving its buttons.
+        if self.maximized {
+            point.y = point.y.max(0);
+            point.x = point.x.min(self.width - 1);
+        }
         let strip = point.y < self.scaled(HEIGHT as f32);
         // From the right: 0 close, 1 maximise, 2 minimise.
         let button = (self.width - 1 - point.x) / self.scaled(BUTTON as f32);
@@ -705,6 +710,7 @@ mod tests {
             width: 1000,
             height: 800,
             border: (8, 8),
+            maximized: false,
             dpi: 96,
             search: (320., 360.),
         };
@@ -731,6 +737,7 @@ mod tests {
         assert_eq!(hit(&layout, 500, 799), HTBOTTOM);
         // Maximised, the corner of the screen closes the window.
         layout.border = (0, 0);
+        layout.maximized = true;
         assert_eq!(hit(&layout, 999, 0), HTCLOSE);
         assert_eq!(hit(&layout, 0, 0), HTSYSMENU);
         // The search box is hidden on pages without one.
@@ -740,5 +747,30 @@ mod tests {
         layout.dpi = 192;
         assert_eq!(hit(&layout, 999 - 2 * 46, 24), HTMAXBUTTON);
         assert_eq!(hit(&layout, 80, 90), HTSYSMENU);
+    }
+
+    #[test]
+    fn maximized_caption_buttons_reach_the_screen_edges() {
+        for (dpi, inset) in [(96, 8), (144, 12), (192, 16)] {
+            let layout = Layout {
+                width: 1000,
+                height: 800,
+                border: (0, 0),
+                maximized: true,
+                dpi,
+                search: (0., 0.),
+            };
+            let width = layout.scaled(BUTTON as f32);
+            let height = layout.scaled(HEIGHT as f32);
+            let hit = |x, y| layout.hit(POINT { x, y });
+            for y in -inset..height {
+                assert_eq!(hit(1000 - 3 * width, y), HTMINBUTTON);
+                assert_eq!(hit(1000 - 2 * width, y), HTMAXBUTTON);
+                assert_eq!(hit(1000 - width, y), HTCLOSE);
+                assert_eq!(hit(999 + inset, y), HTCLOSE);
+            }
+            assert_eq!(hit(1000 - 3 * width - 1, 0), HTCAPTION);
+            assert_eq!(hit(999 + inset, height), HTCLIENT);
+        }
     }
 }
