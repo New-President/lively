@@ -15,22 +15,23 @@ use windows_core::ComObject;
 #[windows_core::implement(IMFMediaEngineNotify)]
 struct Notify {
     queue: Queue,
-    sound: bool,
+    sound: Option<u64>,
 }
 
 impl IMFMediaEngineNotify_Impl for Notify_Impl {
     fn EventNotify(&self, event: u32, first: usize, second: u32) -> Result<()> {
         let event = event as i32;
         // The engine reports much more than the player has use for.
-        match MF_MEDIA_ENGINE_EVENT(event) {
-            MF_MEDIA_ENGINE_EVENT_CANPLAY | MF_MEDIA_ENGINE_EVENT_ERROR if self.sound => {
-                self.queue.push(Event::Sound(event));
+        match (self.sound, MF_MEDIA_ENGINE_EVENT(event)) {
+            (Some(generation), MF_MEDIA_ENGINE_EVENT_CANPLAY | MF_MEDIA_ENGINE_EVENT_ERROR) => {
+                self.queue.push(Event::Sound { generation, event });
             }
-            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY
-            | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE
-            | MF_MEDIA_ENGINE_EVENT_ERROR
-                if !self.sound =>
-            {
+            (
+                None,
+                MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY
+                | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE
+                | MF_MEDIA_ENGINE_EVENT_ERROR,
+            ) => {
                 self.queue.push(Event::Engine {
                     event,
                     error: second as i32,
@@ -53,7 +54,7 @@ pub enum Origin<'a> {
 pub fn create(
     origin: &Origin,
     queue: Queue,
-    sound: bool,
+    sound: Option<u64>,
     manager: Option<&IMFDXGIDeviceManager>,
     fine: bool,
 ) -> Result<IMFMediaEngineEx> {
@@ -64,7 +65,7 @@ pub fn create(
         let attributes = attributes.ok_or(E_POINTER)?;
         let notify: IMFMediaEngineNotify = Notify { queue, sound }.into();
         attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-        if !sound {
+        if sound.is_none() {
             let format = if fine {
                 DXGI_FORMAT_R10G10B10A2_UNORM
             } else {
@@ -84,13 +85,13 @@ pub fn create(
         }
         let factory: IMFMediaEngineClassFactory =
             CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-        let flags = if sound {
+        let flags = if sound.is_some() {
             MF_MEDIA_ENGINE_AUDIOONLY.0 as u32
         } else {
             0
         };
         let engine: IMFMediaEngineEx = factory.CreateInstance(flags, &attributes)?.cast()?;
-        if !sound {
+        if sound.is_none() {
             engine.EnableWindowlessSwapchainMode(true)?;
         }
         engine.EnableTimeUpdateTimer(false)?;

@@ -119,7 +119,7 @@ impl Video {
             Some((_, endless)) => Origin::Endless(endless),
             None => Origin::Address(path),
         };
-        let engine = create(&origin, queue, false, Some(&manager), hdr.is_some())?;
+        let engine = create(&origin, queue, None, Some(&manager), hdr.is_some())?;
         Ok(Self {
             engine,
             device: device.clone(),

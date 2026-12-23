@@ -20,6 +20,22 @@ use windows::core::{HSTRING, PCWSTR, w};
 const WM_WAKE: u32 = WM_APP + 1;
 const CLASS: PCWSTR = w!("LivelyPlayerMedia");
 
+/// What the player does after the audio worker handles an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundAction {
+    Nothing,
+    Schedule {
+        at: std::time::Instant,
+        /// A measured delay to use the next time sound starts.
+        delay: Option<std::time::Duration>,
+    },
+    /// Prepare the sound again, further ahead or with a better estimate of its delay.
+    Again {
+        attempt: u32,
+        delay: std::time::Duration,
+    },
+}
+
 /// Something the player's window thread has to act on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -32,7 +48,12 @@ pub enum Event {
     /// The media engine's event, with its error kind and code.
     Engine { event: i32, kind: i32, error: i32 },
     /// The same from the engine that plays a video's sound.
-    Sound(i32),
+    Sound { generation: u64, event: i32 },
+    /// The sound's next action, returned by its worker.
+    SoundProgress {
+        generation: u64,
+        next: std::result::Result<SoundAction, i32>,
+    },
     /// The time asked for has come, with the number of the request.
     Tick(u64),
     /// libVLC started playing.

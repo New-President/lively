@@ -3,11 +3,15 @@
 
 use super::engine::{Origin, create};
 use super::source::{Endless, SECOND, SOUND, Timeline};
-use super::ticker::Ticker;
-use crate::window::Queue;
-use std::sync::Arc;
+use crate::window::{Event, Queue, SoundAction};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, Sender, channel},
+};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::IMFMediaEngineEx;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::Result;
 
 /// How far ahead of the picture the sound is prepared at first.
@@ -29,7 +33,7 @@ enum Stage {
     Playing,
 }
 
-pub struct Sound {
+struct Sound {
     engine: IMFMediaEngineEx,
     endless: Endless,
     stage: Stage,
@@ -43,42 +47,37 @@ pub struct Sound {
     settled: bool,
 }
 
-/// What the player has to do after an event.
-pub enum Next {
-    Nothing,
-    /// It is in step. This is its delay, for the next start.
-    Settled(Duration),
-    /// Prepare the sound again, further ahead or with a better estimate of its delay.
-    Again {
-        attempt: u32,
-        delay: Duration,
-    },
-}
-
 fn ticks(time: Duration) -> i64 {
     (time.as_nanos() / 100) as i64
 }
 
 impl Sound {
     /// `position` is where the picture is now.
-    pub fn new(
-        queue: Queue,
-        timeline: &Arc<Timeline>,
-        position: i64,
-        speed: f64,
-        volume: i32,
-        attempt: u32,
-        delay: Duration,
-    ) -> Result<Self> {
+    fn new(queue: Queue, generation: u64, start: Start) -> Result<Self> {
+        let Start {
+            timeline,
+            position,
+            speed,
+            volume,
+            attempt,
+            delay,
+        } = start;
         let lead = (ticks(LEAD * (attempt + 1)) as f64 * speed) as i64;
-        let target = (position + lead).rem_euclid(timeline.period()?);
-        let endless = Endless::new(timeline.clone(), SOUND, target)?;
-        let engine = create(&Origin::Endless(&endless), queue, true, None, false)?;
-        // SAFETY: live engine and scalar values.
-        unsafe {
-            engine.SetDefaultPlaybackRate(speed)?;
-            engine.SetPlaybackRate(speed)?;
-        }
+        let target = position + lead;
+        let endless = Endless::new(timeline, SOUND, target)?;
+        let engine = match create(
+            &Origin::Endless(&endless),
+            queue,
+            Some(generation),
+            None,
+            false,
+        ) {
+            Ok(engine) => engine,
+            Err(error) => {
+                endless.shutdown();
+                return Err(error);
+            }
+        };
         let sound = Self {
             engine,
             endless,
@@ -89,6 +88,11 @@ impl Sound {
             delay,
             settled: false,
         };
+        // SAFETY: live engine and scalar values. The guard shuts it down on failure.
+        unsafe {
+            sound.engine.SetDefaultPlaybackRate(speed)?;
+            sound.engine.SetPlaybackRate(speed)?;
+        }
         sound.volume(volume)?;
         Ok(sound)
     }
@@ -113,38 +117,42 @@ impl Sound {
     }
 
     /// The engine has enough to start.
-    pub fn ready(&mut self, picture: i64, ticker: &mut Ticker) -> Result<Next> {
+    fn ready(&mut self, picture: i64) -> Result<SoundAction> {
         if self.stage != Stage::Loading {
-            return Ok(Next::Nothing);
+            return Ok(SoundAction::Nothing);
         }
         let ahead = self.ahead(self.target, picture)? as f64 / self.speed;
         let wait = ahead - ticks(self.delay) as f64;
         if wait < 0.0 && self.attempt < ATTEMPTS {
-            return Ok(Next::Again {
+            return Ok(SoundAction::Again {
                 attempt: self.attempt + 1,
                 delay: self.delay,
             });
         }
         self.stage = Stage::Ready;
-        ticker.at(Instant::now() + Duration::from_secs_f64(wait.max(0.0) / SECOND as f64));
-        Ok(Next::Nothing)
+        Ok(SoundAction::Schedule {
+            at: Instant::now() + Duration::from_secs_f64(wait.max(0.0) / SECOND as f64),
+            delay: None,
+        })
     }
 
     /// The time asked for has come.
-    pub fn tick(&mut self, picture: i64, ticker: &mut Ticker) -> Result<Next> {
+    fn tick(&mut self, picture: i64) -> Result<SoundAction> {
         if self.stage == Stage::Ready {
             self.stage = Stage::Playing;
-            ticker.at(Instant::now() + SETTLE);
             // SAFETY: live engine.
             unsafe { self.engine.Play()? };
-            return Ok(Next::Nothing);
+            return Ok(SoundAction::Schedule {
+                at: Instant::now() + SETTLE,
+                delay: None,
+            });
         }
         let ahead = self.offset(picture)?;
         let step = (ticks(IN_STEP) as f64 * self.speed) as i64;
         let late = (-ahead) as f64 / self.speed / SECOND as f64;
         let delay = Duration::from_secs_f64((self.delay.as_secs_f64() + late).clamp(0.0, 1.0));
         if ahead.abs() > step && self.attempt < ATTEMPTS {
-            return Ok(Next::Again {
+            return Ok(SoundAction::Again {
                 attempt: self.attempt + 1,
                 delay,
             });
@@ -153,13 +161,11 @@ impl Sound {
             self.endless.shift(ahead);
         }
         self.attempt = 0;
-        ticker.at(Instant::now() + CHECK);
         // The first look comes right after the start; the later ones see the drift of the clocks.
         let first = !std::mem::replace(&mut self.settled, true);
-        Ok(if first {
-            Next::Settled(delay)
-        } else {
-            Next::Nothing
+        Ok(SoundAction::Schedule {
+            at: Instant::now() + CHECK,
+            delay: first.then_some(delay),
         })
     }
 
@@ -180,5 +186,150 @@ impl Drop for Sound {
             let _ = self.engine.Shutdown();
         }
         self.endless.shutdown();
+    }
+}
+
+pub(super) struct Start {
+    pub timeline: Arc<Timeline>,
+    pub position: i64,
+    pub speed: f64,
+    pub volume: i32,
+    pub attempt: u32,
+    pub delay: Duration,
+}
+
+enum Work {
+    Start(Start),
+    Stop,
+    Volume(i32),
+    Sync {
+        picture: i64,
+        ready: bool,
+    },
+    Offset {
+        picture: i64,
+        reply: Sender<Option<i64>>,
+    },
+}
+
+/// Keeps Media Foundation audio setup, position checks and shutdown off the window thread.
+pub(super) struct Worker {
+    work: Option<Sender<(u64, Work)>>,
+    thread: Option<JoinHandle<()>>,
+    generation: u64,
+    active: bool,
+}
+
+impl Worker {
+    pub fn new(queue: Queue) -> Self {
+        let (work, receiver) = channel();
+        Self {
+            work: Some(work),
+            thread: Some(std::thread::spawn(move || serve(queue, receiver))),
+            generation: 0,
+            active: false,
+        }
+    }
+
+    fn send(&self, work: Work) {
+        if let Some(sender) = &self.work {
+            let _ = sender.send((self.generation, work));
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn current(&self, generation: u64) -> bool {
+        self.active && self.generation == generation
+    }
+
+    pub fn start(&mut self, start: Start) {
+        self.generation += 1;
+        self.active = true;
+        self.send(Work::Start(start));
+    }
+
+    pub fn stop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.send(Work::Stop);
+        }
+    }
+
+    pub fn volume(&self, volume: i32) {
+        self.send(Work::Volume(volume));
+    }
+
+    pub fn sync(&self, picture: i64, ready: bool) {
+        self.send(Work::Sync { picture, ready });
+    }
+
+    /// Used only for the diagnostic at player shutdown.
+    pub fn offset(&self, picture: i64) -> Option<i64> {
+        let (reply, answer) = channel();
+        self.send(Work::Offset { picture, reply });
+        answer.recv().ok().flatten()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.work.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(queue: Queue, work: Receiver<(u64, Work)>) {
+    // SAFETY: the audio engine is created and destroyed in this apartment.
+    let apartment = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok();
+    let mut sound: Option<Sound> = None;
+    while let Ok((generation, work)) = work.recv() {
+        let next = match work {
+            Work::Start(start) => {
+                drop(sound.take());
+                apartment
+                    .clone()
+                    .and_then(|()| Sound::new(queue.clone(), generation, start))
+                    .map(|new| {
+                        sound = Some(new);
+                        SoundAction::Nothing
+                    })
+            }
+            Work::Stop => {
+                drop(sound.take());
+                continue;
+            }
+            Work::Volume(volume) => sound.as_mut().map_or(Ok(SoundAction::Nothing), |sound| {
+                sound.volume(volume).map(|()| SoundAction::Nothing)
+            }),
+            Work::Sync { picture, ready } => {
+                sound.as_mut().map_or(Ok(SoundAction::Nothing), |sound| {
+                    if ready {
+                        sound.ready(picture)
+                    } else {
+                        sound.tick(picture)
+                    }
+                })
+            }
+            Work::Offset { picture, reply } => {
+                let _ = reply.send(sound.as_ref().and_then(|sound| sound.offset(picture).ok()));
+                continue;
+            }
+        };
+        if !matches!(next, Ok(SoundAction::Nothing)) {
+            queue.push(Event::SoundProgress {
+                generation,
+                next: next.map_err(|error| error.code().0),
+            });
+        }
+    }
+    drop(sound);
+    if apartment.is_ok() {
+        // SAFETY: balances this worker's successful initialization.
+        unsafe { CoUninitialize() };
     }
 }

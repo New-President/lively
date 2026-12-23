@@ -489,7 +489,11 @@ pub fn run(options: VlcArgs) -> i32 {
                 failed = true;
                 return false;
             }
-            Event::MfPlay { .. } | Event::Engine { .. } | Event::Sound(_) | Event::Tick(_) => {}
+            Event::MfPlay { .. }
+            | Event::Engine { .. }
+            | Event::Sound { .. }
+            | Event::SoundProgress { .. }
+            | Event::Tick(_) => {}
         }
         true
     });

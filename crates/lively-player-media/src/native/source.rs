@@ -139,7 +139,7 @@ impl Timeline {
     }
 
     /// How long a round takes: as long as the picture, or the sound if that goes on well after it.
-    pub fn period(&self) -> Result<i64> {
+    fn period(&self) -> Result<i64> {
         if let Some(period) = self.period.get() {
             return Ok(*period);
         }
@@ -172,7 +172,9 @@ impl Shared {
         let local = match (&run.target, &run.before) {
             // Pictures start from a key frame, whose time must not lie before 0.
             (Some(target), _) if self.index == PICTURE => (*target).min(run.time),
-            (Some(target), _) => *target,
+            // Finding the end can decode part of the picture. Resolve the sound's target
+            // here on its stream thread, so unmuting does not block the window.
+            (Some(target), _) => target.rem_euclid(self.timeline.period()?),
             (None, Some(before)) => {
                 let base = before.time - self.local(before)?;
                 (run.time - base).rem_euclid(self.timeline.period()?)
@@ -785,7 +787,13 @@ impl Endless {
             None => 0,
         };
         let base = base + self.shared.shifted.load(Ordering::Acquire);
-        Ok((time - base).rem_euclid(self.length()?))
+        let position = time - base;
+        // Until the first round is known, this is still the first pass through the file.
+        // In particular, asking where to start sound must not open another picture decoder.
+        Ok(match self.shared.timeline.period.get() {
+            Some(period) => position.rem_euclid(*period),
+            None => position.max(0),
+        })
     }
 
     /// Make the next seek of the engine go to this position in the file.

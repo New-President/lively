@@ -14,7 +14,7 @@ mod ticker;
 mod video;
 
 use crate::args::NativeArgs;
-use crate::window::{Event, HostWindow};
+use crate::window::{Event, HostWindow, SoundAction};
 use crate::wmf::{MediaFoundation, common, console, report_load_error, scaler_of};
 use crate::{geometry, ipc, launch, picture, window};
 use colour::{BT709, Colour};
@@ -25,7 +25,7 @@ use lively_models::{
     WallpaperScaler, WallpaperType,
 };
 use serde_json::Value;
-use sound::{Next, Sound};
+use sound::{Start, Worker as SoundWorker};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use surface::{Filter, Surface};
@@ -99,7 +99,10 @@ fn open(
 }
 
 enum Content {
-    Video { video: Video, sound: Option<Sound> },
+    Video {
+        video: Video,
+        sound: Option<SoundWorker>,
+    },
     Animation(Gif),
     Picture,
 }
@@ -197,7 +200,10 @@ impl<'a> Player<'a> {
             }
             Content::Video {
                 sound: Some(sound), ..
-            } if volume > 0 => sound.volume(volume),
+            } if volume > 0 && sound.active() => {
+                sound.volume(volume);
+                Ok(())
+            }
             _ => self.start_sound(0),
         }
     }
@@ -212,8 +218,9 @@ impl<'a> Player<'a> {
         let Content::Video { video, sound } = &mut self.content else {
             return Ok(());
         };
-        if sound.take().is_some() {
+        if let Some(sound) = sound {
             self.ticker.cancel();
+            sound.stop();
         }
         if let Some(timeline) = video.separate_sound()
             && self.shown
@@ -221,16 +228,16 @@ impl<'a> Player<'a> {
             && volume > 0
         {
             let position = video.position()?;
-            let queue = self.host.queue();
-            *sound = Some(Sound::new(
-                queue,
-                timeline,
-                position,
-                self.speed,
-                volume,
-                attempt,
-                self.sound_delay,
-            )?);
+            sound
+                .get_or_insert_with(|| SoundWorker::new(self.host.queue()))
+                .start(Start {
+                    timeline: timeline.clone(),
+                    position,
+                    speed: self.speed,
+                    volume,
+                    attempt,
+                    delay: self.sound_delay,
+                });
         }
         Ok(())
     }
@@ -282,22 +289,34 @@ impl<'a> Player<'a> {
         else {
             return Ok(());
         };
-        let position = video.position()?;
-        let next = if ready {
-            sound.ready(position, &mut self.ticker)?
-        } else {
-            sound.tick(position, &mut self.ticker)?
-        };
+        if sound.active() {
+            sound.sync(video.position()?, ready);
+        }
+        Ok(())
+    }
+
+    fn current_sound(&self, generation: u64) -> bool {
+        matches!(
+            &self.content,
+            Content::Video { sound: Some(sound), .. } if sound.current(generation)
+        )
+    }
+
+    fn sound_progress(&mut self, next: &std::result::Result<SoundAction, i32>) -> Result<()> {
         match next {
-            Next::Nothing => Ok(()),
-            Next::Settled(delay) => {
-                self.sound_delay = delay;
+            Ok(SoundAction::Nothing) => Ok(()),
+            Ok(SoundAction::Schedule { at, delay }) => {
+                if let Some(delay) = delay {
+                    self.sound_delay = *delay;
+                }
+                self.ticker.at(*at);
                 Ok(())
             }
-            Next::Again { attempt, delay } => {
-                self.sound_delay = delay;
-                self.start_sound(attempt)
+            Ok(SoundAction::Again { attempt, delay }) => {
+                self.sound_delay = *delay;
+                self.start_sound(*attempt)
             }
+            Err(code) => Err(windows::core::HRESULT(*code).into()),
         }
     }
 
@@ -564,11 +583,14 @@ impl<'a> Player<'a> {
                 Content::Animation(_) => self.next_frame(),
                 _ => self.follow(false),
             },
-            Event::Sound(event) => {
+            Event::Sound { generation, event } if self.current_sound(*generation) => {
                 if MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_ERROR {
                     return self.try_foreign_sound();
                 }
                 self.follow(true)
+            }
+            Event::SoundProgress { generation, next } if self.current_sound(*generation) => {
+                self.sound_progress(next)
             }
             Event::Engine { event, .. } => match MF_MEDIA_ENGINE_EVENT(*event) {
                 MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
@@ -678,7 +700,7 @@ pub fn run(options: NativeArgs) -> i32 {
             format!("Frames shown: {shown}, dropped: {dropped}"),
         );
         if let (Some(sound), Ok(position)) = (sound, video.position())
-            && let Ok(ahead) = sound.offset(position)
+            && let Some(ahead) = sound.offset(position)
         {
             let ahead = ahead as f64 / 10_000.0;
             console(
