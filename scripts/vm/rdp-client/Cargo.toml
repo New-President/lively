@@ -1,0 +1,19 @@
+[package]
+name = "lively-rdp-check"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+ironrdp = { version = "0.19", features = ["connector", "graphics", "session"] }
+ironrdp-tokio = "0.14"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-cert = "0.2"
+
+[profile.release]
+strip = "debuginfo"
