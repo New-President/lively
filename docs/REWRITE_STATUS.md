@@ -41,7 +41,7 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
   builds, as in upstream.
 - The app updates itself only if the build names an update repository. Store builds never do.
 - Only upstream's publisher can sign an MSIX package that updates the Store app.
-- `HW-05`, `INST-05` and `INST-15` were checked once and have no check that can be repeated.
+- `HW-05` was checked once and has no check that can be repeated.
 - The opt-in test suite `web_e2e` has failed once under heavy load.
 
 ## Next steps
