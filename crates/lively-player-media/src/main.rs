@@ -6,6 +6,7 @@ fn main() {
     use lively_models::ConsoleMessageType;
     use lively_player_media::{args, ipc, launch, vlc, wmf};
 
+    lively_common::platform::system::refuse_foreign_dlls();
     ipc::report_panics();
 
     let arguments = std::env::args_os()

@@ -12,6 +12,22 @@ use windows::{
     },
     core::{PWSTR, w},
 };
+/// Keep other programs from loading their DLLs into this process through window hooks. Overlays
+/// of audio and graphics tools do that to every program with a window, and an error in one ends
+/// ours: the overlay of Nahimic, on many gaming PCs, calls itself without end after a harmless
+/// exception. Programs started from here are not affected. Call it before the first window.
+pub fn refuse_foreign_dlls() {
+    let policy = 1u32; // DisableExtensionPoints
+    // SAFETY: the policy is a set of bits in 32 bits, read during the call. If Windows refuses,
+    // the process runs as it would without the call.
+    let _ = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessExtensionPointDisablePolicy,
+            (&raw const policy).cast(),
+            size_of_val(&policy),
+        )
+    };
+}
 /// Query power without replacing API failures with fabricated AC/battery values.
 pub fn power_status() -> Result<SYSTEM_POWER_STATUS> {
     let mut status = SYSTEM_POWER_STATUS::default();
