@@ -250,7 +250,6 @@ repeat them, except to give a missing reason.
 | Web wallpapers get one frame of zeros when the sound stops. | Visualizers would otherwise stand still at the last values. |
 | Forwarded keys carry their real extended-key bit. Upstream marks every key as extended. | Pages would get an empty `KeyboardEvent.code` for letters. |
 | A packaged app keeps temporary WebView2 data in its own `temp\CEF`, not in `%TEMP%`. | Windows 10 does not redirect `%TEMP%`, so uninstalling the package would leave it behind. |
-| The wallpaper colour picker offers the 2D colour field, hue slider and `#RRGGBB` input, without separate R/G/B channel boxes. | Keeps the flyout compact and fast in Slint while still allowing direct hex RGB entry. |
 
 Reasons for differences named above:
 
