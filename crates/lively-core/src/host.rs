@@ -150,6 +150,10 @@ pub fn run() -> anyhow::Result<()> {
     let (sender, receiver) = mpsc::channel();
     let initial_args = args.clone();
     let exclusive = crate::commandline::exclusive_screensaver(&initial_args);
+    crate::player_host::ON_DESKTOP.store(
+        !(no_desktop || exclusive),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let ui_pipe = pipe.clone();
     let (ready, election) = mpsc::sync_channel(1);
     let (shutdown, stopped) = tokio::sync::oneshot::channel();
@@ -906,13 +910,17 @@ pub fn run() -> anyhow::Result<()> {
                     viewers.event(event);
                     if let Some(pid) = event["player_started"].as_u64() {
                         watched.remove(&(pid as u32));
-                        if !watchdog_active {
-                            if let Some(pid) = ui_pid {
-                                watchdog.add(pid)?;
+                        if event["cleans_up"] == true {
+                            watched.insert(pid as u32);
+                        } else {
+                            if !watchdog_active {
+                                if let Some(pid) = ui_pid {
+                                    watchdog.add(pid)?;
+                                }
+                                watchdog_active = true;
                             }
-                            watchdog_active = true;
+                            watchdog.add(pid as u32)?;
                         }
-                        watchdog.add(pid as u32)?;
                     }
                     if let Some(pid) = event["player_exited"].as_u64() {
                         watchdog.remove(pid as u32)?;

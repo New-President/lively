@@ -87,8 +87,9 @@ fn helper_survives_parent_job_lifetime_and_cleans_tracked_fixture() {
 
 #[test]
 #[ignore = "starts processes; build the examples first"]
-// WDOG-01, WDOG-02: core starts the watchdog lazily on the first wallpaper with its own PID,
-// sends ADD when each wallpaper starts, and sends RMV when closed.
+// WDOG-01, WDOG-02: core starts the watchdog lazily, with its own PID, on the first wallpaper
+// that is a program of others, sends ADD when each such wallpaper starts, and sends RMV when
+// closed. Lively's own players clean up themselves and need none.
 fn watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle() {
     use support::harness::{Core, Data, example};
 
@@ -97,6 +98,8 @@ fn watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle() {
     });
     let (folder, file) = data.wallpaper("clean", 7, "clean.mp4");
     std::fs::write(file, "stand-in").unwrap();
+    let (program, executable) = data.wallpaper("program", 0, "app_fixture.exe");
+    std::fs::copy(example("app_fixture"), executable).unwrap();
     let record = data.temp.path().join("watchdog.log");
     let fake_watchdog = example("watchdog_fixture");
     let fake_media = example("fake_media");
@@ -126,10 +129,20 @@ fn watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle() {
             "watchdog started before any wallpaper was set: {:?}",
             read_lines()
         );
-
         core.set(&folder, 1).await.unwrap();
         core.wait_running(1).await;
-        let players = core.wait_players("fake_media.exe", 1).await;
+        for player in core.wait_players("fake_media.exe", 1).await {
+            player.release();
+        }
+        assert!(
+            !record.exists(),
+            "watchdog started for our own player: {:?}",
+            read_lines()
+        );
+
+        core.set(&program, 1).await.unwrap();
+        core.wait_running(1).await;
+        let players = core.wait_players("app_fixture.exe", 1).await;
         let player_pid = players[0].pid();
         for player in players {
             player.release();
@@ -179,5 +192,48 @@ fn watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle() {
             1,
             "unexpected extra watchdog start: {final_lines:?}"
         );
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and both players first"]
+// WDOG-04 for Lively's own players: nothing is left of them, their browsers included, after the
+// core died, and they end in order instead of being ended.
+fn our_own_players_end_after_the_core_died() {
+    use support::harness::{Core, Data, media_player_executable, web_player_executable};
+
+    let (media, web) = (media_player_executable(), web_player_executable());
+    let data = Data::new(2, |settings| {
+        settings.picture_player = lively_models::LivelyPicturePlayer::mpv;
+    });
+    let (picture, file) = data.wallpaper("picture", 11, "picture.bmp");
+    // One blue pixel.
+    let mut bitmap =
+        b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bitmap.resize(54, 0);
+    bitmap.extend([255, 0, 0, 0]);
+    std::fs::write(file, bitmap).unwrap();
+    let (page, file) = data.wallpaper("page", 1, "index.html");
+    std::fs::write(file, "<html></html>").unwrap();
+    lively_ipc::runtime().unwrap().block_on(async {
+        let environment = [
+            ("LIVELY_MEDIA_PLAYER", media.as_path()),
+            ("LIVELY_WEB_PLAYER", web.as_path()),
+        ];
+        let mut core = Core::start(&data, "OwnPlayers", &environment).await;
+        core.set(&picture, 1).await.unwrap();
+        core.set(&page, 2).await.unwrap();
+        core.wait_running(2).await;
+        let name = |path: &std::path::Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut players = core.wait_players(&name(&media), 1).await;
+        players.extend(core.wait_players(&name(&web), 1).await);
+        let browsers = core.players("msedgewebview2.exe");
+        assert!(!browsers.is_empty(), "the page has no browser");
+        drop(core); // ends the core at once, as a crash does
+        for process in players.into_iter().chain(browsers) {
+            // The time is shorter than the grace after which a hanging player is ended.
+            assert!(process.exited(2500), "process {} is left", process.pid());
+            process.release();
+        }
     });
 }

@@ -111,17 +111,32 @@ pub fn watchdog_executable() -> PathBuf {
 /// Resolve the real web player executable: `LIVELY_WEB_PLAYER` env var first, then
 /// `lively-player-web.exe` or `Lively.Player.Web.exe` next to the built core binary.
 pub fn web_player_executable() -> PathBuf {
-    if let Some(path) = std::env::var_os("LIVELY_WEB_PLAYER").filter(|p| !p.is_empty()) {
+    player_executable(
+        "LIVELY_WEB_PLAYER",
+        ["lively-player-web.exe", "Lively.Player.Web.exe"],
+    )
+}
+
+/// The real media player, found in the same way.
+pub fn media_player_executable() -> PathBuf {
+    player_executable(
+        "LIVELY_MEDIA_PLAYER",
+        ["Lively.Player.Media.exe", "Lively_Player_Media.exe"],
+    )
+}
+
+fn player_executable(variable: &str, names: [&str; 2]) -> PathBuf {
+    if let Some(path) = std::env::var_os(variable).filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
     let core = Path::new(env!("CARGO_BIN_EXE_Lively"));
-    ["lively-player-web.exe", "Lively.Player.Web.exe"]
+    names
         .into_iter()
         .map(|name| core.with_file_name(name))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "set LIVELY_WEB_PLAYER or build lively-player-web next to {}",
+                "set {variable} or build {names:?} next to {}",
                 core.display()
             )
         })

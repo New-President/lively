@@ -1430,6 +1430,9 @@ pub fn run(args: StartArgs) -> Result<()> {
             while let Ok(line) = rx.try_recv() {
                 worked = true;
                 let Some(line) = line else {
+                    if !(players.is_empty() && creating.is_empty()) {
+                        lively_common::platform::orphan::input_ended();
+                    }
                     creating.clear();
                     close_on_input_end(&mut players, &mut mirrors);
                     return Ok(());

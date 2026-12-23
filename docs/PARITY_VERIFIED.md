@@ -727,12 +727,12 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | VLC-01 | `player-media/tests/contracts.rs`: `external_vlc_arguments_match_upstream` | |
 | VLC-02 | `player-media/tests/contracts.rs`: `external_vlc_arguments_match_upstream` | |
 | VLC-03 | `core/src/native_players.rs`: `external_vlc_controls_are_no_ops_or_unsupported_without_error` | |
-| WDOG-01 | `core/tests/watchdog_crash.rs`: `watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle`\* | |
+| WDOG-01 | `core/tests/watchdog_crash.rs`: `watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle`\* | Difference: only for programs of others. Lively's own players clean up themselves. |
 | WDOG-02 | `core/tests/watchdog_crash.rs`: `watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle`\* | |
 | WDOG-03 | `watchdog/tests/lifecycle.rs`: `command_protocol_handles_bad_lines_and_case`, `stdin_applies_add_remove_clear_and_stops_reading_at_eof` | |
-| WDOG-04 | `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once`; `core/tests/watchdog_crash.rs`: `helper_survives_parent_job_lifetime_and_cleans_tracked_fixture`\* | |
+| WDOG-04 | `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once`; `core/tests/watchdog_crash.rs`: `helper_survives_parent_job_lifetime_and_cleans_tracked_fixture`\*, `our_own_players_end_after_the_core_died`\*; `common/src/platform/orphan.rs`: `a_player_that_hangs_ends_after_the_core` | |
 | WDOG-05 | `watchdog/tests/lifecycle.rs`: `automatic_ui_cleanup_is_scoped_to_original_parent_and_install` | Difference: only UI processes of the same core or installation are ended. |
-| WDOG-06 | `scripts/sandbox-verify-part2-b.ps1`: `WDOG-06` | |
+| WDOG-06 | `scripts/sandbox-verify-part2-b.ps1`: `WDOG-06`; `vm/verify-desktop.ps1`: `WDOG-06`; `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once` | |
 | WEB-01 | `player-web/tests/parity.rs`: `entry_files_with_reserved_characters_load` | |
 | WEB-02 | `common/tests/compatibility.rs`: `stable_host_name_has_fixed_upstream_hash`; `player-web/tests/webview.rs`: `virtual_origin_storage_survives_restart` | |
 | WEB-05 | `player-web/tests/parity.rs`: `pause_stops_frames_and_media` | |

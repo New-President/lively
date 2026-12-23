@@ -631,20 +631,19 @@ try {
         "Explorer PID=$($newExplorer.Id), attached player PID=$($media.Id)"
     }
 
-    # 8. WDOG-06: kill core abruptly and verify watchdog cleans up the player.
+    # 8. WDOG-06: kill core abruptly and verify that the player ends by itself.
     Invoke-Check 'WDOG-06' {
         if (-not (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue)) {
             # The preceding Explorer check can leave the desktop layer unavailable.
-            # Start a new core so watchdog cleanup has an independent fixture.
+            # Start a new core so the clean-up has an independent fixture.
             Invoke-GuestCli @('app', '--shutdown', 'true')
-            if (-not $coreProc.WaitForExit(10000)) { throw 'Core did not exit before the watchdog fixture' }
+            if (-not $coreProc.WaitForExit(10000)) { throw 'Core did not exit before the clean-up fixture' }
             $script:coreProc = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
-            $null = Wait-GuestCondition 'watchdog fixture core readiness' { Test-GuestCoreReady }
+            $null = Wait-GuestCondition 'clean-up fixture core readiness' { Test-GuestCoreReady }
             Invoke-GuestCli @('setwp', '--file', $fixtureDir)
         }
-        $null = Wait-GuestCondition 'a running media player and watchdog before killing the core' {
-            (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue) -and
-                (Get-Process -Name 'Lively.Watchdog' -ErrorAction SilentlyContinue)
+        $null = Wait-GuestCondition 'a running media player before killing the core' {
+            Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue
         }
         Stop-Process -Id $coreProc.Id -Force
         $deadline = [DateTime]::UtcNow.AddSeconds(10)
@@ -654,7 +653,7 @@ try {
         if (Get-Process -Name 'Lively.Player.Media' -ErrorAction SilentlyContinue) {
             throw 'Orphaned Lively.Player.Media.exe survived core kill'
         }
-        'Watchdog cleaned up orphaned player after forced core kill'
+        'The player ended by itself after the core was killed'
     }
 
     # 9. START-25: restart core, then verify clean orderly shutdown.

@@ -34,6 +34,9 @@ fn main() {
         }
     };
     let multi = args.multi;
+    if let Err(error) = lively_common::platform::orphan::follow_core() {
+        report(multi, format!("cannot follow the core: {error}"));
+    }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         report(multi, format!("Unhandled error: {info}"));
@@ -59,4 +62,5 @@ fn main() {
         eprintln!("{e:#}");
         std::process::exit(1)
     }
+    lively_common::platform::orphan::finish();
 }
