@@ -49,7 +49,9 @@ public static class Guest {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, StringBuilder s, int n, uint f);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
     [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint i, out Rect r);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")] static extern IntPtr FindWindowRaw(string c, string t);
+    /// PowerShell hands over $null as an empty text, which would find only windows without a title.
+    public static IntPtr FindWindowW(string c, string t) { return FindWindowRaw(c, String.IsNullOrEmpty(t) ? null : t); }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
     /// The real parent; GetParent gives the owner for the players' popup-style windows.

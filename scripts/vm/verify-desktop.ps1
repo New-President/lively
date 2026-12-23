@@ -46,30 +46,44 @@ public static class Desk {
         return l.ToArray();
     }
 
-    // Looks for visible top-level windows of the players on the screen, about a thousand times a second.
+    // Where the taskbar shows an icon, as Windows itself tells it.
+    [StructLayout(LayoutKind.Sequential)] struct IconId { public int Size; public IntPtr Window; public uint Id; public Guid Item; }
+    [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId i, out Box r);
+    public static Box IconRect(IntPtr window, uint id) {
+        var i = new IconId { Size = Marshal.SizeOf(typeof(IconId)), Window = window, Id = id }; Box r;
+        return Shell_NotifyIconGetRect(ref i, out r) == 0 ? r : new Box();
+    }
+
+    // Looks for visible top-level windows of the players on the screen, as often as it can.
     static Thread watcher; static volatile bool stop; static List<string> seen; static int rounds; static HashSet<string> all;
+    static long longest; public static double LongestGapMs { get { return longest * 1000.0 / Stopwatch.Frequency; } }
     public static void Watch(string[] processes) {
-        seen = new List<string>(); all = new HashSet<string>(); rounds = 0; stop = false;
+        seen = new List<string>(); all = new HashSet<string>(); rounds = 0; stop = false; longest = 0;
         var wanted = new HashSet<string>(processes, StringComparer.OrdinalIgnoreCase);
-        var names = new Dictionary<uint, string>();
+        var names = new Dictionary<uint, string>(); var known = new Dictionary<IntPtr, string>(); var last = new Dictionary<IntPtr, Box>(); var shown = new Dictionary<IntPtr, bool>();
         int left = GetSystemMetrics(76), top = GetSystemMetrics(77), right = left + GetSystemMetrics(78), bottom = top + GetSystemMetrics(79);
         var clock = Stopwatch.StartNew();
         watcher = new Thread(() => {
+            long before = Stopwatch.GetTimestamp();
             while (!stop) {
                 EnumWindows((h, x) => {
                     uint pid; string name; GetWindowThreadProcessId(h, out pid);
-                    if (!names.TryGetValue(pid, out name)) { try { name = Process.GetProcessById((int)pid).ProcessName; } catch { return true; } names[pid] = name; }
+                    if (!names.TryGetValue(pid, out name)) { try { name = Process.GetProcessById((int)pid).ProcessName; } catch { name = ""; } names[pid] = name; }
                     if (!wanted.Contains(name)) return true;
                     Box r; GetWindowRect(h, out r); bool visible = IsWindowVisible(h);
-                    all.Add(name + " " + ClassOf(h) + (visible ? " shown at " : " hidden at ") + r);
+                    Box old; bool was; string cls;
+                    if (last.TryGetValue(h, out old) && shown.TryGetValue(h, out was) && was == visible && old.Left == r.Left && old.Top == r.Top && old.Right == r.Right && old.Bottom == r.Bottom) return true;
+                    last[h] = r; shown[h] = visible;
+                    if (!known.TryGetValue(h, out cls)) known[h] = cls = ClassOf(h);
+                    all.Add(name + " " + cls + (visible ? " shown at " : " hidden at ") + r);
                     if (visible && r.Left < right && r.Right > left && r.Top < bottom && r.Bottom > top && r.Right > r.Left && r.Bottom > r.Top)
-                        if (seen.Count < 50) seen.Add(clock.ElapsedMilliseconds + "ms " + name + " " + ClassOf(h) + " " + r);
+                        if (seen.Count < 50) seen.Add(clock.ElapsedMilliseconds + "ms " + name + " " + cls + " " + r);
                     return true;
                 }, IntPtr.Zero);
-                rounds++; Thread.Sleep(0);
+                rounds++; long now = Stopwatch.GetTimestamp(); longest = Math.Max(longest, now - before); before = now; Thread.Sleep(0);
             }
         });
-        watcher.Priority = ThreadPriority.AboveNormal; watcher.Start();
+        watcher.Priority = ThreadPriority.Highest; watcher.Start();
     }
     public static string[] Seen() { return seen.ToArray(); }
     public static string[] All() { return new List<string>(all).ToArray(); }
@@ -212,7 +226,6 @@ try {
         Set-PlainDisplays '0 0 1280 800', '1280 0 1024 768'
         # Every notification icon on the taskbar itself, so that Lively's can be clicked.
         Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' EnableAutoTray 0
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3'
         $text = [Collections.Generic.List[string]]::new()
         function Test-Placement {
@@ -230,21 +243,31 @@ try {
             if ($h -gt $near -or $v -gt $near -or -not $inside) { throw "$What`: cursor $X,$Y on $s, menu $m" }
             $text.Add("$What cursor $X,$Y menu $m")
         }
-        foreach ($edge in @('left', 0), @('top', 1), @('right', 2), @('bottom', 3)) {
-            Stop-Lively
-            $bytes = (Get-ItemProperty $key).Settings; $bytes[12] = $edge[1]
+        function Set-Taskbar {
+            param([int]$Edge)
+            $bytes = (Get-ItemProperty $key).Settings; $bytes[12] = $Edge
             Set-ItemProperty $key Settings $bytes
             Restart-Explorer
-            $null = Start-Lively
-            $icon = Wait-Cond "Lively's icon with the taskbar at the $($edge[0])" {
-                $bar = [Windows.Automation.AutomationElement]::FromHandle([Guest]::FindWindowW('Shell_TrayWnd', $null))
-                foreach ($n in $bar.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) { if ($n.Current.Name -like 'Lively*' -and $n.Current.BoundingRectangle.Width -gt 0) { return $n.Current.BoundingRectangle } }
-            } -Seconds 20 -PollMs 500
-            $x = [int]($icon.X + $icon.Width / 2); $y = [int]($icon.Y + $icon.Height / 2)
-            [Guest]::RightClickAt($x, $y)
-            $null = Wait-Menu
-            Test-Placement "taskbar $($edge[0])" $x $y
         }
+        try {
+            foreach ($edge in @('left', 0), @('top', 1), @('right', 2), @('bottom', 3)) {
+                Stop-Lively
+                Set-Taskbar $edge[1]
+                $null = Start-Lively
+                $icon = Wait-Cond "Lively's icon with the taskbar at the $($edge[0])" {
+                    $bar = [Desk]::RectOf([Guest]::FindWindowW('Shell_TrayWnd', $null)); $r = [Desk]::IconRect((Get-Shell), 1)
+                    if ($r.Right -gt $r.Left -and $r.Left -ge $bar.Left -and $r.Right -le $bar.Right -and $r.Top -ge $bar.Top -and $r.Bottom -le $bar.Bottom) { $r }
+                } -Seconds 20 -PollMs 500
+                $x = [int](($icon.Left + $icon.Right) / 2); $y = [int](($icon.Top + $icon.Bottom) / 2)
+                [Guest]::RightClickAt($x, $y)
+                $null = Wait-Menu
+                Test-Placement "taskbar $($edge[0])" $x $y
+            }
+        } finally {
+            # The other rows expect the taskbar at the bottom.
+            if ((Get-ItemProperty $key).Settings[12] -ne 3) { Stop-Lively; Set-Taskbar 3 }
+        }
+        if (-not (Get-Process Lively -ErrorAction SilentlyContinue)) { $null = Start-Lively }
         # At the edges Windows turns a menu round by itself. Beside the middle there is room on every side,
         # so only the app decides where it opens.
         $s = (Get-Secondary).Bounds; $w = $s.Right - $s.Left; $g = $s.Bottom - $s.Top
@@ -271,13 +294,13 @@ try {
             $null = Wait-Cond "the $($case[0])" { @(Get-Wallpapers).Count -eq 1 -and -not (Test-Near (Get-Color 900 300) $before) } -Seconds 40
             if (-not (Get-Process $case[3] -ErrorAction SilentlyContinue)) { throw "$($case[0]) is not shown by $($case[3])" }
             Start-Sleep -Seconds 1
-            $rounds = [Desk]::Unwatch(); $rate = [int]($rounds / $clock.Elapsed.TotalSeconds)
+            $rounds = [Desk]::Unwatch(); $rate = [int]($rounds / $clock.Elapsed.TotalSeconds); $gap = [int][Desk]::LongestGapMs
             $all = [Desk]::All()
-            "$($case[0]), $rate looks a second:", $all, 'on the screen as its own window:', [Desk]::Seen() | Out-String | Add-Content (Join-Path $OutputDirectory 'player-windows.txt')
+            "$($case[0]), $rate looks a second, longest gap $gap ms:", $all, 'on the screen as its own window:', [Desk]::Seen() | Out-String | Add-Content (Join-Path $OutputDirectory 'player-windows.txt')
             if ([Desk]::Seen().Count) { throw "$($case[0]) flashed: $([Desk]::Seen() -join '; ')" }
             if (-not @($all | Where-Object { $_ -match '-\d{4}' }).Count) { throw "$($case[0]): never saw the window off screen: $($all -join '; ')" }
             if ($rate -lt 120) { throw "Only $rate looks a second, too few to catch one frame" }
-            "$($case[0]): $rate looks a second"
+            "$($case[0]): $rate looks a second, longest gap $gap ms"
         }
         "No player window was visible on the screen before it was on the desktop. $($text -join '; ')"
     }
@@ -471,7 +494,7 @@ try {
         $null = Start-Lively
         Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr %SystemRoot%\System32\Lively.scr"
         Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'SCRNSAVE.EXE' "$env:SystemRoot\System32\Lively.scr"
-        Start-Process rundll32.exe 'shell32.dll,Control_RunDLL desk.cpl,,@screensaver'
+        Start-Process rundll32.exe 'shell32.dll,Control_RunDLL desk.cpl,,1'
         $dialog = Wait-Cond "Windows' screen saver settings" { @([Guest]::TopLevel(0, '#32770') | Where-Object { [Guest]::IsWindowVisible($_) -and @([Desk]::Children($_, 'SSDemoParent')).Count })[0] } -Seconds 30
         $box = @([Desk]::Children($dialog, 'SSDemoParent'))[0]
         $preview = Wait-Cond "Lively's preview" { @([Desk]::Children($box, 'LivelyRust.Screensaver.Preview'))[0] } -Seconds 30
@@ -512,7 +535,8 @@ try {
         [Guest]::ClickAt(400, 300)
         $black = @($points | Where-Object Level -LT 5)
         if (-not $black.Count) { throw 'The screen never became black' }
-        $fadeStart = @($points | Where-Object Level -LT 250)[0].T
+        # The easing begins slowly, so the first change is about half a second after the start of the fade.
+        $fadeStart = @($points | Where-Object Level -LT 255)[0].T
         if ($fadeStart -lt 55) { throw "The fade began $fadeStart s after the last input, the setting is one minute" }
         $in = $black[0].T - $fadeStart
         $after = @($points | Where-Object { $_.T -gt $black[-1].T })
