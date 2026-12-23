@@ -204,6 +204,7 @@ function Invoke-HardwareTool {
         RedirectStandardOutput = $stdout; RedirectStandardError = $stderr
     }
     $process = Start-Process @start
+    $null = $process.Handle # without this Windows PowerShell never learns the exit code
     try {
         if (-not $process.WaitForExit($Seconds * 1000)) {
             $process.Kill()
