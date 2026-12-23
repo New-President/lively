@@ -11,9 +11,9 @@ const WIDTH: usize = 875;
 const ACCENT: [u8; 3] = [0x00, 0x5f, 0xb8];
 
 /// The window's picture, for reading single pixels.
-struct Picture(Vec<slint::Rgb8Pixel>);
+pub(super) struct Picture(Vec<slint::Rgb8Pixel>);
 impl Picture {
-    fn at(&self, x: usize, y: usize) -> [u8; 3] {
+    pub(super) fn at(&self, x: usize, y: usize) -> [u8; 3] {
         let pixel = self.0[y * WIDTH + x];
         [pixel.r, pixel.g, pixel.b]
     }
@@ -35,11 +35,11 @@ fn bounds(indices: impl Iterator<Item = usize>) -> Option<[usize; 4]> {
 }
 
 impl Harness {
-    fn draw(&self) -> Picture {
+    pub(super) fn draw(&self) -> Picture {
         self.draw_frames(2)
     }
 
-    fn draw_frames(&self, frames: usize) -> Picture {
+    pub(super) fn draw_frames(&self, frames: usize) -> Picture {
         self.software
             .set_size(slint::PhysicalSize::new(WIDTH as u32, WIDTH as u32));
         self.window.show().unwrap();
@@ -55,7 +55,7 @@ impl Harness {
         Picture(pixels)
     }
 
-    fn press(&self, key: impl Into<slint::SharedString>) {
+    pub(super) fn press(&self, key: impl Into<slint::SharedString>) {
         let text = key.into();
         let window = self.window.window();
         window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
@@ -84,8 +84,8 @@ fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-// UI-02, THEME-14: the strip behind Windows' caption buttons is never covered, with a picture
-// neither; the page starts below it and is opaque unless it lies on Mica.
+// UI-02, THEME-14: from Windows 11 on the title bar is part of the page: opaque without Mica and
+// under a picture, see-through on Mica, with the three caption buttons at its right end.
 #[cfg(windows)]
 #[test]
 fn the_strip_of_the_title_bar_stays_free() {
@@ -102,25 +102,38 @@ fn the_strip_of_the_title_bar_stays_free() {
         assert_eq!(brightness(page) > 600, theme == 1);
         assert_eq!(h.window.get_dark(), theme == 2);
 
+        // The marks of the caption buttons, 46 wide each; nothing else is right of the search box.
+        let marks = |picture: &Picture, empty: [u8; 3]| -> Vec<usize> {
+            let marked = |x: usize| (16..32).any(|y| picture.at(x, y) != empty);
+            (0..3)
+                .filter(|cell| (0..46).any(|x| marked(WIDTH - 138 + cell * 46 + x)))
+                .collect()
+        };
         h.window.set_backdrop(1);
         let own = h.draw();
-        assert_eq!((own.at(800, 16), own.at(800, 40)), (nothing, page));
+        assert_eq!((own.at(700, 24), own.at(500, 60)), (page, page));
+        assert_eq!(marks(&own, page), [0, 1, 2]);
 
         h.window.set_has_background(true);
         let picture = slint::SharedPixelBuffer::clone_from_slice(&[200u8, 40, 40, 255], 1, 1);
         h.window
             .set_background_picture(slint::Image::from_rgba8(picture));
         let picture = h.draw();
-        assert_eq!(picture.at(800, 16), nothing);
-        assert_ne!(picture.at(800, 40), page);
+        assert_ne!(picture.at(700, 24), page);
+        assert_eq!(picture.at(700, 24), picture.at(3, 60));
 
         h.window.set_has_background(false);
         h.window.set_backdrop(2);
         let mica = h.draw();
-        assert_eq!((mica.at(800, 16), mica.at(3, 40)), (nothing, nothing));
+        assert_eq!((mica.at(700, 24), mica.at(3, 60)), (nothing, nothing));
         let surface = h.window.window().take_snapshot().unwrap();
-        assert_eq!(surface.as_slice()[16 * WIDTH + 800].a, 0);
-        assert_eq!(surface.as_slice()[40 * WIDTH + 3].a, 0);
+        assert_eq!(surface.as_slice()[24 * WIDTH + 700].a, 0);
+        assert_eq!(surface.as_slice()[60 * WIDTH + 3].a, 0);
+        h.window.set_backdrop(0);
+        assert!(
+            marks(&h.draw(), page).is_empty(),
+            "Windows 10 draws its own"
+        );
     }
 }
 
@@ -439,7 +452,7 @@ fn only_complete_hex_colors_are_read() {
 fn badge_area(picture: &Picture) -> Option<[usize; 4]> {
     bounds((0..picture.0.len()).filter(|&i| {
         let (x, y) = (i % WIDTH, i / WIDTH);
-        x > 224 && y < 160 && picture.at(x, y) == ACCENT
+        x > 730 && y < 100 && picture.at(x, y) == ACCENT
     }))
 }
 
@@ -716,7 +729,9 @@ fn text_is_readable_over_the_blurred_picture() {
 
 /// Run `check` on a real window that is far outside every screen and never active.
 #[cfg(windows)]
-fn with_real_window(check: impl FnOnce(&MainWindow, windows::Win32::Foundation::HWND) + 'static) {
+pub(super) fn with_real_window(
+    check: impl FnOnce(&MainWindow, windows::Win32::Foundation::HWND) + 'static,
+) {
     use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::*};
     slint::BackendSelector::new()
         .with_winit_window_attributes_hook(|attributes| {
@@ -853,28 +868,18 @@ fn the_real_window_has_its_own_title_bar() {
         let scale = window.window().scale_factor();
         let scaled = |value: f32| (value * scale).round() as i32;
         assert!(outer.bottom - outer.top - client.bottom < scaled(16.0));
-        let mut buttons = RECT::default();
-        // SAFETY: the attribute is a RECT in window coordinates.
-        unsafe {
-            DwmGetWindowAttribute(
-                native,
-                DWMWA_CAPTION_BUTTON_BOUNDS,
-                (&raw mut buttons).cast(),
-                size_of::<RECT>() as u32,
-            )
-        }
-        .unwrap();
-        let button = (buttons.right - buttons.left) / 3;
-        let middle = scaled(16.0);
-        let hits: Vec<_> = (0..3)
-            .map(|index| hit(buttons.left + index * button + button / 2, middle))
-            .collect();
+        // Three buttons of 46 at the right edge, which are the page's own.
+        let edge = (outer.right - outer.left - client.right) / 2;
+        let middle = scaled(24.0);
+        let hits: Vec<_> = [115.0, 69.0, 23.0]
+            .map(|from_right| hit(width - edge - scaled(from_right), middle))
+            .into();
         // HTMAXBUTTON is what makes Windows 11 offer its snap layouts.
-        assert_eq!(hits, [HTMINBUTTON, HTMAXBUTTON, HTCLOSE], "{buttons:?}");
-        assert_eq!(hit(width / 2, middle), HTCAPTION);
+        assert_eq!(hits, [HTMINBUTTON, HTMAXBUTTON, HTCLOSE]);
+        assert_eq!(hit(edge + scaled(120.0), middle), HTCAPTION);
         assert_eq!(hit(scaled(8.0) + scaled(20.0), middle), HTSYSMENU);
         assert_eq!(hit(width / 2, 1), HTTOP);
-        assert_eq!(hit(width / 2, scaled(50.0)), HTCLIENT);
+        assert_eq!(hit(width / 2, scaled(70.0)), HTCLIENT);
         assert_eq!(hit(2, scaled(200.0)), HTLEFT);
         assert_eq!(hit(width - 2, scaled(200.0)), HTRIGHT);
         assert_eq!(hit(width / 2, outer.bottom - outer.top - 2), HTBOTTOM);

@@ -1,66 +1,82 @@
-import { ProgressIndicator } from "std-widgets.slint";
-import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, CheckBox, ComboBox, Slider, TextEdit, Palette } from "std-widgets.slint";
+import { ProgressIndicator, VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, CheckBox, ComboBox, Slider, TextEdit, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, Pressable, IconButton, TabButton, SideItem, Segmented, Bar, ProgressLine, Sheet } from "parts.slint";
 import { SettingRow, SettingList, Card } from "settings.slint";
-import { TitleStrip } from "title.slint";
+import { TitleStrip, SearchBox } from "title.slint";
 import { UiText } from "text.slint";
+import { HoverTip } from "tip.slint";
 import { LibraryPreviewPage } from "preview.slint";
-import { TileRow, LibraryPage, DetailsPage, ImportBar } from "library.slint";
+import { TileRow, FilterRow, LibraryPage, DetailsPage, ImportBar } from "library.slint";
 import { AppRow, AppRulesPage, MusicExclusionPage, AppPickerPage } from "apps.slint";
 import { DisplayTile, DisplaySelector } from "screensaver.slint";
 import { GalleryRow, GalleryPage } from "gallery.slint";
 import { ColorButton, Hex } from "color.slint";
-export { Hex, SettingRow, UiText, AppRow, TileRow, DisplayTile, GalleryRow }
+import { ControlPanelButton, VolumeButton, Callout } from "toolbar.slint";
+import { ControlPanelPage } from "control-panel.slint";
+import { PropertyRow, CustomisePage } from "customise.slint";
+export { Hex, Look, SettingRow, UiText, AppRow, TileRow, FilterRow, DisplayTile, GalleryRow, PropertyRow }
 
-export struct PropertyRow { name: string, label: string, kind: string, value: string, checked: bool, number: float, minimum: float, maximum: float, step: float, items: [string], index: int, swatch: color, help: string, preview: image }
-
-component Heading inherits Text { font-weight: 600; wrap: word-wrap; }
-component Note inherits Text { wrap: word-wrap; font-size: 12px; opacity: 0.75; }
-
-// A property's name; its `help` shows as a tooltip while the pointer rests on it (PROP-02).
-component HelpLabel inherits Rectangle {
-    in property <string> text;
-    in property <string> help;
-    height: label.preferred-height;
-    label := Text { text: root.text; wrap: word-wrap; width: 100%; accessible-description: root.help; }
-    TouchArea {
-        changed has-hover => {
-            if self.has-hover && root.help != "" { tip.show(); } else { tip.close(); }
-        }
-    }
-    tip := PopupWindow {
-        close-policy: no-auto-close;
-        x: 0px;
-        y: root.height + 2px;
-        width: min(max(root.width, 240px), 420px);
-        Rectangle {
-            background: Palette.alternate-background;
-            border-width: 1px;
-            border-color: Palette.border;
-            border-radius: 4px;
-            Text { x: 8px; y: 6px; width: parent.width - 16px; text: root.help; wrap: word-wrap; font-size: 12px; }
-        }
-    }
-}
-
+// A card that opens a page of the web, or does something.
 component LinkRow inherits Card {
+    in property <string> glyph;
     in property <string> title;
     in property <string> description;
     in property <string> button;
+    in property <bool> primary;
+    in property <bool> enabled: true;
     callback clicked();
     HorizontalLayout {
         padding: 12px;
-        spacing: 16px;
+        padding-left: 16px;
+        spacing: 14px;
+        min-height: 62px;
+        if root.glyph != "": Glyph { text: root.glyph; width: 18px; font-size: 18px; }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 4px;
+            spacing: 3px;
             Text { text: root.title; wrap: word-wrap; }
             if root.description != "": Note { text: root.description; }
         }
         VerticalLayout {
             alignment: center;
-            Button { text: root.button; accessible-label: root.button + " " + root.title; clicked => { root.clicked(); } }
+            Button { text: root.button; primary: root.primary; enabled: root.enabled; accessible-label: root.button + " " + root.title; clicked => { root.clicked(); } }
         }
+    }
+}
+
+// The buttons at the end of a dialog.
+component Actions inherits HorizontalLayout {
+    spacing: 8px;
+    padding-top: 8px;
+    alignment: end;
+}
+
+// What just happened, at the bottom of the window. It goes after a while, stays under the
+// pointer, and can be closed.
+component Toast inherits Rectangle {
+    in property <string> text;
+    in property <string> close;
+    callback gone();
+    changed text => { if self.text != "" { hide.restart(); } }
+    hide := Timer { interval: 8s; running: root.text != "" && !over.has-hover; triggered() => { root.gone(); } }
+    visible: root.text != "";
+    in property <length> room;
+    width: min(root.room - 40px, row.preferred-width);
+    height: max(44px, row.preferred-height);
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Look.stroke;
+    background: Look.panel;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000040;
+    over := TouchArea { }
+    row := HorizontalLayout {
+        padding: 6px;
+        padding-left: 16px;
+        spacing: 8px;
+        Text { text: root.text; wrap: word-wrap; max-width: 520px; vertical-alignment: center; accessible-live-region: polite; }
+        VerticalLayout { alignment: center; IconButton { glyph: "\u{E8BB}"; size: 32px; label: root.close; enabled: root.text != ""; clicked => { root.gone(); } } }
     }
 }
 
@@ -78,8 +94,20 @@ export component MainWindow inherits Window {
     in property <int> backdrop: 0;
     no-frame: root.backdrop != 0;
     in property <bool> window-active: true;
-    // The strip of the own title bar, above everything else.
-    out property <length> strip: root.backdrop == 0 ? 0px : 32px;
+    in property <bool> window-maximized: false;
+    // The strip of the own title bar, above everything else (`title_bar::HEIGHT`).
+    // Below Windows' own title bar it holds only the search box.
+    out property <length> strip: root.backdrop == 0 && root.tray-widget ? 0px : 48px;
+    // The caption button under the pointer, and whether it is held down.
+    in property <int> caption-hot: 0;
+    in property <bool> caption-down: false;
+    callback caption(int);
+    // The part of the strip that is not for dragging: the search box.
+    out property <length> search-left: (root.width - root.search-width) / 2;
+    out property <length> search-width: root.search-shown ? clamp(root.width - 480px, 220px, 360px) : 0px;
+    callback search-moved();
+    changed search-left => { root.search-moved(); }
+    changed search-width => { root.search-moved(); }
     // UI-01: opens at 875x875 and cannot be made smaller than 700x700 (`MainWindow.xaml:18-24`).
     // PROP-37: when launched as a tray widget (`--trayWidget`), allow 375 DIP width and 75% work-area height.
     in-out property <bool> tray-widget: false;
@@ -98,7 +126,8 @@ export component MainWindow inherits Window {
     in property <[PropertyRow]> controls;
     in property <[string]> displays;
     in-out property <int> display-index;
-    in property <string> notification;
+    // Shown for a while, then empty again.
+    in-out property <string> notification;
     in property <bool> core-busy: false;
     // Per cent of the built-in wallpapers fetched, or -1.
     in property <int> core-download: -1;
@@ -231,6 +260,21 @@ export component MainWindow inherits Window {
     callback select-display(int);
     callback navigate(string);
     callback search(string);
+    callback search-settings(string);
+    in-out property <string> library-query;
+    in-out property <string> settings-query;
+    // The kinds of wallpaper in the library, "all" first, and the chosen one.
+    in property <[FilterRow]> filters;
+    in property <int> filter;
+    callback set-filter(int);
+    in property <int> sort;
+    callback set-sort(int);
+    in property <bool> library-loaded;
+    // Files are held over the window.
+    in property <bool> dropping;
+    // The room of the changelog on the Updates page.
+    callback changelog-area(length, length, length, length);
+    callback page-changed();
     callback resize-columns(int);
     callback thumbnail-range(int, int);
     callback tile-hover(string, bool);
@@ -243,624 +287,683 @@ export component MainWindow inherits Window {
     in property <bool> property-empty;
     callback edit(string, string);
     callback activate(string);
-
-    property <int> columns: max(1, floor((root.width - 272px) / 240px));
+    // Fits tiles of at least 220px between the margins.
+    property <int> columns: max(1, floor((root.width - 40px + 12px) / 232px));
     changed columns => { root.resize-columns(root.columns); }
-    changed page => { if root.dialog-open() { keys.focus(); } }
+    changed page => {
+        root.page-changed();
+        // Back from a dialog, the tile the keyboard was on takes the keys again. Otherwise they
+        // go to the window, where Ctrl+F and Escape work and Tab starts at the top.
+        if root.page == "Library" && root.wanted-tile >= 0 { root.focus-tile += 1; } else { keys.focus(); }
+    }
+    forward-focus: keys;
+    property <int> wanted-tile: -1;
+    property <int> focus-tile;
 
-    function picture-dialog() -> bool {
+    pure function picture-dialog() -> bool {
         return root.page == "Create wallpaper" || root.page == "Depth wallpaper";
+    }
+    // The pages below the settings button.
+    pure function is-setting(page: string) -> bool {
+        return page == "General" || page == "Performance" || page == "Wallpaper" || page == "Screensaver" || page == "System" || page == "Updates" || page == "About" || page == "Help" || root.is-list(page);
+    }
+    // Lists that belong to one setting.
+    pure function is-list(page: string) -> bool {
+        return page == "App rules" || page == "App exclusion" || page == "Choose application";
+    }
+    // Dialogs over the library.
+    pure function is-sheet(page: string) -> bool {
+        return page == "Add wallpaper" || page == "Control panel" || (page == "Customise" && !root.tray-widget) || page == "Details" || page == "Launch options" || page == "Confirm delete" || page == "Share" || page == "Choose display" || page == "Convert wallpaper" || page == "Confirm close download" || page == "Create wallpaper" || page == "Depth wallpaper";
+    }
+    // One more for every Ctrl+F.
+    property <int> focus-search;
+    // The middle of the control-panel button, for the tip.
+    property <length> panel-button;
+    // The open tab of the control panel.
+    in-out property <int> panel-tab;
+    property <bool> library-shown: root.page == "Library" || root.is-sheet(root.page);
+    property <bool> setting-shown: root.is-setting(root.page);
+    property <bool> has-rows: root.page == "General" || root.page == "Performance" || root.page == "Wallpaper" || root.page == "Screensaver" || root.page == "System";
+    out property <bool> search-shown: !root.tray-widget && (root.library-shown || root.has-rows);
+    // Nothing but a dialog may be used while one is open.
+    property <bool> open: root.preview-session == "" && !root.is-sheet(root.page) && !root.release-switching;
+    // The entry of the settings list for a page.
+    pure function section(page: string) -> string {
+        return page == "App rules" ? "Performance" : page == "App exclusion" ? "Wallpaper" : page;
+    }
+
+    pure function title-of(page: string) -> string {
+        return page == "Confirm close download" ? root.text.download-in-progress : page == "Convert wallpaper" ? root.text.convert-title : page == "Create wallpaper" ? root.text.create-wallpaper : page == "Depth wallpaper" ? root.text.depth-title : page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? (root.customise-title != "" ? root.customise-title : root.text.customise-title) : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
     }
 
     function go(page: string) {
         if root.preview-session != "" || root.picture-dialog() { return; }
-        if page == "Control panel" { root.control-panel-tip = false; }
+        if page == "Control panel" { root.control-panel-tip = false; root.panel-tab = 0; }
+        if root.settings-query != "" { root.settings-query = ""; root.search-settings(""); }
         root.page = page;
         root.navigate(page);
     }
-    function title-of(page: string) -> string {
-        return page == "Confirm close download" ? root.text.download-in-progress : page == "Convert wallpaper" ? root.text.convert-title : page == "Create wallpaper" ? root.text.create-wallpaper : page == "Depth wallpaper" ? root.text.depth-title : page == "Library preview" ? root.text.edit-metadata : page == "App rules" ? root.text.app-rules : page == "App exclusion" ? root.text.music-exclusion : page == "Choose application" ? root.text.choose-application : page == "Library" ? root.nav-labels[0] : page == "Gallery" ? root.nav-labels[1] : page == "General" ? root.nav-labels[2] : page == "Performance" ? root.nav-labels[3] : page == "Wallpaper" ? root.nav-labels[4] : page == "Screensaver" ? root.nav-labels[5] : page == "System" ? root.nav-labels[6] : page == "Updates" ? root.nav-labels[7] : page == "About" ? root.nav-labels[8] : page == "Help" ? root.nav-labels[9] : page == "Add wallpaper" ? root.text.add-wallpaper : page == "Control panel" ? root.text.control-panel : page == "Customise" ? (root.customise-title != "" ? root.customise-title : root.text.customise-title) : page == "Details" ? root.text.about-wallpaper : page == "Launch options" ? root.text.launch-options : page == "Confirm delete" ? root.text.delete-title : page == "Share" ? root.text.share-title : page == "Choose display" ? root.text.choose-display : page;
-    }
-
-    if root.backdrop == 1 || root.has-background: Rectangle { y: root.strip; height: parent.height - root.strip; background: Palette.background; }
+    if root.backdrop == 1 || root.has-background: Rectangle { background: Palette.background; }
     if root.has-background: Image {
         source: root.background-picture;
         image-fit: cover;
-        y: root.strip;
         width: 100%;
-        height: parent.height - root.strip;
+        height: 100%;
     }
     // Keeps text readable over the blurred picture: at least 4.5:1 for the notes over any picture.
-    if root.has-background: Rectangle { y: root.strip; height: parent.height - root.strip; background: Palette.background.with-alpha(root.dark ? 0.75 : 0.65); }
-    if root.backdrop != 0: TitleStrip { y: 0px; height: root.strip; title: root.title; active: root.window-active; }
+    if root.has-background: Rectangle { background: Palette.background.with-alpha(root.dark ? 0.75 : 0.65); }
 
     keys := FocusScope {
-        y: root.strip;
-        height: parent.height - root.strip;
         enabled: !root.release-switching;
         capture-key-pressed(event) => {
-            if event.text == Key.Escape && root.dialog-open() {
+            if event.text == Key.Escape && (root.dialog-open() || root.is-sheet(root.page)) {
                 root.escape();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "f" || event.text == "F") && root.search-shown && root.open {
+                root.focus-search += 1;
                 return accept;
             }
             reject
         }
 
-        HorizontalBox {
-            padding: 16px;
-            spacing: root.tray-widget ? 0px : 24px;
-            if !root.tray-widget: VerticalBox {
-                width: 192px;
-                spacing: 8px;
-                padding: 0;
-                // The own title bar already says the name.
-                if root.backdrop == 0: Text { text: "Lively Wallpaper"; font-size: 20px; font-weight: 700; height: 52px; vertical-alignment: center; }
-                for item[i] in ["Library", "Gallery", "General", "Performance", "Wallpaper", "Screensaver", "System", "Updates", "About", "Help"]: Button {
-                    text: item == "Updates" && root.update-available ? root.nav-labels[i] + " •" : root.nav-labels[i];
-                    checked: root.page == item;
-                    enabled: root.preview-session == "" && !root.picture-dialog();
-                    clicked => { root.go(item); }
+        if root.backdrop != 0: TitleStrip {
+            y: 0px;
+            height: root.strip;
+            title: root.title;
+            text: root.text;
+            active: root.window-active;
+            maximized: root.window-maximized;
+            hot: root.caption-hot;
+            down: root.caption-down;
+            caption(button) => { root.caption(button); }
+        }
+
+        VerticalLayout {
+            y: root.strip;
+            height: parent.height - root.strip;
+            // The top bar.
+            if !root.tray-widget: HorizontalLayout {
+                height: 52px;
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 4px;
+                TabButton { glyph: "\u{E8A9}"; text: root.nav-labels[0]; checked: root.library-shown; enabled: root.open; clicked => { root.go("Library"); } }
+                TabButton { glyph: "\u{E719}"; text: root.nav-labels[1]; checked: root.page == "Gallery"; enabled: root.open; clicked => { root.go("Gallery"); } }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton { glyph: "\u{E710}"; text: root.text.add; label: root.text.add-wallpaper; tip: root.text.add-wallpaper; primary: true; enabled: root.open; clicked => { root.go("Add wallpaper"); } }
+                Rectangle { width: 4px; }
+                ControlPanelButton {
+                    text: root.text;
+                    count: root.wallpaper-count;
+                    hops: root.hops;
+                    enabled: root.open;
+                    clicked => { root.go("Control panel"); }
+                    placed(x) => { root.panel-button = x; }
                 }
-                Rectangle { vertical-stretch: 1; }
+                VolumeButton {
+                    text: root.text;
+                    volume: root.audio-volume;
+                    enabled: root.open && !root.settings-busy;
+                    changed-to(volume) => { root.edit("AudioVolumeGlobal", "" + volume); }
+                }
+                IconButton {
+                    glyph: "\u{E713}";
+                    size: 40px;
+                    label: root.text.settings + (root.update-available ? ", " + root.nav-labels[7] : "");
+                    tip: root.text.settings;
+                    checked: root.setting-shown;
+                    enabled: root.open;
+                    clicked => { root.go("General"); }
+                    if root.update-available: Rectangle { x: 26px; y: 7px; width: 8px; height: 8px; border-radius: 4px; background: Palette.accent-background; }
+                }
             }
-            VerticalBox {
-                spacing: 12px;
-                padding: 0;
-                Text { text: root.title-of(root.page); font-size: 28px; font-weight: 600; height: 52px; vertical-alignment: center; overflow: elide; }
-                if root.update-banner: Card {
-                    // Never takes the space of a short page.
-                    max-height: banner.preferred-height;
-                    banner := HorizontalLayout {
-                        padding: 12px;
-                        spacing: 16px;
-                        Text { text: root.text.update-completed; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-                        Button { text: root.text.whats-new; clicked => { root.action("whats-new", ""); } }
-                    }
+            if !root.tray-widget: Rectangle { height: 1px; background: Look.stroke; }
+            // Messages of every page.
+            if root.update-banner || root.error-message != "" || root.webview-missing || root.import-active || (root.screensaver-picking && root.page == "Library") || (root.page == "Library" && root.core-download >= 0): VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                spacing: 8px;
+                vertical-stretch: 0;
+                if root.update-banner: Bar {
+                    glyph: "\u{E73E}";
+                    text: root.text.update-completed;
+                    Button { text: root.text.whats-new; clicked => { root.action("whats-new", ""); } }
                 }
-                if root.error-message != "": Card {
-                    max-height: error.preferred-height;
-                    border-color: #c42b1c;
-                    error := HorizontalLayout {
-                        padding: 12px;
-                        spacing: 12px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 4px;
-                            Text { text: root.text.error; font-weight: 600; }
-                            Text { text: root.error-message; wrap: word-wrap; }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 6px;
-                            Button { text: root.text.learn-more; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
-                            Button { text: root.text.close; clicked => { root.error-message = ""; } }
-                        }
-                    }
+                if root.error-message != "": Bar {
+                    glyph: "\u{E783}";
+                    tone: Look.danger;
+                    title: root.text.error;
+                    text: root.error-message;
+                    Button { text: root.text.learn-more; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
+                    IconButton { glyph: "\u{E8BB}"; size: 32px; label: root.text.close; clicked => { root.error-message = ""; } }
                 }
-                if root.webview-missing: Card {
-                    max-height: webview.preferred-height;
-                    webview := HorizontalLayout {
-                        padding: 12px;
-                        spacing: 12px;
-                        Text { text: root.text.webview-required; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                        if root.webview-installing: ProgressIndicator { indeterminate: true; width: 120px; }
-                        Button { text: root.text.download; enabled: !root.webview-installing; clicked => { root.activate("webview:install"); } }
-                        Button { text: root.text.close; enabled: !root.webview-installing; clicked => { root.webview-missing = false; } }
-                    }
+                if root.webview-missing: Bar {
+                    glyph: "\u{E7BA}";
+                    tone: Look.notice;
+                    text: root.text.webview-required;
+                    if root.webview-installing: ProgressIndicator { indeterminate: true; width: 100px; }
+                    Button { text: root.text.download; enabled: !root.webview-installing; clicked => { root.activate("webview:install"); } }
+                    IconButton { glyph: "\u{E8BB}"; size: 32px; label: root.text.close; enabled: !root.webview-installing; clicked => { root.webview-missing = false; } }
                 }
-                if root.screensaver-picking && root.page == "Library": Card {
-                    max-height: picking.preferred-height;
-                    background: Palette.accent-background;
-                    picking := HorizontalLayout {
-                        padding: 12px;
-                        spacing: 12px;
-                        Text { text: root.text.select-screensaver; color: Palette.accent-foreground; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-                        Button { text: root.text.cancel; clicked => { root.action("screensaver-cancel", ""); } }
-                    }
+                if root.screensaver-picking && root.page == "Library": Bar {
+                    text: root.text.select-screensaver;
+                    Button { text: root.text.cancel; clicked => { root.action("screensaver-cancel", ""); } }
                 }
                 if root.import-active: ImportBar {
-                    max-height: self.preferred-height;
                     label: root.import-label;
                     fraction: root.import-fraction;
                     cancel: root.text.cancel;
                     can-cancel: root.import-cancellable;
                     cancelled() => { root.import-cancel(); }
                 }
-
                 if root.page == "Library" && root.core-download >= 0: ImportBar {
-                    max-height: self.preferred-height;
                     label: root.text.downloading;
                     fraction: root.core-download / 100;
                 }
-
-                if root.page == "Library": LibraryPage {
+            }
+            content := Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                if root.library-shown && !root.tray-widget: LibraryPage {
+                    y: 12px;
+                    height: parent.height - 12px;
                     text: root.text;
                     tiles: root.tiles;
                     columns: root.columns;
+                    filters: root.filters;
+                    filter: root.filter;
+                    sort: root.sort;
+                    query: root.library-query;
+                    loaded: root.library-loaded;
                     core-busy: root.core-busy;
                     picking: root.screensaver-picking;
-                    wallpaper-count: root.wallpaper-count;
-                    hops: root.hops;
-                    control-panel-tip <=> root.control-panel-tip;
+                    enabled: root.open;
+                    dropping: root.dropping;
+                    wanted <=> root.wanted-tile;
+                    focus-tile: root.focus-tile;
                     action(name, id) => { root.action(name, id); }
                     open-page(page) => { root.go(page); }
-                    search(text) => { root.search(text); }
+                    set-filter(index) => { root.set-filter(index); }
+                    set-sort(index) => { root.set-sort(index); }
                     thumbnail-range(start, count) => { root.thumbnail-range(start, count); }
                     tile-hover(id, hovered) => { root.tile-hover(id, hovered); }
                 }
-                if root.page == "Details": DetailsPage {
-                    text: root.text;
-                    heading: root.selected-title;
-                    description: root.details-description;
-                    kind: root.details-kind;
-                    author: root.details-author;
-                    website: root.details-website;
-                    size: root.details-size;
-                    activate(key) => { root.activate(key); }
-                    back() => { root.go("Library"); }
-                }
-                if root.page == "Confirm close download": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    Text { text: root.text.confirm-cancel; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            text: root.text.yes;
-                            clicked => { root.action("close-download-cancel", ""); }
-                        }
-                        Button {
-                            text: root.text.wait;
-                            primary: true;
-                            clicked => { root.action("close-download-wait", ""); }
-                        }
+                if root.page == "Gallery": VerticalLayout {
+                    padding: 20px;
+                    GalleryPage {
+                        text: root.text;
+                        view: root.gallery-view;
+                        signed-in: root.gallery-signed-in;
+                        login-enabled: root.gallery-login-enabled;
+                        busy: root.gallery-busy;
+                        message: root.gallery-message;
+                        user-name: root.gallery-name;
+                        avatar: root.gallery-avatar;
+                        rows: root.gallery-rows;
+                        subscriptions: root.gallery-subscriptions;
+                        count-text: root.gallery-count-text;
+                        end-reached: root.gallery-end;
+                        error: root.gallery-error;
+                        confirm-delete-open: root.gallery-confirm-delete;
+                        restore-open: root.gallery-restore-open;
+                        restore: root.gallery-restore;
+                        activate(key) => { root.activate(key); }
                     }
                 }
-                if root.page == "Convert wallpaper": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
-                    Text { text: root.text.convert-confirm; wrap: word-wrap; }
-                    if root.convert-busy: ProgressIndicator { indeterminate: true; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            text: root.text.depth-continue;
-                            primary: true;
-                            enabled: !root.convert-busy;
-                            clicked => { root.action("convert-confirm", ""); }
-                        }
-                        Button {
-                            text: root.text.cancel;
-                            clicked => { root.action("convert-cancel", ""); }
-                        }
+                if root.page == "Library preview": VerticalLayout {
+                    x: (parent.width - self.width) / 2;
+                    width: min(parent.width, 760px);
+                    padding: 20px;
+                    spacing: 12px;
+                    Text { text: root.text.edit-metadata; font-size: 24px; font-weight: 600; }
+                    LibraryPreviewPage {
+                        text: root.text;
+                        pending: root.preview-pending;
+                        source-folder: root.preview-source-folder;
+                        source-tree: root.preview-source-tree;
+                        project-confirmed <=> root.preview-project-confirmed;
+                        title <=> root.preview-title;
+                        author <=> root.preview-author;
+                        description <=> root.preview-description;
+                        website <=> root.preview-website;
+                        viewport(left, top, width, height) => { root.preview-viewport(left, top, width, height); }
+                        decide(accept) => { root.preview-decision(accept); }
+                        limit() => { root.preview-edited(); }
                     }
                 }
-                if root.page == "Launch options": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    Text { text: root.selected-title; wrap: word-wrap; }
-                    Text { text: root.text.external-app-warning; wrap: word-wrap; }
-                    LineEdit { text <=> root.launch-arguments; accessible-label: root.text.launch-options; placeholder-text: root.text.launch-options; accepted => { root.action("add-program", root.launch-arguments); } }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Rectangle { horizontal-stretch: 1; }
-                        Button { text: root.text.add; primary: true; clicked => { root.action("add-program", root.launch-arguments); } }
-                        Button { text: root.text.cancel; clicked => { root.go("Library"); } }
+                if root.tray-widget: VerticalLayout {
+                    padding: 14px;
+                    CustomisePage {
+                        text: root.text;
+                        scrolls: true;
+                        controls: root.controls;
+                        displays: root.displays;
+                        display-index <=> root.display-index;
+                        error: root.property-error;
+                        empty: root.property-empty;
+                        select-display(index) => { root.select-display(index); }
+                        activate(key) => { root.activate(key); }
+                        action(name) => { root.action(name, ""); }
+                        live(name, value) => { root.property-live(name, value); }
+                        done(name, value) => { root.property-change(name, value); }
+                        pick(name, kind) => { root.pick-property(name, kind); }
+                        remove(name, file) => { root.property-delete(name, file); }
                     }
                 }
-                if root.page == "Create wallpaper": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    if root.picture-selected: LinkRow {
-                        title: root.text.picture-open;
-                        description: root.text.picture-open-description;
-                        button: root.text.picture-open;
-                        clicked => { root.action("picture-open", ""); }
-                    }
-                    LinkRow {
-                        title: root.text.picture-depth;
-                        description: root.text.picture-depth-description;
-                        button: root.text.depth-continue;
-                        clicked => { root.action("picture-depth", ""); }
-                    }
-                    Button { text: root.text.cancel; clicked => { root.action("depth-cancel", ""); } }
-                }
-                if root.page == "Depth wallpaper": VerticalBox {
-                    padding: 0;
-                    Image {
-                        source: root.depth-picture;
-                        image-fit: contain;
-                        min-height: 80px;
-                        vertical-stretch: 1;
-                    }
-                    if root.depth-status != "": Text { text: root.depth-status; horizontal-alignment: center; wrap: word-wrap; }
-                    if !root.depth-installed: Text { text: root.text.depth-download-required; wrap: word-wrap; }
-                    if !root.depth-installed && root.depth-busy: Text { text: root.depth-download-text; }
-                    if !root.depth-installed && root.depth-busy: ProgressIndicator { progress: root.depth-progress; }
-                    if root.depth-installed && root.depth-busy && root.depth-status != "": ProgressIndicator { indeterminate: true; }
-                    if root.depth-error != "": Text { text: root.depth-error; wrap: word-wrap; }
-                    if root.depth-error != "": Button {
-                        text: root.depth-wiki;
-                        clicked => { root.activate("link:" + root.depth-wiki); }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Rectangle { horizontal-stretch: 1; }
-                        if !root.depth-installed: Button {
-                            text: root.text.download;
-                            enabled: !root.depth-busy;
-                            clicked => { root.action("depth-download", ""); }
-                        }
-                        Button {
-                            text: root.text.depth-continue;
-                            primary: true;
-                            enabled: root.depth-installed && !root.depth-busy && root.depth-picture.width > 0;
-                            clicked => { root.action("depth-run", ""); }
-                        }
-                        Button {
-                            text: root.text.cancel;
-                            enabled: !root.depth-busy || root.depth-downloading;
-                            clicked => { root.action("depth-cancel", ""); }
-                        }
-                    }
-                }
-                if root.page == "Add wallpaper": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    if root.running-as-admin: Card {
-                        background: Palette.accent-background;
-                        HorizontalLayout {
-                            padding: 12px;
-                            spacing: 8px;
-                            Text {
-                                text: root.text.admin-warning;
-                                color: Palette.accent-foreground;
-                                wrap: word-wrap;
-                                horizontal-stretch: 1;
-                            }
-                        }
-                    }
-                    LinkRow {
-                        title: root.text.browse-title;
-                        description: root.text.browse-description;
-                        button: root.text.browse;
-                        clicked => { root.pick-wallpaper(); }
-                    }
-                    Button {
-                        text: root.text.create-wallpaper;
-                        clicked => { root.action("create-wallpaper", ""); }
-                    }
-                    Card {
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
-                            Text { text: root.text.url-title; wrap: word-wrap; }
-                            Note { text: root.text.url-description; }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                LineEdit { text <=> root.url-text; accessible-label: root.text.url-title; accepted => { root.action("url", root.url-text); } }
-                                Button { text: root.text.add; clicked => { root.action("url", root.url-text); } }
-                            }
-                        }
-                    }
-                }
-                if root.page == "Control panel": ScrollView {
+                // The settings: their sections at the left, the open one beside them.
+                if root.setting-shown: HorizontalLayout {
+                    x: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 12px;
+                    padding-top: 12px;
+                    spacing: 20px;
                     VerticalLayout {
+                        width: 184px;
+                        spacing: 2px;
                         alignment: start;
-                        spacing: 8px;
-                        padding-right: 16px;
-                        Heading { text: root.text.wallpaper; }
-                        Note { text: root.text.layout-description; }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            for item[i] in [root.text.per-screen, root.text.span, root.text.duplicate]: Button {
-                                text: item;
-                                checked: root.arrangement-index == i;
-                                enabled: !root.settings-busy;
-                                clicked => { root.edit("WallpaperArrangement", "" + i); }
+                        for item[i] in ["General", "Performance", "Wallpaper", "Screensaver", "System"]: SideItem {
+                            glyph: ["\u{E713}", "\u{EC4A}", "\u{E91B}", "\u{E7F4}", "\u{E770}"][i];
+                            text: root.nav-labels[i + 2];
+                            checked: root.settings-query == "" && root.section(root.page) == item;
+                            enabled: root.open;
+                            clicked => { root.go(item); }
+                        }
+                        Rectangle { height: 13px; Rectangle { height: 1px; width: parent.width - 20px; background: Look.stroke; } }
+                        for item[i] in ["Updates", "About", "Help"]: SideItem {
+                            glyph: ["\u{E895}", "\u{E946}", "\u{E897}"][i];
+                            text: root.nav-labels[i + 7];
+                            dot: item == "Updates" && root.update-available;
+                            checked: root.page == item;
+                            enabled: root.open;
+                            clicked => { root.go(item); }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            x: 0px;
+                            width: min(parent.width, 940px);
+                            height: 100%;
+                            spacing: 14px;
+                            HorizontalLayout {
+                                height: 36px;
+                                spacing: 8px;
+                                if root.is-list(root.page): IconButton {
+                                    glyph: "\u{E72B}";
+                                    label: root.text.back;
+                                    tip: root.text.back;
+                                    clicked => { root.activate(root.page == "App rules" ? "rules:back" : root.page == "App exclusion" ? "music:back" : "apps:cancel"); }
+                                }
+                                Text { text: root.settings-query != "" && root.has-rows ? root.text.search + ": " + root.settings-query : root.title-of(root.page); font-size: 24px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                             }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                        Text { text: root.text.screen; }
-                        DisplaySelector {
-                            tiles: root.wallpaper-tiles;
-                            aspect: root.wallpaper-aspect;
-                            selectable: root.wallpaper-selectable;
-                            picked(index) => { root.select-display(index); }
-                        }
-                        CheckBox { text: root.text.pick-screen; checked: root.pick-screen; enabled: !root.settings-busy; toggled => { root.edit("RememberSelectedScreen", self.checked ? "false" : "true"); } }
-                        Text { text: root.text.volume; }
-                        Slider { minimum: 0; maximum: 100; value: root.audio-volume; accessible-label: root.text.volume; released(value) => { root.edit("AudioVolumeGlobal", "" + round(value)); } }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button { text: root.text.customise; clicked => { root.action("control-panel-customise", ""); } }
-                            Button { text: root.text.close-wallpapers; clicked => { root.action("stop", ""); } }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                        Rectangle { height: 8px; }
-                        Heading { text: root.text.screensaver; }
-                        Text { text: root.text.screensaver-type; wrap: word-wrap; }
-                        Note { text: root.text.screensaver-type-description; }
-                        ComboBox { model: [root.text.screensaver-same, root.text.screensaver-custom]; current-index: root.screensaver-type; enabled: !root.settings-busy; accessible-label: root.text.screensaver-type; selected => { root.edit("ScreensaverType", "" + self.current-index); } }
-                        // The arrangement is chosen in a flyout (`ScreensaverLayoutView`);
-                        // "Mirror wallpaper" shows the wallpaper layout, read only.
-                        arrangement-row := HorizontalLayout {
-                            property <int> shown: root.screensaver-type == 0 ? root.arrangement-index : root.screensaver-arrangement;
-                            arrangement-button := Button {
-                                text: [root.text.per-screen, root.text.span, root.text.duplicate][arrangement-row.shown] + " ▾";
-                                enabled: root.screensaver-type == 1 && !root.settings-busy;
-                                clicked => { arrangement-flyout.show(); }
+                            if root.has-rows: SettingList {
+                                page: root.page;
+                                rows: root.settings;
+                                busy: root.settings-busy;
+                                text: root.text;
+                                edit(key, value) => { root.edit(key, value); }
+                                activate(key) => { root.activate(key); }
                             }
-                            arrangement-flyout := PopupWindow {
-                                x: arrangement-button.x;
-                                y: arrangement-button.y + arrangement-button.height + 2px;
-                                Rectangle {
-                                    background: Palette.background;
-                                    border-width: 1px;
-                                    border-color: Palette.border;
-                                    border-radius: 5px;
-                                    HorizontalLayout {
-                                        padding: 5px;
-                                        spacing: 4px;
-                                        for item[i] in [root.text.per-screen, root.text.span, root.text.duplicate]: Button {
-                                            text: item;
-                                            checked: arrangement-row.shown == i;
-                                            clicked => { root.edit("ScreensaverArragement", "" + i); arrangement-flyout.close(); }
+                            if root.page == "App rules": AppRulesPage {
+                                text: root.text;
+                                rules: root.rules;
+                                ready: root.rules-ready;
+                                busy: root.rules-busy;
+                                remove(index) => { root.rule-remove(index); }
+                                activate(key) => { root.activate(key); }
+                            }
+                            if root.page == "App exclusion": MusicExclusionPage {
+                                text: root.text;
+                                apps: root.music-apps;
+                                busy: root.apps-busy;
+                                restart-needed: root.music-restart-needed;
+                                remove(index) => { root.music-remove(index); }
+                                activate(key) => { root.activate(key); }
+                            }
+                            if root.page == "Choose application": AppPickerPage {
+                                text: root.text;
+                                apps: root.running-apps;
+                                selected: root.app-selected;
+                                busy: root.apps-busy;
+                                select(index) => { root.app-selected = index; }
+                                activate(key) => { root.activate(key); }
+                            }
+                            if root.page == "Updates": VerticalLayout {
+                                padding-right: 20px;
+                                padding-bottom: 20px;
+                                spacing: 12px;
+                                Card {
+                                    max-height: update-row.preferred-height;
+                                    update-row := HorizontalLayout {
+                                        padding: 14px;
+                                        padding-left: 16px;
+                                        spacing: 14px;
+                                        Glyph { text: root.update-available ? "\u{E896}" : "\u{E895}"; font-size: 20px; width: 22px; color: root.update-available ? Palette.accent-background : Palette.foreground; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 3px;
+                                            Text { text: root.update-version-text; font-weight: 600; }
+                                            if root.update-status-text != "": Note { text: root.update-status-text; accessible-live-region: polite; }
+                                            if root.update-downloading: ProgressIndicator { indeterminate: true; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Button { text: root.text.check-update; enabled: !root.update-downloading; clicked => { root.action("check-update", ""); } }
+                                                if root.update-can-install || root.update-downloading: Button { text: root.text.install-update; primary: true; enabled: root.update-can-install && !root.update-downloading; clicked => { root.action("start-update", ""); } }
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                        DisplaySelector {
-                            tiles: root.screensaver-tiles;
-                            aspect: root.screensaver-aspect;
-                            selectable: root.screensaver-selectable;
-                            picked(index) => { root.action("screensaver-select", "" + index); }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: center;
-                            Button { text: root.text.add; enabled: root.screensaver-type == 1 && !root.settings-busy; clicked => { root.action("screensaver-add", ""); } }
-                            Button { text: root.text.remove; enabled: root.screensaver-can-remove && !root.settings-busy; clicked => { root.action("screensaver-remove", ""); } }
-                        }
-                        LinkRow {
-                            title: root.text.screensaver-settings;
-                            button: root.text.open;
-                            clicked => { root.activate("screensaver:settings"); }
-                        }
-                    }
-                }
-                if root.page == "Choose display": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    DisplaySelector {
-                        tiles: root.chooser-tiles;
-                        aspect: root.chooser-aspect;
-                        selectable: true;
-                        picked(index) => { root.action("set-on-display", "" + index); }
-                    }
-                    Button { text: root.text.cancel; clicked => { root.action("cancel-display", ""); } }
-                }
-                if root.page == "Customise": VerticalBox {
-                    padding: 0;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        if !root.tray-widget: Button { text: root.text.back; clicked => { root.action("customise-back", ""); } }
-                        ComboBox { horizontal-stretch: 1; model: root.displays; current-index <=> root.display-index; accessible-label: root.text.screen; selected => { root.select-display(self.current-index); } }
-                    }
-                    if root.property-error != "": LinkRow {
-                        title: root.property-error;
-                        button: root.text.learn-more;
-                        clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); }
-                    }
-                    if root.property-empty: LinkRow {
-                        title: "No control(s) defined.";
-                        button: root.text.learn-more;
-                        clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Web-Guide-IV-:-Interaction"); }
-                    }
-                    ScrollView {
-                        VerticalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            padding-right: 16px;
-                            for control in root.controls: VerticalLayout {
-                                // Folder controls: whether the list of files with a Delete button each is open.
-                                property <bool> files-open: false;
-                                spacing: 6px;
-                                padding-top: 4px;
-                                padding-bottom: 4px;
-                                if control.kind == "label": Heading { text: control.value; }
-                                if control.kind != "checkbox" && control.kind != "label": HelpLabel { text: control.label; help: control.help; }
-                                if control.kind == "slider": HorizontalLayout {
-                                    spacing: 8px;
-                                    slider := Slider { minimum: control.minimum; maximum: control.maximum; step: control.step; value: control.number; accessible-label: control.label; changed(value) => { root.property-live(control.name, "" + value); } released(value) => { root.property-change(control.name, "" + value); } }
-                                    Text { text: round(slider.value * 100) / 100; width: 48px; horizontal-alignment: right; vertical-alignment: center; }
-                                }
-                                if control.kind == "checkbox": CheckBox { text: control.label; checked: control.checked; accessible-label: control.label; toggled => { root.property-change(control.name, self.checked ? "true" : "false"); } }
-                                if control.kind == "button": Button { text: control.value; clicked => { root.property-change(control.name, "null"); } }
-                                if control.kind == "dropdown" || control.kind == "scalerDropdown": ComboBox { model: control.items; current-index: control.index; accessible-label: control.label; selected => { root.property-change(control.name, "" + self.current-index); } }
-                                if control.kind == "textbox": TextEdit { height: 68px; text: control.value; wrap: word-wrap; accessible-label: control.label; edited(text) => { root.property-change(control.name, text); } }
-                                if control.kind == "color": HorizontalLayout {
-                                    spacing: 8px;
-                                    ColorButton {
-                                        label: control.label;
-                                        hue-label: root.text.color;
-                                        chosen: control.swatch;
-                                        live(hex) => { root.property-live(control.name, hex); }
-                                        done(hex) => { root.property-change(control.name, hex); }
-                                    }
-                                    Button { icon: @image-url("eyedropper.svg"); width: 36px; colorize-icon: true; accessible-label: root.text.color + " · RGB"; clicked => { root.pick-property(control.name, "eyedropper"); } }
-                                    Rectangle { horizontal-stretch: 1; }
-                                }
-                                if control.kind == "folderDropdown": HorizontalLayout {
-                                    spacing: 8px;
-                                    if control.preview.width > 0: Image { source: control.preview; width: 32px; height: 32px; image-fit: contain; }
-                                    ComboBox { model: control.items; current-index: control.index; accessible-label: control.label; horizontal-stretch: 1; selected => { root.property-change(control.name, control.items[self.current-index]); } }
-                                    Button { text: root.text.browse; accessible-label: root.text.browse + " " + control.label; clicked => { root.pick-property(control.name, "folder"); } }
-                                    Button { text: root.text.delete + "…"; accessible-label: root.text.delete + " " + control.label; enabled: control.items.length > 0; clicked => { files-open = !files-open; } }
-                                }
-                                // Upstream puts a Delete button on every file of its list: any file can go.
-                                if control.kind == "folderDropdown" && files-open: VerticalLayout {
-                                    spacing: 2px;
-                                    for file in control.items: HorizontalLayout {
-                                        spacing: 8px;
-                                        Text { text: file; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; font-weight: file == control.value ? 700 : 400; }
-                                        Button { text: root.text.delete; accessible-label: root.text.delete + " " + file; clicked => { root.property-delete(control.name, file); } }
-                                    }
-                                }
-                                // Upstream shows this as a tooltip.
-                                // Kinds without a name line of their own keep the help visible.
-                                if control.help != "" && (control.kind == "checkbox" || control.kind == "label"): Note { text: control.help; }
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        Button { text: root.text.restore-default; clicked => { root.action("reset", ""); } }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
-                if root.page == "Library preview": LibraryPreviewPage {
-                    text: root.text;
-                    pending: root.preview-pending;
-                    source-folder: root.preview-source-folder;
-                    source-tree: root.preview-source-tree;
-                    project-confirmed <=> root.preview-project-confirmed;
-                    title <=> root.preview-title;
-                    author <=> root.preview-author;
-                    description <=> root.preview-description;
-                    website <=> root.preview-website;
-                    viewport(left, top, width, height) => { root.preview-viewport(left, top, width, height); }
-                    decide(accept) => { root.preview-decision(accept); }
-                    limit() => { root.preview-edited(); }
-                }
-                if root.page == "App rules": AppRulesPage {
-                    text: root.text;
-                    rules: root.rules;
-                    ready: root.rules-ready;
-                    busy: root.rules-busy;
-                    remove(index) => { root.rule-remove(index); }
-                    activate(key) => { root.activate(key); }
-                }
-                if root.page == "App exclusion": MusicExclusionPage {
-                    text: root.text;
-                    apps: root.music-apps;
-                    busy: root.apps-busy;
-                    restart-needed: root.music-restart-needed;
-                    remove(index) => { root.music-remove(index); }
-                    activate(key) => { root.activate(key); }
-                }
-                if root.page == "Choose application": AppPickerPage {
-                    text: root.text;
-                    apps: root.running-apps;
-                    selected: root.app-selected;
-                    busy: root.apps-busy;
-                    select(index) => { root.app-selected = index; }
-                    activate(key) => { root.activate(key); }
-                }
-                if root.settings.length > 0: SettingList {
-                    page: root.page;
-                    rows: root.settings;
-                    busy: root.settings-busy;
-                    edit(key, value) => { root.edit(key, value); }
-                    activate(key) => { root.activate(key); }
-                }
-                if root.page == "About": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    Text { text: root.text.about; wrap: word-wrap; }
-                    LinkRow { title: root.text.website; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
-                    LinkRow { title: root.text.attribution; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net/attribution/"); } }
-                    LinkRow { title: root.text.license; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/blob/core-separation/LICENSE"); } }
-                    LinkRow { title: root.text.privacy; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/blob/core-separation/PRIVACY.md"); } }
-                }
-                if root.page == "Updates": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    spacing: 8px;
-                    if root.update-version-text != "": Text { text: root.update-version-text; font-size: 16px; font-weight: 600; }
-                    if root.update-status-text != "": Text { text: root.update-status-text; wrap: word-wrap; }
-                    if root.update-downloading: ProgressIndicator { indeterminate: true; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button { text: root.text.check-update; enabled: !root.update-downloading; clicked => { root.action("check-update", ""); } }
-                        Button { text: root.text.install-update; enabled: root.update-can-install && !root.update-downloading; clicked => { root.action("start-update", ""); } }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    if root.changelog-webview-missing: Card {
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 10px;
-                            Text { text: root.text.webview-required; wrap: word-wrap; }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                if root.webview-installing: ProgressIndicator { indeterminate: true; width: 120px; }
-                                Button {
-                                    text: root.text.download;
+                                if root.changelog-webview-missing: LinkRow {
+                                    glyph: "\u{E7BA}";
+                                    title: root.text.webview-required;
+                                    button: root.text.download;
                                     enabled: !root.webview-installing;
-                                    clicked => { root.activate("webview-install"); }
+                                    max-height: self.preferred-height;
+                                    clicked => { root.activate("webview:install"); }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
+                                if root.changelog-webview-missing: Rectangle { vertical-stretch: 1; }
+                                // Rust lays the changelog's web view over this area.
+                                if !root.changelog-webview-missing: Rectangle {
+                                    vertical-stretch: 1;
+                                    property <length> left: self.absolute-position.x;
+                                    property <length> top: self.absolute-position.y;
+                                    function report() { root.changelog-area(self.left, self.top, self.width, self.height); }
+                                    init => { self.report(); }
+                                    changed left => { self.report(); }
+                                    changed top => { self.report(); }
+                                    changed width => { self.report(); }
+                                    changed height => { self.report(); }
+                                }
+                            }
+                            if root.page == "About": ScrollView {
+                                horizontal-scrollbar-policy: always-off;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 6px;
+                                    padding-right: 20px;
+                                    padding-bottom: 20px;
+                                    Card {
+                                        HorizontalLayout {
+                                            padding: 16px;
+                                            spacing: 16px;
+                                            VerticalLayout { alignment: start; Image { source: @image-url("lively.svg"); width: 48px; height: 48px; } }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 4px;
+                                                Text { text: "Lively Wallpaper"; font-size: 16px; font-weight: 600; }
+                                                if root.update-version-text != "": Note { text: root.update-version-text; }
+                                                Text { text: root.text.about; wrap: word-wrap; }
+                                            }
+                                        }
+                                    }
+                                    LinkRow { glyph: "\u{E774}"; title: root.text.website; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
+                                    LinkRow { glyph: "\u{E716}"; title: root.text.attribution; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net/attribution/"); } }
+                                    LinkRow { glyph: "\u{E8A5}"; title: root.text.license; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/blob/core-separation/LICENSE"); } }
+                                    LinkRow { glyph: "\u{E72E}"; title: root.text.privacy; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/blob/core-separation/PRIVACY.md"); } }
+                                }
+                            }
+                            if root.page == "Help": ScrollView {
+                                horizontal-scrollbar-policy: always-off;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 6px;
+                                    padding-right: 20px;
+                                    padding-bottom: 20px;
+                                    LinkRow { glyph: "\u{E774}"; title: root.text.website; description: root.text.website-description; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
+                                    LinkRow { glyph: "\u{E736}"; title: root.text.documentation; description: root.text.documentation-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki"); } }
+                                    LinkRow { glyph: "\u{E8F2}"; title: root.text.community; description: root.text.community-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/discussions"); } }
+                                    LinkRow { glyph: "\u{E943}"; title: root.text.source-code; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively"); } }
+                                    LinkRow { glyph: "\u{EBE8}"; title: root.text.report-bug; description: root.text.report-bug-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
+                                }
                             }
                         }
                     }
                 }
-                if root.page == "Confirm delete": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
-                    Text { text: root.delete-external ? root.text.delete-description : root.text.delete-permanent; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button { text: root.text.delete; clicked => { root.action("confirm-delete", root.selected-wallpaper); } }
-                        Button { text: root.text.cancel; clicked => { root.go("Library"); } }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
-                if root.page == "Share": VerticalBox {
-                    padding: 0;
-                    alignment: start;
-                    Text { text: root.selected-title; font-size: 18px; wrap: word-wrap; }
-                    Button { text: root.text.export; clicked => { root.action("export", root.selected-wallpaper); } }
-                    Button { text: root.text.upload; enabled: root.share-upload-enabled; clicked => { root.action("upload", root.selected-wallpaper); } }
-                    Button { text: root.text.copy-link; enabled: false; }
-                }
-                if root.page == "Help": ScrollView {
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 6px;
-                        padding-right: 16px;
-                        LinkRow { title: root.text.website; description: root.text.website-description; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
-                        LinkRow { title: root.text.documentation; description: root.text.documentation-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki"); } }
-                        LinkRow { title: root.text.community; description: root.text.community-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/discussions"); } }
-                        LinkRow { title: root.text.source-code; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively"); } }
-                        LinkRow { title: root.text.report-bug; description: root.text.report-bug-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
-                    }
-                }
-                if root.page == "Gallery": GalleryPage {
-                    text: root.text;
-                    view: root.gallery-view;
-                    signed-in: root.gallery-signed-in;
-                    login-enabled: root.gallery-login-enabled;
-                    busy: root.gallery-busy;
-                    message: root.gallery-message;
-                    user-name: root.gallery-name;
-                    avatar: root.gallery-avatar;
-                    rows: root.gallery-rows;
-                    subscriptions: root.gallery-subscriptions;
-                    count-text: root.gallery-count-text;
-                    end-reached: root.gallery-end;
-                    error: root.gallery-error;
-                    confirm-delete-open: root.gallery-confirm-delete;
-                    restore-open: root.gallery-restore-open;
-                    restore: root.gallery-restore;
-                    activate(key) => { root.activate(key); }
-                }
-                Text { text: root.notification; wrap: word-wrap; font-size: 12px; min-height: 20px; }
             }
+        }
+
+        // The search box of the open page: in the title bar, or at the same place below Windows'.
+        if root.search-shown && root.library-shown: SearchBox {
+            x: root.search-left;
+            y: 8px;
+            width: root.search-width;
+            query <=> root.library-query;
+            hint: root.text.search + ": " + root.nav-labels[0];
+            clear-label: root.text.cancel;
+            enabled: root.open && !root.core-busy;
+            wanted: root.focus-search;
+            edited(text) => { root.search(text); }
+        }
+        if root.search-shown && root.has-rows: SearchBox {
+            x: root.search-left;
+            y: 8px;
+            width: root.search-width;
+            query <=> root.settings-query;
+            hint: root.text.search + ": " + root.text.settings;
+            clear-label: root.text.cancel;
+            enabled: root.open;
+            wanted: root.focus-search;
+            edited(text) => { root.search-settings(text); }
+        }
+
+        // Points at the control-panel button.
+        if root.control-panel-tip && root.page == "Library" && !root.screensaver-picking: Callout {
+            x: clamp(root.panel-button - self.width / 2, 12px, root.width - self.width - 12px);
+            y: root.strip + 60px;
+            beak: root.panel-button - self.x;
+            title: root.text.control-panel;
+            text: root.text.control-panel-tip;
+            close: root.text.close;
+            right-to-left: root.text.right-to-left;
+            closed => { root.control-panel-tip = false; }
+        }
+
+        if root.is-sheet(root.page): Sheet {
+            title: root.title-of(root.page);
+            close-label: root.text.close;
+            sheet-width: root.page == "Confirm delete" || root.page == "Convert wallpaper" || root.page == "Confirm close download" || root.page == "Share" ? 440px : 560px;
+            can-close: !(root.page == "Depth wallpaper" && root.depth-busy && !root.depth-downloading);
+            close => { root.escape(); }
+
+            if root.page == "Add wallpaper": VerticalLayout {
+                spacing: 6px;
+                if root.running-as-admin: Bar { glyph: "\u{E7BA}"; tone: Look.notice; text: root.text.admin-warning; }
+                LinkRow {
+                    glyph: "\u{E8E5}";
+                    title: root.text.browse-title;
+                    description: root.text.browse-description;
+                    button: root.text.browse;
+                    primary: true;
+                    clicked => { root.pick-wallpaper(); }
+                }
+                LinkRow {
+                    glyph: "\u{E91B}";
+                    title: root.text.picture-depth;
+                    description: root.text.picture-depth-description;
+                    button: root.text.create-wallpaper;
+                    clicked => { root.action("create-wallpaper", ""); }
+                }
+                Card {
+                    HorizontalLayout {
+                        padding: 12px;
+                        padding-left: 16px;
+                        spacing: 14px;
+                        VerticalLayout { alignment: start; padding-top: 6px; Glyph { text: "\u{E71B}"; width: 18px; font-size: 18px; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: root.text.url-title; wrap: word-wrap; }
+                            Note { text: root.text.url-description; }
+                            HorizontalLayout {
+                                padding-top: 6px;
+                                spacing: 8px;
+                                LineEdit { text <=> root.url-text; placeholder-text: "https://"; accessible-label: root.text.url-title; accepted => { root.action("url", root.url-text); } }
+                                Button { text: root.text.add; enabled: root.url-text != ""; clicked => { root.action("url", root.url-text); } }
+                            }
+                        }
+                    }
+                }
+                if !root.running-as-admin: HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    padding-top: 6px;
+                    Glyph { text: "\u{E8C8}"; opacity: 0.6; }
+                    Note { text: root.text.drop-here; vertical-alignment: center; }
+                }
+            }
+            if root.page == "Control panel": ControlPanelPage {
+                text: root.text;
+                tab <=> root.panel-tab;
+                busy: root.settings-busy;
+                count: root.wallpaper-count;
+                arrangement: root.arrangement-index;
+                wallpaper-tiles: root.wallpaper-tiles;
+                wallpaper-aspect: root.wallpaper-aspect;
+                wallpaper-selectable: root.wallpaper-selectable;
+                pick-screen: root.pick-screen;
+                screensaver-type: root.screensaver-type;
+                screensaver-arrangement: root.screensaver-arrangement;
+                screensaver-tiles: root.screensaver-tiles;
+                screensaver-aspect: root.screensaver-aspect;
+                screensaver-selectable: root.screensaver-selectable;
+                screensaver-can-remove: root.screensaver-can-remove;
+                edit(key, value) => { root.edit(key, value); }
+                action(name, id) => { root.action(name, id); }
+                activate(key) => { root.activate(key); }
+                select-display(index) => { root.select-display(index); }
+            }
+            if root.page == "Customise": CustomisePage {
+                text: root.text;
+                controls: root.controls;
+                displays: root.displays;
+                display-index <=> root.display-index;
+                error: root.property-error;
+                empty: root.property-empty;
+                select-display(index) => { root.select-display(index); }
+                activate(key) => { root.activate(key); }
+                action(name) => { root.action(name, ""); }
+                live(name, value) => { root.property-live(name, value); }
+                done(name, value) => { root.property-change(name, value); }
+                pick(name, kind) => { root.pick-property(name, kind); }
+                remove(name, file) => { root.property-delete(name, file); }
+            }
+            if root.page == "Details": DetailsPage {
+                text: root.text;
+                heading: root.selected-title;
+                description: root.details-description;
+                kind: root.details-kind;
+                author: root.details-author;
+                website: root.details-website;
+                size: root.details-size;
+                activate(key) => { root.activate(key); }
+            }
+            if root.page == "Confirm close download": VerticalLayout {
+                Text { text: root.text.confirm-cancel; wrap: word-wrap; }
+                Actions {
+                    Button { text: root.text.wait; primary: true; clicked => { root.action("close-download-wait", ""); } }
+                    Button { text: root.text.yes; clicked => { root.action("close-download-cancel", ""); } }
+                }
+            }
+            if root.page == "Convert wallpaper": VerticalLayout {
+                spacing: 8px;
+                Text { text: root.selected-title; font-weight: 600; wrap: word-wrap; }
+                Text { text: root.text.convert-confirm; wrap: word-wrap; }
+                if root.convert-busy: ProgressIndicator { indeterminate: true; }
+                Actions {
+                    Button { text: root.text.depth-continue; primary: true; enabled: !root.convert-busy; clicked => { root.action("convert-confirm", ""); } }
+                    Button { text: root.text.cancel; clicked => { root.action("convert-cancel", ""); } }
+                }
+            }
+            if root.page == "Launch options": VerticalLayout {
+                spacing: 8px;
+                Text { text: root.selected-title; font-weight: 600; wrap: word-wrap; }
+                Bar { glyph: "\u{E7BA}"; tone: Look.notice; text: root.text.external-app-warning; }
+                LineEdit { text <=> root.launch-arguments; accessible-label: root.text.launch-options; placeholder-text: root.text.launch-options; accepted => { root.action("add-program", root.launch-arguments); } }
+                Actions {
+                    Button { text: root.text.add; primary: true; clicked => { root.action("add-program", root.launch-arguments); } }
+                    Button { text: root.text.cancel; clicked => { root.escape(); } }
+                }
+            }
+            if root.page == "Create wallpaper": VerticalLayout {
+                spacing: 6px;
+                if root.picture-selected: LinkRow {
+                    glyph: "\u{E8B9}";
+                    title: root.text.picture-open;
+                    description: root.text.picture-open-description;
+                    button: root.text.picture-open;
+                    clicked => { root.action("picture-open", ""); }
+                }
+                LinkRow {
+                    glyph: "\u{E91B}";
+                    title: root.text.picture-depth;
+                    description: root.text.picture-depth-description;
+                    button: root.text.depth-continue;
+                    primary: true;
+                    clicked => { root.action("picture-depth", ""); }
+                }
+            }
+            if root.page == "Depth wallpaper": VerticalLayout {
+                spacing: 10px;
+                Rectangle {
+                    height: 260px;
+                    border-radius: 6px;
+                    clip: true;
+                    background: Look.hover;
+                    Image { source: root.depth-picture; image-fit: contain; width: 100%; height: 100%; }
+                }
+                if root.depth-status != "": Text { text: root.depth-status; horizontal-alignment: center; wrap: word-wrap; }
+                if !root.depth-installed: Bar { glyph: "\u{E896}"; text: root.text.depth-download-required; }
+                if !root.depth-installed && root.depth-busy: Note { text: root.depth-download-text; }
+                if !root.depth-installed && root.depth-busy: ProgressLine { fraction: root.depth-progress; }
+                if root.depth-installed && root.depth-busy && root.depth-status != "": ProgressIndicator { indeterminate: true; }
+                if root.depth-error != "": Bar { glyph: "\u{E783}"; tone: Look.danger; text: root.depth-error; }
+                if root.depth-error != "": Button { text: root.depth-wiki; clicked => { root.activate("link:" + root.depth-wiki); } }
+                Actions {
+                    if !root.depth-installed: Button { text: root.text.download; primary: true; enabled: !root.depth-busy; clicked => { root.action("depth-download", ""); } }
+                    if root.depth-installed: Button { text: root.text.depth-continue; primary: true; enabled: !root.depth-busy && root.depth-picture.width > 0; clicked => { root.action("depth-run", ""); } }
+                    Button { text: root.text.cancel; enabled: !root.depth-busy || root.depth-downloading; clicked => { root.action("depth-cancel", ""); } }
+                }
+            }
+            if root.page == "Choose display": DisplaySelector {
+                tiles: root.chooser-tiles;
+                aspect: root.chooser-aspect;
+                selectable: true;
+                picked(index) => { root.action("set-on-display", "" + index); }
+            }
+            if root.page == "Confirm delete": VerticalLayout {
+                spacing: 8px;
+                Text { text: root.selected-title; font-weight: 600; wrap: word-wrap; }
+                Text { text: root.delete-external ? root.text.delete-description : root.text.delete-permanent; wrap: word-wrap; }
+                Actions {
+                    Button { text: root.text.delete; clicked => { root.action("confirm-delete", root.selected-wallpaper); } }
+                    Button { text: root.text.cancel; primary: true; clicked => { root.escape(); } }
+                }
+            }
+            if root.page == "Share": VerticalLayout {
+                spacing: 6px;
+                Text { text: root.selected-title; font-weight: 600; wrap: word-wrap; }
+                LinkRow { glyph: "\u{E8B7}"; title: root.text.export; button: root.text.save; primary: true; clicked => { root.action("export", root.selected-wallpaper); } }
+                // Uploading needs the gallery's server.
+                if root.share-upload-enabled: LinkRow { glyph: "\u{E898}"; title: root.text.upload; button: root.text.upload; clicked => { root.action("upload", root.selected-wallpaper); } }
+            }
+        }
+
+        Toast {
+            room: parent.width;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 20px;
+            text: root.notification;
+            close: root.text.close;
+            gone => { root.notification = ""; }
         }
     }
     if root.release-switching: Rectangle {
@@ -869,10 +972,10 @@ export component MainWindow inherits Window {
         Rectangle {
             width: 320px;
             height: 156px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            background: Palette.background;
+            background: Look.panel;
             border-radius: 8px;
+            border-width: 1px;
+            border-color: Look.stroke;
             VerticalBox {
                 padding: 20px;
                 spacing: 16px;

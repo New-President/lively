@@ -1,11 +1,15 @@
-// The library grid with its context menu, and the pages of one wallpaper.
-import { VerticalBox, HorizontalBox, Button, LineEdit, ListView, ScrollView, Palette, ProgressIndicator } from "std-widgets.slint";
-import { Card } from "settings.slint";
+// The library grid with its filter, context menu and empty state, and the dialog about one
+// wallpaper.
+import { Button, ListView, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, Pressable, IconButton, ProgressLine } from "parts.slint";
 import { UiText } from "text.slint";
-import { HoverTip } from "tip.slint";
 
 export struct TileRow {
     titles: [string],
+    // One line under the title.
+    notes: [string],
+    // "Video", "Website" and so on.
+    kinds: [string],
     ids: [string],
     images: [image],
     customisable: [bool],
@@ -14,114 +18,191 @@ export struct TileRow {
     progress: [string],
     // Runs on the selected display.
     active: [bool],
+    // The numbers of the displays it runs on, "1, 2", or empty.
+    screens: [string],
 }
 
-// The first-time tip under the control-panel button (UI-10). Part of the page and not a
-// popup window, so that it takes neither the focus nor a press meant for something else.
-component Callout inherits Rectangle {
-    in property <string> title;
+// One type of wallpaper, or all, with how many there are.
+export struct FilterRow { label: string, count: int }
+
+component Chip inherits Rectangle {
+    in property <string> glyph;
     in property <string> text;
-    in property <string> close;
-    in property <bool> right-to-left;
-    // Where the beak points, from the left edge.
-    in property <length> beak: 40px;
-    callback closed();
-    width: 300px;
-    height: max(58px, content.preferred-height + 28px);
-    accessible-role: region;
-    accessible-label: root.title;
-    accessible-description: root.text;
-    background: Palette.alternate-background;
-    border-width: 1px;
-    border-color: Palette.border;
-    border-radius: 8px;
-    Image { source: @image-url("beak.svg"); colorize: Palette.border; x: root.beak - 8px; y: -8px; width: 16px; height: 8px; }
-    Image { source: @image-url("beak.svg"); colorize: Palette.alternate-background; x: root.beak - 8px; y: -7px; width: 16px; height: 8px; }
-    TouchArea { }
-    content := VerticalLayout {
-        x: 14px;
-        y: 14px;
-        width: root.width - 62px;
-        height: self.preferred-height;
+    in property <color> fill: #000000a6;
+    in property <color> ink: white;
+    height: 20px;
+    width: row.preferred-width;
+    border-radius: 4px;
+    background: root.fill;
+    row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
         spacing: 4px;
-        Text { text: root.title; font-weight: 600; wrap: word-wrap; horizontal-alignment: root.right-to-left ? right : left; }
-        Text { text: root.text; wrap: word-wrap; horizontal-alignment: root.right-to-left ? right : left; accessible-live-region: polite; }
-    }
-    Button {
-        text: "×";
-        width: 32px;
-        x: root.width - self.width - 8px;
-        y: 10px;
-        accessible-label: root.close;
-        clicked => { root.closed(); }
+        if root.glyph != "": Glyph { text: root.glyph; font-size: 11px; color: root.ink; }
+        if root.text != "": Text { text: root.text; font-size: 11px; font-weight: 600; color: root.ink; vertical-alignment: center; }
     }
 }
 
-// Opens the control panel; a badge counts the displays with a wallpaper, and the button hops
-// once when a wallpaper starts (UI-09).
-component ControlPanelButton inherits Rectangle {
+component Tile inherits Rectangle {
     in property <UiText> text;
-    in property <int> count;
-    in property <int> hops;
-    in property <length> row-width;
-    in-out property <bool> tip;
-    callback clicked();
-    property <string> running: root.text.right-to-left
-        ? root.text.active-wallpapers + " " + root.count
-        : root.count + " " + root.text.active-wallpapers;
-    // Only a new hop moves this; nothing is animated afterwards.
-    property <float> hop: root.hops;
-    animate hop { duration: 700ms; }
-    width: caption.preferred-width + 24px + (root.count > 0 ? badge-width + 7px : 0px);
-    property <length> badge-width: max(18px, count-text.preferred-width + 10px);
-    height: max(button.min-height, button.preferred-height);
-    Rectangle {
-        y: -6px * abs(sin(root.hop * 180deg));
-        height: parent.height;
-        button := Button {
-            width: 100%;
-            height: 100%;
-            accessible-label: root.count > 0 ? root.text.control-panel + ", " + root.running : root.text.control-panel;
-            clicked => { root.clicked(); }
-        }
-        caption := Text {
-            x: root.text.right-to-left && root.count > 0 ? root.badge-width + 19px : 12px;
-            height: 100%;
-            text: root.text.control-panel;
-            vertical-alignment: center;
-            accessible-role: none;
+    in property <string> title;
+    in property <string> note;
+    in property <string> kind;
+    in property <image> picture;
+    in property <bool> customisable;
+    in property <bool> subscribed;
+    in property <string> progress;
+    in property <bool> active;
+    in property <string> screens;
+    in property <bool> picking;
+    in property <bool> enabled;
+    // The arrow keys came to this tile.
+    in property <bool> wanted;
+    in property <int> focus-tile;
+    changed focus-tile => { if self.wanted { keys.focus(); } }
+    callback action(string);
+    callback move(int, int);
+    callback focused();
+    callback hover(bool);
+    property <bool> ready: root.progress == "";
+    init => { if root.wanted { keys.focus(); } }
+    changed wanted => { if self.wanted { keys.focus(); } }
+
+    menu := ContextMenuArea {
+        enabled: root.ready && root.enabled;
+        Menu {
+            MenuItem { title: root.text.set; icon: @image-url("icons/check.svg"); activated => { root.action("set"); } }
+            MenuItem { title: root.text.preview; icon: @image-url("icons/eye.svg"); enabled: !root.picking; activated => { root.action("Preview"); } }
+            MenuItem { title: root.text.customise; icon: @image-url("icons/sliders.svg"); enabled: !root.picking && root.customisable; activated => { root.action("Customise"); } }
+            MenuSeparator { }
+            MenuItem { title: root.text.edit-metadata; icon: @image-url("icons/pen.svg"); enabled: !root.picking; activated => { root.action("Edit"); } }
+            MenuItem { title: root.text.show-on-disk; icon: @image-url("icons/folder.svg"); enabled: !root.picking; activated => { root.action("Show"); } }
+            MenuItem { title: root.text.share; icon: @image-url("icons/share.svg"); enabled: !root.picking; activated => { root.action("Share"); } }
+            MenuItem { title: root.text.about-wallpaper; icon: @image-url("icons/info.svg"); enabled: !root.picking; activated => { root.action("Details"); } }
+            MenuSeparator { }
+            MenuItem { title: root.text.delete; icon: @image-url("icons/bin.svg"); enabled: !root.picking; activated => { root.action("Delete"); } }
         }
         Rectangle {
-            visible: root.count > 0;
-            x: root.text.right-to-left ? 7px : parent.width - self.width - 7px;
-            y: (parent.height - self.height) / 2;
-            width: root.badge-width;
-            height: 18px;
-            border-radius: 9px;
-            background: Palette.accent-background;
-            count-text := Text {
-                text: root.count;
-                font-size: 11px;
-                font-weight: 600;
-                color: Palette.accent-foreground;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                width: 100%;
-                height: 100%;
+            border-radius: 8px;
+            background: area.has-hover ? Look.hover : Look.card;
+            accessible-role: list-item;
+            accessible-label: root.title;
+            accessible-description: root.kind + (root.screens == "" ? "" : ", " + root.text.active-wallpapers + ": " + root.screens);
+            accessible-item-selected: root.active;
+            accessible-action-default => { if root.enabled { root.action("set"); } }
+            keys := FocusScope {
+                enabled: root.enabled;
+                focus-on-click: false;
+                changed has-focus => { if self.has-focus { root.focused(); } }
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " { root.action("set"); return accept; }
+                    if event.text == Key.LeftArrow { root.move(-1, 0); return accept; }
+                    if event.text == Key.RightArrow { root.move(1, 0); return accept; }
+                    if event.text == Key.UpArrow { root.move(0, -1); return accept; }
+                    if event.text == Key.DownArrow { root.move(0, 1); return accept; }
+                    if event.text == Key.Delete && root.ready && !root.picking { root.action("Delete"); return accept; }
+                    reject
+                }
+            }
+            area := TouchArea {
+                enabled: root.enabled;
+                // A tile that is still being downloaded can be chosen; it is shown once it is here.
+                mouse-cursor: pointer;
+                changed has-hover => { root.hover(self.has-hover); }
+                clicked => { root.action("set"); }
+            }
+            frame := Rectangle {
+                x: 0px;
+                y: 0px;
+                height: root.height - 56px;
+                border-radius: 8px;
+                border-bottom-left-radius: 0px;
+                border-bottom-right-radius: 0px;
+                background: #101010;
+                clip: true;
+                if root.picture.width == 0: Glyph { text: "\u{E91B}"; font-size: 28px; color: #ffffff; opacity: 0.35; }
+                Image {
+                    property <float> zoom: area.has-hover && Look.motion ? 1.05 : 1;
+                    animate zoom { duration: 250ms; easing: ease-out; }
+                    source: root.picture;
+                    image-fit: cover;
+                    width: parent.width * self.zoom;
+                    height: parent.height * self.zoom;
+                    opacity: root.ready ? 1 : 0.35;
+                }
+                if root.kind != "": Chip { x: 8px; y: 8px; text: root.kind; }
+                if root.subscribed: Chip { x: parent.width - self.width - 8px; y: 8px; glyph: "\u{E753}"; }
+                if root.screens != "": Chip {
+                    x: 8px;
+                    y: parent.height - self.height - 8px;
+                    glyph: "\u{E7F4}";
+                    text: root.screens;
+                    fill: Palette.accent-background;
+                    ink: Palette.accent-foreground;
+                }
+            }
+            HorizontalLayout {
+                x: 0px;
+                y: root.height - 56px;
+                height: 56px;
+                padding-left: 12px;
+                padding-right: 6px;
+                spacing: 2px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: root.title; font-weight: 600; overflow: elide; }
+                    if root.ready && root.note != "": Text { text: root.note; font-size: 12px; opacity: 0.7; overflow: elide; }
+                    if !root.ready: Text { text: root.progress; font-size: 12px; opacity: 0.75; overflow: elide; }
+                }
+                if root.ready && !root.picking && root.customisable: VerticalLayout {
+                    alignment: center;
+                    IconButton { glyph: "\u{E9E9}"; size: 32px; label: root.text.customise + ": " + root.title; tip: root.text.customise; enabled: root.enabled; clicked => { root.action("Customise"); } }
+                }
+                if root.ready && !root.picking: VerticalLayout {
+                    alignment: center;
+                    more := IconButton {
+                        glyph: "\u{E712}";
+                        size: 32px;
+                        label: root.text.more-options + ": " + root.title;
+                        tip: root.text.more-options;
+                        enabled: root.enabled;
+                        clicked => { menu.show({ x: self.absolute-position.x - menu.absolute-position.x, y: self.absolute-position.y + self.height - menu.absolute-position.y }); }
+                    }
+                }
+                if !root.ready: VerticalLayout {
+                    alignment: center;
+                    IconButton { glyph: "\u{E711}"; size: 32px; label: root.text.cancel + ": " + root.title; tip: root.text.cancel; clicked => { root.action("gallery-cancel"); } }
+                }
+            }
+            // The outline of the wallpaper on the desktop, or of the keyboard.
+            Rectangle {
+                border-radius: 8px;
+                border-width: root.active || keys.has-focus ? 2px : 1px;
+                border-color: keys.has-focus ? Palette.foreground : root.active ? Palette.accent-background : Look.stroke;
             }
         }
-        HoverTip { text: root.count > 0 ? root.running : ""; }
     }
-    if root.tip: Callout {
-        width: min(300px, root.row-width);
-        x: min(0px, root.row-width - root.x - self.width);
-        y: root.height + 12px;
-        beak: clamp(root.width / 2 - self.x, 8px, self.width - 8px);
-        title: root.text.control-panel;
-        text: root.text.control-panel-tip;
-        close: root.text.close;
-        right-to-left: root.text.right-to-left;
-        closed => { root.tip = false; }
+}
+
+component FilterChip inherits Pressable {
+    in property <string> text;
+    in property <int> count;
+    height: 32px;
+    checkable: true;
+    ring: 16px;
+    border-radius: 16px;
+    border-width: 1px;
+    label: root.text + ", " + root.count;
+    border-color: root.checked ? transparent : Look.stroke;
+    background: root.checked ? Palette.accent-background : root.hovered ? Look.hover : Look.card;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        Text { text: root.text; color: root.checked ? Palette.accent-foreground : Palette.foreground; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.count; color: root.checked ? Palette.accent-foreground : Palette.foreground; opacity: 0.65; font-size: 12px; vertical-alignment: center; accessible-role: none; }
     }
 }
 
@@ -129,93 +210,119 @@ export component LibraryPage inherits Rectangle {
     in property <UiText> text;
     in property <[TileRow]> tiles;
     in property <int> columns: 3;
+    in property <[FilterRow]> filters;
+    in property <int> filter;
+    in property <int> sort;
+    in property <string> query;
+    // The library has been read; before that an empty grid says nothing.
+    in property <bool> loaded;
     in property <bool> core-busy;
     in property <bool> picking;
-    in property <int> wallpaper-count;
-    in property <int> hops;
-    in-out property <bool> control-panel-tip;
+    in property <bool> enabled: true;
+    // Files are held over the window.
+    in property <bool> dropping;
     callback action(string, string);
     callback open-page(string);
-    callback search(string);
+    callback set-filter(int);
+    callback set-sort(int);
     callback thumbnail-range(int, int);
     callback tile-hover(string, bool);
-    horizontal-stretch: 1;
-    vertical-stretch: 1;
-    FocusScope {
-        enabled: !root.core-busy;
-        VerticalBox {
-            padding: 0;
-            LineEdit { placeholder-text: root.text.search; accessible-label: root.text.search; edited(text) => { root.search(text); } }
-            if !root.picking: HorizontalBox {
-                // The tip lies over the grid.
-                z: 1;
-                padding: 0;
-                Button { text: root.text.add-wallpaper; clicked => { root.open-page("Add wallpaper"); } }
-                ControlPanelButton {
-                    text: root.text;
-                    count: root.wallpaper-count;
-                    hops: root.hops;
-                    row-width: parent.width;
-                    tip <=> root.control-panel-tip;
-                    clicked => { root.open-page("Control panel"); }
-                }
-                Rectangle { horizontal-stretch: 1; }
+    property <bool> usable: root.enabled && !root.core-busy;
+    property <length> gap: 12px;
+    out property <length> tile-width: max(1px, (root.width - 40px - (root.columns - 1) * root.gap) / root.columns);
+    property <length> row-height: root.tile-width * 9 / 16 + 56px + root.gap;
+    property <int> count: root.tiles.length == 0 ? 0 : (root.tiles.length - 1) * root.columns + root.tiles[root.tiles.length - 1].ids.length;
+    // The tile the arrow keys want; -1 until one of them was used.
+    in-out property <int> wanted: -1;
+    // One more whenever that tile takes the keys back.
+    in property <int> focus-tile;
+    property <int> current;
+
+    function move(columns: int, rows: int) {
+        root.wanted = clamp(root.current + columns + rows * root.columns, 0, max(0, root.count - 1));
+        // Bring its row into view first, so that the tile exists.
+        if floor(root.wanted / root.columns) * root.row-height < -list.content-y {
+            list.content-y = -floor(root.wanted / root.columns) * root.row-height;
+        } else if (floor(root.wanted / root.columns) + 1) * root.row-height > -list.content-y + list.height {
+            list.content-y = list.height - (floor(root.wanted / root.columns) + 1) * root.row-height;
+        }
+    }
+
+    VerticalLayout {
+        if root.filters.length > 1: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 4px;
+            padding-bottom: 12px;
+            spacing: 6px;
+            for row[i] in root.filters: FilterChip {
+                text: row.label;
+                count: row.count;
+                checked: root.filter == i;
+                enabled: root.usable;
+                clicked => { root.set-filter(i); }
             }
-            ListView {
-                changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / 244px)) * root.columns, (ceil(self.height / 244px) + 1) * root.columns); }
-                for row in root.tiles: HorizontalBox {
-                    height: 244px;
-                    padding: 4px;
-                    // Clear of the scroll bar.
-                    padding-right: 16px;
-                    spacing: 12px;
-                    for title[index] in row.titles: Card {
-                        horizontal-stretch: 1;
-                        border-width: row.active[index] ? 2px : 1px;
-                        border-color: row.active[index] ? Palette.accent-background : Palette.border;
-                        menu := ContextMenuArea {
-                            enabled: row.progress[index] == "";
-                            Menu {
-                                MenuItem { title: root.text.about-wallpaper; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Details", row.ids[index]); } }
-                                MenuItem { title: root.text.set; enabled: row.progress[index] == ""; activated => { root.action("set", row.ids[index]); } }
-                                MenuItem { title: root.text.preview; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Preview", row.ids[index]); } }
-                                MenuItem { title: root.text.customise; enabled: !root.picking && row.progress[index] == "" && row.customisable[index]; activated => { root.action("Customise", row.ids[index]); } }
-                                MenuItem { title: root.text.show-on-disk; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Show", row.ids[index]); } }
-                                MenuItem { title: root.text.share; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Share", row.ids[index]); } }
-                                MenuItem { title: root.text.delete; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Delete", row.ids[index]); } }
-                                MenuItem { title: root.text.edit-metadata; enabled: !root.picking && row.progress[index] == ""; activated => { root.action("Edit", row.ids[index]); } }
-                            }
-                            hover := TouchArea {
-                                changed has-hover => { root.tile-hover(row.ids[index], self.has-hover); }
-                                clicked => { root.action("set", row.ids[index]); }
-                                VerticalBox {
-                                    padding: 10px;
-                                    spacing: 8px;
-                                    Image { source: row.images[index]; image-fit: cover; height: 135px; min-width: 0; }
-                                    Text { text: row.subscribed[index] ? "☁ " + title : title; font-size: 15px; overflow: elide; vertical-stretch: 1; }
-                                    if row.progress[index] != "": HorizontalBox {
-                                        padding: 0;
-                                        spacing: 6px;
-                                        Text { text: row.progress[index]; horizontal-stretch: 1; vertical-alignment: center; }
-                                        Button { text: root.text.cancel; accessible-label: root.text.cancel + ": " + title; clicked => { root.action("gallery-cancel", row.ids[index]); } }
-                                    }
-                                    if row.progress[index] == "": HorizontalBox {
-                                        padding: 0;
-                                        spacing: 6px;
-                                        Button { text: root.text.set; accessible-label: root.text.set + ": " + title; horizontal-stretch: 1; clicked => { root.action("set", row.ids[index]); } }
-                                        if !root.picking: more := Button {
-                                            text: "…";
-                                            width: 40px;
-                                            accessible-label: title;
-                                            clicked => { menu.show({ x: more.absolute-position.x - menu.absolute-position.x, y: more.absolute-position.y - menu.absolute-position.y }); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            Rectangle { horizontal-stretch: 1; }
+            sort-menu := ContextMenuArea {
+                enabled: root.usable;
+                Menu {
+                    MenuItem { title: root.text.metadata-title; checkable: true; checked: root.sort == 0; activated => { root.set-sort(0); } }
+                    MenuItem { title: root.text.metadata-author; checkable: true; checked: root.sort == 1; activated => { root.set-sort(1); } }
+                }
+                IconButton {
+                    glyph: "\u{E8CB}";
+                    text: root.sort == 0 ? root.text.metadata-title : root.text.metadata-author;
+                    size: 32px;
+                    label: root.text.sort-by + ": " + self.text;
+                    tip: root.text.sort-by;
+                    enabled: root.usable;
+                    clicked => { sort-menu.show({ x: 0px, y: self.height }); }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := ListView {
+                horizontal-scrollbar-policy: always-off;
+                changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / root.row-height)) * root.columns, (ceil(self.height / root.row-height) + 1) * root.columns); }
+                for row[line] in root.tiles: Rectangle {
+                    height: root.row-height;
+                    for title[index] in row.titles: Tile {
+                        x: 20px + index * (root.tile-width + root.gap);
+                        y: 0px;
+                        width: root.tile-width;
+                        height: root.row-height - root.gap;
+                        text: root.text;
+                        title: title;
+                        note: row.notes[index];
+                        kind: row.kinds[index];
+                        picture: row.images[index];
+                        customisable: row.customisable[index];
+                        subscribed: row.subscribed[index];
+                        progress: row.progress[index];
+                        active: row.active[index];
+                        screens: row.screens[index];
+                        picking: root.picking;
+                        enabled: root.usable;
+                        wanted: root.wanted == line * root.columns + index;
+                        focus-tile: root.focus-tile;
+                        action(name) => { root.action(name, row.ids[index]); }
+                        focused => { root.current = line * root.columns + index; root.wanted = root.current; }
+                        move(columns, rows) => { root.move(columns, rows); }
+                        hover(on) => { root.tile-hover(row.ids[index], on); }
                     }
-                    // Keeps the last row's cards as wide as the others.
-                    for spare in max(0, root.columns - row.titles.length): Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            // Nothing to show: say why, and what to do.
+            if root.loaded && root.count == 0: VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Glyph { text: root.query != "" ? "\u{E721}" : "\u{E8B9}"; font-size: 40px; opacity: 0.5; }
+                Text { text: root.text.no-results; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                if root.query == "": Note { text: root.text.drop-here; horizontal-alignment: center; }
+                if root.query == "" && !root.picking: HorizontalLayout {
+                    alignment: center;
+                    Button { text: root.text.add-wallpaper; primary: true; clicked => { root.open-page("Add wallpaper"); } }
                 }
             }
         }
@@ -227,22 +334,45 @@ export component LibraryPage inherits Rectangle {
         ProgressIndicator {
             indeterminate: true;
             width: 140px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
         }
         Text {
             text: root.text.restoring;
             wrap: word-wrap;
             horizontal-alignment: center;
-            x: 16px;
             width: parent.width - 32px;
             y: parent.height / 2 + 24px;
         }
     }
+    if root.dropping: Rectangle {
+        background: Look.panel.with-alpha(0.9);
+        Rectangle {
+            x: 20px;
+            y: 8px;
+            width: parent.width - 40px;
+            height: parent.height - 24px;
+            border-radius: 8px;
+            border-width: 2px;
+            border-color: Palette.accent-background;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            Glyph { text: "\u{E8C8}"; font-size: 40px; color: Palette.accent-background; }
+            Text { text: root.text.add-wallpaper; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+        }
+    }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    spacing: 16px;
+    Text { text: root.name; width: 130px; opacity: 0.7; wrap: word-wrap; vertical-alignment: center; }
+    Text { text: root.value; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
 }
 
 // `LibraryViewModel.ShowWallpaperInfo`: what a wallpaper is.
-export component DetailsPage inherits VerticalBox {
+export component DetailsPage inherits VerticalLayout {
     in property <UiText> text;
     in property <string> heading;
     in property <string> description;
@@ -251,58 +381,46 @@ export component DetailsPage inherits VerticalBox {
     in property <string> website;
     in property <string> size;
     callback activate(string);
-    callback back();
-    padding: 0;
-    ScrollView {
+    spacing: 12px;
+    Text { text: root.heading; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+    if root.description != "": Text { text: root.description; wrap: word-wrap; }
+    Rectangle { height: 1px; background: Look.stroke; }
+    Fact { name: root.text.type; value: root.kind; }
+    if root.author != "": Fact { name: root.text.metadata-author; value: root.author; }
+    if root.size != "": Fact { name: root.text.size; value: root.size; }
+    if root.website != "": HorizontalLayout {
+        spacing: 8px;
+        Fact { name: root.text.website; value: root.website; horizontal-stretch: 1; }
         VerticalLayout {
-            alignment: start;
-            spacing: 8px;
-            padding-right: 16px;
-            Text { text: root.heading; font-size: 18px; wrap: word-wrap; }
-            if root.description != "": Text { text: root.description; wrap: word-wrap; }
-            Text { text: root.text.type + ": " + root.kind; wrap: word-wrap; }
-            if root.author != "": Text { text: root.text.metadata-author + ": " + root.author; wrap: word-wrap; }
-            if root.size != "": Text { text: root.text.size + ": " + root.size; }
-            if root.website != "": Text { text: root.website; wrap: word-wrap; }
-            if root.website != "": HorizontalLayout {
-                Button { text: root.text.website; clicked => { root.activate("link:" + root.website); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
+            alignment: center;
+            IconButton { glyph: "\u{E8A7}"; size: 32px; label: root.text.open + " " + root.text.website; tip: root.text.open; clicked => { root.activate("link:" + root.website); } }
         }
-    }
-    HorizontalBox {
-        padding: 0;
-        Button { text: root.text.back; clicked => { root.back(); } }
-        Rectangle { horizontal-stretch: 1; }
     }
 }
 
-// The bar of a running import (several files, or a large package).
-export component ImportBar inherits Card {
+// The bar of a running import (several files, or a large package) or download.
+export component ImportBar inherits Rectangle {
     in property <string> label;
     in property <float> fraction;
     in property <string> cancel;
     in property <bool> can-cancel;
     callback cancelled();
-    HorizontalLayout {
-        padding: 12px;
-        spacing: 16px;
+    max-height: row.preferred-height;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Look.stroke;
+    background: Look.card;
+    row := HorizontalLayout {
+        padding: 10px;
+        padding-left: 16px;
+        spacing: 12px;
+        Glyph { text: "\u{E896}"; color: Palette.accent-background; width: 18px; }
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 6px;
             alignment: center;
             Text { text: root.label; overflow: elide; }
-            Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Palette.border;
-                Rectangle {
-                    x: 0px;
-                    width: parent.width * clamp(root.fraction, 0, 1);
-                    border-radius: 3px;
-                    background: Palette.accent-background;
-                }
-            }
+            ProgressLine { fraction: root.fraction; }
         }
         if root.can-cancel: VerticalLayout {
             alignment: center;

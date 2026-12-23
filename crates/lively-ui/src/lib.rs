@@ -79,18 +79,70 @@ pub enum SortOrder {
     Title,
     Author,
 }
+/// The line under a wallpaper's title: what it is about, or who made it.
+pub fn note(entry: &LibraryEntry) -> &str {
+    entry
+        .description
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(entry.author.trim())
+}
+/// The kinds of wallpaper the library can be narrowed to, in the order they are offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    Video,
+    Website,
+    Picture,
+    Application,
+}
+impl Category {
+    pub fn of(kind: i32) -> Self {
+        use lively_models::WallpaperType as Type;
+        match Type(kind) {
+            Type::video | Type::videostream => Self::Video,
+            Type::web | Type::webaudio | Type::url => Self::Website,
+            Type::picture | Type::gif => Self::Picture,
+            _ => Self::Application,
+        }
+    }
+    /// The text of the upstream catalogue that names it.
+    pub fn resource(self) -> &'static str {
+        match self {
+            Self::Video => "TextVideo",
+            Self::Website => "Website.Header",
+            Self::Picture => "TextPicture",
+            Self::Application => "Application.Text",
+        }
+    }
+}
 #[derive(Debug, Default)]
 pub struct LibraryViewModel {
     pub entries: Vec<LibraryEntry>,
     pub query: String,
     pub sort: SortOrder,
+    /// Only this kind; `None`: all.
+    pub category: Option<Category>,
 }
 impl LibraryViewModel {
+    /// The kinds the library holds, each with its number of items.
+    pub fn categories(&self) -> std::collections::BTreeMap<Category, usize> {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in &self.entries {
+            *found.entry(Category::of(entry.kind)).or_default() += 1;
+        }
+        found
+    }
     pub fn filtered(&self) -> Vec<&LibraryEntry> {
         let query = self.query.to_lowercase();
+        // A kind the library has no more of is no filter.
+        let chosen = self
+            .category
+            .filter(|kind| self.entries.iter().any(|e| *kind == Category::of(e.kind)));
         let mut entries: Vec<_> = self
             .entries
             .iter()
+            .filter(|e| chosen.is_none_or(|kind| kind == Category::of(e.kind)))
             .filter(|e| {
                 query.trim().is_empty()
                     || e.title.to_lowercase().contains(&query)

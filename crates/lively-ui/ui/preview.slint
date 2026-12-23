@@ -1,10 +1,11 @@
 // The page of a new or edited wallpaper: a live view of the core's preview
 // window, its metadata and the decision.
-import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, CheckBox, TextEdit, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, CheckBox, TextEdit, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Look, Note } from "parts.slint";
 import { Card } from "settings.slint";
 import { UiText } from "text.slint";
 
-export component LibraryPreviewPage inherits VerticalBox {
+export component LibraryPreviewPage inherits VerticalLayout {
     in property <UiText> text;
     in property <bool> pending;
     // The whole folder that accepting copies, or empty.
@@ -18,12 +19,12 @@ export component LibraryPreviewPage inherits VerticalBox {
     callback viewport(length, length, length, length);
     callback decide(bool);
     callback limit();
-    padding: 0;
+    spacing: 12px;
 
     Rectangle {
-        height: 150px;
+        height: 220px;
         background: #151515;
-        border-color: Palette.border;
+        border-color: Look.stroke;
         border-width: 1px;
         // The compositor draws the core's preview window over this area.
         property <length> left: self.absolute-position.x;
@@ -51,25 +52,25 @@ export component LibraryPreviewPage inherits VerticalBox {
                     CheckBox { text: root.text.project-confirm; checked <=> root.project-confirmed; enabled: !root.pending; }
                 }
             }
-            Text { text: root.text.metadata-title; font-weight: 600; }
+            Text { text: root.text.metadata-title; }
             LineEdit { text <=> root.title; accessible-label: root.text.metadata-title; enabled: !root.pending; edited => { root.limit(); } }
-            Text { text: root.text.metadata-author; font-weight: 600; }
+            Text { text: root.text.metadata-author; }
             LineEdit { text <=> root.author; accessible-label: root.text.metadata-author; enabled: !root.pending; edited => { root.limit(); } }
-            Text { text: root.text.metadata-description; font-weight: 600; }
-            TextEdit { text <=> root.description; accessible-label: root.text.metadata-description; height: 130px; wrap: word-wrap; enabled: !root.pending; edited => { root.limit(); } }
-            Text { text: root.text.metadata-website; font-weight: 600; }
+            Text { text: root.text.metadata-description; }
+            TextEdit { text <=> root.description; accessible-label: root.text.metadata-description; height: 96px; wrap: word-wrap; enabled: !root.pending; edited => { root.limit(); } }
+            Text { text: root.text.metadata-website; }
             LineEdit { text <=> root.website; accessible-label: root.text.metadata-website; enabled: !root.pending; }
         }
     }
     // Upstream shows progress while the thumbnail and preview are captured.
     if root.pending: VerticalLayout {
         spacing: 4px;
-        Text { text: root.text.please-wait; font-size: 12px; opacity: 0.75; }
+        Note { text: root.text.please-wait; }
         ProgressIndicator { indeterminate: true; }
     }
-    HorizontalBox {
-        padding: 0;
-        Rectangle { horizontal-stretch: 1; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
         Button { text: root.text.save; primary: true; enabled: !root.pending && (root.source-folder == "" || root.project-confirmed); clicked => { root.decide(true); } }
         Button { text: root.text.cancel; enabled: !root.pending; clicked => { root.decide(false); } }
     }

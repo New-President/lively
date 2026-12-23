@@ -1,9 +1,12 @@
 //! The window's own title bar over the Mica material (UI-02, THEME-02, THEME-14).
 //!
-//! The page is drawn up to the top edge, and Windows itself draws the caption buttons into
-//! that strip, so snap layouts, the system menu, double click and the resize borders stay
-//! the system's. Upstream does the same with `ExtendsContentIntoTitleBar` and
-//! `MicaBackdrop` (`MainWindow.xaml.cs:57-75`).
+//! The page is drawn up to the top edge, with a search box and its own caption buttons in
+//! that strip. Windows is told which part is which, so dragging, double click, snap layouts,
+//! the system menu and the resize borders stay the system's. Upstream does the same with
+//! `ExtendsContentIntoTitleBar` and `MicaBackdrop` (`MainWindow.xaml.cs:57-75`).
+//!
+//! Windows would draw its own buttons over ours for as long as the window has the style
+//! `WS_SYSMENU`, so the style is taken away and the system menu is opened from here.
 //!
 //! Before Windows 11 the normal title bar stays, as in upstream where the title bar
 //! cannot be customised. Nothing here polls: Windows reports every change as a message.
@@ -15,10 +18,11 @@ use windows::{
             Dwm::{
                 DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_CAPTION_COLOR,
                 DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                DWMWINDOWATTRIBUTE, DwmDefWindowProc, DwmExtendFrameIntoClientArea,
-                DwmSetWindowAttribute,
+                DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
             },
-            Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH, HDC, ScreenToClient},
+            Gdi::{
+                BLACK_BRUSH, ClientToScreen, FillRect, GetStockObject, HBRUSH, HDC, ScreenToClient,
+            },
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -29,6 +33,9 @@ use windows::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             Controls::MARGINS,
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            Input::KeyboardAndMouse::{
+                TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_SPACE,
+            },
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
@@ -36,10 +43,13 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-/// The height of the strip, in logical pixels: as tall as the caption buttons.
-pub const HEIGHT: i32 = 32;
+/// The height of the strip, in logical pixels: as tall as the caption buttons
+/// (`MainWindow.strip` in `main.slint`).
+pub const HEIGHT: i32 = 48;
+/// The width of a caption button (`CaptionButton` in `title.slint`).
+pub const BUTTON: i32 = 46;
 /// The app icon at the start of the strip opens the system menu, as in any title bar.
-const ICON_END: i32 = 36;
+const ICON_END: i32 = 42;
 const SUBCLASS: usize = 0x4c56;
 /// The first Windows 11, which can colour the caption.
 const OWN_TITLE_BAR: u32 = 22000;
@@ -76,7 +86,20 @@ pub struct Colors {
     pub background: u32,
 }
 
-type Changed = Box<dyn Fn(Backdrop)>;
+/// What the page has to draw differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Backdrop(Backdrop),
+    /// The caption button under the pointer (1 minimise, 2 maximise, 3 close, 0 none) and
+    /// whether it is held down.
+    Buttons {
+        hot: i32,
+        down: bool,
+    },
+    Maximized(bool),
+}
+
+type Changed = Box<dyn Fn(Event)>;
 
 thread_local! {
     static HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
@@ -86,6 +109,26 @@ thread_local! {
     /// Windows 11 or later: the title bar is drawn by the page.
     static OWN: Cell<bool> = const { Cell::new(false) };
     static CHANGED: RefCell<Option<Changed>> = const { RefCell::new(None) };
+    /// Left edge and width of the search box in the strip, in logical pixels.
+    static SEARCH: Cell<(f32, f32)> = const { Cell::new((0., 0.)) };
+    static BUTTONS: Cell<(i32, bool)> = const { Cell::new((0, false)) };
+    /// The caption button that was pressed and not yet let go.
+    static PRESSED: Cell<i32> = const { Cell::new(0) };
+    /// Kept from before the window lost `WS_SYSMENU`.
+    static MENU: Cell<isize> = const { Cell::new(0) };
+}
+
+fn tell(event: Event) {
+    CHANGED.with(|slot| {
+        if let Some(changed) = slot.borrow().as_ref() {
+            changed(event);
+        }
+    });
+}
+
+/// The search box moved. It is not for dragging the window.
+pub fn set_search(left: f32, width: f32) {
+    SEARCH.set((left, width));
 }
 
 pub fn windows_build() -> u32 {
@@ -94,9 +137,9 @@ pub fn windows_build() -> u32 {
 
 /// Take over the next top-level window this thread creates. winit creates and shows a window
 /// in one step, so a hook on the creation is the only way without a flash of the old frame.
-/// Returns the backdrop the window starts with; `changed` hears every later one, in the
+/// Returns the backdrop the window starts with; `changed` hears every later change, in the
 /// middle of a window message.
-pub fn prepare(colors: Colors, changed: impl Fn(Backdrop) + 'static) -> Backdrop {
+pub fn prepare(colors: Colors, changed: impl Fn(Event) + 'static) -> Backdrop {
     CHANGED.with(|slot| *slot.borrow_mut() = Some(Box::new(changed)));
     COLORS.set(colors);
     let build = windows_build();
@@ -238,11 +281,7 @@ fn apply(window: HWND) {
         let _ = unsafe { DwmExtendFrameIntoClientArea(window, &margins) };
     }
     if SHOWN.replace(backdrop) != backdrop {
-        CHANGED.with(|slot| {
-            if let Some(changed) = slot.borrow().as_ref() {
-                changed(backdrop);
-            }
-        });
+        tell(Event::Backdrop(backdrop));
     }
 }
 
@@ -307,30 +346,62 @@ fn maximized(window: HWND) -> bool {
     unsafe { IsZoomed(window) }.as_bool()
 }
 
-fn client_hit(window: HWND, point: POINT) -> u32 {
-    if !maximized(window) {
+/// What Windows has to know about the window to say which part a point is on.
+struct Layout {
+    width: i32,
+    height: i32,
+    /// The resize borders at the sides and at the top and bottom; 0 while maximised.
+    border: (i32, i32),
+    dpi: u32,
+    search: (f32, f32),
+}
+
+impl Layout {
+    fn of(window: HWND) -> Self {
         let mut area = RECT::default();
         // SAFETY: the client bounds are written to a local rectangle.
         let _ = unsafe { GetClientRect(window, &mut area) };
-        let (wide, high) = borders(window);
-        let left = point.x < wide;
-        let right = point.x >= area.right - wide;
-        if point.y < high {
-            return if left {
-                HTTOPLEFT
-            } else if right {
-                HTTOPRIGHT
+        Self {
+            width: area.right,
+            height: area.bottom,
+            border: if maximized(window) {
+                (0, 0)
             } else {
-                HTTOP
+                borders(window)
+            },
+            dpi: dpi(window),
+            search: SEARCH.get(),
+        }
+    }
+
+    fn scaled(&self, value: f32) -> i32 {
+        (value * self.dpi as f32 / 96.).round() as i32
+    }
+
+    fn hit(&self, point: POINT) -> u32 {
+        let strip = point.y < self.scaled(HEIGHT as f32);
+        // From the right: 0 close, 1 maximise, 2 minimise.
+        let button = (self.width - 1 - point.x) / self.scaled(BUTTON as f32);
+        let on_button = strip && point.x < self.width && button < 3;
+        // The buttons reach closer to the edges, so that the corner of the window closes it.
+        let (wide, high) = if on_button {
+            (self.border.0 / 4, self.border.1 / 4)
+        } else {
+            self.border
+        };
+        let (left, right) = (point.x < wide, point.x >= self.width - wide);
+        if point.y < high {
+            return match (left, right) {
+                (true, _) => HTTOPLEFT,
+                (_, true) => HTTOPRIGHT,
+                _ => HTTOP,
             };
         }
-        if point.y >= area.bottom - high {
-            return if left {
-                HTBOTTOMLEFT
-            } else if right {
-                HTBOTTOMRIGHT
-            } else {
-                HTBOTTOM
+        if point.y >= self.height - high {
+            return match (left, right) {
+                (true, _) => HTBOTTOMLEFT,
+                (_, true) => HTBOTTOMRIGHT,
+                _ => HTBOTTOM,
             };
         }
         if left {
@@ -339,13 +410,119 @@ fn client_hit(window: HWND, point: POINT) -> u32 {
         if right {
             return HTRIGHT;
         }
+        let (start, width) = self.search;
+        if !strip {
+            HTCLIENT
+        } else if on_button {
+            [HTCLOSE, HTMAXBUTTON, HTMINBUTTON][button as usize]
+        } else if width > 0. && (self.scaled(start)..self.scaled(start + width)).contains(&point.x)
+        {
+            HTCLIENT
+        } else if point.x < self.scaled(ICON_END as f32) {
+            HTSYSMENU
+        } else {
+            HTCAPTION
+        }
     }
-    if point.y >= scaled(window, HEIGHT) {
-        HTCLIENT
-    } else if point.x < scaled(window, ICON_END) {
-        HTSYSMENU
-    } else {
-        HTCAPTION
+}
+
+fn button_at(hit: u32) -> i32 {
+    match hit {
+        HTMINBUTTON => 1,
+        HTMAXBUTTON => 2,
+        HTCLOSE => 3,
+        _ => 0,
+    }
+}
+
+fn show_buttons(hot: i32, down: bool) {
+    if BUTTONS.replace((hot, down)) != (hot, down) {
+        tell(Event::Buttons { hot, down });
+    }
+}
+
+/// Do what a caption button does (1 minimise, 2 maximise or restore, 3 close). Posted, so
+/// that it may be called from the page.
+pub fn press(button: i32) {
+    let window = HWND(WINDOW.get() as *mut _);
+    if window.is_invalid() {
+        return;
+    }
+    match button {
+        1 => command(window, SC_MINIMIZE),
+        2 if maximized(window) => command(window, SC_RESTORE),
+        2 => command(window, SC_MAXIMIZE),
+        3 => command(window, SC_CLOSE),
+        _ => {}
+    }
+}
+
+fn command(window: HWND, command: u32) {
+    // SAFETY: messages without pointers to a window of this thread.
+    let _ = unsafe {
+        if command == SC_CLOSE {
+            PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))
+        } else {
+            PostMessageW(
+                Some(window),
+                WM_SYSCOMMAND,
+                WPARAM(command as usize),
+                LPARAM(0),
+            )
+        }
+    };
+}
+
+/// The system menu at a point of the screen, with the entries that fit the window.
+fn system_menu(window: HWND, at: POINT) {
+    let menu = HMENU(MENU.get() as *mut _);
+    if menu.is_invalid() {
+        return;
+    }
+    let zoomed = maximized(window);
+    // SAFETY: the menu belongs to this window, and the call returns the chosen command.
+    let chosen = unsafe {
+        for (item, usable) in [
+            (SC_RESTORE, zoomed),
+            (SC_MOVE, !zoomed),
+            (SC_SIZE, !zoomed),
+            (SC_MINIMIZE, true),
+            (SC_MAXIMIZE, !zoomed),
+            (SC_CLOSE, true),
+        ] {
+            let state = if usable { MF_ENABLED } else { MF_GRAYED };
+            let _ = EnableMenuItem(menu, item, MF_BYCOMMAND | state);
+        }
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            at.x,
+            at.y,
+            None,
+            window,
+            None,
+        )
+    };
+    if chosen.0 != 0 {
+        command(window, chosen.0 as u32);
+    }
+}
+
+/// Below the icon, where the keyboard and a click on the icon open the menu.
+fn menu_corner(window: HWND) -> POINT {
+    let mut at = POINT {
+        x: 0,
+        y: scaled(window, HEIGHT),
+    };
+    // SAFETY: `at` is writable.
+    let _ = unsafe { ClientToScreen(window, &mut at) };
+    at
+}
+
+fn screen_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: i32::from(lparam.0 as i16),
+        y: i32::from((lparam.0 >> 16) as i16),
     }
 }
 
@@ -370,6 +547,15 @@ unsafe extern "system" fn procedure(
             let result = next();
             apply(window);
             set_icons(window);
+            if OWN.get() {
+                // SAFETY: a window of this thread. The menu stays its own when the style goes.
+                unsafe {
+                    MENU.set(GetSystemMenu(window, false).0 as isize);
+                    // `WM_STYLECHANGING` takes the menu away.
+                    let style = GetWindowLongPtrW(window, GWL_STYLE);
+                    SetWindowLongPtrW(window, GWL_STYLE, style);
+                }
+            }
             return result;
         }
         // The transparency, theme or contrast setting may have changed. winit has just
@@ -404,23 +590,84 @@ unsafe extern "system" fn procedure(
             }
             LRESULT(0)
         }
-        WM_NCHITTEST | WM_NCMOUSELEAVE | WM_NCMOUSEMOVE..=WM_NCMBUTTONDBLCLK => {
-            let mut result = LRESULT(0);
-            // SAFETY: `result` is writable. DWM owns the caption buttons and their hover.
-            if unsafe { DwmDefWindowProc(window, message, wparam, lparam, &mut result) }.as_bool() {
-                return result;
-            }
-            if message != WM_NCHITTEST {
-                return next();
-            }
-            let mut point = POINT {
-                x: i32::from(lparam.0 as i16),
-                y: i32::from((lparam.0 >> 16) as i16),
-            };
+        WM_NCHITTEST => {
+            let mut point = screen_point(lparam);
             // SAFETY: `point` is writable.
             let _ = unsafe { ScreenToClient(window, &mut point) };
-            LRESULT(client_hit(window, point) as isize)
+            LRESULT(Layout::of(window).hit(point) as isize)
         }
+        // Windows asks before every change of the style; winit puts the menu back otherwise.
+        WM_STYLECHANGING if wparam.0 as i32 == GWL_STYLE.0 => {
+            // SAFETY: for this message `lparam` is a writable STYLESTRUCT.
+            unsafe { (*(lparam.0 as *mut STYLESTRUCT)).styleNew &= !WS_SYSMENU.0 };
+            next()
+        }
+        WM_SIZE => {
+            match wparam.0 as u32 {
+                SIZE_MAXIMIZED => tell(Event::Maximized(true)),
+                SIZE_RESTORED => tell(Event::Maximized(false)),
+                _ => {}
+            }
+            next()
+        }
+        WM_NCMOUSEMOVE => {
+            let hot = button_at(wparam.0 as u32);
+            show_buttons(hot, hot != 0 && hot == PRESSED.get());
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: window,
+                dwHoverTime: 0,
+            };
+            // SAFETY: the structure states its size and names a window of this thread.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            next()
+        }
+        WM_NCMOUSELEAVE => {
+            PRESSED.set(0);
+            show_buttons(0, false);
+            next()
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            let hit = wparam.0 as u32;
+            let button = button_at(hit);
+            PRESSED.set(button);
+            if button != 0 {
+                // The default would draw and follow buttons of its own.
+                show_buttons(button, true);
+                return LRESULT(0);
+            }
+            if hit == HTSYSMENU {
+                if message == WM_NCLBUTTONDBLCLK {
+                    command(window, SC_CLOSE);
+                } else {
+                    system_menu(window, menu_corner(window));
+                }
+                return LRESULT(0);
+            }
+            next()
+        }
+        WM_NCLBUTTONUP if button_at(wparam.0 as u32) != 0 => {
+            let button = button_at(wparam.0 as u32);
+            show_buttons(button, false);
+            if PRESSED.replace(0) == button {
+                press(button);
+            }
+            LRESULT(0)
+        }
+        WM_NCRBUTTONUP
+            if matches!(wparam.0 as u32, HTCAPTION | HTSYSMENU)
+                || button_at(wparam.0 as u32) != 0 =>
+        {
+            system_menu(window, screen_point(lparam));
+            LRESULT(0)
+        }
+        // Alt+Space.
+        WM_SYSKEYDOWN if wparam.0 == usize::from(VK_SPACE.0) => {
+            system_menu(window, menu_corner(window));
+            LRESULT(0)
+        }
+        WM_SYSCHAR if wparam.0 == usize::from(VK_SPACE.0) => LRESULT(0),
         // winit's class has no brush; black without alpha shows the backdrop, not white.
         WM_ERASEBKGND => {
             let mut area = RECT::default();
@@ -450,5 +697,48 @@ mod tests {
         assert_eq!(choose(true, false, false, true), Backdrop::Plain);
         assert_eq!(choose(true, true, true, true), Backdrop::Plain);
         assert_eq!(choose(true, true, false, false), Backdrop::Plain);
+    }
+
+    #[test]
+    fn every_part_of_the_strip_has_its_own_meaning() {
+        let mut layout = Layout {
+            width: 1000,
+            height: 800,
+            border: (8, 8),
+            dpi: 96,
+            search: (320., 360.),
+        };
+        let hit = |layout: &Layout, x, y| layout.hit(POINT { x, y });
+        assert_eq!(hit(&layout, 20, 24), HTSYSMENU);
+        assert_eq!(hit(&layout, 100, 24), HTCAPTION);
+        assert_eq!(hit(&layout, 319, 24), HTCAPTION);
+        assert_eq!(hit(&layout, 320, 24), HTCLIENT);
+        assert_eq!(hit(&layout, 679, 24), HTCLIENT);
+        assert_eq!(hit(&layout, 680, 24), HTCAPTION);
+        assert_eq!(hit(&layout, 861, 24), HTCAPTION);
+        assert_eq!(hit(&layout, 862, 24), HTMINBUTTON);
+        assert_eq!(hit(&layout, 908, 24), HTMAXBUTTON);
+        assert_eq!(hit(&layout, 954, 24), HTCLOSE);
+        assert_eq!(hit(&layout, 500, 48), HTCLIENT);
+        // The window can be sized at every edge, also beside the buttons.
+        assert_eq!(hit(&layout, 0, 0), HTTOPLEFT);
+        assert_eq!(hit(&layout, 500, 7), HTTOP);
+        assert_eq!(hit(&layout, 999, 0), HTTOPRIGHT);
+        assert_eq!(hit(&layout, 960, 1), HTTOP);
+        assert_eq!(hit(&layout, 960, 4), HTCLOSE);
+        assert_eq!(hit(&layout, 3, 400), HTLEFT);
+        assert_eq!(hit(&layout, 995, 400), HTRIGHT);
+        assert_eq!(hit(&layout, 500, 799), HTBOTTOM);
+        // Maximised, the corner of the screen closes the window.
+        layout.border = (0, 0);
+        assert_eq!(hit(&layout, 999, 0), HTCLOSE);
+        assert_eq!(hit(&layout, 0, 0), HTSYSMENU);
+        // The search box is hidden on pages without one.
+        layout.search = (500., 0.);
+        assert_eq!(hit(&layout, 500, 24), HTCAPTION);
+        // Everything grows with the scale of the display.
+        layout.dpi = 192;
+        assert_eq!(hit(&layout, 999 - 2 * 46, 24), HTMAXBUTTON);
+        assert_eq!(hit(&layout, 80, 90), HTSYSMENU);
     }
 }

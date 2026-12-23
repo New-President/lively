@@ -1,5 +1,7 @@
-// Application pause rules, app music exclusion and the application picker.
-import { VerticalBox, HorizontalBox, Button, ListView, Palette } from "std-widgets.slint";
+// Application pause rules, app music exclusion and the application picker: lists that belong
+// to one setting. The page's title and its back button are the window's.
+import { Button, ListView, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, Pressable, IconButton, Bar } from "parts.slint";
 import { Card } from "settings.slint";
 import { UiText } from "text.slint";
 
@@ -9,113 +11,176 @@ export struct AppRow {
     icon: image,
 }
 
-export component AppRulesPage inherits VerticalBox {
+// What the list is for, and its buttons at the right.
+component Head inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 8px;
+    Note { text: root.text; horizontal-stretch: 1; vertical-alignment: center; }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout { spacing: 6px; @children }
+    }
+}
+
+// One application, with a button that takes it off the list.
+component AppCard inherits Rectangle {
+    in property <AppRow> app;
+    in property <string> remove;
+    in property <bool> enabled;
+    callback removed();
+    height: 64px;
+    Card {
+        y: 0px;
+        height: parent.height - 4px;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 12px;
+            spacing: 14px;
+            if root.app.icon.width > 0: Image { source: root.app.icon; width: 24px; image-fit: contain; }
+            if root.app.icon.width == 0: Glyph { text: "\u{E737}"; width: 24px; font-size: 18px; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.app.name; overflow: elide; }
+                if root.app.path != "": Text { text: root.app.path; overflow: elide; font-size: 12px; opacity: 0.75; }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton { glyph: "\u{E74D}"; label: root.remove + " " + root.app.name; tip: root.remove; enabled: root.enabled; clicked => { root.removed(); } }
+            }
+        }
+    }
+}
+
+export component AppRulesPage inherits VerticalLayout {
     in property <UiText> text;
     in property <[string]> rules;
     in property <bool> ready;
     in property <bool> busy;
     callback remove(int);
     callback activate(string);
-    padding: 0;
-    Text { text: root.text.app-rules-description; wrap: word-wrap; font-size: 12px; opacity: 0.75; }
-    HorizontalBox {
-        padding: 0;
-        Button { text: root.text.back; clicked => { root.activate("rules:back"); } }
-        Button { text: root.text.refresh; enabled: !root.busy; clicked => { root.activate("rules:refresh"); } }
-        Button { text: root.text.add; enabled: root.ready && !root.busy; clicked => { root.activate("apps:rules"); } }
-        Rectangle { horizontal-stretch: 1; }
+    spacing: 12px;
+    Head {
+        padding-right: 20px;
+        text: root.text.app-rules-description;
+        IconButton { glyph: "\u{E72C}"; size: 32px; label: root.text.refresh; enabled: !root.busy; clicked => { root.activate("rules:refresh"); } }
+        Button { text: root.text.add; primary: true; enabled: root.ready && !root.busy; clicked => { root.activate("apps:rules"); } }
     }
     ListView {
-        for name[index] in root.rules: Card {
-            HorizontalLayout {
-                padding: 10px;
-                spacing: 12px;
-                Text { text: name; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                Button { text: root.text.remove; accessible-label: root.text.remove + " " + name; enabled: root.ready && !root.busy; clicked => { root.remove(index); } }
+        vertical-stretch: 1;
+        for name[index] in root.rules: Rectangle {
+            height: 64px;
+            AppCard {
+                x: 0px;
+                width: parent.width - 20px;
+                app: { name: name };
+                remove: root.text.remove;
+                enabled: root.ready && !root.busy;
+                removed => { root.remove(index); }
             }
         }
     }
-    if root.busy: Text { text: root.text.please-wait; font-size: 12px; opacity: 0.75; }
+    if root.busy: Note { text: root.text.please-wait; }
 }
 
-export component MusicExclusionPage inherits VerticalBox {
+export component MusicExclusionPage inherits VerticalLayout {
     in property <UiText> text;
     in property <[AppRow]> apps;
     in property <bool> busy;
     in property <bool> restart-needed;
     callback remove(int);
     callback activate(string);
-    padding: 0;
-    Text { text: root.text.music-exclusion-description; wrap: word-wrap; font-size: 12px; opacity: 0.75; }
-    HorizontalBox {
-        padding: 0;
-        Button { text: root.text.back; clicked => { root.activate("music:back"); } }
-        Button { text: root.text.add; enabled: !root.busy; clicked => { root.activate("apps:music"); } }
-        Rectangle { horizontal-stretch: 1; }
+    spacing: 12px;
+    padding-bottom: 20px;
+    Head {
+        padding-right: 20px;
+        text: root.text.music-exclusion-description;
+        Button { text: root.text.add; primary: true; enabled: !root.busy; clicked => { root.activate("apps:music"); } }
+    }
+    if root.restart-needed: HorizontalLayout {
+        padding-right: 20px;
+        Bar {
+            glyph: "\u{E7BA}";
+            tone: Look.notice;
+            text: root.text.restart-required;
+            Button { text: root.text.restart; clicked => { root.activate("wallpapers:restart-music"); } }
+        }
     }
     ListView {
-        for app[index] in root.apps: Card {
-            HorizontalLayout {
-                padding: 10px;
-                spacing: 12px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    Text { text: app.name; overflow: elide; }
-                    Text { text: app.path; overflow: elide; font-size: 12px; opacity: 0.75; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Button { text: root.text.remove; accessible-label: root.text.remove + " " + app.name; enabled: !root.busy; clicked => { root.remove(index); } }
-                }
+        vertical-stretch: 1;
+        for app[index] in root.apps: Rectangle {
+            height: 64px;
+            AppCard {
+                x: 0px;
+                width: parent.width - 20px;
+                app: app;
+                remove: root.text.remove;
+                enabled: !root.busy;
+                removed => { root.remove(index); }
             }
         }
     }
-    if root.restart-needed: HorizontalBox {
-        padding: 0;
-        Text { text: root.text.restart-required; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-        Button { text: root.text.restart; clicked => { root.activate("wallpapers:restart-music"); } }
-    }
 }
 
-export component AppPickerPage inherits VerticalBox {
+export component AppPickerPage inherits VerticalLayout {
     in property <UiText> text;
     in property <[AppRow]> apps;
     in property <int> selected: -1;
     in property <bool> busy;
     callback select(int);
     callback activate(string);
-    padding: 0;
-    if root.busy: Text { text: root.text.please-wait; font-size: 12px; opacity: 0.75; }
-    ListView {
-        for app[index] in root.apps: Rectangle {
-            height: 52px;
-            background: index == root.selected ? Palette.accent-background.with-alpha(0.3) : touch.has-hover ? Palette.alternate-background : transparent;
-            border-radius: 4px;
-            accessible-role: list-item;
-            accessible-label: app.name;
-            touch := TouchArea {
-                clicked => { root.select(index); }
-                double-clicked => { root.select(index); root.activate("apps:accept"); }
-            }
-            HorizontalLayout {
-                padding: 6px;
-                spacing: 10px;
-                Image { source: app.icon; width: 32px; image-fit: contain; }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    Text { text: app.name; overflow: elide; }
-                    Text { text: app.path; overflow: elide; font-size: 12px; opacity: 0.75; }
+    spacing: 12px;
+    padding-right: 20px;
+    padding-bottom: 20px;
+    if root.busy: Note { text: root.text.please-wait; }
+    Card {
+        vertical-stretch: 1;
+        clip: true;
+        ListView {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            for app[index] in root.apps: Rectangle {
+                height: 52px;
+                background: index == root.selected ? Look.hover : touch.has-hover ? Look.pressed : transparent;
+                border-radius: 4px;
+                accessible-role: list-item;
+                accessible-label: app.name;
+                accessible-item-selected: index == root.selected;
+                accessible-action-default => { root.select(index); }
+                touch := TouchArea {
+                    clicked => { root.select(index); }
+                    double-clicked => { root.select(index); root.activate("apps:accept"); }
+                }
+                Rectangle {
+                    visible: index == root.selected;
+                    x: 0px;
+                    width: 3px;
+                    height: 18px;
+                    border-radius: 1.5px;
+                    background: Palette.accent-background;
+                }
+                HorizontalLayout {
+                    padding: 6px;
+                    padding-left: 14px;
+                    spacing: 12px;
+                    Image { source: app.icon; width: 28px; image-fit: contain; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: app.name; overflow: elide; }
+                        Text { text: app.path; overflow: elide; font-size: 12px; opacity: 0.75; }
+                    }
                 }
             }
         }
     }
-    HorizontalBox {
-        padding: 0;
-        Button { text: root.text.open; clicked => { root.activate("apps:browse"); } }
+    HorizontalLayout {
+        spacing: 8px;
+        IconButton { glyph: "\u{E838}"; text: root.text.browse; size: 32px; outlined: true; clicked => { root.activate("apps:browse"); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: root.text.add; primary: true; enabled: root.selected >= 0; clicked => { root.activate("apps:accept"); } }
         Button { text: root.text.cancel; clicked => { root.activate("apps:cancel"); } }

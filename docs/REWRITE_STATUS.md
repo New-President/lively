@@ -7,6 +7,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 - All programs exist and work together: core, interface, command line, media and web players,
   watchdog and screensaver. [ARCHITECTURE.md](ARCHITECTURE.md) describes them.
+- The interface was redesigned from upstream's. What it does better is in the rows `LOOK-01` to
+  `LOOK-14`, each with a test that uses the window.
 - Every row that a test on a developer machine or in Windows Sandbox can prove is verified.
 - Files, commands, messages and the JavaScript API of upstream work unchanged.
 - `scripts/package.ps1` stages the app and `installer/` builds the Setup program from it. The

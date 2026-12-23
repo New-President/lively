@@ -1,0 +1,324 @@
+// The parts every page is made of: icons, quiet buttons, tabs, segmented choices, info bars and
+// the sheet a dialog is shown on. They follow Windows 11 and use the colours of `Palette`.
+import { ScrollView, Palette } from "std-widgets.slint";
+import { HoverTip } from "tip.slint";
+
+export global Look {
+    // Rust puts "Segoe MDL2 Assets" here before Windows 11; both fonts share the code points.
+    in property <string> icon-font: "Segoe Fluent Icons";
+    // Off: nothing moves (`UIMode` lite, or animations are off in Windows).
+    in property <bool> motion: true;
+    out property <bool> dark: Palette.foreground == #ffffff;
+    // Translucent, so that Mica or the picture behind the page shows through.
+    out property <color> card: self.dark ? #ffffff0d : #ffffffb3;
+    out property <color> stroke: self.dark ? #ffffff17 : #0000001a;
+    out property <color> hover: self.dark ? #ffffff17 : #0000000d;
+    out property <color> pressed: self.dark ? #ffffff0c : #00000008;
+    // Opaque: sheets and flyouts.
+    out property <color> panel: self.dark ? #2b2b2b : #f7f7f7;
+    out property <color> danger: self.dark ? #ff99a4 : #c42b1c;
+    out property <color> notice: self.dark ? #fce100 : #9d5d00;
+}
+
+export component Glyph inherits Text {
+    font-family: Look.icon-font;
+    font-size: 16px;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+export component Note inherits Text {
+    wrap: word-wrap;
+    font-size: 12px;
+    opacity: 0.75;
+}
+
+// What every button here has in common: press, keys, focus ring, tooltip and accessibility.
+export component Pressable inherits Rectangle {
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> checkable;
+    in property <bool> checked;
+    in property <length> ring: 6px;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    out property <bool> down: touch.pressed && root.enabled;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    @children
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Palette.foreground;
+        border-radius: root.ring;
+    }
+    HoverTip { text: root.tip; }
+}
+
+// A quiet button: an icon, a text, or both. `primary` fills it with the accent colour.
+export component IconButton inherits Pressable {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> outlined;
+    in property <length> size: 36px;
+    // The cross fills its box more than the other icons do.
+    property <length> glyph-size: root.glyph == "\u{E8BB}" ? 11px : 16px;
+    property <color> ink: root.primary ? Palette.accent-foreground : Palette.foreground;
+    height: root.size;
+    min-width: root.size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    label: root.text;
+    checkable: false;
+    border-radius: 4px;
+    border-width: root.outlined ? 1px : 0px;
+    border-color: Look.stroke;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.primary
+        ? Palette.accent-background.with-alpha(root.down ? 0.8 : root.hovered ? 0.9 : 1)
+        : root.down ? Look.pressed : root.hovered || root.checked ? Look.hover : root.outlined ? Look.card : transparent;
+    HorizontalLayout {
+        padding-left: root.text == "" ? 0px : 12px;
+        padding-right: self.padding-left;
+        spacing: 8px;
+        alignment: center;
+        if root.glyph != "": Glyph { text: root.glyph; color: root.ink; font-size: root.glyph-size; min-width: 16px; }
+        if root.text != "": Text { text: root.text; color: root.ink; vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+// An entry of the top bar, with the accent line of the open page.
+export component TabButton inherits Pressable {
+    in property <string> glyph;
+    in property <string> text;
+    height: 40px;
+    label: root.text;
+    checkable: true;
+    border-radius: 4px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.down ? Look.pressed : root.hovered ? Look.hover : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        if root.glyph != "": Glyph { text: root.glyph; }
+        Text { text: root.text; font-weight: root.checked ? 600 : 400; vertical-alignment: center; accessible-role: none; }
+    }
+    Rectangle {
+        visible: root.checked;
+        y: parent.height - 3px;
+        width: 20px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Palette.accent-background;
+    }
+}
+
+// An entry of the settings list.
+export component SideItem inherits Pressable {
+    in property <string> glyph;
+    in property <string> text;
+    // Something new is behind this entry.
+    in property <bool> dot;
+    height: 40px;
+    label: root.text;
+    checkable: true;
+    border-radius: 4px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.down ? Look.pressed : root.hovered || root.checked ? Look.hover : transparent;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 14px;
+        Glyph { text: root.glyph; width: 16px; }
+        Text { text: root.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: none; }
+        if root.dot: Rectangle {
+            width: 8px;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Palette.accent-background; }
+        }
+    }
+    Rectangle {
+        visible: root.checked;
+        x: 0px;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Palette.accent-background;
+    }
+}
+
+// A few short choices side by side; the chosen one is raised.
+export component Segmented inherits Rectangle {
+    in property <[string]> items;
+    in property <[string]> glyphs;
+    in property <int> index;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback selected(int);
+    height: 34px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Look.stroke;
+    background: Look.pressed;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for item[i] in root.items: Pressable {
+            property <bool> on: root.index == i;
+            label: root.label == "" ? item : root.label + ": " + item;
+            enabled: root.enabled;
+            checkable: true;
+            checked: self.on;
+            ring: 4px;
+            border-radius: 4px;
+            border-width: self.on ? 1px : 0px;
+            border-color: Look.stroke;
+            background: self.on ? (Look.dark ? #ffffff1f : #ffffff) : self.hovered ? Look.hover : transparent;
+            clicked => { if !self.on { root.selected(i); } }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 6px;
+                alignment: center;
+                if i < root.glyphs.length: Glyph { text: root.glyphs[i]; font-size: 14px; }
+                Text { text: item; vertical-alignment: center; font-weight: on ? 600 : 400; accessible-role: none; }
+            }
+            if self.on: Rectangle {
+                y: parent.height - 3px;
+                width: 16px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Palette.accent-background;
+            }
+        }
+    }
+}
+
+// A message above the page. Its buttons are the children.
+export component Bar inherits Rectangle {
+    in property <string> glyph: "\u{E946}";
+    in property <color> tone: Palette.accent-background;
+    in property <string> title;
+    in property <string> text;
+    max-height: content.preferred-height;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Look.stroke;
+    background: Look.card;
+    clip: true;
+    Rectangle { x: 0px; width: 3px; background: root.tone; }
+    content := HorizontalLayout {
+        padding: 10px;
+        padding-left: 16px;
+        spacing: 12px;
+        Glyph { text: root.glyph; color: root.tone; width: 18px; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            if root.title != "": Text { text: root.title; font-weight: 600; wrap: word-wrap; }
+            if root.text != "": Text { text: root.text; wrap: word-wrap; accessible-live-region: polite; }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout { spacing: 6px; @children }
+        }
+    }
+}
+
+export component ProgressLine inherits Rectangle {
+    in property <float> fraction;
+    height: 4px;
+    border-radius: 2px;
+    background: Look.stroke;
+    accessible-role: progress-indicator;
+    accessible-value: round(root.fraction * 100);
+    accessible-value-maximum: 100;
+    Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.fraction, 0, 1);
+        border-radius: 2px;
+        background: Palette.accent-background;
+    }
+}
+
+// A dialog over the page: dimmed behind, as high as its content, scrolling when it must.
+export component Sheet inherits Rectangle {
+    in property <string> title;
+    in property <string> close-label;
+    in property <length> sheet-width: 520px;
+    // Off while the dialog may not be left.
+    in property <bool> can-close: true;
+    callback close();
+    background: Look.dark ? #00000073 : #0000004d;
+    // Nothing below may be reached with the pointer.
+    TouchArea { scroll-event(event) => { accept } }
+    Rectangle {
+        width: min(root.sheet-width, root.width - 32px);
+        height: min(root.height - 32px, 58px + body.preferred-height);
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Look.stroke;
+        background: Look.panel;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000059;
+        accessible-role: region;
+        accessible-label: root.title;
+        Text {
+            x: 24px;
+            y: 0px;
+            width: parent.width - 80px;
+            height: 56px;
+            text: root.title;
+            font-size: 20px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        IconButton {
+            x: parent.width - self.width - 12px;
+            y: 10px;
+            width: self.size;
+            glyph: "\u{E8BB}";
+            label: root.close-label;
+            tip: root.close-label;
+            enabled: root.can-close;
+            clicked => { root.close(); }
+        }
+        ScrollView {
+            y: 56px;
+            width: parent.width;
+            height: parent.height - 58px;
+            horizontal-scrollbar-policy: always-off;
+            body := VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-bottom: 24px;
+                spacing: 12px;
+                alignment: start;
+                @children
+            }
+        }
+    }
+}

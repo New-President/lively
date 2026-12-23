@@ -150,6 +150,17 @@ pub fn ui_text(resources: &lively_ui::Resources) -> UiText {
         confirm_cancel: get("confirm_cancel"),
         yes: get("yes"),
         wait: get("wait"),
+        settings: get("settings"),
+        mute: get("mute"),
+        all: get("all"),
+        no_results: get("no_results"),
+        more_options: get("more_options"),
+        minimize: get("minimize"),
+        maximize: get("maximize"),
+        restore_window: get("restore_window"),
+        sort_by: get("sort_by"),
+        drop_here: get("drop_here"),
+        layout_title: get("layout_title"),
     }
 }
 
@@ -171,28 +182,148 @@ pub fn image(thumbnail: &lively_ui::thumbnails::Thumbnail) -> slint::Image {
     )
 }
 
+/// The icon of a setting (Segoe Fluent Icons).
+fn setting_icon(key: &str) -> &'static str {
+    match key {
+        "Startup" => "\u{E7E8}",
+        "SysTrayIcon" => "\u{E90D}",
+        "UIMode" => "\u{E945}",
+        "ApplicationTheme" => "\u{E793}",
+        "ApplicationThemeBackground" => "\u{E771}",
+        "Language" => "\u{E774}",
+        "AudioVolumeGlobal" | "ScreensaverGlobalVolume" => "\u{E767}",
+        "DisplayAudioOutput" => "\u{E7F5}",
+        "WallpaperDir" => "\u{E8B7}",
+        "AppFullscreenPause" => "\u{E740}",
+        "AppFocusPause" => "\u{E7C4}",
+        "BatteryPause" => "\u{E83F}",
+        "PowerSaveModePause" => "\u{E863}",
+        "RemoteDesktopPause" => "\u{E8AF}",
+        "IsRestartAfterLockscreen" | "ScreensaverLockOnResume" => "\u{E72E}",
+        "DisplayPauseSettings" => "\u{E7F4}",
+        "ProcessMonitorAlgorithm" => "\u{E9D9}",
+        "rules:open" | "music:open" => "\u{E71D}",
+        "DesktopAutoWallpaper" => "\u{E91B}",
+        "WallpaperScaling" => "\u{E799}",
+        "InputForward" => "\u{E962}",
+        "VideoPlayer" => "\u{E714}",
+        "WebBrowser" => "\u{E774}",
+        "VisualizerAudioDeviceId" => "\u{E8D6}",
+        "ScreensaverIdleDelay" => "\u{E823}",
+        "ScreensaverFadeIn" => "\u{E793}",
+        "screensaver:windows" => "\u{E713}",
+        "SystemTaskbarTheme" => "\u{E90E}",
+        "debug:show" => "\u{EBE8}",
+        "debug:export" => "\u{E74E}",
+        "release:switch" => "\u{E895}",
+        _ if key.starts_with("link:") => "\u{E897}",
+        _ => "\u{E946}",
+    }
+}
+
+/// Settings that only refine the card above them.
+fn nested(key: &str) -> bool {
+    [
+        "theme:colors",
+        "theme:show",
+        "theme:delete",
+        "SelectedAudioOutputDisplay",
+        "AudioOnlyOnDesktop",
+        "WallpaperDirMoveExistingWallpaperNewDir",
+        "MouseInputMovAlways",
+        "VideoPlayerHwAccel",
+        "VideoTargetColorSpaceMode",
+        "CefDiskCache",
+        "WebDebugPort",
+    ]
+    .contains(&key)
+}
+
+/// The kind of the card that shows its choices as pictures.
+const PICTURES: i32 = 8;
+
+/// The cards of a settings page, or of every page that has something for `query`.
+/// `picture` gives the picture of a theme, by its folder.
 pub fn setting_rows(
     settings: &lively_models::SettingsModel,
     page: &str,
+    query: &str,
     resources: &lively_ui::Resources,
     context: &lively_ui::settings_controls::Context,
+    picture: impl Fn(&str) -> slint::Image,
 ) -> slint::ModelRc<SettingRow> {
+    use lively_ui::settings_controls::{Kind, PAGES, controls, header};
+    let query = query.trim().to_lowercase();
+    let mut rows = Vec::new();
+    if query.is_empty() || !PAGES.contains(&page) {
+        rows = controls(settings, page, resources, context);
+    } else {
+        for page in PAGES {
+            let found: Vec<_> = controls(settings, page, resources, context)
+                .into_iter()
+                .filter(|row| {
+                    row.kind != Kind::Header
+                        && (row.label.to_lowercase().contains(&query)
+                            || row.description.to_lowercase().contains(&query))
+                })
+                .collect();
+            if found.is_empty() {
+                continue;
+            }
+            let title = lively_ui::localization::NAV
+                .iter()
+                .find(|(name, _)| *name == page)
+                .map_or(page, |(_, key)| resources.get(key));
+            rows.push(header(title));
+            rows.extend(found);
+        }
+    }
+    // The last of the theme pictures adds one, so that needs no card of its own.
+    if rows
+        .iter()
+        .any(|row| row.key == "ApplicationThemeBackground")
+    {
+        rows.retain(|row| row.key != "theme:open");
+    }
     slint::ModelRc::new(slint::VecModel::from(
-        lively_ui::settings_controls::controls(settings, page, resources, context)
-            .into_iter()
-            .map(|row| SettingRow {
-                key: row.key.into(),
-                kind: row.kind as i32,
-                label: row.label.into(),
-                description: row.description.into(),
-                value: row.value.into(),
-                action: row.action.into(),
-                checked: row.checked,
-                number: row.number,
-                items: strings(row.choices.into_iter().map(|choice| choice.label)),
-                index: row.index,
-                enabled: row.enabled,
-                glyph: row.glyph.into(),
+        rows.into_iter()
+            .map(|row| {
+                let themes = row.key == "ApplicationThemeBackground";
+                let letters: usize = row
+                    .choices
+                    .iter()
+                    .map(|choice| choice.label.chars().count())
+                    .sum();
+                let pictures: Vec<_> = if themes {
+                    row.choices
+                        .iter()
+                        .map(|choice| picture(choice.value.as_str().unwrap_or_default()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                SettingRow {
+                    icon: setting_icon(&row.key).into(),
+                    nested: query.is_empty() && nested(&row.key),
+                    segmented: row.kind == Kind::Choice && row.choices.len() <= 3 && letters <= 36,
+                    pictures: slint::ModelRc::new(slint::VecModel::from(pictures)),
+                    kind: if themes { PICTURES } else { row.kind as i32 },
+                    action: if themes {
+                        resources.get("TextPicture").into()
+                    } else {
+                        row.action.into()
+                    },
+                    key: row.key.into(),
+                    label: row.label.into(),
+                    description: row.description.into(),
+                    value: row.value.into(),
+                    checked: row.checked,
+                    number: row.number,
+                    items: strings(row.choices.into_iter().map(|choice| choice.label)),
+                    index: row.index,
+                    enabled: row.enabled,
+                    glyph: row.glyph.into(),
+                }
             })
             .collect::<Vec<_>>(),
     ))

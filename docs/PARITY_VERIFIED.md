@@ -286,6 +286,20 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | LIB-54 | `ui/tests/settings_rpc.rs`: `wallpaper_folder_moves_with_the_library`; `ui/src/main.rs`: `changing_the_library_folder_rescans_the_open_window` | |
 | LIB-55 | `ui/src/wallpaper_dir.rs`: `destination_resolves_parent_and_current_folder` | |
 | LIB-56 | `ui/src/main.rs`: `closing_asks_only_while_the_update_runs`, `window_limits_customise_title_download_close_and_web_restart` | |
+| LOOK-01 | `ui/src/window_page_tests.rs`: `the_library_is_filtered_and_ordered` | |
+| LOOK-02 | `ui/src/window_page_tests.rs`: `the_search_box_is_one_key_away` | |
+| LOOK-03 | `ui/src/window_page_tests.rs`: `the_tiles_follow_the_keyboard` | |
+| LOOK-04 | `ui/src/window_page_tests.rs`: `a_tile_shows_its_menu_and_its_displays` | |
+| LOOK-05 | `ui/src/window_page_tests.rs`: `the_volume_is_in_the_top_bar` | |
+| LOOK-06 | `ui/src/window_page_tests.rs`: `the_settings_are_one_list` | |
+| LOOK-07 | `ui/src/window_page_tests.rs`: `the_settings_search_covers_every_page` | |
+| LOOK-08 | `ui/src/window_page_tests.rs`: `themes_are_pictures` | |
+| LOOK-09 | `ui/src/window_page_tests.rs`: `dialogs_are_sheets_over_the_library` | |
+| LOOK-10 | `ui/src/window_page_tests.rs`: `the_control_panel_opens_over_the_library` | |
+| LOOK-11 | `ui/src/window_page_tests.rs`: `messages_go_by_themselves` | |
+| LOOK-12 | `ui/src/window_page_tests.rs`: `dropped_files_are_expected` | |
+| LOOK-13 | `ui/src/window_page_tests.rs`: `an_empty_library_offers_a_start` | |
+| LOOK-14 | `ui/src/window_page_tests.rs`: `the_top_bar_fits_the_smallest_window` | |
 | LVLC-01 | `player-media/tests/native_players.rs`: `libvlc_real_playback_loops_properties_snapshot_reload_pause_and_close`\*, `libvlc_volume_and_mute_reach_the_native_audio_session`\* | |
 | LVLC-02 | `player-media/tests/native_players.rs`: `libvlc_property_messages_change_what_is_shown`\* | |
 | LVLC-03 | `player-media/tests/native_players.rs`: `libvlc_without_hardware_decoding_leaves_the_filters_off`\* | |
@@ -642,9 +656,9 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | TYPE-14 | `core/src/wallpapers.rs`: `program_wallpapers_are_refused_when_packaged` | |
 | UI-01 | `ui/src/main.rs`: `window_limits_customise_title_download_close_and_web_restart` | |
 | UI-03 | `ui/src/main.rs`: `ui03_window_bounds_persist_and_restore_through_main_window` | |
-| UI-04 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
+| UI-04 | `ui/src/window_page_tests.rs`: `the_settings_are_one_list` | Settings, Updates, Help and About share one list; see ARCHITECTURE.md. |
 | UI-05 | `ui/src/events.rs`: `only_an_available_update_badges` | |
-| UI-06 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
+| UI-06 | `ui/src/window_page_tests.rs`: `the_settings_are_one_list`, `themes_are_pictures`, `dialogs_are_sheets_over_the_library`, `the_control_panel_opens_over_the_library` | The entries of the overflow menu are in the list of the settings. |
 | UI-07 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
 | UI-08 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
 | UI-11 | `ui/src/main.rs`: `the_error_bar_and_the_runtime_bar_follow_the_core` | |
@@ -663,7 +677,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | UI-24 | `ui/src/main.rs`: `native_dialog_requests_wait_in_order` | |
 | UI-25 | `ui/src/main.rs`: `a_library_click_applies_to_the_remembered_display_or_asks` | |
 | UI-26 | `ui/src/main.rs`: `window_limits_customise_title_download_close_and_web_restart` | |
-| UI-27 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
+| UI-27 | `ui/src/window_page_tests.rs`: `the_control_panel_opens_over_the_library` | |
 | UI-28 | `ui/src/main.rs`: `screensaver_tab_follows_the_core` | |
 | UI-29 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
 | UI-30 | `ui/src/main.rs`: `a_library_click_applies_to_the_remembered_display_or_asks` | |

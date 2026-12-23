@@ -35,8 +35,8 @@ export component DisplaySelector inherits Rectangle {
 
     // A child owns the opacity so all three display maps share the same compiled component.
     Rectangle {
-        background: Palette.background;
-        border-radius: 5px;
+        background: Palette.foreground == #ffffff ? #00000040 : #0000000d;
+        border-radius: 6px;
         opacity: root.enabled ? 1.0 : 0.25;
 
         picture := Rectangle {

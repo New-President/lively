@@ -1,0 +1,117 @@
+// The control panel: the wallpaper and the screensaver of every display (UI-27, UI-29, UI-32,
+// SCR-28, SCR-32). Shown on a sheet over the library.
+import { CheckBox, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, IconButton, TabButton, Segmented } from "parts.slint";
+import { DisplayTile, DisplaySelector } from "screensaver.slint";
+import { UiText } from "text.slint";
+
+component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Look.stroke;
+    background: Look.card;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        VerticalLayout {
+            spacing: 3px;
+            Text { text: root.title; font-weight: 600; wrap: word-wrap; }
+            Note { text: root.description; }
+        }
+        @children
+    }
+}
+
+export component ControlPanelPage inherits VerticalLayout {
+    in property <UiText> text;
+    // 0 wallpaper, 1 screensaver.
+    in-out property <int> tab;
+    in property <bool> busy;
+    in property <int> count;
+    in property <int> arrangement;
+    in property <[DisplayTile]> wallpaper-tiles;
+    in property <float> wallpaper-aspect;
+    in property <bool> wallpaper-selectable;
+    in property <bool> pick-screen;
+    in property <int> screensaver-type;
+    in property <int> screensaver-arrangement;
+    in property <[DisplayTile]> screensaver-tiles;
+    in property <float> screensaver-aspect;
+    in property <bool> screensaver-selectable;
+    in property <bool> screensaver-can-remove;
+    callback edit(string, string);
+    callback action(string, string);
+    callback activate(string);
+    callback select-display(int);
+    property <[string]> arrangements: [root.text.per-screen, root.text.span, root.text.duplicate];
+    property <bool> custom: root.screensaver-type == 1;
+    spacing: 12px;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        TabButton { text: root.text.wallpaper; checked: root.tab == 0; clicked => { root.tab = 0; } }
+        TabButton { text: root.text.screensaver; checked: root.tab == 1; clicked => { root.tab = 1; } }
+    }
+
+    if root.tab == 0: VerticalLayout {
+        spacing: 12px;
+        DisplaySelector {
+            tiles: root.wallpaper-tiles;
+            aspect: root.wallpaper-aspect;
+            selectable: root.wallpaper-selectable;
+            picked(index) => { root.select-display(index); }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            IconButton { glyph: "\u{E9E9}"; text: root.text.customise; outlined: true; enabled: root.count > 0; clicked => { root.action("control-panel-customise", ""); } }
+            IconButton { glyph: "\u{E711}"; text: root.text.close-wallpapers; outlined: true; enabled: root.count > 0; clicked => { root.action("stop", ""); } }
+        }
+        Section {
+            title: root.text.layout-title;
+            description: root.text.layout-description;
+            HorizontalLayout {
+                alignment: start;
+                Segmented { items: root.arrangements; index: root.arrangement; enabled: !root.busy; selected(index) => { root.edit("WallpaperArrangement", "" + index); } }
+            }
+            CheckBox { text: root.text.pick-screen; checked: root.pick-screen; enabled: !root.busy; toggled => { root.edit("RememberSelectedScreen", self.checked ? "false" : "true"); } }
+        }
+    }
+
+    if root.tab == 1: VerticalLayout {
+        spacing: 12px;
+        DisplaySelector {
+            tiles: root.screensaver-tiles;
+            aspect: root.screensaver-aspect;
+            selectable: root.screensaver-selectable;
+            picked(index) => { root.action("screensaver-select", "" + index); }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            IconButton { glyph: "\u{E710}"; text: root.text.add; outlined: true; enabled: root.custom && !root.busy; clicked => { root.action("screensaver-add", ""); } }
+            IconButton { glyph: "\u{E711}"; text: root.text.remove; outlined: true; enabled: root.screensaver-can-remove && !root.busy; clicked => { root.action("screensaver-remove", ""); } }
+        }
+        Section {
+            title: root.text.screensaver-type;
+            description: root.text.screensaver-type-description;
+            HorizontalLayout {
+                alignment: start;
+                Segmented { items: [root.text.screensaver-same, root.text.screensaver-custom]; index: root.screensaver-type; enabled: !root.busy; selected(index) => { root.edit("ScreensaverType", "" + index); } }
+            }
+            // The arrangement of the own screensaver; "Mirror wallpaper" shows the wallpaper's,
+            // read only.
+            HorizontalLayout {
+                alignment: start;
+                Segmented { items: root.arrangements; index: root.custom ? root.screensaver-arrangement : root.arrangement; enabled: root.custom && !root.busy; selected(index) => { root.edit("ScreensaverArragement", "" + index); } }
+            }
+            HorizontalLayout {
+                alignment: start;
+                IconButton { glyph: "\u{E713}"; text: root.text.screensaver-settings; outlined: true; clicked => { root.activate("screensaver:settings"); } }
+            }
+        }
+    }
+}
