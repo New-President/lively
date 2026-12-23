@@ -121,6 +121,10 @@ public static class Guest {
         i[0].K.Flags = (extended ? 1u : 0) | (up ? 2u : 0);
         if (SendInput(1, i, Marshal.SizeOf(typeof(Input))) != 1) throw new Exception("SendInput failed");
     }
+    /// SetCursorPos alone does not reach programs that follow the mouse itself.
+    public static void MoveTo(int x, int y) {
+        SetCursorPos(x, y); mouse_event(1, 1, 0, 0, IntPtr.Zero); mouse_event(1, -1, 0, 0, IntPtr.Zero); SetCursorPos(x, y);
+    }
     public static void ClickAt(int x, int y) {
         SetCursorPos(x, y); System.Threading.Thread.Sleep(80);
         mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
@@ -332,6 +336,8 @@ function Start-Lively {
     $all = @{
         IsFirstRun = $false; WallpaperDir = $script:Library; SysTrayIcon = $true; Startup = $false
         AppFocusPause = 1; AppFullscreenPause = 1; RemoteDesktopPause = 1; DesktopAutoWallpaper = $false
+        # As if the other built-in wallpapers were there: no download in the middle of a check.
+        WallpaperBundleVersion = 1000
     }
     foreach ($k in $Settings.Keys) { $all[$k] = $Settings[$k] }
     # The settings are read at the start only.

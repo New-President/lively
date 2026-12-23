@@ -210,8 +210,7 @@ try {
         Test-Step 'span' 1 $true { Invoke-Cli @('setwp', '--file', $red) }
         Invoke-Cli @('closewp', '--monitor', '-1'); Start-Sleep -Seconds 2
         Invoke-Cli @('app', '--layout', 'duplicate'); Start-Sleep -Seconds 1
-        # The first copy may bounce, as in the original, which looks at the count so far.
-        Invoke-Cli @('setwp', '--file', $red); Start-Sleep -Seconds 4
+        Test-Step 'the first one in duplicate' 2 $false { Invoke-Cli @('setwp', '--file', $red) }
         Test-Step 'another one in duplicate' 2 $false { Invoke-Cli @('setwp', '--file', $blue) }
         Save-Nodes 'badge-duplicate'
         if ($wrong.Count) { throw "$($wrong -join '; '). All steps: $($text -join '; ')" }
@@ -246,6 +245,8 @@ try {
                 [Math]::Abs($tile.Rect.Width - ($_.Right - $_.Left) * $scale) -le 3 -and [Math]::Abs($tile.Rect.Height - ($_.Bottom - $_.Top) * $scale) -le 3 })
             if ($match.Count -ne 1) { throw "Tile $($tile.Name) at $($tile.Rect) fits no display ($($monitors -join '; '))" }
             $used["$($match[0])"] = 1
+            # Away from the map: the tooltip of the last tile covers its neighbours.
+            [Guest]::MoveTo(900, 780); Start-Sleep -Seconds 1
             $color = Get-Color ([int]($tile.Rect.X + $tile.Rect.Width / 2)) ([int]($tile.Rect.Y + $tile.Rect.Height / 2)) 4
             if (-not ((Test-Near $color @(200, 30, 30) 30) -or (Test-Near $color @(40, 60, 200) 30))) { throw "Tile $($tile.Name) shows $($color -join ','), not its wallpaper" }
             # The pin at the lower left is white on the picture, on the primary display only.
@@ -256,7 +257,7 @@ try {
             [Guest]::SetCursorPos([int]($tile.Rect.X + $tile.Rect.Width / 2), [int]($tile.Rect.Y + $tile.Rect.Height / 2)) | Out-Null; Start-Sleep -Milliseconds 300
             [Guest]::SetCursorPos([int]($tile.Rect.X + $tile.Rect.Width / 2 + 2), [int]($tile.Rect.Y + $tile.Rect.Height / 2)) | Out-Null; Start-Sleep -Seconds 2
             Save-Nodes "display-tooltip-$($tile.Name)"
-            $size = "$($match[0].Right - $match[0].Left)*$($match[0].Bottom - $match[0].Top)"
+            $size = "$($match[0].Right - $match[0].Left)x$($match[0].Bottom - $match[0].Top)"
             $tip = @(Get-LivelyUiaNodes -Hwnd (Get-Ui) | Where-Object { $_.Name -like "*$size*" -and $_.Name -like '*DISPLAY*' })[0]
             if (-not $tip) { throw "No tooltip with $size over tile $($tile.Name)" }
             $text.Add("$($tile.Name) = $($match[0])$(if ($primary) { ' (pin)' }), tooltip '$($tip.Name -replace '\s+', ' ')'")
@@ -315,7 +316,7 @@ try {
         $text = foreach ($case in @('Light, Windows light', 1, 1, $true), @('Light, Windows dark', 1, 0, $true), @('Dark, Windows dark', 2, 0, $false), @('Dark, Windows light', 2, 1, $false), @('System, Windows light', 0, 1, $true), @('System, Windows dark', 0, 0, $false), @('System, Windows light again', 0, 1, $true)) {
             Set-WindowsMode $case[2]; Set-Theme $case[1]
             # As in the original, another theme of the app restarts the interface.
-            try { $null = Wait-Cond 'the palette' { if (-not (Get-Ui)) { return $false }; $script:Seen = (Get-PageColor).Color; if ($case[3]) { $script:Seen[0] -gt 220 } else { $script:Seen[0] -lt 60 } } -Seconds 30 }
+            try { $null = Wait-Cond 'the palette' { if (-not (Get-Ui)) { return $false }; $script:Seen = (Get-PageColor).Color; Test-Near $script:Seen $(if ($case[3]) { 250, 250, 250 } else { 28, 28, 28 }) 6 } -Seconds 30 }
             catch { Save-Screen 'palette-wrong'; throw "$($case[0]): the page is $($script:Seen -join ',')" }
             Save-Screen "palette-$($case[0] -replace '\W+', '-')"
             "$($case[0]) $($script:Seen -join ',')"
@@ -419,9 +420,10 @@ try {
             $text = foreach ($way in 'right', 'key', 'left') {
                 Clear-Events
                 Click-Node (Find-Node 'Color* RGB' 'Button')
-                [Guest]::SetCursorPos(1200, 420) | Out-Null; Start-Sleep -Milliseconds 200; [Guest]::SetCursorPos(1204, 424) | Out-Null; Start-Sleep -Milliseconds 700
-                $card = @([Guest]::TopLevel(@(Get-Process Lively.UI)[0].Id, $null) | Where-Object { [Guest]::IsWindowVisible($_) -and $_ -ne (Get-Ui) })
-                if (@($card).Count -ne 1) { throw "$way`: $(@($card).Count) eye-dropper windows" }
+                [Guest]::MoveTo(1200, 420); Start-Sleep -Milliseconds 200; [Guest]::MoveTo(1204, 424); Start-Sleep -Milliseconds 700
+                $main = Get-Ui
+                $card = @([Guest]::TopLevel(@(Get-Process Lively.UI)[0].Id, $null) | Where-Object { [Guest]::IsWindowVisible($_) -and $_ -ne $main -and [Guest]::RectOf($_).Right - [Guest]::RectOf($_).Left -gt 20 })
+                if ($card.Count -ne 1) { throw "$way`: $($card.Count) eye-dropper windows: $(($card | ForEach-Object { "$([Guest]::ClassOf($_)) $([Guest]::RectOf($_))" }) -join '; ')" }
                 # The card stands beside the pointer; its swatch has the colour under the pointer.
                 $r = [Guest]::RectOf($card[0]); $words = "card at $r"
                 if ($r.Left -lt 1204 -or $r.Left -gt 1254 -or $r.Top -lt 424 -or $r.Top -gt 474) { throw "$way`: $words, the pointer at 1204,424" }
@@ -430,7 +432,7 @@ try {
                 Save-Screen "eyedropper-$way"
                 if ($way -eq 'right') { [Guest]::RightClickAt(1204, 424) } elseif ($way -eq 'left') { [Guest]::ClickAt(1204, 424) } else { [Guest]::Press(0x41, $false, $false); [Guest]::Press(0x41, $false, $true) }
                 Start-Sleep -Seconds 2
-                $still = @([Guest]::TopLevel(@(Get-Process Lively.UI)[0].Id, $null) | Where-Object { [Guest]::IsWindowVisible($_) -and $_ -ne (Get-Ui) }).Count
+                $still = [Guest]::IsWindowVisible($card[0])
                 if ($still) { throw "$way`: the eye-dropper is still there" }
                 $tint = @(Get-Events | Where-Object { $_ -like 'colorful property tint*' })
                 if ($way -eq 'left' -and (Get-LastTint) -ne '#0CC864') { throw "A left click gave '$($tint -join ', ')', expected #0CC864" }
