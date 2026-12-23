@@ -60,10 +60,11 @@ pub fn placement(
 const SPAWN_WORKER: u32 = 0x052c;
 
 /// Sends `0x052C` (wParam `0xD`, lParam `1`) to Progman with a one second
-/// timeout (`SetupDesktopLayer`). A Progman that does not answer is an error.
-pub(crate) fn request_worker(progman: HWND) -> Result<(), LayerError> {
+/// timeout (`SetupDesktopLayer`). As there, the answer is not looked at: a busy Explorer
+/// may have made the WorkerW before, and `find_worker` tells whether there is one.
+pub(crate) fn request_worker(progman: HWND) {
     // SAFETY: Only Explorer's scalar WorkerW creation message, with a bounded timeout.
-    let sent = unsafe {
+    unsafe {
         SendMessageTimeoutW(
             progman,
             SPAWN_WORKER,
@@ -72,12 +73,8 @@ pub(crate) fn request_worker(progman: HWND) -> Result<(), LayerError> {
             SMTO_NORMAL,
             1000,
             None,
-        )
-    };
-    if sent.0 == 0 {
-        return Err(LayerError::NoDesktopLayer);
+        );
     }
-    Ok(())
 }
 
 /// The raised desktop (Windows 11 24H2) has no GDI content for Progman.
@@ -232,7 +229,7 @@ impl WinDesktopLayer {
     ) -> Result<Self, LayerError> {
         let progman =
             lively_common::platform::desktop::progman().map_err(|_| LayerError::NoDesktopLayer)?;
-        request_worker(progman)?;
+        request_worker(progman);
         let (host, view) = lively_common::platform::desktop::desktop_shell_view()
             .map_err(|_| LayerError::NoDesktopLayer)?;
         let raised = is_raised(progman);

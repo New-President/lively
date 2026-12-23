@@ -19,10 +19,13 @@ try {
     Invoke-Check 'SCR2-09' {
         $system = "$env:SystemRoot\System32"
         $scr = "$system\Lively.scr"
-        # VMware Tools brings the VC++ runtime: out of the way for this check.
-        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr $scr & for %f in ($system\vcruntime140*.dll $system\msvcp140*.dll) do ren %f %~nxf.off"
+        # VMware Tools brings the VC++ runtime: out of the way for this check. The files named
+        # *_clr0400 belong to the .NET Framework of Windows itself and are no VC++ runtime.
+        $runtime = 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll'
+        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr $scr & for %f in ($runtime) do ren $system\%f %f.off"
         try {
-        if (Get-Item "$system\vcruntime140*.dll", "$system\msvcp140*.dll" -ErrorAction SilentlyContinue) { throw 'This Windows still has the VC++ runtime' }
+        $left = @(Get-Item "$system\vcruntime140*.dll", "$system\msvcp140*.dll" -ErrorAction SilentlyContinue | Where-Object Name -NotLike '*_clr0400*')
+        if ($left) { throw "This Windows still has the VC++ runtime: $($left.Name -join ', ')" }
         $size = (Get-Item $scr).Length
         if ($size -gt 32KB) { throw "The stub is $size bytes" }
         foreach ($arguments in '/p 1', '/c', '/s') {
@@ -55,7 +58,11 @@ try {
             $bmp.Save((Join-Path $work $sample[0]), $format)
             $bmp.Dispose()
         }
-        Add-Type -OutputAssembly (Join-Path $work 'program.exe') -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+        # A program is a wallpaper only as an entry of the library; as a plain file only media are accepted.
+        $program = Join-Path $script:Library 'wallpapers\program'
+        $null = New-Item -ItemType Directory -Path $program -Force
+        [IO.File]::WriteAllText("$program\LivelyInfo.json", (@{ AppVersion = '1.0.0.0'; Title = 'program'; Thumbnail = ''; Preview = ''; Desc = ''; Author = ''; License = ''; Contact = ''; Type = 0; FileName = 'program.exe'; IsAbsolutePath = $false; Arguments = '' } | ConvertTo-Json))
+        Add-Type -OutputAssembly "$program\program.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System.Windows.Forms; using System.Drawing;
 static class P { [System.STAThread] static void Main() { Application.Run(new Form { Text = "Program sample", BackColor = Color.FromArgb(200, 160, 20), FormBorderStyle = FormBorderStyle.None, WindowState = FormWindowState.Maximized }); } }
 '@
@@ -64,14 +71,16 @@ static class P { [System.STAThread] static void Main() { Application.Run(new For
         $x = [Guest]::GetSystemMetrics(0) - 120
         $lines = foreach ($sample in @(
                 @('web page', $web, @(40, 60, 200)), @('picture', "$work\picture.png", @(200, 30, 30)),
-                @('animated gif', "$work\animation.gif", @(30, 160, 40)), @('program', "$work\program.exe", @(200, 160, 20)),
+                @('animated gif', "$work\animation.gif", @(30, 160, 40)), @('program', $program, @(200, 160, 20)),
                 @('video', (Join-Path $InputDirectory 'sample.mp4'), $null))) {
             $before = Get-Color $x 200
             Invoke-Cli @('setwp', '--file', $sample[1])
             $seen = Wait-Cond "the $($sample[0]) on the desktop" {
                 $c = Get-Color $x 200
-                if ($sample[2]) { if (Test-Near $c $sample[2]) { return $c -join ',' } }
-                elseif ((Get-Process -Name mpv, 'Lively.Player.Media' -ErrorAction SilentlyContinue) -and -not (Test-Near $c $before)) { return $c -join ',' }
+                if ($sample[2]) { if (Test-Near $c $sample[2]) { return $c -join ',' }; return }
+                # The video has a bright bar in the middle: black alone could be a window without a picture.
+                $middle = Get-Color 512 400
+                if ((Get-Process -Name mpv, 'Lively.Player.Media' -ErrorAction SilentlyContinue) -and -not (Test-Near $c $before) -and ($middle | Measure-Object -Maximum).Maximum -gt 120) { return "middle $($middle -join ',')" }
             } -Seconds 45
             Save-Screen "type-$($sample[0] -replace ' ', '-')"
             "$($sample[0]) ($seen)"

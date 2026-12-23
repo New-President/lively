@@ -1,0 +1,496 @@
+<#
+.SYNOPSIS
+Tray menu, player start, grid overlay, displays at mixed scaling and the screensaver on Windows 10.
+.DESCRIPTION
+Runs inside the disposable VM only (see run-guest.ps1). Installs the candidate, then observes the
+installed app from outside. Each row starts the app itself, so any row can run alone with -Only.
+Inputs: lively_installer.exe, sandbox_rpc.exe, sample.mp4, Lively.scr.
+#>
+param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
+. (Join-Path $PSScriptRoot 'guest-common.ps1')
+if ($env:COMPUTERNAME -ne 'LIVELYTEST') { throw 'Run this only inside the test VM.' }
+$script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$script:Data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
+$script:Library = Join-Path $script:Data 'Library'
+$script:Rpc = Join-Path $InputDirectory 'sandbox_rpc.exe'
+$script:Core = $script:Cli = ''
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public struct Box { public int Left, Top, Right, Bottom; public override string ToString() { return Left + "," + Top + " " + (Right - Left) + "x" + (Bottom - Top); } }
+public static class Desk {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Box r);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int StyleOf(IntPtr h, int index);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int g, bool p);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt p);
+    struct Pt { public int X, Y; }
+    public static IntPtr At(int x, int y) { return WindowFromPoint(new Pt { X = x, Y = y }); }
+    public static Box RectOf(IntPtr h) { Box r; GetWindowRect(h, out r); return r; }
+    static string ClassOf(IntPtr h) { var s = new StringBuilder(128); GetClassNameW(h, s, 128); return s.ToString(); }
+    public static IntPtr[] Children(IntPtr parent, string cls) {
+        var l = new List<IntPtr>();
+        EnumChildWindows(parent, (h, x) => { if (ClassOf(h) == cls) l.Add(h); return true; }, IntPtr.Zero);
+        return l.ToArray();
+    }
+
+    // Looks for visible top-level windows of the players on the screen, about a thousand times a second.
+    static Thread watcher; static volatile bool stop; static List<string> seen; static int rounds; static HashSet<string> all;
+    public static void Watch(string[] processes) {
+        seen = new List<string>(); all = new HashSet<string>(); rounds = 0; stop = false;
+        var wanted = new HashSet<string>(processes, StringComparer.OrdinalIgnoreCase);
+        var names = new Dictionary<uint, string>();
+        int left = GetSystemMetrics(76), top = GetSystemMetrics(77), right = left + GetSystemMetrics(78), bottom = top + GetSystemMetrics(79);
+        var clock = Stopwatch.StartNew();
+        watcher = new Thread(() => {
+            while (!stop) {
+                EnumWindows((h, x) => {
+                    uint pid; string name; GetWindowThreadProcessId(h, out pid);
+                    if (!names.TryGetValue(pid, out name)) { try { name = Process.GetProcessById((int)pid).ProcessName; } catch { return true; } names[pid] = name; }
+                    if (!wanted.Contains(name)) return true;
+                    Box r; GetWindowRect(h, out r); bool visible = IsWindowVisible(h);
+                    all.Add(name + " " + ClassOf(h) + (visible ? " shown at " : " hidden at ") + r);
+                    if (visible && r.Left < right && r.Right > left && r.Top < bottom && r.Bottom > top && r.Right > r.Left && r.Bottom > r.Top)
+                        if (seen.Count < 50) seen.Add(clock.ElapsedMilliseconds + "ms " + name + " " + ClassOf(h) + " " + r);
+                    return true;
+                }, IntPtr.Zero);
+                rounds++; Thread.Sleep(0);
+            }
+        });
+        watcher.Priority = ThreadPriority.AboveNormal; watcher.Start();
+    }
+    public static string[] Seen() { return seen.ToArray(); }
+    public static string[] All() { return new List<string>(all).ToArray(); }
+    public static int Unwatch() { stop = true; watcher.Join(); return rounds; }
+
+    // The scale of a display, as Windows Settings changes it.
+    [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint f, out uint p, out uint m);
+    [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint f, ref uint p, byte[] paths, ref uint m, byte[] modes, IntPtr t);
+    [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(byte[] b);
+    [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(byte[] b);
+    static readonly int[] Scales = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+    static byte[] Request(byte[] paths, int at, int type, int size) {
+        var b = new byte[size]; BitConverter.GetBytes(type).CopyTo(b, 0); BitConverter.GetBytes(size).CopyTo(b, 4);
+        Array.Copy(paths, at, b, 8, 12); return b;
+    }
+    public static string SetScale(string device, int percent) {
+        uint p, m; GetDisplayConfigBufferSizes(2, out p, out m);
+        var paths = new byte[p * 72]; var modes = new byte[m * 64];
+        int e = QueryDisplayConfig(2, ref p, paths, ref m, modes, IntPtr.Zero);
+        if (e != 0) return "QueryDisplayConfig " + e;
+        for (int i = 0; i < p; i++) {
+            var name = Request(paths, i * 72, 1, 84);
+            if (DisplayConfigGetDeviceInfo(name) != 0 || Encoding.Unicode.GetString(name, 20, 64).TrimEnd('\0') != device) continue;
+            var get = Request(paths, i * 72, -3, 32);
+            e = DisplayConfigGetDeviceInfo(get); if (e != 0) return "get scale " + e;
+            int low = BitConverter.ToInt32(get, 20), high = BitConverter.ToInt32(get, 28);
+            int relative = Array.IndexOf(Scales, percent) + low;
+            if (relative < low || relative > high) return percent + " % is not offered (" + low + ".." + high + ")";
+            var set = Request(paths, i * 72, -4, 24); BitConverter.GetBytes(relative).CopyTo(set, 20);
+            e = DisplayConfigSetDeviceInfo(set); return e == 0 ? null : "set scale " + e;
+        }
+        return "no display " + device;
+    }
+}
+"@
+# Physical pixels on every display, whatever its scaling.
+[Desk]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null
+Add-Type -AssemblyName System.Windows.Forms
+
+function Get-Wallpapers {
+    $holder = $null
+    $worker = [Guest]::WallpaperWorker([ref]$holder)
+    if ($worker -eq [IntPtr]::Zero) { return @() }
+    return @([Guest]::ForeignChildren($worker) | Where-Object { [Guest]::IsWindowVisible($_) })
+}
+function Set-Page {
+    param([string]$Directory, [int]$Monitor = 0)
+    $name = Split-Path -Leaf $Directory
+    $before = @(Get-Events | Where-Object { $_ -like "$name loaded*" }).Count
+    $words = @('setwp', '--file', $Directory)
+    if ($Monitor) { $words += @('--monitor', "$Monitor") }
+    Invoke-Cli $words
+    $null = Wait-Cond "$name to load" { @(Get-Events | Where-Object { $_ -like "$name loaded*" }).Count -gt $before } -Seconds 40
+}
+function Get-Shell { @([Guest]::TopLevel(@(Get-Process Lively)[0].Id, 'LivelyRust.Shell.Window'))[0] }
+# Open the tray menu with the cursor at a point, as the icon's right click does.
+function Open-TrayMenu {
+    param([int]$X, [int]$Y)
+    [Guest]::SetCursorPos($X, $Y) | Out-Null
+    [Guest]::PostMessageW((Get-Shell), 0x8150, [IntPtr]1, [IntPtr]0x0205) | Out-Null
+    return Wait-Menu
+}
+function Wait-Menu { Wait-Cond 'the tray menu' { $h = [Guest]::FindWindowW('#32768', $null); if ($h -ne [IntPtr]::Zero -and [Guest]::IsWindowVisible($h)) { $h } } -Seconds 10 -PollMs 50 }
+function Close-Menu {
+    [Guest]::Press(0x1B, $false, $false); [Guest]::Press(0x1B, $false, $true)
+    $null = Wait-Cond 'the menu to close' { $h = [Guest]::FindWindowW('#32768', $null); $h -eq [IntPtr]::Zero -or -not [Guest]::IsWindowVisible($h) } -Seconds 5 -PollMs 50
+}
+# The most common colour of a window: its background.
+function Get-Background {
+    param([IntPtr]$Window)
+    $r = [Desk]::RectOf($Window)
+    $bmp = Get-Screen $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top)
+    $count = @{}
+    for ($x = 4; $x -lt $bmp.Width - 4; $x += 5) { for ($y = 4; $y -lt $bmp.Height - 4; $y += 5) { $p = $bmp.GetPixel($x, $y); $k = "$($p.R),$($p.G),$($p.B)"; $count[$k] = 1 + $count[$k] } }
+    $bmp.Dispose()
+    return ($count.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key
+}
+function Restart-Explorer {
+    $old = @(Get-Process explorer).Id
+    Stop-Process -Id $old -Force
+    $null = Wait-Cond 'the taskbar' { $t = [Guest]::FindWindowW('Shell_TrayWnd', $null); $t -ne [IntPtr]::Zero -and [Guest]::PidOf($t) -notin $old } -Seconds 40
+    Start-Sleep -Seconds 4
+}
+function Get-Secondary { [Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary } | Select-Object -First 1 }
+
+try {
+    Install-Candidate $InputDirectory
+    Stop-Lively
+    $null = New-Item -ItemType Directory -Path "$script:Library\wallpapers" -Force
+    Start-EventServer
+    $red = New-PageWallpaper 'red' 'rgb(200,30,30)'
+    $blue = New-PageWallpaper 'blue' 'rgb(40,60,200)'
+    $white = New-PageWallpaper 'white' 'rgb(255,255,255)'
+    # Two colours in turn, four times a second.
+    $moving = New-PageWallpaper 'moving' 'rgb(200,30,200)'
+    Add-Content -LiteralPath (Join-Path $moving 'index.html') -Value '<script>setInterval(()=>document.body.style.background=(window.n=!window.n)?"rgb(20,160,60)":"rgb(200,30,200)",250)</script>'
+    $video = Join-Path $InputDirectory 'sample.mp4'
+
+    Invoke-Check 'TRAY-22' {
+        Set-Displays '0 0 1280 800'
+        $personal = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+        $null = Start-Lively @{ ApplicationTheme = 1 }
+        $seen = [ordered]@{}
+        foreach ($case in @('Light', 1, $null), @('Dark', 2, $null), @('System with Windows light', 0, 1), @('System with Windows dark', 0, 0), @('System with Windows light again', 0, 1)) {
+            if ($null -ne $case[2]) {
+                Set-ItemProperty $personal AppsUseLightTheme $case[2]
+                # What Settings sends when the mode is changed.
+                $null = [Guest]::SendSettingChange('ImmersiveColorSet')
+            }
+            $ErrorActionPreference = 'Continue'; $null = & $script:Rpc set-theme $case[1] 2>&1; $ErrorActionPreference = 'Stop'
+            Start-Sleep -Seconds 1
+            $menu = Open-TrayMenu 700 400
+            Start-Sleep -Milliseconds 500
+            $seen[$case[0]] = Get-Background $menu
+            Save-Screen "menu-$($case[0] -replace ' ', '-')"
+            Close-Menu
+        }
+        $text = ($seen.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join '; '
+        foreach ($e in $seen.GetEnumerator()) {
+            $level = [int]($e.Value -split ',')[0]
+            if (($e.Key -like '*light*') -ne ($level -gt 200) -or ($e.Key -like '*dark*') -ne ($level -lt 70)) { throw $text }
+        }
+        "Background of the menu: $text"
+    }
+    Invoke-Check 'TRAY-23' {
+        Set-Displays '0 0 1280 800', '1280 0 1024 768'
+        # Every notification icon on the taskbar itself, so that Lively's can be clicked.
+        Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' EnableAutoTray 0
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3'
+        $text = [Collections.Generic.List[string]]::new()
+        function Test-Placement {
+            param([string]$What, [int]$X, [int]$Y)
+            Start-Sleep -Milliseconds 300
+            $m = [Desk]::RectOf([Guest]::FindWindowW('#32768', $null))
+            $s = [Windows.Forms.Screen]::FromPoint([Drawing.Point]::new($X, $Y)).Bounds
+            $left = $X -lt $s.X + $s.Width / 2; $top = $Y -lt $s.Y + $s.Height / 2
+            $near = 12
+            $h = if ($left) { [Math]::Abs($m.Left - $X) } else { [Math]::Abs($m.Right - $X) }
+            $v = if ($top) { [Math]::Abs($m.Top - $Y) } else { [Math]::Abs($m.Bottom - $Y) }
+            $inside = $m.Left -ge $s.Left -and $m.Right -le $s.Right -and $m.Top -ge $s.Top -and $m.Bottom -le $s.Bottom
+            Save-Screen "menu-at-$($What -replace '\W+', '-')"
+            Close-Menu
+            if ($h -gt $near -or $v -gt $near -or -not $inside) { throw "$What`: cursor $X,$Y on $s, menu $m" }
+            $text.Add("$What cursor $X,$Y menu $m")
+        }
+        foreach ($edge in @('left', 0), @('top', 1), @('right', 2), @('bottom', 3)) {
+            Stop-Lively
+            $bytes = (Get-ItemProperty $key).Settings; $bytes[12] = $edge[1]
+            Set-ItemProperty $key Settings $bytes
+            Restart-Explorer
+            $null = Start-Lively
+            $icon = Wait-Cond "Lively's icon with the taskbar at the $($edge[0])" {
+                $bar = [Windows.Automation.AutomationElement]::FromHandle([Guest]::FindWindowW('Shell_TrayWnd', $null))
+                foreach ($n in $bar.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) { if ($n.Current.Name -like 'Lively*' -and $n.Current.BoundingRectangle.Width -gt 0) { return $n.Current.BoundingRectangle } }
+            } -Seconds 20 -PollMs 500
+            $x = [int]($icon.X + $icon.Width / 2); $y = [int]($icon.Y + $icon.Height / 2)
+            [Guest]::RightClickAt($x, $y)
+            $null = Wait-Menu
+            Test-Placement "taskbar $($edge[0])" $x $y
+        }
+        $s = (Get-Secondary).Bounds
+        foreach ($p in @('left top', 30, 30), @('right top', ($s.Width - 30), 30), @('left bottom', 30, ($s.Height - 30)), @('right bottom', ($s.Width - 30), ($s.Height - 30))) {
+            $null = Open-TrayMenu ($s.X + $p[1]) ($s.Y + $p[2])
+            Test-Placement "second display $($p[0])" ($s.X + $p[1]) ($s.Y + $p[2])
+        }
+        $text -join '; '
+    }
+    Invoke-Check 'PLAY-04' {
+        Set-Displays '0 0 1280 800'
+        $picture = Join-Path $env:TEMP 'picture.png'
+        $bmp = [Drawing.Bitmap]::new(640, 400); $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::FromArgb(200, 160, 20)); $g.Dispose(); $bmp.Save($picture); $bmp.Dispose()
+        $text = foreach ($case in @('picture (mpv)', $picture, 5, 'mpv'), @('video (mpv)', $video, 5, 'mpv'), @('video (WMF)', $video, 0, 'Lively.Player.Media'), @('web page', $red, 5, 'Lively.Player.Web')) {
+            Stop-Lively
+            $null = Start-Lively @{ VideoPlayer = $case[2] }
+            $before = Get-Color 900 300
+            [Desk]::Watch([string[]]('mpv', 'Lively.Player.Media', 'Lively.Player.Web', 'msedgewebview2'))
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Invoke-Cli @('setwp', '--file', $case[1])
+            $null = Wait-Cond "the $($case[0])" { @(Get-Wallpapers).Count -eq 1 -and -not (Test-Near (Get-Color 900 300) $before) } -Seconds 40
+            if (-not (Get-Process $case[3] -ErrorAction SilentlyContinue)) { throw "$($case[0]) is not shown by $($case[3])" }
+            Start-Sleep -Seconds 1
+            $rounds = [Desk]::Unwatch(); $rate = [int]($rounds / $clock.Elapsed.TotalSeconds)
+            $all = [Desk]::All()
+            "$($case[0]), $rate looks a second:", $all, 'on the screen as its own window:', [Desk]::Seen() | Out-String | Add-Content (Join-Path $OutputDirectory 'player-windows.txt')
+            if ([Desk]::Seen().Count) { throw "$($case[0]) flashed: $([Desk]::Seen() -join '; ')" }
+            if (-not @($all | Where-Object { $_ -match '-\d{4}' }).Count) { throw "$($case[0]): never saw the window off screen: $($all -join '; ')" }
+            if ($rate -lt 120) { throw "Only $rate looks a second, too few to catch one frame" }
+            "$($case[0]): $rate looks a second"
+        }
+        "No player window was visible on the screen before it was on the desktop. $($text -join '; ')"
+    }
+    Invoke-Check 'DESK-01' {
+        Set-Displays '0 0 1280 800'
+        $null = Start-Lively
+        Set-Page $moving
+        # Colours seen beside an icon and on it (the Recycle Bin, top left) over two seconds.
+        function Get-Colors {
+            param([int]$X, [int]$Y)
+            $set = @{}; $until = [DateTime]::Now.AddSeconds(2)
+            while ([DateTime]::Now -lt $until) { $set[(Get-Color $X $Y 2) -join ','] = 1; Start-Sleep -Milliseconds 40 }
+            return , @($set.Keys)
+        }
+        $beside = Get-Colors 600 300
+        $icon = Get-Colors 38 24
+        Save-Screen 'icons'
+        Invoke-Cli @('app', '--showIcons', 'false'); Start-Sleep -Seconds 1
+        $without = Get-Colors 38 24
+        Invoke-Cli @('app', '--showIcons', 'true'); Start-Sleep -Seconds 1
+        $again = Get-Colors 38 24
+        $holder = $null; $worker = [Guest]::WallpaperWorker([ref]$holder)
+        if ('200,30,200' -notin $beside -or '20,160,60' -notin $beside) { throw "The wallpaper does not move: $($beside -join ' ')" }
+        if ('200,30,200' -notin $without -or '20,160,60' -notin $without) { throw "Without icons the wallpaper does not show there: $($without -join ' ')" }
+        if (@($icon | Where-Object { $_ -in $beside }).Count -or @($again | Where-Object { $_ -in $beside }).Count) { throw "The icon is covered: $($icon -join ' ')" }
+        "On Windows $([Environment]::OSVersion.Version) the page changes colour beside the icon ($($beside -join ' and ')) while the icon stays on top ($($icon -join ' ')); without icons the page shows there. The layer is the $([Guest]::ClassOf($worker)) behind the $holder with the icons"
+    }
+    Invoke-Check 'UI-61' {
+        Set-Displays '0 0 1280 800', '1280 0 1024 768'
+        $null = Start-Lively @{ ProcessMonitorGridTileSize = 100; ProcessTimerInterval = 500 }
+        Set-Page $white 1; Set-Page $white 2
+        $menu = Open-TrayMenu 700 400
+        $handle = [Guest]::SendMessageW($menu, 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)
+        $item = 0..([Guest]::MenuCount($handle) - 1) | Where-Object { [Guest]::MenuText($handle, $_) -match 'bug' } | Select-Object -First 1
+        $r = [Guest]::MenuRect($handle, $item)
+        [Guest]::ClickAt([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2))
+        $window = Wait-Cond 'the diagnostics window' { $w = [Guest]::FindWindowW('LivelyRust.Diagnostics', $null); if ($w -ne [IntPtr]::Zero) { $w } }
+        $null = [Desk]::MoveWindow($window, 900, 500, 316, 289, $true)
+        $button = [Guest]::FindWindowExW($window, [IntPtr]::Zero, 'BUTTON', 'Grid Detection Overlay')
+        $null = [Guest]::PostMessageW($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        $grids = Wait-Cond 'a grid on each display' { $g = @([Guest]::TopLevel(0, 'LivelyRust.Diagnostics.Grid') | Where-Object { [Guest]::IsWindowVisible($_) }); if ($g.Count -eq 2) { , $g } }
+        $grids = @($grids)
+        foreach ($g in $grids) { if (([Desk]::StyleOf($g, -20) -band 0x20) -eq 0) { throw 'A grid is not click-through' } }
+        $areas = @([Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.WorkingArea.X),$($_.WorkingArea.Y) $($_.WorkingArea.Width)x$($_.WorkingArea.Height)" })
+        foreach ($g in $grids) { if ("$([Desk]::RectOf($g))" -notin $areas) { throw "A grid is at $([Desk]::RectOf($g)), the work areas are $($areas -join ' and ')" } }
+        # A window over tiles 2-3 / 1-2 of a display; the middle of each tile tells its colour on the white page.
+        $form = [Windows.Forms.Form]@{ Text = 'cover'; FormBorderStyle = 'None'; StartPosition = 'Manual'; ShowInTaskbar = $false; BackColor = 'White'; TopMost = $false }
+        $form.Show()
+        # The right and bottom edges of a tile, where its line runs, and its middle.
+        function Get-Tiles {
+            param([int]$Left)
+            foreach ($y in 0..4) { -join $(foreach ($x in 0..6) { $c = Get-Color ($Left + $x * 100 + 45) ($y * 100 + 45) 4; if ($c[0] -gt 240 -and $c[1] -lt 225 -and $c[1] -gt 180) { 'R' } elseif ($c[1] -gt 240) { '.' } else { '?' } }) }
+        }
+        $times = foreach ($left in 0, 1280) {
+            $null = [Desk]::MoveWindow($form.Handle, $left + 210, 110, 180, 180, $true)
+            [Windows.Forms.Application]::DoEvents()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $want = '.......', '..RR...', '..RR...', '.......', '.......'
+            try { $null = Wait-Cond 'red tiles' { [Windows.Forms.Application]::DoEvents(); (@(Get-Tiles $left) -join '/') -eq ($want -join '/') } -Seconds 5 -PollMs 50 }
+            catch { Save-Screen 'grid-wrong'; throw "Display at $left shows $(@(Get-Tiles $left) -join ' / '), expected $($want -join ' / ')" }
+            $clock.ElapsedMilliseconds
+            Save-Screen "grid-$left"
+        }
+        $line = Get-Color ($times.Count * 0 + 599) 50 1; $inside = Get-Color 550 50 1
+        # A click on the grid reaches what is below it.
+        $script:Clicked = 0; $form.Add_MouseDown({ $script:Clicked++ })
+        [Guest]::ClickAt(1280 + 300, 200)
+        foreach ($i in 1..10) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+        $form.Close()
+        if (-not $script:Clicked) { throw 'The click did not reach the window below the grid' }
+        $null = [Guest]::PostMessageW($button, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        $null = Wait-Cond 'the grids to close' { -not @([Guest]::TopLevel(0, 'LivelyRust.Diagnostics.Grid')).Count }
+        "Tiles of 100 pixels over both work areas; exactly the 4 tiles below a window turned red, on the first and then the second display, seen after $($times -join ' and ') ms with an interval of 500 ms. The click went through. Tile edge $($line -join ','), inside $($inside -join ',')"
+    }
+
+    # The rows with two displays at different scaling.
+    function Set-MixedScale {
+        Set-Displays '0 0 1280 800', '1280 0 1920 1200'
+        $failed = [Desk]::SetScale((Get-Secondary).DeviceName, 150)
+        if ($failed) { throw $failed }
+        Start-Sleep -Seconds 3
+    }
+    function Assert-Filled {
+        param([string]$What)
+        $script:Seen = ''
+        try {
+            $null = Wait-Cond $What {
+                $have = @(Get-Wallpapers | ForEach-Object { "$([Desk]::RectOf($_))" } | Sort-Object)
+                $want = @([Guest]::Monitors() | ForEach-Object { "$_" } | Sort-Object)
+                $script:Seen = "windows [$($have -join '; ')], displays [$($want -join '; ')]"
+                ($have -join ';') -eq ($want -join ';')
+            } -Seconds 20 -PollMs 300
+        } catch { throw "$What`: $script:Seen" }
+        # The corners too, except where the taskbar and icons are.
+        foreach ($s in [Windows.Forms.Screen]::AllScreens) {
+            $color = if ($s.Primary) { @(200, 30, 30) } else { @(40, 60, 200) }
+            foreach ($p in @(($s.Bounds.Right - 8), ($s.Bounds.Top + 2)), @(($s.Bounds.Left + 2), ($s.WorkingArea.Bottom - 8)), @(($s.Bounds.Left + $s.Bounds.Width / 2), ($s.Bounds.Top + $s.Bounds.Height / 2))) {
+                $script:Corner = $null
+                try { $null = Wait-Cond 'the colour' { $script:Corner = Get-Color $p[0] $p[1] 4; Test-Near $script:Corner $color } -Seconds 8 } catch { throw "$What`: $($p -join ',') shows $($script:Corner -join ','), expected $($color -join ',')" }
+            }
+        }
+        return $script:Seen
+    }
+    function Set-Both {
+        # Which number is the primary display.
+        Set-Page $red 1
+        $first = [Desk]::RectOf(@(Wait-Cond 'a wallpaper' { Get-Wallpapers | Select-Object -First 1 })[0])
+        $script:OnPrimary = if ($first.Left -eq 0 -and $first.Top -eq 0) { 1 } else { 2 }
+        Set-Page $red $script:OnPrimary
+        Set-Page $blue (3 - $script:OnPrimary)
+    }
+    Invoke-Check 'DISP-05' {
+        Set-MixedScale
+        $null = Start-Lively
+        Set-Both
+        $text = Assert-Filled 'two displays at 100 % and 150 %'
+        Save-Screen 'mixed-scaling'
+        $text
+    }
+    Invoke-Check 'WEB-21' {
+        Set-MixedScale
+        $null = Start-Lively
+        Clear-Events
+        Set-Both
+        $told = @(Get-Events | Where-Object { $_ -like '*loaded*' })
+        $redAt = @($told | Where-Object { $_ -like 'red loaded*' })[-1]; $blueAt = @($told | Where-Object { $_ -like 'blue loaded*' })[-1]
+        if ($redAt -notlike '*1280x800 dpr 1' -or $blueAt -notlike '*1920x1200 dpr 1.5') { throw "The pages report: $redAt; $blueAt" }
+        # A preview is an ordinary window and follows the display it is on.
+        Clear-Events
+        $ErrorActionPreference = 'Continue'; $null = & $script:Rpc preview $white 2>&1; $ErrorActionPreference = 'Stop'
+        $window = Wait-Cond 'the preview window' { @([Guest]::TopLevel(0, 'LivelyRust.Core.WallpaperPreview') | Where-Object { [Guest]::IsWindowVisible($_) })[0] } -Seconds 30
+        Add-Content -LiteralPath (Join-Path $white 'index.html') -Value ''
+        $preview = Wait-Cond 'the previewed page' { @(Get-Events | Where-Object { $_ -like 'white loaded*' })[-1] } -Seconds 30
+        if ($preview -notlike '*dpr 1') { throw "The preview on the 100 % display reports: $preview" }
+        Save-Screen 'preview'
+        $null = [Guest]::PostMessageW($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        # One display: no scale is passed, whatever it is.
+        Set-Displays '0 0 1280 800'
+        "Two displays: $redAt; $blueAt. Preview: $preview"
+    }
+    Invoke-Check 'DISP-16' {
+        Set-MixedScale
+        $null = Start-Lively
+        Set-Both
+        $text = @("start: $(Assert-Filled 'start')")
+        $pids = @((Get-Players).Id | Sort-Object) -join ','
+        Set-Displays '0 0 1024 768', '1024 0 1600 1200'
+        $text += "smaller: $(Assert-Filled 'after changing both resolutions')"
+        $moved = [Guest]::MoveSecondary(-1600, 100); if ($moved) { throw $moved }
+        Start-Sleep -Seconds 2
+        $text += "left: $(Assert-Filled 'after moving the second display to the left')"
+        Save-Screen 'moved-left'
+        if ((@((Get-Players).Id | Sort-Object) -join ',') -ne $pids) { throw 'The players were started again' }
+        $text -join '. '
+    }
+    Invoke-Check 'DISP-01' {
+        Set-MixedScale
+        $null = Start-Lively
+        Set-Both
+        $null = Assert-Filled 'two displays'
+        Set-Displays '0 0 1280 800'
+        $null = Wait-Cond 'the wallpaper of the removed display to end' { @(Get-Wallpapers).Count -eq 1 } -Seconds 20
+        $one = "$([Desk]::RectOf(@(Get-Wallpapers)[0]))"
+        # A number that no longer exists is not used.
+        Set-Displays '0 0 1280 800', '1280 0 1920 1200'
+        $null = Wait-Cond 'the wallpaper to return with its display' { @(Get-Wallpapers).Count -eq 2 } -Seconds 40
+        "$one alone after the second display was removed; back with it: $(Assert-Filled 'the display is back')"
+    }
+
+    Invoke-Check 'SCR-24' {
+        Set-Displays '0 0 1280 800'
+        $null = Start-Lively
+        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y $InputDirectory\Lively.scr %SystemRoot%\System32\Lively.scr"
+        Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'SCRNSAVE.EXE' "$env:SystemRoot\System32\Lively.scr"
+        Start-Process rundll32.exe 'shell32.dll,Control_RunDLL desk.cpl,,@screensaver'
+        $dialog = Wait-Cond "Windows' screen saver settings" { @([Guest]::TopLevel(0, '#32770') | Where-Object { [Guest]::IsWindowVisible($_) -and @([Desk]::Children($_, 'SSDemoParent')).Count })[0] } -Seconds 30
+        $box = @([Desk]::Children($dialog, 'SSDemoParent'))[0]
+        $preview = Wait-Cond "Lively's preview" { @([Desk]::Children($box, 'LivelyRust.Screensaver.Preview'))[0] } -Seconds 30
+        if ([Guest]::PidOf($preview) -ne @(Get-Process Lively)[0].Id) { throw 'The preview is not a window of the core' }
+        $r = [Desk]::RectOf($preview)
+        if ("$r" -ne "$([Desk]::RectOf($box))") { throw "The preview is $r, the box $([Desk]::RectOf($box))" }
+        # The same place at different times: a picture that turns once in ten seconds.
+        $shots = foreach ($i in 0..5) { $b = Get-Screen $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top); $b.Save((Join-Path $OutputDirectory "preview-$i.png")); , $b; Start-Sleep -Milliseconds 1000 }
+        $changes = foreach ($i in 1..5) {
+            $n = 0; for ($x = 0; $x -lt $shots[0].Width; $x += 2) { for ($y = 0; $y -lt $shots[0].Height; $y += 2) { if ($shots[$i].GetPixel($x, $y) -ne $shots[$i - 1].GetPixel($x, $y)) { $n++ } } }; $n
+        }
+        Save-Screen 'screensaver-dialog'
+        if (@($changes | Where-Object { $_ -lt 20 }).Count) { throw "The icon does not turn: $($changes -join ', ') changed pixels" }
+        $null = [Guest]::PostMessageW($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        $null = Wait-Cond 'the preview to close with the dialog' { @([Guest]::TopLevel(0, 'SSDemoParent')).Count -eq 0 -and [Guest]::PidOf($preview) -eq 0 } -Seconds 10
+        if (-not (Get-Process Lively -ErrorAction SilentlyContinue)) { throw 'The core ended with the dialog' }
+        "In Windows' own dialog the core's window fills the preview box ($r) and changes each second ($($changes -join ', ') sampled pixels); it closed with the dialog and the core kept running"
+    }
+    Invoke-Check 'SCR-16' {
+        Set-Displays '0 0 1280 800'
+        $null = Start-Lively @{ ScreensaverIdleDelay = 1; ScreensaverFadeIn = $true }
+        Set-Page $white
+        [Guest]::SetCursorPos(640, 400) | Out-Null
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $points = [Collections.Generic.List[object]]::new()
+        $dark = 0
+        while ($clock.Elapsed.TotalSeconds -lt 100) {
+            $level = (Get-Color 900 300 2)[0]
+            $points.Add([pscustomobject]@{ T = [Math]::Round($clock.Elapsed.TotalSeconds, 3); Level = $level })
+            if ($level -lt 5) { $dark = $clock.Elapsed.TotalSeconds }
+            if ($dark -and $level -gt 250 -and $clock.Elapsed.TotalSeconds - $dark -gt 1.5) { break }
+            Start-Sleep -Milliseconds 20
+        }
+        $points | Export-Csv -NoTypeInformation -LiteralPath (Join-Path $OutputDirectory 'fade.csv')
+        $saver = @([Guest]::TopLevel(0, 'LivelyRust.Screensaver.Cover')).Count
+        [Guest]::ClickAt(400, 300)
+        $fadeStart = @($points | Where-Object Level -LT 250)[0].T
+        $black = @($points | Where-Object Level -LT 5)
+        if (-not $black.Count) { throw 'The screen never became black' }
+        $in = $black[0].T - $fadeStart
+        $after = @($points | Where-Object { $_.T -gt $black[-1].T })
+        $full = @($after | Where-Object Level -GT 250)
+        if (-not $full.Count) { throw 'The screensaver did not appear behind the black layer' }
+        $out = $full[0].T - $black[-1].T
+        $middle = @($points | Where-Object { $_.T -gt $fadeStart -and $_.T -lt $black[0].T })
+        for ($i = 1; $i -lt $middle.Count; $i++) { if ($middle[$i - 1].Level - $middle[$i].Level -gt 30) { throw "A jump from $($middle[$i - 1].Level) to $($middle[$i].Level)" } }
+        $text = "idle fade began $fadeStart s after the last input, black after $([Math]::Round($in, 2)) s in $($middle.Count) steps, the saver shown after a fade of $([Math]::Round($out, 2)) s"
+        if ($in -lt 9 -or $in -gt 11 -or $out -lt 0.25 -or $out -gt 0.9 -or -not $saver) { throw $text }
+        $text
+    }
+} catch {
+    Save-Screen 'fatal'
+    Write-Host "[FATAL] $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+    $script:Results.Add([ordered]@{ row = 'FATAL'; status = 'FAIL'; detail = "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" })
+} finally {
+    Stop-Lively
+    $logs = Join-Path $script:Data 'logs'
+    if (Test-Path $logs) { Copy-Item -Path $logs -Destination (Join-Path $OutputDirectory 'core_logs') -Recurse -Force }
+    if ($script:Events) { Get-Events | Set-Content -LiteralPath (Join-Path $OutputDirectory 'events.log') -Encoding UTF8 }
+    Write-GuestResults
+}

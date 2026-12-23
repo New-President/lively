@@ -58,6 +58,8 @@ public static class Guest {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint a, uint n, string s, uint f);
     public static void RefreshDesktop() { SystemParametersInfoW(20, 0, null, 1); }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
+    public static bool SendSettingChange(string what) { IntPtr r; return SendMessageTimeoutW((IntPtr)0xffff, 0x1A, IntPtr.Zero, what, 2, 2000, out r) != IntPtr.Zero; }
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     public static string ClassOf(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
@@ -87,6 +89,18 @@ public static class Guest {
         var l = new List<Rect>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref Rect r, IntPtr x) => { l.Add(r); return true; }, IntPtr.Zero);
         return l.ToArray();
+    }
+    /// Places the named displays; null when Windows accepted it.
+    public static string MoveDisplays(string[] names, int[] x, int[] y) {
+        for (int i = 0; i < names.Length; i++) {
+            var m = new Mode(); m.Size = (short)Marshal.SizeOf(typeof(Mode));
+            if (!EnumDisplaySettingsW(names[i], -1, ref m)) return "no mode for " + names[i];
+            m.X = x[i]; m.Y = y[i]; m.Fields = 0x20;
+            int a = ChangeDisplaySettingsExW(names[i], ref m, IntPtr.Zero, 0x10000001, IntPtr.Zero);
+            if (a != 0) return names[i] + ": ChangeDisplaySettingsEx " + a;
+        }
+        int b = ApplyDisplays(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+        return b == 0 ? null : "applying the displays: " + b;
     }
     public static string MoveSecondary(int x, int y) {
         var d = new Device(); d.Size = Marshal.SizeOf(typeof(Device));
@@ -169,6 +183,48 @@ function Save-Screen {
     $bmp.Save((Join-Path $script:OutputDirectory "$Name.png"))
     $bmp.Dispose()
 }
+# Ask run-guest.ps1 on the host for something and wait until it is done: 'unlock' or 'picture <name>'.
+$script:RpcTool = 'C:\Program Files\VMware\VMware Tools\rpctool.exe'
+function Request-Host {
+    param([string]$What, [int]$Seconds = 60)
+    $ErrorActionPreference = 'Continue'
+    # Unique, because the script may run again after signing out.
+    $number = [string][DateTime]::UtcNow.Ticks
+    $null = & $script:RpcTool "info-set guestinfo.lively.request $number $What" 2>&1
+    $null = Wait-Cond "the host to answer '$What'" { "$(& $script:RpcTool 'info-get guestinfo.lively.reply' 2>&1)" -eq $number } -Seconds $Seconds -PollMs 200
+}
+# Windows updates its Edge at the first start, and any WebView2 setup waits minutes for that. Only the
+# update of what is there is switched off; installing stays possible.
+function Stop-EdgeUpdate {
+    Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c reg add HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate /v UpdateDefault /t REG_DWORD /d 0 /f & taskkill /f /im MicrosoftEdgeUpdate.exe /im MicrosoftEdge_X64*'
+}
+# Install the candidate if it is not there yet, and find its programs.
+function Install-Candidate {
+    param([string]$InputDirectory)
+    $find = {
+        Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            ForEach-Object { $_.GetValue('Inno Setup: App Path') } | Where-Object { $_ -and (Test-Path (Join-Path $_ 'Lively.exe')) } | Select-Object -First 1
+    }
+    $app = & $find
+    if (-not $app) {
+        Stop-EdgeUpdate
+        $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
+        if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
+        $app = & $find
+    }
+    if (-not $app) { throw 'Setup left no installed app' }
+    $script:Core = Join-Path $app 'Lively.exe'
+    $script:Cli = Join-Path $app 'Livelycu.exe'
+}
+# Lay out the virtual displays: each is 'x y width height', the primary one at 0 0 first.
+function Set-Displays {
+    param([string[]]$Layout)
+    $words = @('0', [string]$Layout.Count)
+    foreach ($one in $Layout) { $words += ','; $words += $one -split ' ' }
+    & "$env:ProgramFiles\VMware\VMware Tools\VMwareResolutionSet.exe" @words | Out-Null
+    $null = Wait-Cond "$($Layout.Count) display(s)" { [Guest]::GetSystemMetrics(80) -eq $Layout.Count } -Seconds 20
+    Start-Sleep -Seconds 2
+}
 # Average colour of a small area as r,g,b.
 function Get-Color {
     param([int]$X, [int]$Y, [int]$Size = 6)
@@ -221,7 +277,7 @@ function New-PageWallpaper {
     [IO.File]::WriteAllText((Join-Path $dir 'index.html'), @"
 <!doctype html><meta charset="utf-8"><body style="margin:0;background:$Color"><script>
 const send = q => { const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:$script:Port/?' + encodeURIComponent('$Name ' + q), false); x.send(); };
-send('loaded ' + innerWidth * devicePixelRatio + 'x' + innerHeight * devicePixelRatio);
+send('loaded ' + innerWidth * devicePixelRatio + 'x' + innerHeight * devicePixelRatio + ' dpr ' + devicePixelRatio);
 for (const type of ['keydown', 'keyup']) addEventListener(type, e => send(type + ' ' + e.code + (e.repeat ? ' repeat' : '')));
 addEventListener('mousedown', e => send('mousedown ' + e.clientX + ',' + e.clientY));
 </script>
@@ -229,6 +285,30 @@ addEventListener('mousedown', e => send('mousedown ' + e.clientX + ',' + e.clien
     return $dir
 }
 
+# A video of plain pictures (uncompressed AVI, 10 per second), whose colour and position tell the time.
+function New-Clip {
+    param([string]$Path, [int]$Seconds = 60)
+    $w = 64; $h = 36; $size = $w * $h * 3; $n = $Seconds * 10; $ascii = [Text.Encoding]::ASCII
+    $m = [IO.MemoryStream]::new(); $o = [IO.BinaryWriter]::new($m)
+    $tag = { param($t) $o.Write($ascii.GetBytes($t)) }
+    & $tag 'RIFF'; $o.Write([int](4 + 8 + 192 + 12 + $n * ($size + 8) + 8 + $n * 16)); & $tag 'AVI '
+    & $tag 'LIST'; $o.Write(192); & $tag 'hdrl'; & $tag 'avih'; $o.Write(56)
+    foreach ($v in 100000, ($size * 10), 0, 0x10, $n, 0, 1, $size, $w, $h, 0, 0, 0, 0) { $o.Write([int]$v) }
+    & $tag 'LIST'; $o.Write(116); & $tag 'strl'; & $tag 'strh'; $o.Write(56); & $tag 'vids'; & $tag 'DIB '
+    foreach ($v in 0, 0, 0, 1, 10, 0, $n, $size, -1, 0) { $o.Write([int]$v) }
+    foreach ($v in 0, 0, $w, $h) { $o.Write([int16]$v) }
+    & $tag 'strf'; $o.Write(40); foreach ($v in 40, $w, $h) { $o.Write([int]$v) }; $o.Write([int16]1); $o.Write([int16]24)
+    foreach ($v in 0, $size, 0, 0, 0, 0) { $o.Write([int]$v) }
+    & $tag 'LIST'; $o.Write([int](4 + $n * ($size + 8))); & $tag 'movi'
+    $frame = [byte[]]::new($size)
+    foreach ($i in 0..($n - 1)) {
+        if ($i % 10 -eq 0) { $v = [byte](40 + ($i / 10 * 37) % 200); for ($k = 0; $k -lt $size; $k += 3) { $frame[$k] = 200; $frame[$k + 1] = $v; $frame[$k + 2] = 60 } }
+        & $tag '00db'; $o.Write($size); $o.Write($frame)
+    }
+    & $tag 'idx1'; $o.Write([int]($n * 16))
+    foreach ($i in 0..($n - 1)) { & $tag '00db'; $o.Write(0x10); $o.Write([int](4 + $i * ($size + 8))); $o.Write($size) }
+    [IO.File]::WriteAllBytes($Path, $m.ToArray())
+}
 function Stop-Lively {
     Get-Process -Name 'Lively', 'Lively.UI', 'Lively.Watchdog', 'Lively.Player.*', 'mpv' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     [Guest]::RefreshDesktop() # a killed app cannot clear its last picture
@@ -253,16 +333,25 @@ function Start-Lively {
         AppFocusPause = 1; AppFullscreenPause = 1; RemoteDesktopPause = 1; DesktopAutoWallpaper = $false
     }
     foreach ($k in $Settings.Keys) { $all[$k] = $Settings[$k] }
+    # The settings are read at the start only.
+    if (Get-Process -Name Lively -ErrorAction SilentlyContinue) { Stop-Lively }
     [IO.File]::WriteAllText((Join-Path $script:Data 'Settings.json'), ($all | ConvertTo-Json))
     [IO.File]::WriteAllText((Join-Path $script:Data 'WallpaperLayout.json'), '[]')
-    $core = Start-Process -FilePath $script:Core -PassThru
-    $null = Wait-Cond 'the core' {
-        if ($core.HasExited) { throw "Lively.exe exited with $($core.ExitCode)" }
-        $ErrorActionPreference = 'Continue'
-        $null = & $script:Cli app 2>&1
-        return ($LASTEXITCODE -eq 0)
-    } -Seconds 30
-    return $core
+    foreach ($attempt in 1..3) {
+        $core = Start-Process -FilePath $script:Core -PassThru
+        $null = Wait-Cond 'the core' {
+            if ($core.HasExited) { throw "Lively.exe exited with $($core.ExitCode)" }
+            $ErrorActionPreference = 'Continue'
+            $null = & $script:Cli app 2>&1
+            return ($LASTEXITCODE -eq 0)
+        } -Seconds 30
+        # On a busy PC Explorer can take longer than the second the app gives it; such a core shows no wallpaper.
+        $log = Get-ChildItem (Join-Path $script:Data 'logs\*.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+        if (-not $log -or -not (Select-String -LiteralPath $log.FullName -Pattern 'WorkerW setup failed' -Quiet)) { return $core }
+        Write-Host "Start $attempt`: the core found no desktop layer"
+        Stop-Lively; Start-Sleep -Seconds 5
+    }
+    throw 'The core found no desktop layer in three starts'
 }
 # Start a .scr with exactly these arguments. Start-Process goes through the shell, whose 'open' verb
 # for this type always passes /S.

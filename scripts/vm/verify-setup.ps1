@@ -1,0 +1,229 @@
+<#
+.SYNOPSIS
+INST-06, INST-07 and INST-16: Setup's wizard and the question after uninstalling.
+.DESCRIPTION
+Runs inside the disposable VM only (see run-guest.ps1). The original's Setup runs beside the
+candidate's, so that languages, pages and texts are compared with the real thing.
+Inputs: lively_installer.exe, upstream.exe, Script_x64.iss (the original's Setup script).
+#>
+param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
+. (Join-Path $PSScriptRoot 'guest-common.ps1')
+if ($env:COMPUTERNAME -ne 'LIVELYTEST') { throw 'Run this only inside the test VM.' }
+$script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$script:Data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
+$script:Core = $script:Cli = ''
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Wizard {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, StringBuilder l);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr Send(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+    static string ClassOf(IntPtr h) { var s = new StringBuilder(128); GetClassNameW(h, s, 128); return s.ToString(); }
+    public static string TextOf(IntPtr h) { int n = (int)Send(h, 0xE, IntPtr.Zero, IntPtr.Zero); var s = new StringBuilder(n + 2); SendMessageW(h, 0xD, (IntPtr)(n + 1), s); return s.ToString(); }
+    /// Visible controls: class, whether enabled, text.
+    public static string[][] Controls(IntPtr h) {
+        var l = new List<string[]>();
+        EnumChildWindows(h, (c, x) => { if (IsWindowVisible(c)) l.Add(new[] { ClassOf(c), IsWindowEnabled(c) ? "1" : "0", TextOf(c), c.ToString() }); return true; }, IntPtr.Zero);
+        return l.ToArray();
+    }
+    public static void Click(string handle) { PostMessageW((IntPtr)long.Parse(handle), 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+    /// The entries of a list box or a combo box.
+    public static string[] Items(string handle) {
+        var h = (IntPtr)long.Parse(handle); int n = (int)Send(h, 0x146, IntPtr.Zero, IntPtr.Zero); var l = new List<string>();
+        for (int i = 0; i < n; i++) { var s = new StringBuilder(512); SendMessageW(h, 0x148, (IntPtr)i, s); l.Add(s.ToString()); }
+        return l.ToArray();
+    }
+    public static void Choose(string handle, int index) {
+        var h = (IntPtr)long.Parse(handle); Send(h, 0x14E, (IntPtr)index, IntPtr.Zero);
+        Send(GetParent(h), 0x111, (IntPtr)(GetDlgCtrlID(h) & 0xffff | 1 << 16), h);
+    }
+    /// The button that Enter presses in a message box (DM_GETDEFID).
+    public static int DefaultButton(IntPtr h) { return (int)Send(h, 0x400, IntPtr.Zero, IntPtr.Zero) & 0xffff; }
+}
+"@
+
+function Find-Window {
+    param([string]$Class, [int]$Seconds = 60)
+    Wait-Cond "a window of class $Class" { @([Guest]::TopLevel(0, $Class) | Where-Object { [Guest]::IsWindowVisible($_) })[0] } -Seconds $Seconds -PollMs 200
+}
+function Stop-Setup {
+    Get-Process | Where-Object { $_.ProcessName -match '^(lively_installer|upstream|_unins|unins000|_iu14D2N)' } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800
+}
+function Get-Controls { param([IntPtr]$Window) @([Wizard]::Controls($Window) | ForEach-Object { [pscustomobject]@{ Class = $_[0]; Enabled = $_[1] -eq '1'; Text = $_[2]; Handle = $_[3] } }) }
+function Save-Window {
+    param([IntPtr]$Window, [string]$Name)
+    $null = [Wizard]::SetForegroundWindow($Window); Start-Sleep -Milliseconds 400
+    $r = [Guest]::RectOf($Window); $b = Get-Screen $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top)
+    $b.Save((Join-Path $OutputDirectory "$Name.png")); return $b
+}
+# Walk from Welcome to the page before copying, with Next. Gives each page's texts.
+function Get-Pages {
+    param([string]$Setup, [string]$Language, [string]$Label)
+    Stop-Setup
+    $null = Start-Process -FilePath (Join-Path $InputDirectory $Setup) -ArgumentList "/LANG=$Language" -PassThru
+    $window = Find-Window 'TWizardForm'
+    $pages = [Collections.Generic.List[object]]::new()
+    foreach ($step in 0..9) {
+        Start-Sleep -Milliseconds 700
+        $controls = @(Get-Controls $window)
+        $image = Save-Window $window "$Label-$Language-$step"
+        $buttons = @($controls | Where-Object { $_.Class -eq 'TNewButton' -and $_.Text })
+        $pages.Add([pscustomobject]@{
+            Texts = @($controls | Where-Object { $_.Text -and $_.Class -ne 'TNewButton' } | ForEach-Object Text)
+            Classes = @($controls | ForEach-Object Class | Sort-Object -Unique)
+            Buttons = @($buttons | ForEach-Object Text); Image = $image; Title = [Wizard]::TextOf($window)
+        })
+        $accept = @($controls | Where-Object { $_.Class -eq 'TNewRadioButton' })
+        # The licence page: accept, which enables Next.
+        if ($accept.Count -eq 2) { [Wizard]::Click($accept[0].Handle); Start-Sleep -Milliseconds 400; $controls = @(Get-Controls $window) }
+        # On the last page the button installs: it is the only one that names no next page.
+        $forward = @($controls | Where-Object { $_.Class -eq 'TNewButton' -and $_.Enabled -and $_.Text -match '>|&[^>]*$' -and $_.Text -notmatch '<' } | Where-Object { $_.Text -match '>' })
+        if (-not $forward.Count) { break }
+        [Wizard]::Click($forward[0].Handle)
+    }
+    Stop-Setup
+    return , $pages.ToArray()
+}
+# A page's texts without the names that differ on purpose.
+function Get-Text { param($Page) (($Page.Texts -join ' | ') -replace '\d+(\.\d+)+(-[\w.]+)?', '#' -replace '\s+', ' ').Trim() }
+function Compare-Pages {
+    param([string]$Language)
+    $ours = Get-Pages 'lively_installer.exe' $Language 'candidate'
+    $theirs = Get-Pages 'upstream.exe' $Language 'original'
+    $a = @($ours | ForEach-Object { Get-Text $_ }); $b = @($theirs | ForEach-Object { Get-Text $_ })
+    "== $Language, candidate ==", $a, "== $Language, original ==", $b | Out-File -Append -Encoding UTF8 (Join-Path $OutputDirectory 'pages.txt')
+    return [pscustomobject]@{ Ours = $ours; Theirs = $theirs; OurText = $a; TheirText = $b }
+}
+# How different two pictures of the same size are: the average difference of a channel.
+function Get-Difference {
+    param($A, $B, [int]$Left, [int]$Top, [int]$Width, [int]$Height)
+    $sum = 0; $n = 0
+    for ($x = $Left; $x -lt $Left + $Width; $x += 3) { for ($y = $Top; $y -lt $Top + $Height; $y += 3) {
+        $p = $A.GetPixel($x, $y); $q = $B.GetPixel($x, $y); $sum += [Math]::Abs($p.R - $q.R) + [Math]::Abs($p.G - $q.G) + [Math]::Abs($p.B - $q.B); $n += 3
+    } }
+    return [Math]::Round($sum / $n, 2)
+}
+
+try {
+    Invoke-Check 'INST-06' {
+        $c = Compare-Pages 'english'
+        $first = $c.OurText[0]
+        if ($first -notmatch 'Welcome') { throw "The first page is: $first" }
+        $licence = @($c.Ours | Where-Object { @($_.Classes | Where-Object { $_ -match 'RichEdit' }).Count })
+        if (-not $licence.Count) { throw "No licence page among: $($c.OurText -join ' // ')" }
+        if (@($c.OurText | Where-Object { $_ -match 'Start Menu Folder' }).Count) { throw 'There is a program-group page' }
+        if ($c.Ours.Count -ne $c.Theirs.Count) { throw "$($c.Ours.Count) pages, the original has $($c.Theirs.Count): $($c.OurText -join ' // ')" }
+        # The large picture at the left of the Welcome page and the small one at the top right of the others.
+        $a = $c.Ours[0].Image; $b = $c.Theirs[0].Image
+        if ($a.Width -ne $b.Width -or $a.Height -ne $b.Height) { throw "The wizard is $($a.Width)x$($a.Height), the original's $($b.Width)x$($b.Height)" }
+        $large = Get-Difference $a $b 20 60 120 200
+        $small = Get-Difference $c.Ours[2].Image $c.Theirs[2].Image ($a.Width - 60) 36 40 40
+        if ($large -gt 3 -or $small -gt 3) { throw "The pictures differ from the original's: large $large, small $small of 255" }
+        "English: $($c.Ours.Count) pages as in the original, Welcome first, a licence page, no program-group page; the wizard pictures match the original's (difference $large and $small of 255)"
+    }
+    Invoke-Check 'INST-07' {
+        $lists = foreach ($setup in 'lively_installer.exe', 'upstream.exe') {
+            Stop-Setup
+            $null = Start-Process -FilePath (Join-Path $InputDirectory $setup) -PassThru
+            $dialog = Find-Window 'TSelectLanguageForm'
+            $combo = @(Get-Controls $dialog | Where-Object Class -EQ 'TNewComboBox')[0]
+            $null = Save-Window $dialog "languages-$setup"
+            , @([Wizard]::Items($combo.Handle))
+        }
+        if (($lists[0] -join '|') -ne ($lists[1] -join '|')) { throw "Offered: $($lists[0] -join ', '). The original: $($lists[1] -join ', ')" }
+        # Pick two in the dialog, as a user does.
+        $picked = foreach ($index in @([Array]::IndexOf($lists[0], 'Deutsch'), ($lists[0].Count - 4))) {
+            Stop-Setup
+            $null = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -PassThru
+            $dialog = Find-Window 'TSelectLanguageForm'
+            $controls = @(Get-Controls $dialog)
+            [Wizard]::Choose(@($controls | Where-Object Class -EQ 'TNewComboBox')[0].Handle, $index)
+            [Wizard]::Click(@($controls | Where-Object Class -EQ 'TNewButton')[0].Handle)
+            $wizard = Find-Window 'TWizardForm'
+            Start-Sleep -Seconds 1
+            $null = Save-Window $wizard "picked-$index"
+            "$($lists[0][$index]): $([Wizard]::TextOf($wizard))"
+        }
+        Stop-Setup
+        # Every page of two languages has the original's words; only English has the licence.
+        foreach ($language in 'german', 'korean') {
+            $c = Compare-Pages $language
+            if ($c.Ours.Count -ne $c.Theirs.Count) { throw "$language`: $($c.Ours.Count) pages, the original has $($c.Theirs.Count)" }
+            if ($c.OurText[0] -ne $c.TheirText[0]) { throw "$language`: '$($c.OurText[0])', the original '$($c.TheirText[0])'" }
+            if (@($c.Ours | Where-Object { @($_.Classes | Where-Object { $_ -match 'RichEdit' }).Count }).Count) { throw "$language shows the licence page, only English should" }
+        }
+        "The dialog offers the original's $($lists[0].Count) languages in the same order. Picked: $($picked -join '; '). German and Korean show the original's texts and no licence page"
+    }
+    Invoke-Check 'INST-16' {
+        $script = Get-Content -LiteralPath (Join-Path $InputDirectory 'Script_x64.iss') -Encoding UTF8
+        $text = [Collections.Generic.List[string]]::new()
+        $sample = Join-Path $script:Data 'Library\wallpapers\mine\note.txt'
+        function Install-In {
+            param([string]$Language)
+            Stop-Setup; Stop-EdgeUpdate
+            $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH /LANG=$Language" -PassThru -Wait
+            if ($setup.ExitCode -ne 0) { throw "Setup in $Language exited with $($setup.ExitCode)" }
+            $null = New-Item -ItemType Directory -Path (Split-Path $sample) -Force
+            Set-Content -LiteralPath $sample -Value 'keep me'
+            $entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('Inno Setup: App Path') -and $_.PSChildName -match 'E3E43E1B' } | Select-Object -First 1
+            return $entry.GetValue('UninstallString').Trim('"')
+        }
+        function Wait-Gone { param([string]$Program) $null = Wait-Cond 'the uninstaller to end' { -not (Test-Path -LiteralPath $Program) -and -not (Get-Process | Where-Object ProcessName -Match '^(_unins|unins000|_iu14D2N)') } -Seconds 60 }
+        foreach ($language in 'english', 'russian', 'spanish', 'chinese', 'korean') {
+            $program = Install-In $language
+            $null = Start-Process -FilePath $program -PassThru
+            $box = Find-Window '#32770'
+            $null = Save-Window $box "uninstall-$language-1"
+            # "Are you sure" is answered with Yes.
+            [Wizard]::Click(@(Get-Controls $box | Where-Object Class -EQ 'Button')[0].Handle)
+            $line = @($script | Where-Object { $_ -like "$language.DeleteEverythigMsgBox=*" })[0]
+            $want = "$($line.Substring($line.IndexOf('=') + 1)) $script:Data ?"
+            $question = Wait-Cond "the question in $language" {
+                foreach ($w in [Guest]::TopLevel(0, '#32770')) { if ([Guest]::IsWindowVisible($w) -and @(Get-Controls $w | Where-Object { $_.Text -like "*$script:Data*" }).Count) { return $w } }
+            } -Seconds 90
+            $null = Save-Window $question "uninstall-$language-2"
+            $asked = @(Get-Controls $question | Where-Object { $_.Text -like "*$script:Data*" })[0].Text
+            if ($asked -ne $want) { throw "$language asks '$asked', expected '$want'" }
+            # 7 is No.
+            if ([Wizard]::DefaultButton($question) -ne 7) { throw "$language`: the default button is $([Wizard]::DefaultButton($question)), not No" }
+            $null = [Wizard]::SetForegroundWindow($question)
+            [Guest]::Press(0x0D, $false, $false); [Guest]::Press(0x0D, $false, $true)
+            # Then "was removed": any button.
+            $done = Wait-Cond 'the last message' { @([Guest]::TopLevel(0, '#32770') | Where-Object { $_ -ne $question -and [Guest]::IsWindowVisible($_) })[0] } -Seconds 60
+            [Wizard]::Click(@(Get-Controls $done | Where-Object Class -EQ 'Button')[0].Handle)
+            Wait-Gone $program
+            if (-not (Test-Path -LiteralPath $sample)) { throw "$language`: the data is gone after Enter" }
+            $text.Add($language)
+        }
+        $program = Install-In 'english'
+        $null = Start-Process -FilePath $program -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+        Wait-Gone $program
+        if (-not (Test-Path -LiteralPath $sample)) { throw 'The silent uninstall deleted the data' }
+        # And Yes deletes.
+        $program = Install-In 'english'
+        $null = Start-Process -FilePath $program -PassThru
+        [Wizard]::Click(@(Get-Controls (Find-Window '#32770') | Where-Object Class -EQ 'Button')[0].Handle)
+        $question = Wait-Cond 'the question' { foreach ($w in [Guest]::TopLevel(0, '#32770')) { if ([Guest]::IsWindowVisible($w) -and @(Get-Controls $w | Where-Object { $_.Text -like "*$script:Data*" }).Count) { return $w } } } -Seconds 90
+        [Wizard]::Click(@(Get-Controls $question | Where-Object Class -EQ 'Button')[0].Handle)
+        $null = Wait-Cond 'the data to be deleted' { -not (Test-Path -LiteralPath $script:Data) } -Seconds 30
+        "The question had the original's words in $($text -join ', '), with No as default; Enter kept the data each time, so did a silent uninstall, and Yes deleted it"
+    }
+} catch {
+    Save-Screen 'fatal'
+    $script:Results.Add([ordered]@{ row = 'FATAL'; status = 'FAIL'; detail = "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" })
+} finally {
+    Stop-Setup
+    Write-GuestResults
+}
