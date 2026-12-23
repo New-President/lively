@@ -367,7 +367,7 @@ pub fn run() -> anyhow::Result<()> {
             wallpapers.native_sender = Some(native_sender.clone());
             wallpapers.allow_persistent_web_profile = persistent_web_profile;
         }
-        let mut screensaver = crate::screensaver::Screensaver::new(
+        let screensaver = crate::screensaver::Screensaver::new(
             window.handle(),
             web_sender.clone(),
             native_sender.clone(),
