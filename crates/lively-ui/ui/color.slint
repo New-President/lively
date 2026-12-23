@@ -1,6 +1,6 @@
 // The colour picker of a wallpaper property (PROP-28), after upstream's ColorPickerButton:
-// a colour field, a hue slider and a hex input. No alpha: upstream
-// switches it off, and the properties store "#RRGGBB".
+// a colour field, a hue slider, a hex input and red/green/blue channel inputs. No alpha:
+// upstream switches it off, and the properties store "#RRGGBB".
 import { Button, LineEdit, Palette } from "std-widgets.slint";
 
 export global Hex {
@@ -8,6 +8,8 @@ export global Hex {
     // cannot take a string apart.
     pure callback parse(string) -> color;
     pure callback format(color) -> string;
+    // A decimal channel value clamped to 0..=255, or -1 for anything else.
+    pure callback channel(string) -> int;
 }
 
 component Ring inherits Rectangle {
@@ -41,6 +43,37 @@ component FocusRing inherits Rectangle {
     }
 }
 
+component ChannelBox inherits HorizontalLayout {
+    in property <string> tag;
+    in property <string> label;
+    in-out property <string> text <=> input.text;
+    callback edited(string);
+    callback accepted();
+    callback unfocused();
+
+    spacing: 4px;
+    horizontal-stretch: 1;
+    Text {
+        text: root.tag;
+        width: 11px;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    input := LineEdit {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
+        accessible-label: root.label;
+        edited(text) => { root.edited(text); }
+        accepted => { root.accepted(); }
+        changed has-focus => {
+            if !self.has-focus {
+                root.unfocused();
+            }
+        }
+    }
+}
+
 component Flyout inherits Rectangle {
     in property <string> label;
     in property <string> hue-label;
@@ -55,7 +88,14 @@ component Flyout inherits Rectangle {
     property <float> value;
     property <color> current;
     property <string> hex: Hex.format(root.current);
+    // True after a text box emitted `live` and before Enter or focus loss emits `done`.
+    property <bool> pending-done: false;
+    // True after `done` until `initial` catches up to `current`.
+    property <bool> awaiting: false;
 
+    function same-rgb(a: color, b: color) -> bool {
+        return a.red == b.red && a.green == b.green && a.blue == b.blue;
+    }
     function take(color: color) {
         root.current = color;
         let parts = color.to-hsv();
@@ -63,23 +103,74 @@ component Flyout inherits Rectangle {
         if parts.value > 0 { root.saturation = parts.saturation; }
         if parts.value > 0 && parts.saturation > 0 { root.hue = parts.hue; }
     }
+    function show-channels() {
+        red-input.text = "" + root.current.red;
+        green-input.text = "" + root.current.green;
+        blue-input.text = "" + root.current.blue;
+    }
+    function show-all() {
+        hex-input.text = root.hex;
+        root.show-channels();
+    }
     function moved(hue: float, saturation: float, value: float) {
         root.hue = clamp(hue, 0, 360);
         root.saturation = clamp(saturation, 0, 1);
         root.value = clamp(value, 0, 1);
         root.current = hsv(root.hue, root.saturation, root.value);
-        hex-input.text = root.hex;
+        root.pending-done = false;
+        root.show-all();
         root.live(root.hex);
     }
-    function finish() {
-        hex-input.text = root.hex;
+    function emit-done() {
+        root.pending-done = false;
+        root.awaiting = !root.same-rgb(root.initial, root.current);
         root.done(root.hex);
+    }
+    function finish() {
+        root.show-all();
+        root.emit-done();
+    }
+    function edit-channel(which: int, text: string) {
+        let level = Hex.channel(text);
+        if level < 0 {
+            return;
+        }
+        let next = rgb(
+            which == 0 ? level : root.current.red,
+            which == 1 ? level : root.current.green,
+            which == 2 ? level : root.current.blue,
+        );
+        root.take(next);
+        hex-input.text = root.hex;
+        if which != 0 { red-input.text = "" + root.current.red; }
+        if which != 1 { green-input.text = "" + root.current.green; }
+        if which != 2 { blue-input.text = "" + root.current.blue; }
+        root.pending-done = true;
+        root.live(root.hex);
+    }
+    function commit-channel(which: int) {
+        if which == 0 { red-input.text = "" + root.current.red; }
+        if which == 1 { green-input.text = "" + root.current.green; }
+        if which == 2 { blue-input.text = "" + root.current.blue; }
+        if root.pending-done {
+            root.emit-done();
+        }
     }
 
     init => {
         root.take(root.initial);
-        hex-input.text = root.hex;
+        root.show-all();
         field.focus();
+    }
+    changed initial => {
+        if root.awaiting {
+            if root.same-rgb(root.initial, root.current) {
+                root.awaiting = false;
+            }
+        } else if !field-area.pressed && !hue-area.pressed && !root.pending-done && !root.same-rgb(root.initial, root.current) {
+            root.take(root.initial);
+            root.show-all();
+        }
     }
 
     background: Palette.background;
@@ -154,7 +245,7 @@ component Flyout inherits Rectangle {
             }
             if hue-slider.has-focus: FocusRing { radius: 10px; }
             Ring { x: root.hue / 360 * (parent.width - 16px); background: hsv(root.hue, 1, 1); }
-            TouchArea {
+            hue-area := TouchArea {
                 function pick() { root.moved((self.mouse-x - 8px) / (self.width - 16px) * 360, root.saturation, root.value); }
                 moved => { if self.pressed { self.pick(); } }
                 pointer-event(event) => {
@@ -169,10 +260,44 @@ component Flyout inherits Rectangle {
                 let parsed = Hex.parse(text);
                 if parsed != transparent {
                     root.take(parsed);
+                    root.show-channels();
+                    root.pending-done = true;
                     root.live(root.hex);
                 }
             }
             accepted => { root.finish(); }
+            changed has-focus => {
+                if !self.has-focus {
+                    hex-input.text = root.hex;
+                    if root.pending-done {
+                        root.emit-done();
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            red-input := ChannelBox {
+                tag: "R";
+                label: "Red";
+                edited(text) => { root.edit-channel(0, text); }
+                accepted => { root.commit-channel(0); }
+                unfocused => { root.commit-channel(0); }
+            }
+            green-input := ChannelBox {
+                tag: "G";
+                label: "Green";
+                edited(text) => { root.edit-channel(1, text); }
+                accepted => { root.commit-channel(1); }
+                unfocused => { root.commit-channel(1); }
+            }
+            blue-input := ChannelBox {
+                tag: "B";
+                label: "Blue";
+                edited(text) => { root.edit-channel(2, text); }
+                accepted => { root.commit-channel(2); }
+                unfocused => { root.commit-channel(2); }
+            }
         }
     }
 }

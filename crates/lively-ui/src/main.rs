@@ -532,6 +532,7 @@ fn connect(window: &MainWindow, app: &App) {
     let hex = window.global::<Hex>();
     hex.on_parse(|text| hex_color(&text).unwrap_or_default());
     hex.on_format(ui_model::hex);
+    hex.on_channel(|text| color_channel(&text).map_or(-1, i32::from));
     let handle = app.clone();
     window.on_property_delete(move |name, file| {
         handle.send(Command::DeletePropertyFile {
@@ -2710,6 +2711,14 @@ fn hex_color(value: &str) -> Option<slint::Color> {
     }
     let number = u32::from_str_radix(digits, 16).ok()?;
     Some(slint::Color::from_argb_encoded(0xff00_0000 | number))
+}
+
+fn color_channel(value: &str) -> Option<u8> {
+    let digits = value.trim();
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse::<u8>().unwrap_or(u8::MAX))
 }
 
 fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {

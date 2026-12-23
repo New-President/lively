@@ -769,6 +769,44 @@ fn services_over_the_pipe() {
         core.wait_running(0).await;
         core.wait_players(PLAYER, 0).await;
 
+        // RPC-16, UI-09: replacing a wallpaper is one change, told when the new one is up on
+        // every display, also with a copy on each.
+        let mut changes = core
+            .desktop
+            .subscribe_wallpaper_changed(())
+            .await
+            .unwrap()
+            .into_inner();
+        for (arrangement, shown) in [
+            (lively_models::WallpaperArrangement::per, 1),
+            (lively_models::WallpaperArrangement::duplicate, 2),
+        ] {
+            let mut wanted = settings.get_settings(()).await.unwrap().into_inner();
+            wanted.wallpaper_arrangement = arrangement.0;
+            settings.set_settings(wanted).await.unwrap();
+            for step in ["first", "replaced"] {
+                core.set(&folder, 1).await.unwrap();
+                next(&mut changes, step).await;
+                let mut listed = core.desktop.get_wallpapers(()).await.unwrap().into_inner();
+                let mut count = 0;
+                while listed.message().await.unwrap().is_some() {
+                    count += 1;
+                }
+                assert_eq!(count, shown, "{step}");
+                let more = tokio::time::timeout(Duration::from_millis(300), changes.message());
+                assert!(more.await.is_err(), "{step}: told twice");
+            }
+            core.desktop
+                .close_all_wallpapers(CloseAllWallpapersRequest::default())
+                .await
+                .unwrap();
+            core.wait_running(0).await;
+            next(&mut changes, "all closed").await;
+        }
+        let mut wanted = settings.get_settings(()).await.unwrap().into_inner();
+        wanted.wallpaper_arrangement = lively_models::WallpaperArrangement::per.0;
+        settings.set_settings(wanted).await.unwrap();
+        core.wait_players(PLAYER, 0).await;
         // DISP-12 and RPC-06 again: with the second display selected, removing it reaches the
         // subscriber, GetScreens follows, and the selection falls back to the primary display.
         let mut wanted = settings.get_settings(()).await.unwrap().into_inner();
