@@ -1,4 +1,54 @@
-# Whole-application replacement comparison
+# Measuring the whole application
+
+## The comparison in Windows Sandbox
+
+`scripts/sandbox-bench-run.ps1` compares the original with the rewrite. Six fresh Sandboxes run in the
+order original, rewrite, rewrite, original, original, rewrite. Each installs one app with its own Setup
+program and takes both through the same steps with the app's own commands. Nothing is installed on or
+started on the PC itself.
+
+```powershell
+pwsh -NoProfile -File scripts/sandbox-bench-run.ps1 -Smoke `
+    -RewriteInstaller <installer> -RewritePackage <staged package> `
+    -UpstreamInstaller <installer> -WebViewInstaller <offline installer> -Video <mp4>
+```
+
+`-Smoke` runs each app once with short windows, through the same steps, counters and checks. Its times and
+loads are not results. File sizes are, because they do not depend on the load of the PC. Without
+`-Smoke` the full comparison runs; leave the PC alone during it. The script waits while another
+Sandbox or a VMware machine is running. A full comparison stops if another machine starts during it.
+Every run must have the same screen size, so leave the size of the Sandbox window alone.
+
+| Line | How it is measured |
+|---|---|
+| CPU | Processor cycles of every process in the app's job object. Processes that came and went between two samples are added from the job's own total. |
+| Memory, processes, threads, handles | Windows' performance counters of each process in the job, once a second. Memory is the private working set. |
+| Power, GPU, video memory | Recorded on the PC, because the Sandbox cannot see them: the energy meter for the whole PC, the GPU counters for the Sandbox's virtual machine. The empty desktop of the same Sandbox is taken off. |
+| Test video | Ten seconds of ffmpeg's `testsrc2`, 1920×1080, 30 frames per second, H.264 at 6 Mbit/s: `ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30:duration=10 -c:v libx264 -pix_fmt yuv420p -b:v 6M -g 60 bench.mp4`. |
+| Wake-ups | Thread switches per second, the closest value Windows counts per process. |
+| Disk | Physical transfers from a kernel trace, and all file and pipe traffic of the processes. Windows writes much of the data later in its own name, so the trace alone would miss it. |
+| Times | From starting the command until the result is seen on the screen, or in the library folder for an import. The time of a command that does nothing is taken off, because people click. |
+| Sizes | Setup program, installed files and everything written for the user, less the benchmark's own wallpapers. The wallpapers that the rewrite downloads at its first start are added from the staged list. |
+| Frames per second | Counted by the page and read from the screen, so that a slower picture cannot pass as a saving. |
+
+States: no wallpaper, web wallpaper playing and paused, video playing and paused, interface open over a
+playing web wallpaper. Both apps use the same WebView2, the same settings and the same wallpapers.
+Each value of the rewrite is split into our code and the parts this project does not control (WebView2, mpv).
+A process with an unknown name counts as our code.
+
+The **network** is not measured, because the Sandbox runs without one. Power, GPU and video memory cannot be split
+into processes, and power includes everything else that runs on the PC.
+The load of the Windows compositor belongs to no app. It is listed on its own in `comparison.md`.
+
+Each run leaves `results.json`, a log and screenshots under `bench/results/`. `comparison.md` has every
+measured value. RESULTS.md is generated from the same files:
+
+```powershell
+python bench/whole_app.py sandbox-report --sizes <original results.json> <rewrite results.json> `
+    --package <staged package> --packs <folder with 1.zip to 5.zip> [--runs <the six results.json>]
+```
+
+## On an installed app
 
 `whole_app.py` collects an **already configured, running** Lively core and its
 process tree through `measure.ps1`. It never launches, stops, pauses, changes or
@@ -92,10 +142,6 @@ Shared DWM cost and unrelated machine activity are outside the application-tree
 totals. Report that boundary; do not attribute all DWM usage to the rewrite or
 pretend it has no incremental cost. Inspect raw process rows and compare wider
 machine behavior separately before making a whole-machine savings claim.
-
-The previous concurrent/player-only sessions and empty debug core samples lack
-these collection manifests and are intentionally rejected by this comparator.
-See [Interpretation & Limits of Paired Web Comparison](RESULTS.md#interpretation--limits-of-paired-web-comparison).
 
 Validation (no workloads launched or measurements collected):
 

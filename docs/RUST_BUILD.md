@@ -1,6 +1,6 @@
 # Rust build, packaging, and test guide
 
-This guide covers building, staging, packaging, running isolated, and testing `lively-rs` on Windows x64. For process design and crate responsibilities, see [ARCHITECTURE.md](ARCHITECTURE.md). For parity status (731 of 788 active rows verified, 1 dropped), see [PARITY.md](PARITY.md).
+This guide covers building, staging, packaging, running isolated, and testing `lively-rs` on Windows x64. For process design and crate responsibilities, see [ARCHITECTURE.md](ARCHITECTURE.md). For parity status (745 of 802 active rows verified, 1 dropped), see [PARITY.md](PARITY.md).
 
 ## Prerequisites
 

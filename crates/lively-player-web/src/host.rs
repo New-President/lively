@@ -1007,6 +1007,7 @@ impl Player {
         let window = self.window.0;
         let still = crate::still::Still::capture(window)?;
         STILLS.with(|map| map.borrow_mut().insert(window.0 as isize, still));
+        self.renew_surface()?;
         // SAFETY: repaints this owned window on its UI thread.
         let painted = unsafe {
             RedrawWindow(
@@ -1024,6 +1025,27 @@ impl Player {
             windows::Win32::Graphics::Dwm::DwmFlush()?;
         }
         Ok(())
+    }
+    /// On the raised desktop of Windows 11 24H2 and later the attached window has no surface to
+    /// show what is painted on it until its size changes. The page does not hear of this change.
+    fn renew_surface(&self) -> Result<()> {
+        let window = self.window.0;
+        let key = window.0 as isize;
+        let controller = CONTROLLERS.with(|map| map.borrow_mut().remove(&key));
+        let mut rect = RECT::default();
+        // SAFETY: resizes this owned window on its UI thread; rect is writable.
+        let result = unsafe {
+            GetWindowRect(window, &mut rect).and_then(|()| {
+                let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+                let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                SetWindowPos(window, None, 0, 0, width, height + 1, flags)?;
+                SetWindowPos(window, None, 0, 0, width, height, flags)
+            })
+        };
+        if let Some(controller) = controller {
+            CONTROLLERS.with(|map| map.borrow_mut().insert(key, controller));
+        }
+        Ok(result?)
     }
     fn resume(&mut self) -> Result<()> {
         if !self.paused.get() {

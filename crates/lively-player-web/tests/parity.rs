@@ -808,28 +808,32 @@ fn quarter_colours(window: i64) -> [u32; 4] {
     }
 }
 
-/// PAUSE-01: a paused page is hidden and suspended, yet its last picture stays on the desktop.
+/// A page of four coloured quarters.
+const QUARTERS: &str = "<!doctype html>\
+    <style>body{margin:0;display:grid;grid:50vh 50vh/50vw 50vw}</style>\
+    <i style='background:#f02040'></i><i style='background:#20c060'></i>\
+    <i style='background:#3050e0'></i><i style='background:#e0c020'></i>";
+const QUARTER_COLOURS: [u32; 4] = [0xf02040, 0x20c060, 0x3050e0, 0xe0c020];
+
+fn wait_for_colours(window: i64, label: &str, expected: [u32; 4]) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let mut seen = quarter_colours(window);
+    while seen != expected && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+        seen = quarter_colours(window);
+    }
+    assert_eq!(seen, expected, "{label}: {seen:06x?}");
+}
+
+/// WEB-16: a paused page is hidden and suspended, yet its last picture stays on the desktop.
 #[test]
 fn paused_page_leaves_its_last_picture_on_the_window() {
     use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
     let mut player = Player::new();
-    let page = player.file(
-        "index.html",
-        "<!doctype html><style>body{margin:0;display:grid;grid:50vh 50vh/50vw 50vw}</style>\
-         <i style='background:#f02040'></i><i style='background:#20c060'></i>\
-         <i style='background:#3050e0'></i><i style='background:#e0c020'></i>",
-    );
-    let expected = [0xf02040, 0x20c060, 0x3050e0, 0xe0c020];
+    let page = player.file("index.html", QUARTERS);
+    let expected = QUARTER_COLOURS;
     let window = player.create("a", &page, json!({}));
-    let wait = |label: &str, expected: [u32; 4]| {
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        let mut seen = quarter_colours(window);
-        while seen != expected && std::time::Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-            seen = quarter_colours(window);
-        }
-        assert_eq!(seen, expected, "{label}: {seen:06x?}");
-    };
+    let wait = |label: &str, expected| wait_for_colours(window, label, expected);
     wait("playing", expected);
     player.message("a", json!({"Type":7}));
     assert_eq!(player.state("a")["visible"], false);
@@ -859,6 +863,85 @@ fn paused_page_leaves_its_last_picture_on_the_window() {
         "document.querySelectorAll('i').forEach(e=>e.style.background='#102030')",
     );
     wait("resumed", [0x102030; 4]);
+}
+
+/// Attach the wallpaper as `lively-desktop` does on Windows 11 24H2 and later: as a layered child
+/// of a window without a picture of its own, here off-screen, and without a change of size.
+fn attach_to_raised_desktop(wallpaper: i64) {
+    use lively_common::platform::{add_style, set_parent, set_transparency};
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::*,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The desktop answers messages of its own while the test waits.
+    std::thread::spawn(move || {
+        // SAFETY: creates an off-screen window and runs its messages until the test ends.
+        unsafe {
+            let desktop = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                windows::core::w!("STATIC"),
+                None,
+                WS_POPUP | WS_VISIBLE,
+                -9999,
+                0,
+                1000,
+                800,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            tx.send(desktop.0 as i64).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                DispatchMessageW(&message);
+            }
+        }
+    });
+    let desktop = HWND(rx.recv().unwrap() as *mut _);
+    let window = HWND(wallpaper as *mut _);
+    add_style(window, GWL_STYLE, WS_CHILD.0 as isize).unwrap();
+    set_transparency(window, 255).unwrap();
+    set_parent(window, Some(desktop)).unwrap();
+    let mut rect = RECT::default();
+    // SAFETY: moves the test player's own window inside the test's own desktop window.
+    unsafe {
+        GetClientRect(window, &mut rect).unwrap();
+        SetWindowPos(
+            window,
+            None,
+            0,
+            0,
+            rect.right,
+            rect.bottom,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        .unwrap();
+    }
+}
+
+/// WEB-16 on the raised desktop, where Windows shows nothing that is painted on the window
+/// before its size changes. The page must not hear of that change.
+#[test]
+fn paused_page_leaves_its_last_picture_on_the_raised_desktop() {
+    let mut player = Player::new();
+    let page = player.file("index.html", QUARTERS);
+    let window = player.create("a", &page, json!({}));
+    attach_to_raised_desktop(window);
+    wait_for_colours(window, "playing", QUARTER_COLOURS);
+    player.eval("a", "window.resizes=0;onresize=()=>resizes++;0");
+    player.message("a", json!({"Type":7}));
+    assert_eq!(player.state("a")["visible"], false);
+    wait_for_colours(window, "paused", QUARTER_COLOURS);
+    player.message("a", json!({"Type":8}));
+    player.eval(
+        "a",
+        "document.querySelectorAll('i').forEach(e=>e.style.background='#102030')",
+    );
+    wait_for_colours(window, "resumed", [0x102030; 4]);
+    assert_eq!(player.eval("a", "resizes"), json!(0));
 }
 
 const MOTION: &str = r#"<!doctype html><audio id="sound" src="silent.wav" autoplay loop></audio><script>
