@@ -40,7 +40,10 @@ public static class Look {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint a, uint n, string s, uint f);
-    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, uint a, out Rect r, int n);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Pt p);
+    [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr h);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, uint a, ref int v, int n);
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref Rect margins);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
@@ -49,10 +52,12 @@ public static class Look {
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Pt p);
     /// The window that a click at the pointer goes to, and where the pointer is.
     public static IntPtr UnderPointer(out string where) { Pt p; GetCursorPos(out p); where = p.X + "," + p.Y; return WindowFromPoint(p); }
-    /// The place of the caption buttons, relative to the window.
+    /// The window's own three buttons, 46 wide and 48 high at the right end of the page, seen from the window.
     public static Rect Buttons(IntPtr h) {
-        Rect r; int e = DwmGetWindowAttribute(h, 5, out r, Marshal.SizeOf(typeof(Rect)));
-        if (e != 0) throw new Exception("DWMWA_CAPTION_BUTTON_BOUNDS 0x" + e.ToString("X8"));
+        Rect c, w; GetClientRect(h, out c); GetWindowRect(h, out w);
+        Pt p = new Pt(); ClientToScreen(h, ref p);
+        int dpi = GetDpiForWindow(h); Rect r;
+        r.Right = p.X - w.Left + c.Right; r.Left = r.Right - 138 * dpi / 96; r.Top = p.Y - w.Top; r.Bottom = r.Top + 48 * dpi / 96;
         return r;
     }
     public static bool Background(string path) { return SystemParametersInfoW(20, 0, path, 3); }
@@ -138,7 +143,7 @@ try {
         $strip = $start.Top + 14
         # The page draws the strip: the app's name is part of the page, not a caption above it.
         $title = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'Lively*' -and $_.Rect.Y -lt $start.Top + 40 }).Count
-        [Look]::Drag($start.Left + 400, $strip, 120, 60)
+        [Look]::Drag($start.Left + 700, $strip, 120, 60)
         $null = Wait-Cond 'the window to follow the title bar' { $r = [Guest]::RectOf($w); [Math]::Abs($r.Left - $start.Left - 120) -le 4 -and [Math]::Abs($r.Top - $start.Top - 60) -le 4 } -Seconds 15
         # Left to right: minimise, maximise, close.
         # What Windows is told for each line of a button, from the top of the screen or window down.
@@ -179,7 +184,7 @@ try {
         if ($wrong.Count) { throw "Part of the maximised window's buttons is dead: $($wrong -join '; ')" }
         Start-Sleep -Seconds 1
         $r = [Guest]::RectOf($w)
-        [Guest]::ClickAt($r.Left + 400, $r.Top + 14); [Guest]::ClickAt($r.Left + 400, $r.Top + 14)
+        [Guest]::ClickAt($r.Left + 700, $r.Top + 14); [Guest]::ClickAt($r.Left + 700, $r.Top + 14)
         $null = Wait-Cond 'a double click to maximise' { [Look]::IsZoomed($w) } -Seconds 15
         $null = [Look]::ShowWindow($w, 9); Start-Sleep -Seconds 1
         Press-Caption 2
