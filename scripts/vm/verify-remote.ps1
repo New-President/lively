@@ -10,6 +10,7 @@ if ($env:COMPUTERNAME -ne 'LIVELYTEST' -or (Get-CimInstance Win32_ComputerSystem
     throw 'Run this only inside the LIVELYTEST VMware guest.'
 }
 . (Join-Path $PSScriptRoot 'guest-common.ps1')
+if (Restart-Elevated $PSCommandPath $InputDirectory $OutputDirectory $Only) { return }
 $script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $script:Core = $script:Cli = ''
 $script:Data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'

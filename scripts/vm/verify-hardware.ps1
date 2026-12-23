@@ -13,6 +13,7 @@ param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][stri
 if ($env:COMPUTERNAME -ne 'LIVELYTEST' -or (Get-CimInstance Win32_ComputerSystem).Manufacturer -notlike 'VMware*') {
     throw 'Run this only inside the disposable VMware test guest.'
 }
+if (Restart-Elevated $PSCommandPath $InputDirectory $OutputDirectory $Only) { return }
 $rows = 'PAUSE-07', 'AUD-06', 'SET-82', 'AV-03'
 $script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($script:Only | Where-Object { $_ -notin $rows }) { throw 'Unknown hardware row in -Only' }

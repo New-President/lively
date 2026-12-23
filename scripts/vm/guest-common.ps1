@@ -218,6 +218,16 @@ function Request-Host {
 function Stop-EdgeUpdate {
     Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c reg add HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate /v UpdateDefault /t REG_DWORD /d 0 /f & taskkill /f /im MicrosoftEdgeUpdate.exe /im MicrosoftEdge_X64*'
 }
+# Run the script again as administrator, which the test VM grants without a question.
+# True: that was done, and the caller is finished.
+function Restart-Elevated {
+    param([string]$Path, [string]$InputDirectory, [string]$OutputDirectory, [string[]]$Only)
+    if (([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
+    $code = "& '$Path' -InputDirectory '$InputDirectory' -OutputDirectory '$OutputDirectory'"
+    if ($Only) { $code += " -Only $($Only -join ',')" }
+    Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command $code *>> '$OutputDirectory\elevated.log'"
+    return $true
+}
 # Setup downloads the WebView2 runtime when it is missing, which can take ten minutes. With
 # webview-offline.exe among the inputs it is there already; verify-clean-setup.ps1 never does this.
 function Install-WebViewOffline {

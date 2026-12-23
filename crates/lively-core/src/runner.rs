@@ -160,9 +160,7 @@ impl Runner {
         command
     }
     pub fn show(&mut self, args: &[String]) -> anyhow::Result<()> {
-        self.reap()?;
-        if self.child.is_some() {
-            self.send("WM SHOW")?;
+        if self.tell("WM SHOW")? {
             return Ok(());
         }
         let path = match std::env::var_os("LIVELY_UI") {
@@ -217,9 +215,8 @@ impl Runner {
     }
     /// A tray request: tell the running UI, or start it with the matching arguments.
     pub fn request(&mut self, launch_args: &[&str], running_line: &str) -> anyhow::Result<()> {
-        self.reap()?;
-        if self.child.is_some() {
-            return self.send(running_line);
+        if self.tell(running_line)? {
+            return Ok(());
         }
         let args: Vec<String> = launch_args.iter().map(|&a| a.to_owned()).collect();
         self.show(&args)
@@ -228,6 +225,20 @@ impl Runner {
     pub fn visible(&self) -> bool {
         self.pid()
             .is_some_and(|pid| matches!(lively_common::platform::process_window(pid), Ok(Some(_))))
+    }
+    /// Give a running UI this line. False: none runs, so a new one can start. A window that was
+    /// closed a moment ago leaves a process that no longer listens; its end is waited for.
+    fn tell(&mut self, line: &str) -> anyhow::Result<bool> {
+        self.reap()?;
+        let Some(pid) = self.pid() else {
+            return Ok(false);
+        };
+        if self.send(line).is_ok() {
+            return Ok(self.child.is_some());
+        }
+        let _ = end_after(pid, CLOSE_LIMIT_MS)?.join();
+        self.stop();
+        Ok(false)
     }
     pub fn send(&mut self, line: &str) -> anyhow::Result<()> {
         self.reap()?;
@@ -341,6 +352,28 @@ mod tests {
         let lost = Rectangle::new(2500, 100, 500, 400);
         assert_eq!(on_screen(lost, &displays), Rectangle::new(50, 50, 500, 400));
         assert_eq!(on_screen(lost, &[]), lost);
+    }
+
+    #[test]
+    // A window opened right after the last one was closed: that process has closed its input and
+    // is still saving. Its end is waited for, and nothing is reported as an error.
+    fn a_ui_that_is_just_ending_makes_room_for_a_new_one() {
+        let mut runner = Runner::new("pipe-name".into(), None);
+        assert!(!runner.tell("WM SHOW").unwrap(), "none runs");
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/c", "ping -n 2 127.0.0.1 >nul"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The other end of the pipe closes before the process has gone.
+        let (ours, theirs) = std::io::pipe().unwrap();
+        drop(ours);
+        child.stdin = Some(std::process::ChildStdin::from(
+            std::os::windows::io::OwnedHandle::from(theirs),
+        ));
+        runner.child = Some(child);
+        assert!(!runner.tell("WM SHOW").unwrap());
+        assert!(runner.child.is_none());
     }
 
     #[test]

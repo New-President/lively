@@ -530,7 +530,8 @@ try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $points = [Collections.Generic.List[object]]::new()
         $dark = 0
-        while ($clock.Elapsed.TotalSeconds -lt 100) {
+        # The app looks at the idle time every 30 s, as the original does: up to 90 s, then the fade.
+        while ($clock.Elapsed.TotalSeconds -lt 130) {
             $level = (Get-Color 900 300 2)[0]
             $points.Add([pscustomobject]@{ T = [Math]::Round($clock.Elapsed.TotalSeconds, 3); Level = $level })
             if ($level -lt 5) { $dark = $clock.Elapsed.TotalSeconds }
