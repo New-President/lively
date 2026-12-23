@@ -313,26 +313,32 @@ fn badge_area(picture: &Picture) -> Option<[usize; 4]> {
     }))
 }
 
-// UI-09: the badge counts the displays with a wallpaper. The button hops for a wallpaper that
-// starts, not for the ones already running at the start, a stopped one or duplicates.
+// UI-09: the badge counts the displays with a wallpaper. The button hops on every active
+// wallpaper change (opening, replacing, closing), not on the initial read and not in duplicate
+// mode with two or more wallpapers.
 #[cfg(windows)]
 #[test]
-fn the_control_panel_button_hops_when_a_wallpaper_starts() {
-    if !in_own_process("look::the_control_panel_button_hops_when_a_wallpaper_starts") {
+fn the_control_panel_button_hops_when_wallpapers_change() {
+    if !in_own_process("look::the_control_panel_button_hops_when_wallpapers_change") {
         return;
     }
+    use lively_models::{LivelyGUIState as Mode, WallpaperArrangement as Arrangement};
     use std::time::Duration;
     TIME.set(Some(Duration::from_secs(1)));
     let advance = |ms| TIME.set(Some(TIME.get().unwrap() + Duration::from_millis(ms)));
     let h = Harness::new(|settings| settings.control_panel_opened = true);
     h.app.send(Command::SettingsUi);
     h.until("settings", || h.app.state().ready);
-    let running = |list: &[(&str, &str)]| {
+    let apply_running = |list: &[(&str, &str)], via_event: bool| {
         h.rig.core().running = list
             .iter()
             .map(|(path, display)| crate::common::running(path, 0, display))
             .collect();
-        h.app.send(Command::Running);
+        if via_event {
+            window_events::apply(&h.app, &h.window, lively_ui::events::CoreEvent::Wallpapers);
+        } else {
+            h.app.send(Command::Running);
+        }
         let expected: Vec<_> = list.iter().map(|(path, _)| (*path).to_owned()).collect();
         h.until("running read", || {
             let state = h.app.state();
@@ -343,15 +349,58 @@ fn the_control_panel_button_hops_when_a_wallpaper_starts() {
     };
     let one = i32::from(lively_ui::shell::animations_enabled());
     assert_eq!(
-        running(&[("a", "display-1")]),
+        apply_running(&[("a", "display-1")], false),
         0,
         "it ran before the window"
     );
     assert_eq!(h.window.get_wallpaper_count(), 1);
-    assert_eq!(running(&[("a", "display-1"), ("b", "display-2")]), one);
+    assert_eq!(
+        apply_running(&[("a", "display-1"), ("b", "display-2")], true),
+        one,
+        "opened"
+    );
     assert_eq!(h.window.get_wallpaper_count(), 2);
-    assert_eq!(running(&[("b", "display-2")]), one, "one stopped");
-    assert_eq!(running(&[("c", "display-2")]), 2 * one, "replaced");
+    assert_eq!(
+        apply_running(&[("b", "display-2")], true),
+        2 * one,
+        "one closed"
+    );
+    assert_eq!(h.window.get_wallpaper_count(), 1);
+    assert_eq!(
+        apply_running(&[("c", "display-2")], true),
+        3 * one,
+        "replaced"
+    );
+    assert_eq!(apply_running(&[], true), 4 * one, "last closed");
+    assert_eq!(h.window.get_wallpaper_count(), 0);
+
+    // Duplicate mode: 2 or more active wallpapers do not bounce; fewer than 2 do.
+    h.rig.core().settings.wallpaper_arrangement = Arrangement::duplicate.0;
+    h.app.send(Command::SettingsUi);
+    h.until("duplicate mode", || {
+        h.app.state().settings.wallpaper_arrangement == Arrangement::duplicate
+    });
+    assert_eq!(
+        apply_running(&[("a", "display-1"), ("a", "display-2")], true),
+        4 * one,
+        "duplicate mode with 2 wallpapers does not bounce"
+    );
+    assert_eq!(h.window.get_wallpaper_count(), 2);
+    assert_eq!(
+        apply_running(&[("b", "display-1"), ("b", "display-2")], true),
+        4 * one,
+        "replacing in duplicate mode with 2 wallpapers does not bounce"
+    );
+    assert_eq!(
+        apply_running(&[], true),
+        5 * one,
+        "closing all in duplicate mode (< 2) bounces"
+    );
+    assert_eq!(
+        apply_running(&[("a", "display-1")], true),
+        6 * one,
+        "single wallpaper in duplicate mode (< 2) bounces"
+    );
 
     // The hop ends: after it the window has nothing left to draw.
     h.window.set_theme(1);
@@ -375,8 +424,12 @@ fn the_control_panel_button_hops_when_a_wallpaper_starts() {
     assert_eq!(top(&h.draw()), Some(still));
     assert!(!h.window.window().has_active_animations());
 
-    let state = |arrangement, mode| State {
+    let state = |arrangement, mode, prev: &[(&str, &str)]| State {
         running_read: true,
+        running: prev
+            .iter()
+            .map(|(path, display)| crate::common::running(path, 0, display))
+            .collect(),
         settings: lively_models::SettingsModel {
             wallpaper_arrangement: arrangement,
             ui_mode: mode,
@@ -384,18 +437,34 @@ fn the_control_panel_button_hops_when_a_wallpaper_starts() {
         },
         ..Default::default()
     };
-    use lively_models::{LivelyGUIState as Mode, WallpaperArrangement as Arrangement};
     let both = [
         crate::common::running("a", 0, "display-1"),
         crate::common::running("a", 0, "display-2"),
     ];
-    let started = window_events::started;
-    assert!(started(&state(Arrangement::span, Mode::normal), &both));
-    assert!(!started(
-        &state(Arrangement::duplicate, Mode::normal),
+    let single = [crate::common::running("a", 0, "display-1")];
+    let changed = window_events::changed;
+    assert!(changed(&state(Arrangement::span, Mode::normal, &[]), &both));
+    assert!(changed(
+        &state(Arrangement::per, Mode::normal, &[("a", "display-1")]),
+        &[]
+    ));
+    assert!(!changed(
+        &state(Arrangement::per, Mode::normal, &[("a", "display-1")]),
+        &single
+    ));
+    assert!(!changed(
+        &state(Arrangement::duplicate, Mode::normal, &[]),
         &both
     ));
-    assert!(!started(&state(Arrangement::per, Mode::lite), &both));
+    assert!(changed(
+        &state(
+            Arrangement::duplicate,
+            Mode::normal,
+            &[("a", "display-1"), ("a", "display-2")]
+        ),
+        &[]
+    ));
+    assert!(!changed(&state(Arrangement::per, Mode::lite, &[]), &both));
 }
 
 // UI-10: the tip points at the button, waits for the library page, and goes with its own button
