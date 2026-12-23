@@ -1,5 +1,6 @@
 //! `Shell_NotifyIconW` and the two embedded tray icons.
-use std::{io, mem::size_of};
+use lively_common::JsonStorage;
+use std::{io, mem::size_of, path::Path};
 
 use windows::Win32::{
     Foundation::HWND,
@@ -122,6 +123,17 @@ impl WinIcon {
         })
     }
 
+    /// Save the callback window before Explorer sees the icon, so a later run
+    /// can remove it even if this process was terminated without running Drop.
+    pub fn remember_owner(&self, path: &Path) {
+        if let Err(error) = remember_owner(path, self.data.hWnd, |data| {
+            // SAFETY: data identifies only the previous Lively tray icon.
+            let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, data) };
+        }) {
+            tracing::warn!(%error, "cannot save the tray icon owner");
+        }
+    }
+
     fn notify(&self, operation: NOTIFY_ICON_MESSAGE) -> io::Result<()> {
         // SAFETY: cbSize is set, strings are terminated and the icon handle is
         // alive for as long as this value.
@@ -134,6 +146,27 @@ impl WinIcon {
             )))
         }
     }
+}
+
+fn remember_owner(
+    path: &Path,
+    window: HWND,
+    delete: impl FnOnce(&NOTIFYICONDATAW),
+) -> lively_common::Result<()> {
+    if let Ok(previous) = JsonStorage::load::<isize>(path) {
+        let previous = HWND(previous as *mut _);
+        // SAFETY: IsWindow checks the token without dereferencing it. Handles can
+        // be reused, so leave it alone if it now refers to a live window.
+        if !previous.is_invalid() && !unsafe { IsWindow(Some(previous)) }.as_bool() {
+            delete(&NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: previous,
+                uID: WinIcon::ID,
+                ..Default::default()
+            });
+        }
+    }
+    JsonStorage::store(path, &(window.0 as isize))
 }
 
 impl NotificationIcon for WinIcon {
@@ -189,6 +222,49 @@ impl Drop for WinIcon {
 mod tests {
     use super::*;
 
+    #[test]
+    fn next_run_removes_only_the_saved_dead_tray_owner() {
+        use windows::core::w;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TrayWindow.json");
+        // SAFETY: a message-only window owned by this test, with no tray registration.
+        let previous = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!(""),
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let current = HWND(7usize as *mut _);
+        remember_owner(&path, previous, |_| panic!("no previous icon")).unwrap();
+        remember_owner(&path, previous, |_| panic!("owner is still live")).unwrap();
+        // SAFETY: destroys only the message-only window this test created.
+        unsafe { DestroyWindow(previous) }.unwrap();
+        let mut called = false;
+        remember_owner(&path, current, |data| {
+            called = true;
+            assert_eq!(data.hWnd, previous);
+            assert_eq!(data.uID, WinIcon::ID);
+            assert_eq!(data.cbSize as usize, size_of::<NOTIFYICONDATAW>());
+        })
+        .unwrap();
+        assert!(called);
+        assert_eq!(
+            JsonStorage::load::<isize>(&path).unwrap(),
+            current.0 as isize
+        );
+    }
     #[test]
     fn picks_the_closest_embedded_image() {
         for (file, size) in [(NORMAL, 16), (NORMAL, 20), (GREY, 32), (GREY, 512)] {
