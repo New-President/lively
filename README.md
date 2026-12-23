@@ -21,7 +21,7 @@ Lively Wallpaper (`lively-rs`) is a Windows x64 Rust rewrite of Lively Wallpaper
 
 ## Install and upgrade
 
-Requires Windows 10 version 1903 (build 18362) or later on x64. Setup checks for Evergreen WebView2 Runtime and runs its bundled bootstrapper only if missing, before touching any older installation. No separate .NET, WindowsAppSDK, or Visual C++ runtime install is needed. Setup defaults to per-user, lets you choose all-users on startup, and adds a current-user Windows startup entry.
+Requires Windows 10 version 1903 (build 18362) or later on x64. Setup checks for Evergreen WebView2 Runtime and downloads and runs Microsoft's bootstrapper only if missing, before touching any older installation. No separate .NET, WindowsAppSDK, or Visual C++ runtime install is needed. Setup defaults to per-user, lets you choose all-users on startup, and adds a current-user Windows startup entry.
 
 [installer/lively.iss](installer/lively.iss) builds two identities:
 

@@ -161,8 +161,8 @@ def preprocess(path,defines):
 
 class Installer(unittest.TestCase):
  upstream=preprocess(ROOT/'src/installer/Script_x64.iss',[])
- release=preprocess(ROOT/'installer/lively.iss',['Release','PackageDir','PrerequisitesDir'])
- side=preprocess(ROOT/'installer/lively.iss',['SideBySide','PackageDir','PrerequisitesDir'])
+ release=preprocess(ROOT/'installer/lively.iss',['Release','PackageDir'])
+ side=preprocess(ROOT/'installer/lively.iss',['SideBySide','PackageDir'])
  def setting(self,lines,name):
   return [l.split('=',1)[1] for l in lines if l.startswith(name+'=')]
  def rows(self,lines,start):
@@ -198,17 +198,10 @@ class Installer(unittest.TestCase):
   with tempfile.TemporaryDirectory(prefix='lively-inno-test-') as temp:
    stage=Path(temp)
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   (stage/'MicrosoftEdgeWebview2Setup.exe').touch()
    result=subprocess.run([compiler,'/Q','/O-','/O'+temp,'/DRelease',
-    '/DPackageDir='+temp,'/DPrerequisitesDir='+temp,str(ROOT/'installer/lively.iss')],
+    '/DPackageDir='+temp,str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-   with (stage/'MicrosoftEdgeWebview2Setup.exe').open('wb') as f:f.truncate(10485761)
-   result=subprocess.run([compiler,'/Q','/O-','/O'+temp,'/DRelease',
-    '/DPackageDir='+temp,'/DPrerequisitesDir='+temp,str(ROOT/'installer/lively.iss')],
-    capture_output=True,text=True,timeout=60)
-   self.assertNotEqual(result.returncode,0)
-   self.assertIn('Supply the Evergreen WebView2 bootstrapper',result.stdout+result.stderr)
  def _iscc(self):
   compiler=shutil.which('ISCC.exe')
   if not compiler and os.environ.get('LOCALAPPDATA'):
@@ -241,9 +234,8 @@ class Installer(unittest.TestCase):
    t=Path(temp);stage=t/'stage';out=t/'out';out2=t/'out2'
    for d in [stage,out,out2]:d.mkdir()
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   (stage/'MicrosoftEdgeWebview2Setup.exe').write_bytes(b'stub')
    r=subprocess.run([compiler,'/Q','/O'+str(out),'/DRelease',
-    '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(ROOT/'installer/lively.iss')],
+    '/DPackageDir='+str(stage),str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
    self.assertEqual(r.returncode,0,r.stdout+r.stderr)
    exe=out/'lively_installer.exe';self.assertTrue(exe.is_file())
@@ -257,7 +249,7 @@ class Installer(unittest.TestCase):
    tmp_iss=t/'mutated.iss'
    tmp_iss.write_text(mutated.replace('..\\src\\installer\\',str(ROOT/'src/installer')+'\\'),encoding='utf-8-sig')
    r2=subprocess.run([compiler,'/Q','/O'+str(out2),'/DRelease',
-    '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(tmp_iss)],
+    '/DPackageDir='+str(stage),str(tmp_iss)],
     capture_output=True,text=True,timeout=60)
    self.assertEqual(r2.returncode,0,r2.stdout+r2.stderr)
    hdr2=self._decompress_inno_setup_header((out2/'lively_installer.exe').read_bytes())
@@ -271,9 +263,8 @@ class Installer(unittest.TestCase):
    t=Path(temp);stage=t/'stage';out=t/'out'
    stage.mkdir();out.mkdir()
    (stage/'Lively.identity').write_text('upstream',encoding='ascii')
-   (stage/'MicrosoftEdgeWebview2Setup.exe').write_bytes(b'stub')
    r=subprocess.run([compiler,'/Q','/O'+str(out),'/DRelease',
-    '/DPackageDir='+str(stage),'/DPrerequisitesDir='+str(stage),str(ROOT/'installer/lively.iss')],
+    '/DPackageDir='+str(stage),str(ROOT/'installer/lively.iss')],
     capture_output=True,text=True,timeout=60)
    self.assertEqual(r.returncode,0,r.stdout+r.stderr)
    produced=[p.name for p in out.iterdir() if p.is_file()]
@@ -282,14 +273,15 @@ class Installer(unittest.TestCase):
   s=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig')
   files=s.split('[Files]')[1].split('[Icons]')[0]
   self.assertNotIn('MicrosoftEdgeWebView2RuntimeInstallerX64.exe',s)
-  self.assertIn('MicrosoftEdgeWebview2Setup.exe',files);self.assertIn('dontcopy noencryption',files)
-  self.assertLess(files.index('MicrosoftEdgeWebview2Setup.exe'),files.index('{#PackageDir}'))
-  self.assertIn('FileSize(PrerequisitesDir + "\\MicrosoftEdgeWebview2Setup.exe") > 10485760',s)
+  self.assertNotIn('Webview2Setup',files,'it is downloaded where it is needed')
   run=s.split('[Run]')[1].split('[Code]')[0];self.assertNotIn('Webview2Setup.exe',run)
   ensure=s.split('function EnsureWebView2(): String;')[1].split('// event fired')[0]
   self.assertRegex(ensure,r'if not WebView2NeedsInstall\(\) then\s+Exit;')
-  self.assertLess(ensure.index('Exit;'),ensure.index('ExtractTemporaryFile('))
+  self.assertLess(ensure.index('Exit;'),ensure.index('DownloadTemporaryFile('))
   self.assertLess(ensure.index('Exit;'),ensure.index('if not Exec('))
+  # The address the interface uses too, Microsoft's own.
+  address=re.search(r'DOWNLOAD_URL: &str = "([^"]+)"',(ROOT/'crates/lively-ui/src/webview.rs').read_text(encoding='utf-8'))[1]
+  self.assertTrue(address.startswith('https://go.microsoft.com/'));self.assertIn("'"+address+"'",ensure)
   self.assertIn("'/silent /install'",ensure);self.assertIn('ewWaitUntilTerminated',ensure)
   self.assertIn('else if WebView2NeedsInstall() then',ensure)
   detect=s.split('function WebView2NeedsInstall(): Boolean;')[1].split('function EnsureWebView2')[0]
