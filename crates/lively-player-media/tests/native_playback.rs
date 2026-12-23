@@ -25,13 +25,17 @@ impl Player {
     }
 
     fn spawn(media: &Path, extra: &[&str]) -> Self {
+        Self::spawn_with(media, extra, &[])
+    }
+
+    fn spawn_with(media: &Path, extra: &[&str], variables: &[(&str, &str)]) -> Self {
         dpi_aware();
         let mut args = vec!["--player", "native", "--path", media.to_str().unwrap()];
         args.extend(["--volume", "0"]);
         args.extend(extra);
         let args: Vec<_> = args.into_iter().map(String::from).collect();
         let binary = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
-        let mut process = PlayerProcess::start(binary, &args, None);
+        let mut process = PlayerProcess::start_with(binary, &args, None, variables);
         let window = process.window();
         place(window, -9999, 0, SIZE.0, SIZE.1);
         Self { process, window }
@@ -472,7 +476,9 @@ fn an_hdr_video_is_left_to_mpv_if_there_is_one() {
     mark_as_hdr(&path);
     let alone = Player::start(&path, &[]);
     alone.close();
-    let mut player = Player::spawn(&path, &["--hdr-by-mpv"]);
+    // Without the FFmpeg library, whose decoder the player's own colour mapping needs.
+    let without = [("LIVELY_FFMPEG", ""), ("LIVELY_FFMPEG_ALWAYS", "")];
+    let mut player = Player::spawn_with(&path, &["--hdr-by-mpv"], &without);
     assert!(!player.process.loaded());
     let errors = player.process.errors();
     assert!(

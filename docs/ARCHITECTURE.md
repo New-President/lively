@@ -135,6 +135,11 @@ unsupported property, a source colour-space hint, or another decoder after a
 native load failure. HDR videos also go to mpv while a screen is in HDR mode, and
 if Lively's FFmpeg library is missing. Online video wallpapers still use mpv or WebView2,
 according to the stream playback setting.
+The player decodes on the graphics card through Windows, and through
+`lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) for
+formats Windows lacks, for HDR, and for videos larger than Full HD, where that
+needs a third to half of the processor time. Without the DLL, Windows decodes
+what it can.
 
 ### lively-desktop
 

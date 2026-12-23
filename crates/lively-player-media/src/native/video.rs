@@ -70,6 +70,15 @@ fn luma(kind: &IMFMediaType) -> Luma {
     }
 }
 
+/// Larger than Full HD. From there on the engine's own way to the graphics card's decoder needs two
+/// to three times the processor time of FFmpeg's (measured with H.264 at 60 pictures a second).
+/// Below, both need the same and the engine needs less memory.
+fn is_large(kind: &IMFMediaType) -> bool {
+    // SAFETY: a query on a live media type.
+    let size = unsafe { kind.GetUINT64(&MF_MT_FRAME_SIZE) }.unwrap_or(0);
+    (size >> 32) * (size & 0xffff_ffff) > 1920 * 1088
+}
+
 impl Video {
     /// `foreign` decodes with FFmpeg.
     pub fn new(
@@ -106,7 +115,8 @@ impl Video {
                 let media = Native::open(path, !hardware_decoding)?;
                 // The engine does not map a high dynamic range well by itself.
                 high_range = media.is_hdr();
-                match high_range.then(|| Foreign::open(path, graphics())) {
+                let better = high_range || hardware_decoding && is_large(&media.kinds()[PICTURE]);
+                match better.then(|| Foreign::open(path, graphics())) {
                     Some(Ok(media)) => {
                         hdr = media.hdr();
                         Box::new(media)
@@ -416,4 +426,29 @@ unsafe fn read(
         height,
         pixels,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_more_than_full_hd_is_large() {
+        for (width, height, large) in [
+            (1280, 720, false),
+            (1920, 1088, false),
+            (1088, 1920, false),
+            (2560, 1440, true),
+            (3840, 2160, true),
+        ] {
+            // SAFETY: plain values set on a new object.
+            let kind = unsafe {
+                let kind = MFCreateMediaType().unwrap();
+                kind.SetUINT64(&MF_MT_FRAME_SIZE, width << 32 | height)
+                    .unwrap();
+                kind
+            };
+            assert_eq!(is_large(&kind), large, "{width}x{height}");
+        }
+    }
 }

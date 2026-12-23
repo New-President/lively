@@ -109,8 +109,9 @@ fn open(
     foreign: bool,
 ) -> Result<Video> {
     // For the tests, which have no other file that both can open.
-    let foreign =
-        foreign || cfg!(debug_assertions) && std::env::var_os("LIVELY_FFMPEG_ALWAYS").is_some();
+    let foreign = foreign
+        || cfg!(debug_assertions)
+            && std::env::var_os("LIVELY_FFMPEG_ALWAYS").is_some_and(|v| !v.is_empty());
     let hardware = options.hardware_decoding;
     Video::new(device, host.queue(), &options.path, hardware, foreign)
 }

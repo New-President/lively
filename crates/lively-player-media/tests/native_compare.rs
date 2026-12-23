@@ -213,6 +213,7 @@ fn compare() {
         ("h264-1080p60", MFVideoFormat_H264, (1920, 1080)),
         ("hevc-1080p60", MFVideoFormat_HEVC, (1920, 1080)),
         ("vp9-1080p60", MFVideoFormat_VP90, (1920, 1080)),
+        ("h264-1440p60", MFVideoFormat_H264, (2560, 1440)),
         ("h264-4k60", MFVideoFormat_H264, (3840, 2160)),
         ("hevc-4k60", MFVideoFormat_HEVC, (3840, 2160)),
     ] {

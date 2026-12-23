@@ -333,8 +333,19 @@ pub struct PlayerProcess {
 impl PlayerProcess {
     /// Start the player binary with these arguments.
     pub fn start(binary: &Path, arguments: &[String], directory: Option<&Path>) -> Self {
+        Self::start_with(binary, arguments, directory, &[])
+    }
+
+    /// The same with environment variables.
+    pub fn start_with(
+        binary: &Path,
+        arguments: &[String],
+        directory: Option<&Path>,
+        variables: &[(&str, &str)],
+    ) -> Self {
         let mut command = Command::new(binary);
         command
+            .envs(variables.iter().copied())
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
