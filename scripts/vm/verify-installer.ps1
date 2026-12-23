@@ -3,7 +3,7 @@
 INST-05 and INST-15: upgrade from the original and from an earlier rewrite, and uninstall while the app runs.
 .DESCRIPTION
 Runs inside the disposable VM only (see run-guest.ps1). Needs lively_installer.exe and upstream.exe
-(the original's 2.2.1.0 installer).
+(the original's 2.2.1.0 installer). With webview-offline.exe among the inputs Setup downloads nothing.
 #>
 param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
 . (Join-Path $PSScriptRoot 'guest-common.ps1')
@@ -12,7 +12,8 @@ $script:Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $script:Data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
 $script:Library = Join-Path $script:Data 'Library'
 $script:Core = $script:Cli = ''
-$name = '{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}_is1'
+# Two closing braces, as both Setups write it: the scripts' AppId is {{...}}, and Inno halves only the opening ones.
+$name = '{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}}_is1'
 $views = [ordered]@{
     user      = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
     machine   = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
@@ -71,6 +72,7 @@ function Assert-Usable {
 }
 
 try {
+    Install-WebViewOffline $InputDirectory
     Start-EventServer
     Invoke-Check 'INST-05' {
         Invoke-Setup 'upstream.exe'

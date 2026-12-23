@@ -216,6 +216,17 @@ function Request-Host {
 function Stop-EdgeUpdate {
     Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c reg add HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate /v UpdateDefault /t REG_DWORD /d 0 /f & taskkill /f /im MicrosoftEdgeUpdate.exe /im MicrosoftEdge_X64*'
 }
+# Setup downloads the WebView2 runtime when it is missing, which can take ten minutes. With
+# webview-offline.exe among the inputs it is there already; verify-clean-setup.ps1 never does this.
+function Install-WebViewOffline {
+    param([string]$InputDirectory)
+    $file = Join-Path $InputDirectory 'webview-offline.exe'
+    $places = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe", "$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe"
+    if (-not (Test-Path -LiteralPath $file) -or (Test-Path -Path $places) -contains $true) { return }
+    Stop-EdgeUpdate
+    $setup = Start-Process -FilePath $file -ArgumentList '/silent /install' -PassThru -Wait
+    $null = Wait-Cond "the WebView2 runtime (its setup ended with $($setup.ExitCode))" { (Test-Path -Path $places) -contains $true } -Seconds 240 -PollMs 1000
+}
 # Install the candidate if it is not there yet, and find its programs.
 function Install-Candidate {
     param([string]$InputDirectory)
@@ -226,6 +237,7 @@ function Install-Candidate {
     $app = & $find
     if (-not $app) {
         Stop-EdgeUpdate
+        Install-WebViewOffline $InputDirectory
         $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH' -PassThru -Wait
         if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
         $app = & $find
@@ -389,7 +401,7 @@ function Write-GuestResults {
     [ordered]@{
         completed_at = [DateTimeOffset]::UtcNow.ToString('o')
         os           = [string](Get-CimInstance Win32_OperatingSystem).Version
-        core_sha256  = $(if (Test-Path $script:Core) { (Get-FileHash $script:Core).Hash.ToLowerInvariant() })
+        core_sha256  = $(if ($script:Core -and (Test-Path -LiteralPath $script:Core)) { (Get-FileHash -LiteralPath $script:Core).Hash.ToLowerInvariant() })
         results      = @($script:Results)
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $script:OutputDirectory 'results.json') -Encoding UTF8
 }

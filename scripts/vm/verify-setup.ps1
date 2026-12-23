@@ -172,7 +172,7 @@ try {
         $sample = Join-Path $script:Data 'Library\wallpapers\mine\note.txt'
         function Install-In {
             param([string]$Language)
-            Stop-Setup; Stop-EdgeUpdate
+            Stop-Setup; Stop-EdgeUpdate; Install-WebViewOffline $InputDirectory
             $setup = Start-Process -FilePath (Join-Path $InputDirectory 'lively_installer.exe') -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH /LANG=$Language" -PassThru -Wait
             if ($setup.ExitCode -ne 0) { throw "Setup in $Language exited with $($setup.ExitCode)" }
             $null = New-Item -ItemType Directory -Path (Split-Path $sample) -Force
