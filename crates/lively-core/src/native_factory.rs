@@ -445,8 +445,7 @@ mod tests {
         };
         use TargetColorspaceHintMode as Mode;
         {
-            let _env =
-                TestEnvGuard::set(&[("LIVELY_MEDIA_PLAYER", &player), ("LIVELY_MPV", &mpv)]);
+            let _env = TestEnvGuard::set(&[("LIVELY_MEDIA_PLAYER", &player), ("LIVELY_MPV", &mpv)]);
             assert_eq!(policy(start(Mode::target)), (Some(mpv.clone()), vec![]));
             assert!(matches!(start(Mode::source), Launch::Mpv(..)));
         }

@@ -176,7 +176,10 @@ mod tests {
                 no_desktop,
             )
         };
-        assert_eq!(picture(LivelyPicturePlayer::mpv, false), Ok(Backend::Native));
+        assert_eq!(
+            picture(LivelyPicturePlayer::mpv, false),
+            Ok(Backend::Native)
+        );
         assert_eq!(picture(LivelyPicturePlayer::wmf, false), Ok(Backend::Wmf));
         assert_eq!(
             picture(LivelyPicturePlayer::winApi, false),

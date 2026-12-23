@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-The interface on Windows 10: UI-09, UI-10, UI-32, UI-36, UI-62, THEME-02, THEME-14, THEME-15, PROP-28, PROP-29.
+The interface on Windows 10: UI-09, UI-10, UI-32, UI-36, UI-62, THEME-02, THEME-15, PROP-28, PROP-29.
 .DESCRIPTION
 Runs inside the disposable VM only (see run-guest.ps1; UI-32 needs -Displays 3). Installs the
 candidate, then uses the installed interface as a person does: real clicks and keys at the places
@@ -351,11 +351,12 @@ try {
         return $folder
     }
     $bright = New-Theme 'bright' 250 220 40; $dark = New-Theme 'dark' 10 30 90
-    Invoke-Check 'THEME-14' {
+    # Mica itself needs Windows 11: sandbox-verify-win11.ps1 checks THEME-14 there.
+    Invoke-Check 'PLAIN-BACKDROP' {
         $light = Get-Backdrop 1 0 ''; $black = Get-Backdrop 2 0 ''
         if ($light.Kinds -ne 1 -or $black.Kinds -ne 1) { throw "The page is not plain: $($light.Kinds) and $($black.Kinds) colours" }
         if (([Collections.Generic.HashSet[int]]$light.Color).Count -gt 2 -or $light.Color[0] -lt 220 -or $black.Color[0] -gt 60) { throw "Light $($light.Color -join ','), dark $($black.Color -join ',')" }
-        throw "Partly shown: plain page without a picture (light $($light.Color -join ','), dark $($black.Color -join ',')). Mica itself needs Windows 11, this is $([Environment]::OSVersion.Version)"
+        "Without a theme the page is plain: light $($light.Color -join ','), dark $($black.Color -join ',')"
     }
     Invoke-Check 'THEME-15' {
         $text = foreach ($theme in 1, 2) {

@@ -84,13 +84,8 @@ fn native_player_receives_absolute_and_relative_seek_through_the_core() {
     let log = file.with_extension("mp4.log");
 
     lively_ipc::runtime().unwrap().block_on(async {
-        let mut core = Core::start_with(
-            &data,
-            "NativeSeek",
-            &[("LIVELY_MEDIA_PLAYER", &fake)],
-            &[],
-        )
-        .await;
+        let mut core =
+            Core::start_with(&data, "NativeSeek", &[("LIVELY_MEDIA_PLAYER", &fake)], &[]).await;
         core.set(&folder, 1).await.unwrap();
         core.command(&["seekwp", "--value", "65", "--monitor", "1"])
             .await

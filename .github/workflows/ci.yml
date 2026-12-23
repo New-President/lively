@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [lively-rs]
+    branches: [lively-rs, own-player]
   pull_request:
     branches: [lively-rs]
 
