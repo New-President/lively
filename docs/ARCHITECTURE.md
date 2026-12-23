@@ -128,7 +128,7 @@ taskbar and startup entry alone. `--data-dir` and `--ipc-pipe` choose the profil
 and pipe. `--no-desktop` alone still uses the default data folder, so always add
 `--data-dir`. `--virtual-displays <json>` and `--persistent-web-profile` need
 `--no-desktop`.
-\`--player native\` uses Lively's own player for local video, GIF and picture wallpapers
+`--player native` uses Lively's own player for local video, GIF and picture wallpapers
 assigned to mpv. The switch applies for this run.
 
 ### lively-desktop
