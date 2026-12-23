@@ -241,6 +241,7 @@ repeat them, except to give a missing reason.
 |---|---|
 | Most built-in wallpapers are downloaded at the first start. Three come with the installer. | The installer is about 32 MB smaller, and an update never carries wallpapers again that the user has. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
+| When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
 | Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
 | A saved WMF or Windows picture player is kept while mpv is missing. Upstream always changes it to mpv. | Without mpv, pictures would not work at all. |
 | A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |
