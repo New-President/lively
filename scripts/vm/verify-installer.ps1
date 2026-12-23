@@ -154,7 +154,7 @@ static class P { static int Main(string[] a) { System.IO.File.WriteAllText(Syste
         if (-not $core.HasExited) { throw 'The core still runs' }
         $null = Wait-Cond 'the players to end' { (Get-Players).Count -eq 0 } -Seconds 20
         $null = Wait-Cond 'an empty app folder' { -not (Test-Path -LiteralPath $app) -or -not (Get-ChildItem -LiteralPath $app -Recurse -File) } -Seconds 20
-        if ((Get-Installed).Count) { throw "Still registered: $((Get-Installed) -join ',')" }
+        if (@(Get-Installed).Count) { throw "Still registered: $((Get-Installed) -join ',')" }
         if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties.Name -contains 'Lively') { throw 'The startup entry is still there' }
         if (-not (Test-Path (Join-Path $script:Mine 'index.html')) -or -not (Test-Path "$script:Data\Settings.json")) { throw 'User data is gone' }
         "Uninstalled while a wallpaper was shown: core and players ended, $files files, the uninstall entry and the startup entry gone; wallpapers and settings kept"
