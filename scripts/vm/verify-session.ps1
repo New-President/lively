@@ -232,6 +232,43 @@ try {
         foreach ($i in 0..($after.Count - 1)) { if (-not (Test-Near $after[$i].Bar.Average $before[$i].Bar.Average 6)) { throw "Was $($before[$i].Bar.Text), is $($after[$i].Bar.Text)" } }
         "After unlocking both taskbars show the theme as before ($($after[0].Bar.Average -join ',')); colours seen on the way: $($seen -join '; ')"
     }
+    # The core waits for Windows to report a change, and looks every ten seconds without one. A pause that
+    # comes sooner was reported, also for a program that runs as administrator. The page tells by itself:
+    # any command to the core would make it look at once.
+    Invoke-Check 'PAUSE-01' {
+        $page = New-PageWallpaper 'pauses' 'rgb(40,90,60)'
+        $info = Get-Content -LiteralPath (Join-Path $page 'LivelyInfo.json') -Raw | ConvertFrom-Json
+        $info.Arguments = '--pause-event true'
+        [IO.File]::WriteAllText((Join-Path $page 'LivelyInfo.json'), ($info | ConvertTo-Json))
+        Add-Content -LiteralPath (Join-Path $page 'index.html') -Encoding UTF8 -Value '<script>function livelyWallpaperPlaybackChanged(v) { send("paused " + JSON.parse(v).IsPaused); }</script>'
+        $null = Start-Lively @{ AppFullscreenPause = 0; ProcessMonitorAlgorithm = 0 }
+        Clear-Events
+        Invoke-Cli @('setwp', '--file', $page)
+        $null = Wait-Cond 'the page' { (Get-Events) -like 'pauses loaded*' } -Seconds 40
+        $text = foreach ($kind in 'ordinary', 'administrator') {
+            foreach ($round in 1..3) {
+                Start-Sleep -Seconds 4
+                Clear-Events
+                $start = @{ FilePath = 'notepad.exe'; WindowStyle = 'Maximized'; PassThru = $true }
+                if ($kind -eq 'administrator') { $start.Verb = 'RunAs' }
+                $note = Start-Process @start
+                $null = Wait-Cond 'the window' { @([Guest]::TopLevel($note.Id, 'Notepad') | Where-Object { [Guest]::IsWindowVisible($_) }).Count } -Seconds 15 -PollMs 20
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                $null = Wait-Cond "the pause behind the $kind window" { (Get-Events) -contains 'pauses paused true' } -Seconds 15 -PollMs 20
+                $paused = $clock.ElapsedMilliseconds
+                Start-Sleep -Seconds 4
+                if ((Get-Events) -contains 'pauses paused false') { throw "Plays on behind the $kind window" }
+                Clear-Events
+                if ($kind -eq 'ordinary') { Stop-Process -Id $note.Id -Force }
+                else { Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c taskkill /f /pid $($note.Id)" }
+                $clock.Restart()
+                $null = Wait-Cond "the page to go on after the $kind window" { (Get-Events) -contains 'pauses paused false' } -Seconds 15 -PollMs 20
+                "$kind $paused/$($clock.ElapsedMilliseconds)"
+                if ([Math]::Max($paused, $clock.ElapsedMilliseconds) -gt 2500) { throw "Too slow with the $kind window: $paused ms to pause, $($clock.ElapsedMilliseconds) ms to go on" }
+            }
+        }
+        "Milliseconds until the page paused behind a maximised window and went on without it: $($text -join ', ')"
+    }
     Invoke-Check 'PAUSE-04' {
         $null = Start-Lively
         Invoke-Cli @('setwp', '--file', $clip)
