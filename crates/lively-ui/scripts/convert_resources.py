@@ -1,15 +1,27 @@
-"""Convert upstream .resw without translating or normalizing resource keys.
+"""Convert upstream .resw without translating or normalizing resource keys, leave out the
+texts of its donation page, and add the texts only this window has (own_texts.json).
 Run from any directory: python crates/lively-ui/scripts/convert_resources.py
 """
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-crate = Path(__file__).resolve().parents[1]
-source = crate.parents[1] / "src/Lively/Lively.UI.WinUI/Strings"
-for resource in sorted(source.glob("*/*.resw")):
+CRATE = Path(__file__).resolve().parents[1]
+SOURCE = CRATE.parents[1] / "src/Lively/Lively.UI.WinUI/Strings"
+LEFT_OUT = {"TextBecomePatreonMember.Content", "TextPatreonMembersThankYou.Text", "TitlePatreon.Text"}
+OWN = json.loads(Path(__file__).with_name("own_texts.json").read_text(encoding="utf-8"))
+
+
+def catalogue(resource):
+    """All texts of one culture, from its Resources.resw."""
     entries = {node.attrib["name"]: node.findtext("value", "")
                for node in ET.parse(resource).getroot().findall("data")}
-    target = crate / "resources" / (resource.parent.name + ".json")
-    target.write_text(json.dumps(entries, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-print(f"Converted {len(list(source.glob('*/*.resw')))} cultures")
+    return {key: text for key, text in entries.items() if key not in LEFT_OUT} | OWN[resource.parent.name]
+
+
+if __name__ == "__main__":
+    sources = sorted(SOURCE.glob("*/*.resw"))
+    for resource in sources:
+        target = CRATE / "resources" / (resource.parent.name + ".json")
+        target.write_text(json.dumps(catalogue(resource), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"Converted {len(sources)} cultures")

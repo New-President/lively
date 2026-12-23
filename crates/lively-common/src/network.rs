@@ -164,8 +164,7 @@ impl HttpDownloadService {
             return Err(Error::Http("response length mismatch".into()));
         }
         temporary.as_file().sync_all()?;
-        temporary.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::storage::replace(temporary, path)
     }
     /// Fetch a JSON response with a 16 MiB limit and BOM tolerance.
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {

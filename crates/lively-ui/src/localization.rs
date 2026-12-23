@@ -269,6 +269,17 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("confirm_cancel", "TextConfirmCancel.Text"),
     ("yes", "TextYes"),
     ("wait", "TextWait.Text"),
+    ("settings", "TitleSettings"),
+    ("mute", "TitleMute"),
+    ("all", "TextAll.Text"),
+    ("no_results", "TextNoResults.Text"),
+    ("more_options", "TextMoreOptions.Text"),
+    ("minimize", "TextMinimize.Text"),
+    ("maximize", "TextMaximize.Text"),
+    ("restore_window", "TextRestoreWindow.Text"),
+    ("sort_by", "TextSortBy.Text"),
+    ("drop_here", "DragDropFile.Text"),
+    ("layout_title", "WallpaperLayout.Header"),
 ];
 
 /// The text of one `TEXTS` key.

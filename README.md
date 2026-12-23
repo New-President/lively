@@ -8,7 +8,7 @@ Lively Wallpaper (`lively-rs`) is a Windows x64 Rust rewrite of Lively Wallpaper
 
 ## Status
 
-- **Parity:** 731 of 788 active rows verified in [docs/PARITY.md](docs/PARITY.md) (`DESK-06` for Windows 7 dropped); 8 automated rows ([docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md)) and 49 manual rows ([docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md)) remain open.
+- **Parity:** 745 of 802 active rows verified in [docs/PARITY.md](docs/PARITY.md) (`DESK-06` for Windows 7 dropped); 8 automated rows ([docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md)) and 49 manual rows ([docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md)) remain open.
 - **Performance:** The comparison against upstream Lively 2.2.1.0 is not measured yet; see [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
 - **Branches:** `lively-rs` is the active rewrite; `old-lively` preserves upstream C# 2.2.1.0 (`core-separation`). The C# source in `src/` stays as the reference until the remaining checks pass.
 
@@ -63,7 +63,7 @@ python -m unittest discover -s installer/tests -p "test_*.py" -v
 - [docs/RUST_BUILD.md](docs/RUST_BUILD.md): Build, staging, installer, MSIX, isolated runs, and tests
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Process model, crates, IPC, and differences from upstream
 - [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md): Done, open items, and known limits
-- [docs/PARITY.md](docs/PARITY.md) and [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md): Parity matrix (731 of 788 active rows verified, 1 dropped) and evidence
+- [docs/PARITY.md](docs/PARITY.md) and [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md): Parity matrix (745 of 802 active rows verified, 1 dropped) and evidence
 - [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md): 8 open automated VM/Sandbox parity rows
 - [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md): 49 open manual parity rows
 - [bench/RESULTS.md](bench/RESULTS.md): Size data and pending runtime comparison

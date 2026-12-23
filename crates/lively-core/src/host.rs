@@ -88,6 +88,7 @@ fn internal(error: impl std::fmt::Display) -> Status {
 }
 
 pub fn run() -> anyhow::Result<()> {
+    lively_common::platform::system::refuse_foreign_dlls();
     // Upstream's manifest. It can only fail when something already chose an awareness.
     // SAFETY: a process-wide setting made before any window exists.
     unsafe {

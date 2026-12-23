@@ -103,6 +103,16 @@ pub fn watch(window: &MainWindow, app: &App) {
         if let (WindowEvent::Focused(active), Some(ui)) = (event, handle.window.upgrade()) {
             ui.set_window_active(*active);
         }
+        if let Some(ui) = handle.window.upgrade() {
+            match event {
+                // Says that the library takes the files, while they are held over it.
+                WindowEvent::HoveredFile(_) => ui.set_dropping(window_library::takes_files(&ui)),
+                WindowEvent::HoveredFileCancelled | WindowEvent::DroppedFile(_) => {
+                    ui.set_dropping(false);
+                }
+                _ => {}
+            }
+        }
         match event {
             WindowEvent::DroppedFile(file) => window_library::dropped(&handle, file.clone()),
             WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
@@ -156,8 +166,22 @@ pub fn show_running(ui: &MainWindow, state: &State) {
     for row in ui.get_tiles().iter() {
         for (index, id) in row.ids.iter().enumerate() {
             row.active.set_row_data(index, is_active(state, &id));
+            row.screens.set_row_data(index, screens(state, &id).into());
         }
     }
+}
+
+/// The numbers of the displays `id` runs on, as "1, 2"; empty when it does not run.
+pub fn screens(state: &State, id: &str) -> String {
+    let numbers: std::collections::BTreeSet<_> = state
+        .running
+        .iter()
+        .filter(|wallpaper| wallpaper.lively_info_path.eq_ignore_ascii_case(id))
+        .filter_map(|wallpaper| wallpaper.screen.as_ref())
+        .map(|screen| screen.index)
+        .collect();
+    let numbers: Vec<_> = numbers.iter().map(i32::to_string).collect();
+    numbers.join(", ")
 }
 
 /// Whether the grid marks `id`: it runs on the display library clicks go to.

@@ -95,6 +95,24 @@ const WIKI_WEB: &str = "https://github.com/rocksdanister/lively/wiki/Web-Guide-I
 const TRANSLATE: &str = "https://rocksdanister.github.io/lively/translation";
 const TASKBAR_ISSUE: &str = "https://github.com/rocksdanister/lively/issues/1569";
 
+/// A heading between the cards.
+pub fn header(label: &str) -> Control {
+    Control {
+        key: String::new(),
+        kind: Kind::Header,
+        label: label.into(),
+        description: String::new(),
+        checked: false,
+        number: 0,
+        value: String::new(),
+        action: String::new(),
+        choices: Vec::new(),
+        index: -1,
+        enabled: true,
+        glyph: String::new(),
+    }
+}
+
 struct Builder<'a> {
     resources: &'a Resources,
     rows: Vec<Control>,
@@ -112,16 +130,7 @@ impl Builder<'_> {
         self.rows.push(Control {
             key: key.into(),
             kind,
-            label,
-            description: String::new(),
-            checked: false,
-            number: 0,
-            value: String::new(),
-            action: String::new(),
-            choices: Vec::new(),
-            index: -1,
-            enabled: true,
-            glyph: String::new(),
+            ..header(&label)
         });
         let index = self.rows.len() - 1;
         &mut self.rows[index]

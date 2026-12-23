@@ -52,6 +52,8 @@ struct State {
     /// The last slider position of a drag, not sent yet.
     live: Option<(String, String)>,
     thumbnails: std::collections::BTreeMap<String, lively_ui::thumbnails::Thumbnail>,
+    /// The pictures of the themes on the General page, by folder; `None` while it is read.
+    theme_pictures: std::collections::BTreeMap<String, Option<lively_ui::thumbnails::Thumbnail>>,
     thumbnail_generation: u64,
     hover: Option<String>,
     animation: Option<Animation>,
@@ -173,6 +175,8 @@ thread_local! {
     static CHANGELOG_VIEW: std::cell::RefCell<Option<lively_ui::changelog_webview::ChangelogWebView>> = const { std::cell::RefCell::new(None) };
     /// Left, top, width and height of the preview area, in logical pixels.
     static PREVIEW_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
+    /// The same of the changelog on the Updates page.
+    static CHANGELOG_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
     static ANIMATOR: slint::Timer = slint::Timer::default();
     static LIVE: slint::Timer = slint::Timer::default();
     static CLOSER: slint::Timer = slint::Timer::default();
@@ -303,6 +307,8 @@ impl App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    lively_common::platform::system::refuse_foreign_dlls();
     if let Ok(paths) = lively_ui::profile_paths(None) {
         lively_ui::install_panic_log(paths.log_dir_ui);
     }
@@ -442,13 +448,18 @@ fn connect(window: &MainWindow, app: &App) {
             }
             refresh_control_panel(&ui, &state);
             refresh_settings(&ui, &state, page.as_str());
-            if page == "Updates" {
+            if ["Updates", "About"].contains(&page.as_str()) {
                 refresh_updates(&ui, &state);
+            }
+            if page == "Updates" {
                 sync_changelog_webview(&ui, &state, &handle);
             } else {
                 close_changelog_webview();
             }
             drop(state);
+            if page == "General" {
+                load_theme_pictures(&handle);
+            }
             if page == "Updates" {
                 handle.send(Command::UpdateStatus);
             }
@@ -465,6 +476,62 @@ fn connect(window: &MainWindow, app: &App) {
             ui.invoke_thumbnail_range(0, 18);
         }
     });
+    let handle = app.clone();
+    window.on_set_filter(move |index| {
+        if let Some(ui) = handle.window.upgrade() {
+            stop_animation(&handle, &ui);
+            let mut state = handle.state();
+            // The first one is "all".
+            state.library.category = (index as usize)
+                .checked_sub(1)
+                .and_then(|index| state.library.categories().into_keys().nth(index));
+            refresh_library(&ui, &state);
+            drop(state);
+            ui.invoke_thumbnail_range(0, 18);
+        }
+    });
+    let handle = app.clone();
+    window.on_set_sort(move |index| {
+        if let Some(ui) = handle.window.upgrade() {
+            stop_animation(&handle, &ui);
+            let mut state = handle.state();
+            state.library.sort = if index == 1 {
+                lively_ui::SortOrder::Author
+            } else {
+                lively_ui::SortOrder::Title
+            };
+            ui.set_sort(index);
+            refresh_library(&ui, &state);
+            drop(state);
+            ui.invoke_thumbnail_range(0, 18);
+        }
+    });
+    let handle = app.clone();
+    window.on_search_settings(move |_| {
+        if let Some(ui) = handle.window.upgrade() {
+            refresh_settings(&ui, &handle.state(), ui.get_page().as_str());
+            load_theme_pictures(&handle);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_page_changed(move || {
+        if weak.upgrade().is_some_and(|ui| ui.get_page() != "Updates") {
+            close_changelog_webview();
+        }
+    });
+    let weak = window.as_weak();
+    window.on_changelog_area(move |left, top, width, height| {
+        CHANGELOG_AREA.set([left, top, width, height]);
+        if let Some(ui) = weak.upgrade() {
+            place_changelog(&ui);
+        }
+    });
+    // Segoe Fluent Icons came with Windows 11; its predecessor has the same code points.
+    if lively_ui::title_bar::windows_build() < 22000 {
+        window
+            .global::<Look>()
+            .set_icon_font("Segoe MDL2 Assets".into());
+    }
     let handle = app.clone();
     window.on_thumbnail_range(move |start, count| load_thumbnails(&handle, start, count));
     let handle = app.clone();
@@ -556,6 +623,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             stop_animation(app, ui);
             let mut state = app.state();
             state.library.entries = entries;
+            ui.set_library_loaded(true);
             refresh_library(ui, &state);
             window_gallery::library_changed(ui, &state);
             record_library_ready(state.library.entries.len(), warnings.len());
@@ -815,6 +883,9 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
             .map_or_else(slint::Image::default, ui_model::image),
     );
     ui.set_update_banner(state.settings.is_updated_notify);
+    ui.global::<Look>().set_motion(
+        state.settings.ui_mode.0 == UI_MODE_NORMAL && lively_ui::shell::animations_enabled(),
+    );
     if ui.get_page() != "Customise" {
         let saved = state
             .settings
@@ -850,6 +921,9 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
         stop_animation(app, ui);
     }
     window_screensaver::refresh(app);
+    if ui.get_page() == "General" {
+        load_theme_pictures(app);
+    }
     window_gallery::start(app);
     maybe_open_tray_widget_customise(app, ui);
     if let (true, Some(root)) = (rescan, root) {
@@ -1029,9 +1103,63 @@ fn refresh_settings(ui: &MainWindow, state: &State, page: &str) {
             .resources
             .as_ref()
             .map_or_else(ModelRc::default, |resources| {
-                ui_model::setting_rows(&state.settings, page, resources, &state.context)
+                ui_model::setting_rows(
+                    &state.settings,
+                    page,
+                    &ui.get_settings_query(),
+                    resources,
+                    &state.context,
+                    |folder| {
+                        state
+                            .theme_pictures
+                            .get(folder)
+                            .and_then(Option::as_ref)
+                            .map_or_else(slint::Image::default, ui_model::image)
+                    },
+                )
             }),
     );
+}
+
+/// Read the pictures of the themes that were not read yet, for the tiles on the General page.
+fn load_theme_pictures(app: &App) {
+    let wanted: Vec<_> = {
+        let mut state = app.state();
+        let wanted: Vec<_> = state
+            .context
+            .themes
+            .iter()
+            .filter_map(|theme| {
+                let folder = theme.directory.to_string_lossy().into_owned();
+                let picture = theme.picture.as_ref()?.to_string_lossy().into_owned();
+                (!state.theme_pictures.contains_key(&folder)).then_some((folder, picture))
+            })
+            .collect();
+        for (folder, _) in &wanted {
+            state.theme_pictures.insert(folder.clone(), None);
+        }
+        wanted
+    };
+    if wanted.is_empty() {
+        return;
+    }
+    let handle = app.clone();
+    let window = app.window.clone();
+    // A picture that cannot be read leaves its tile with the icon.
+    let _ = app.queue.send(Command::Thumbnails(wanted), move |result| {
+        let _ = window.upgrade_in_event_loop(move |ui| {
+            if let Ok(Reply::Thumbnails { images, .. }) = result {
+                let mut state = handle.state();
+                for (folder, image) in images {
+                    state.theme_pictures.insert(folder, Some(image));
+                }
+                let page = ui.get_page();
+                if lively_ui::settings_controls::PAGES.contains(&page.as_str()) {
+                    refresh_settings(&ui, &state, &page);
+                }
+            }
+        });
+    });
 }
 
 fn refresh_apps(ui: &MainWindow, state: &State) {
@@ -1616,9 +1744,10 @@ fn perform(app: &App, action: &str, id: &str) {
             return;
         }
         "whats-new" => {
+            drop(state);
             ui.set_page("Updates".into());
-            ui.set_settings(ModelRc::default());
-            None
+            ui.invoke_navigate("Updates".into());
+            return;
         }
         "stop" => Some(Command::CloseAll),
         _ => {
@@ -1747,14 +1876,22 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
             lively_ui::webview::ChangelogWebViewConfig::upstream(),
             opener,
         ) {
-            let scale = ui.window().scale_factor();
-            let size = ui.window().size();
-            let left = (224.0 * scale).round() as i32;
-            let top = ((180.0 + ui.get_strip()) * scale).round() as i32;
-            let width = (size.width as i32 - left - (24.0 * scale).round() as i32).max(1);
-            let height = (size.height as i32 - top - (24.0 * scale).round() as i32).max(1);
-            let _ = view.set_bounds(left, top, width, height);
             *guard = Some(view);
+        }
+    });
+    place_changelog(ui);
+}
+
+/// Lay the changelog over the area the page keeps free for it.
+#[cfg(windows)]
+fn place_changelog(ui: &MainWindow) {
+    CHANGELOG_VIEW.with(|slot| {
+        if let Some(view) = slot.borrow().as_ref() {
+            let scale = ui.window().scale_factor();
+            let [left, top, width, height] = CHANGELOG_AREA
+                .get()
+                .map(|value| (value * scale).round() as i32);
+            let _ = view.set_bounds(left, top, width.max(1), height.max(1));
         }
     });
 }
@@ -1800,8 +1937,15 @@ fn own_title_bar(ui: &MainWindow) {
         dark,
         background: if dark { 0x1c_1c1c } else { 0xfa_fafa },
     };
-    let backdrop = title_bar::prepare(colors, move |backdrop| {
-        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_backdrop(backdrop as i32));
+    let backdrop = title_bar::prepare(colors, move |event| {
+        let _ = weak.upgrade_in_event_loop(move |ui| match event {
+            title_bar::Event::Backdrop(backdrop) => ui.set_backdrop(backdrop as i32),
+            title_bar::Event::Buttons { hot, down } => {
+                ui.set_caption_hot(hot);
+                ui.set_caption_down(down);
+            }
+            title_bar::Event::Maximized(maximized) => ui.set_window_maximized(maximized),
+        });
     });
     ui.set_backdrop(backdrop as i32);
     // THEME-02: the caption follows the theme, also when that is the system's.
@@ -1814,6 +1958,14 @@ fn own_title_bar(ui: &MainWindow) {
             });
         }
     });
+    let weak = ui.as_weak();
+    ui.on_search_moved(move || {
+        if let Some(ui) = weak.upgrade() {
+            title_bar::set_search(ui.get_search_left(), ui.get_search_width());
+        }
+    });
+    ui.invoke_search_moved();
+    ui.on_caption(title_bar::press);
 }
 
 /// UI-03: restore saved main-window bounds from `<data_root>/ui_bounds.json`.
@@ -2192,7 +2344,10 @@ fn escape(app: &App) {
         preview_decision(app, false);
     } else if ui.get_page() == "Choose application" {
         ui.invoke_activate("apps:cancel".into());
+    } else if ui.get_page() == "Customise" {
+        ui.invoke_action("customise-back".into(), "".into());
     } else {
+        app.state().pending_program = None;
         ui.set_page("Library".into());
         ui.invoke_navigate("Library".into());
     }
@@ -2636,10 +2791,26 @@ fn refresh_library(ui: &MainWindow, state: &State) {
     let placeholders = window_gallery::placeholders(state);
     let mut entries: Vec<&lively_ui::LibraryEntry> = placeholders.iter().collect();
     entries.extend(state.library.filtered());
+    refresh_filters(ui, state);
+    let kind = |entry: &lively_ui::LibraryEntry| match &state.resources {
+        Some(resources) if !entry.id.starts_with("gallery:") => {
+            resources.get(lively_ui::Category::of(entry.kind).resource())
+        }
+        _ => "",
+    };
+    let texts = |entries: &[&lively_ui::LibraryEntry],
+                 text: &dyn Fn(&lively_ui::LibraryEntry) -> slint::SharedString| {
+        ModelRc::new(VecModel::from(
+            entries.iter().map(|entry| text(entry)).collect::<Vec<_>>(),
+        ))
+    };
     ui.set_tiles(ModelRc::new(VecModel::from(
         entries
             .chunks(state.columns.max(1))
             .map(|entries| TileRow {
+                notes: texts(entries, &|e| lively_ui::note(e).into()),
+                kinds: texts(entries, &|e| kind(e).into()),
+                screens: texts(entries, &|e| window_events::screens(state, &e.id).into()),
                 images: ModelRc::new(VecModel::from(
                     entries
                         .iter()
@@ -2685,6 +2856,32 @@ fn refresh_library(ui: &MainWindow, state: &State) {
             })
             .collect::<Vec<_>>(),
     )));
+}
+
+/// The kinds of wallpaper to choose from, with "all" first. One kind alone is no choice.
+fn refresh_filters(ui: &MainWindow, state: &State) {
+    let found = state.library.categories();
+    let mut rows = Vec::new();
+    if found.len() > 1 {
+        rows.push(FilterRow {
+            label: state.text("TextAll.Text").into(),
+            count: state.library.entries.len() as i32,
+        });
+        rows.extend(found.iter().map(|(category, count)| FilterRow {
+            label: state.text(category.resource()).into(),
+            count: *count as i32,
+        }));
+    }
+    let chosen = state
+        .library
+        .category
+        .and_then(|category| found.keys().position(|other| *other == category))
+        .map_or(0, |index| index as i32 + 1);
+    ui.set_filter(chosen);
+    // The chips keep the keyboard's place while nothing about them changes.
+    if !ui.get_filters().iter().eq(rows.iter().cloned()) {
+        ui.set_filters(ModelRc::new(VecModel::from(rows)));
+    }
 }
 
 fn refresh_thumbnail_images(ui: &MainWindow, state: &State) {
@@ -3044,6 +3241,7 @@ mod command_integration {
     #[cfg(windows)]
     fn in_own_process(name: &str) -> bool {
         if std::env::var("LIVELY_UI_WINDOW_PROBE").as_deref() == Ok(name) {
+            lively_common::platform::system::refuse_foreign_dlls();
             return true;
         }
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -3070,6 +3268,7 @@ mod command_integration {
     #[cfg(windows)]
     fn in_own_main_thread(name: &str) -> bool {
         if std::env::var("LIVELY_UI_WINDOW_PROBE").as_deref() == Ok(name) {
+            lively_common::platform::system::refuse_foreign_dlls();
             return true;
         }
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -3096,6 +3295,8 @@ mod command_integration {
     mod look;
     #[path = "../../tests/mock_gallery/mod.rs"]
     mod mock_gallery;
+    #[path = "../window_page_tests.rs"]
+    mod pages;
 
     // SET-39: reduced motion keeps cards still; normal mode plays the preview.
     #[test]
@@ -3243,13 +3444,13 @@ mod command_integration {
             placeholder()
         );
         apply_core_command(window, CoreCommand::Busy(true));
-        harness.click(320., 240.);
+        harness.click(150., 240.);
         assert!(
             !window_gallery::selected(&app.state(), "gallery:w1"),
             "the busy overlay blocks tile clicks"
         );
         apply_core_command(window, CoreCommand::Busy(false));
-        harness.click(320., 240.);
+        harness.click(150., 240.);
         assert!(
             window_gallery::selected(&app.state(), "gallery:w1"),
             "clicking the downloading tile selects it"
@@ -8343,15 +8544,17 @@ mod command_integration {
             while !stop_clone.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // It inherits the listener's mode, and the browser also opens
+                        // connections in advance that carry no request.
+                        stream.set_nonblocking(false).unwrap();
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                         let mut buf = [0u8; 4096];
-                        if let Ok(n) = stream.read(&mut buf)
-                            && n > 0
-                        {
-                            let req = String::from_utf8_lossy(&buf[..n]);
-                            if let Some(first) = req.lines().next() {
-                                req_clone.lock().unwrap().push(first.to_owned());
-                            }
+                        let Ok(read @ 1..) = stream.read(&mut buf) else {
+                            continue;
+                        };
+                        let request = String::from_utf8_lossy(&buf[..read]);
+                        if let Some(first) = request.lines().next() {
+                            req_clone.lock().unwrap().push(first.to_owned());
                         }
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

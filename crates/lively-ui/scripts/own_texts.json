@@ -1,0 +1,425 @@
+{
+ "af-ZA": {
+  "TextAll.Text": "Alles",
+  "TextNoResults.Text": "Geen muurpapiere gevind nie",
+  "TextMoreOptions.Text": "Meer opsies",
+  "TextMinimize.Text": "Minimaliseer",
+  "TextMaximize.Text": "Maksimaliseer",
+  "TextRestoreWindow.Text": "Herstel",
+  "TextSortBy.Text": "Sorteer volgens"
+ },
+ "ar-AE": {
+  "TextAll.Text": "الكل",
+  "TextNoResults.Text": "لم يتم العثور على خلفيات",
+  "TextMoreOptions.Text": "المزيد من الخيارات",
+  "TextMinimize.Text": "تصغير",
+  "TextMaximize.Text": "تكبير",
+  "TextRestoreWindow.Text": "استعادة",
+  "TextSortBy.Text": "فرز حسب"
+ },
+ "az-Latn": {
+  "TextAll.Text": "Hamısı",
+  "TextNoResults.Text": "Heç bir divar kağızı tapılmadı",
+  "TextMoreOptions.Text": "Daha çox seçim",
+  "TextMinimize.Text": "Kiçilt",
+  "TextMaximize.Text": "Böyüt",
+  "TextRestoreWindow.Text": "Bərpa et",
+  "TextSortBy.Text": "Sırala"
+ },
+ "be-BY": {
+  "TextAll.Text": "Усе",
+  "TextNoResults.Text": "Шпалеры не знойдзены",
+  "TextMoreOptions.Text": "Дадатковыя параметры",
+  "TextMinimize.Text": "Згарнуць",
+  "TextMaximize.Text": "Разгарнуць",
+  "TextRestoreWindow.Text": "Аднавіць",
+  "TextSortBy.Text": "Сартаваць па"
+ },
+ "bg-BG": {
+  "TextAll.Text": "Всички",
+  "TextNoResults.Text": "Не са намерени тапети",
+  "TextMoreOptions.Text": "Още опции",
+  "TextMinimize.Text": "Минимизиране",
+  "TextMaximize.Text": "Максимизиране",
+  "TextRestoreWindow.Text": "Възстановяване",
+  "TextSortBy.Text": "Сортиране по"
+ },
+ "bn-BD": {
+  "TextAll.Text": "সব",
+  "TextNoResults.Text": "কোনো ওয়ালপেপার পাওয়া যায়নি",
+  "TextMoreOptions.Text": "আরও বিকল্প",
+  "TextMinimize.Text": "ছোট করুন",
+  "TextMaximize.Text": "বড় করুন",
+  "TextRestoreWindow.Text": "পুনরুদ্ধার করুন",
+  "TextSortBy.Text": "সাজান"
+ },
+ "ca-ES": {
+  "TextAll.Text": "Tots",
+  "TextNoResults.Text": "No s'ha trobat cap fons de pantalla",
+  "TextMoreOptions.Text": "Més opcions",
+  "TextMinimize.Text": "Minimitza",
+  "TextMaximize.Text": "Maximitza",
+  "TextRestoreWindow.Text": "Restaura",
+  "TextSortBy.Text": "Ordena per"
+ },
+ "cs-CZ": {
+  "TextAll.Text": "Vše",
+  "TextNoResults.Text": "Nebyly nalezeny žádné tapety",
+  "TextMoreOptions.Text": "Další možnosti",
+  "TextMinimize.Text": "Minimalizovat",
+  "TextMaximize.Text": "Maximalizovat",
+  "TextRestoreWindow.Text": "Obnovit",
+  "TextSortBy.Text": "Seřadit podle"
+ },
+ "da-DK": {
+  "TextAll.Text": "Alle",
+  "TextNoResults.Text": "Ingen baggrunde fundet",
+  "TextMoreOptions.Text": "Flere indstillinger",
+  "TextMinimize.Text": "Minimer",
+  "TextMaximize.Text": "Maksimer",
+  "TextRestoreWindow.Text": "Gendan",
+  "TextSortBy.Text": "Sortér efter"
+ },
+ "de-DE": {
+  "TextAll.Text": "Alle",
+  "TextNoResults.Text": "Keine Hintergründe gefunden",
+  "TextMoreOptions.Text": "Weitere Optionen",
+  "TextMinimize.Text": "Minimieren",
+  "TextMaximize.Text": "Maximieren",
+  "TextRestoreWindow.Text": "Wiederherstellen",
+  "TextSortBy.Text": "Sortieren nach"
+ },
+ "el-GR": {
+  "TextAll.Text": "Όλα",
+  "TextNoResults.Text": "Δεν βρέθηκαν ταπετσαρίες",
+  "TextMoreOptions.Text": "Περισσότερες επιλογές",
+  "TextMinimize.Text": "Ελαχιστοποίηση",
+  "TextMaximize.Text": "Μεγιστοποίηση",
+  "TextRestoreWindow.Text": "Επαναφορά",
+  "TextSortBy.Text": "Ταξινόμηση κατά"
+ },
+ "en-US": {
+  "TextAll.Text": "All",
+  "TextNoResults.Text": "No wallpapers found",
+  "TextMoreOptions.Text": "More options",
+  "TextMinimize.Text": "Minimize",
+  "TextMaximize.Text": "Maximize",
+  "TextRestoreWindow.Text": "Restore",
+  "TextSortBy.Text": "Sort by"
+ },
+ "es-ES": {
+  "TextAll.Text": "Todos",
+  "TextNoResults.Text": "No se encontraron fondos de pantalla",
+  "TextMoreOptions.Text": "Más opciones",
+  "TextMinimize.Text": "Minimizar",
+  "TextMaximize.Text": "Maximizar",
+  "TextRestoreWindow.Text": "Restaurar",
+  "TextSortBy.Text": "Ordenar por"
+ },
+ "es-MX": {
+  "TextAll.Text": "Todos",
+  "TextNoResults.Text": "No se encontraron fondos de pantalla",
+  "TextMoreOptions.Text": "Más opciones",
+  "TextMinimize.Text": "Minimizar",
+  "TextMaximize.Text": "Maximizar",
+  "TextRestoreWindow.Text": "Restaurar",
+  "TextSortBy.Text": "Ordenar por"
+ },
+ "fa-IR": {
+  "TextAll.Text": "همه",
+  "TextNoResults.Text": "هیچ پس‌زمینه‌ای پیدا نشد",
+  "TextMoreOptions.Text": "گزینه‌های بیشتر",
+  "TextMinimize.Text": "کوچک کردن",
+  "TextMaximize.Text": "بزرگ کردن",
+  "TextRestoreWindow.Text": "بازیابی",
+  "TextSortBy.Text": "مرتب‌سازی بر اساس"
+ },
+ "fi-FI": {
+  "TextAll.Text": "Kaikki",
+  "TextNoResults.Text": "Taustakuvia ei löytynyt",
+  "TextMoreOptions.Text": "Lisää vaihtoehtoja",
+  "TextMinimize.Text": "Pienennä",
+  "TextMaximize.Text": "Suurenna",
+  "TextRestoreWindow.Text": "Palauta",
+  "TextSortBy.Text": "Lajitteluperuste"
+ },
+ "fil-PH": {
+  "TextAll.Text": "Lahat",
+  "TextNoResults.Text": "Walang nahanap na wallpaper",
+  "TextMoreOptions.Text": "Higit pang mga opsyon",
+  "TextMinimize.Text": "I-minimize",
+  "TextMaximize.Text": "I-maximize",
+  "TextRestoreWindow.Text": "I-restore",
+  "TextSortBy.Text": "Pagbukud-bukurin ayon sa"
+ },
+ "fr-FR": {
+  "TextAll.Text": "Tous",
+  "TextNoResults.Text": "Aucun fond d'écran trouvé",
+  "TextMoreOptions.Text": "Plus d'options",
+  "TextMinimize.Text": "Réduire",
+  "TextMaximize.Text": "Agrandir",
+  "TextRestoreWindow.Text": "Restaurer",
+  "TextSortBy.Text": "Trier par"
+ },
+ "ga-IE": {
+  "TextAll.Text": "Uile",
+  "TextNoResults.Text": "Níor aimsíodh aon chúlbhrat",
+  "TextMoreOptions.Text": "Tuilleadh roghanna",
+  "TextMinimize.Text": "Íoslaghdaigh",
+  "TextMaximize.Text": "Uasmhéadaigh",
+  "TextRestoreWindow.Text": "Athchóirigh",
+  "TextSortBy.Text": "Sórtáil de réir"
+ },
+ "gl-ES": {
+  "TextAll.Text": "Todos",
+  "TextNoResults.Text": "Non se atoparon fondos de pantalla",
+  "TextMoreOptions.Text": "Máis opcións",
+  "TextMinimize.Text": "Minimizar",
+  "TextMaximize.Text": "Maximizar",
+  "TextRestoreWindow.Text": "Restaurar",
+  "TextSortBy.Text": "Ordenar por"
+ },
+ "he-IL": {
+  "TextAll.Text": "הכל",
+  "TextNoResults.Text": "לא נמצאו טפטים",
+  "TextMoreOptions.Text": "אפשרויות נוספות",
+  "TextMinimize.Text": "מזער",
+  "TextMaximize.Text": "הגדל",
+  "TextRestoreWindow.Text": "שחזר",
+  "TextSortBy.Text": "מיין לפי"
+ },
+ "hi-IN": {
+  "TextAll.Text": "सभी",
+  "TextNoResults.Text": "कोई वॉलपेपर नहीं मिला",
+  "TextMoreOptions.Text": "अधिक विकल्प",
+  "TextMinimize.Text": "छोटा करें",
+  "TextMaximize.Text": "बड़ा करें",
+  "TextRestoreWindow.Text": "पुनर्स्थापित करें",
+  "TextSortBy.Text": "क्रमबद्ध करें"
+ },
+ "hu-HU": {
+  "TextAll.Text": "Összes",
+  "TextNoResults.Text": "Nem található háttérkép",
+  "TextMoreOptions.Text": "További lehetőségek",
+  "TextMinimize.Text": "Kis méret",
+  "TextMaximize.Text": "Teljes méret",
+  "TextRestoreWindow.Text": "Előző méret",
+  "TextSortBy.Text": "Rendezés"
+ },
+ "id-ID": {
+  "TextAll.Text": "Semua",
+  "TextNoResults.Text": "Tidak ada wallpaper yang ditemukan",
+  "TextMoreOptions.Text": "Opsi lainnya",
+  "TextMinimize.Text": "Perkecil",
+  "TextMaximize.Text": "Perbesar",
+  "TextRestoreWindow.Text": "Pulihkan",
+  "TextSortBy.Text": "Urutkan menurut"
+ },
+ "it-IT": {
+  "TextAll.Text": "Tutti",
+  "TextNoResults.Text": "Nessuno sfondo trovato",
+  "TextMoreOptions.Text": "Altre opzioni",
+  "TextMinimize.Text": "Riduci a icona",
+  "TextMaximize.Text": "Ingrandisci",
+  "TextRestoreWindow.Text": "Ripristina",
+  "TextSortBy.Text": "Ordina per"
+ },
+ "ja-JP": {
+  "TextAll.Text": "すべて",
+  "TextNoResults.Text": "壁紙が見つかりません",
+  "TextMoreOptions.Text": "その他のオプション",
+  "TextMinimize.Text": "最小化",
+  "TextMaximize.Text": "最大化",
+  "TextRestoreWindow.Text": "元に戻す",
+  "TextSortBy.Text": "並べ替え"
+ },
+ "kk-KZ": {
+  "TextAll.Text": "Барлығы",
+  "TextNoResults.Text": "Тұсқағаздар табылмады",
+  "TextMoreOptions.Text": "Қосымша параметрлер",
+  "TextMinimize.Text": "Кішірейту",
+  "TextMaximize.Text": "Үлкейту",
+  "TextRestoreWindow.Text": "Қалпына келтіру",
+  "TextSortBy.Text": "Сұрыптау"
+ },
+ "ko-KR": {
+  "TextAll.Text": "모두",
+  "TextNoResults.Text": "배경화면을 찾을 수 없습니다",
+  "TextMoreOptions.Text": "추가 옵션",
+  "TextMinimize.Text": "최소화",
+  "TextMaximize.Text": "최대화",
+  "TextRestoreWindow.Text": "이전 크기로 복원",
+  "TextSortBy.Text": "정렬 기준"
+ },
+ "lt-LT": {
+  "TextAll.Text": "Visi",
+  "TextNoResults.Text": "Darbalaukio fonų nerasta",
+  "TextMoreOptions.Text": "Daugiau parinkčių",
+  "TextMinimize.Text": "Sumažinti",
+  "TextMaximize.Text": "Padidinti",
+  "TextRestoreWindow.Text": "Atkurti",
+  "TextSortBy.Text": "Rikiuoti pagal"
+ },
+ "ms-MY": {
+  "TextAll.Text": "Semua",
+  "TextNoResults.Text": "Tiada kertas dinding ditemui",
+  "TextMoreOptions.Text": "Lagi pilihan",
+  "TextMinimize.Text": "Minimumkan",
+  "TextMaximize.Text": "Maksimumkan",
+  "TextRestoreWindow.Text": "Pulihkan",
+  "TextSortBy.Text": "Isih mengikut"
+ },
+ "my-MM": {
+  "TextAll.Text": "အားလုံး",
+  "TextNoResults.Text": "နောက်ခံပုံများ မတွေ့ပါ",
+  "TextMoreOptions.Text": "နောက်ထပ် ရွေးချယ်စရာများ",
+  "TextMinimize.Text": "ချုံ့ရန်",
+  "TextMaximize.Text": "ချဲ့ရန်",
+  "TextRestoreWindow.Text": "မူလအတိုင်း ပြန်ထားရန်",
+  "TextSortBy.Text": "စီရန်"
+ },
+ "nb-NO": {
+  "TextAll.Text": "Alle",
+  "TextNoResults.Text": "Ingen bakgrunner funnet",
+  "TextMoreOptions.Text": "Flere alternativer",
+  "TextMinimize.Text": "Minimer",
+  "TextMaximize.Text": "Maksimer",
+  "TextRestoreWindow.Text": "Gjenopprett",
+  "TextSortBy.Text": "Sorter etter"
+ },
+ "nl-NL": {
+  "TextAll.Text": "Alle",
+  "TextNoResults.Text": "Geen achtergronden gevonden",
+  "TextMoreOptions.Text": "Meer opties",
+  "TextMinimize.Text": "Minimaliseren",
+  "TextMaximize.Text": "Maximaliseren",
+  "TextRestoreWindow.Text": "Vorig formaat",
+  "TextSortBy.Text": "Sorteren op"
+ },
+ "pl-PL": {
+  "TextAll.Text": "Wszystkie",
+  "TextNoResults.Text": "Nie znaleziono tapet",
+  "TextMoreOptions.Text": "Więcej opcji",
+  "TextMinimize.Text": "Minimalizuj",
+  "TextMaximize.Text": "Maksymalizuj",
+  "TextRestoreWindow.Text": "Przywróć",
+  "TextSortBy.Text": "Sortuj według"
+ },
+ "pt-BR": {
+  "TextAll.Text": "Todos",
+  "TextNoResults.Text": "Nenhum plano de fundo encontrado",
+  "TextMoreOptions.Text": "Mais opções",
+  "TextMinimize.Text": "Minimizar",
+  "TextMaximize.Text": "Maximizar",
+  "TextRestoreWindow.Text": "Restaurar",
+  "TextSortBy.Text": "Classificar por"
+ },
+ "pt-PT": {
+  "TextAll.Text": "Todos",
+  "TextNoResults.Text": "Nenhum papel de parede encontrado",
+  "TextMoreOptions.Text": "Mais opções",
+  "TextMinimize.Text": "Minimizar",
+  "TextMaximize.Text": "Maximizar",
+  "TextRestoreWindow.Text": "Restaurar",
+  "TextSortBy.Text": "Ordenar por"
+ },
+ "ro-RO": {
+  "TextAll.Text": "Toate",
+  "TextNoResults.Text": "Nu s-au găsit fundaluri",
+  "TextMoreOptions.Text": "Mai multe opțiuni",
+  "TextMinimize.Text": "Minimizare",
+  "TextMaximize.Text": "Maximizare",
+  "TextRestoreWindow.Text": "Restabilire",
+  "TextSortBy.Text": "Sortare după"
+ },
+ "ru-RU": {
+  "TextAll.Text": "Все",
+  "TextNoResults.Text": "Обои не найдены",
+  "TextMoreOptions.Text": "Дополнительные параметры",
+  "TextMinimize.Text": "Свернуть",
+  "TextMaximize.Text": "Развернуть",
+  "TextRestoreWindow.Text": "Восстановить",
+  "TextSortBy.Text": "Сортировать по"
+ },
+ "sk-SK": {
+  "TextAll.Text": "Všetky",
+  "TextNoResults.Text": "Nenašli sa žiadne pozadia",
+  "TextMoreOptions.Text": "Ďalšie možnosti",
+  "TextMinimize.Text": "Minimalizovať",
+  "TextMaximize.Text": "Maximalizovať",
+  "TextRestoreWindow.Text": "Obnoviť",
+  "TextSortBy.Text": "Zoradiť podľa"
+ },
+ "sr-Cyrl": {
+  "TextAll.Text": "Све",
+  "TextNoResults.Text": "Нема пронађених позадина",
+  "TextMoreOptions.Text": "Више опција",
+  "TextMinimize.Text": "Умањи",
+  "TextMaximize.Text": "Увећај",
+  "TextRestoreWindow.Text": "Врати",
+  "TextSortBy.Text": "Сортирај по"
+ },
+ "sr-Latn": {
+  "TextAll.Text": "Sve",
+  "TextNoResults.Text": "Nema pronađenih pozadina",
+  "TextMoreOptions.Text": "Više opcija",
+  "TextMinimize.Text": "Umanji",
+  "TextMaximize.Text": "Uvećaj",
+  "TextRestoreWindow.Text": "Vrati",
+  "TextSortBy.Text": "Sortiraj po"
+ },
+ "sv-SE": {
+  "TextAll.Text": "Alla",
+  "TextNoResults.Text": "Inga bakgrundsbilder hittades",
+  "TextMoreOptions.Text": "Fler alternativ",
+  "TextMinimize.Text": "Minimera",
+  "TextMaximize.Text": "Maximera",
+  "TextRestoreWindow.Text": "Återställ",
+  "TextSortBy.Text": "Sortera efter"
+ },
+ "tr-TR": {
+  "TextAll.Text": "Tümü",
+  "TextNoResults.Text": "Duvar kağıdı bulunamadı",
+  "TextMoreOptions.Text": "Diğer seçenekler",
+  "TextMinimize.Text": "Simge durumuna küçült",
+  "TextMaximize.Text": "Ekranı kapla",
+  "TextRestoreWindow.Text": "Önceki boyut",
+  "TextSortBy.Text": "Sıralama ölçütü"
+ },
+ "uk-UA": {
+  "TextAll.Text": "Усі",
+  "TextNoResults.Text": "Шпалери не знайдено",
+  "TextMoreOptions.Text": "Інші параметри",
+  "TextMinimize.Text": "Згорнути",
+  "TextMaximize.Text": "Розгорнути",
+  "TextRestoreWindow.Text": "Відновити",
+  "TextSortBy.Text": "Сортувати за"
+ },
+ "vi-VN": {
+  "TextAll.Text": "Tất cả",
+  "TextNoResults.Text": "Không tìm thấy hình nền nào",
+  "TextMoreOptions.Text": "Tùy chọn khác",
+  "TextMinimize.Text": "Thu nhỏ",
+  "TextMaximize.Text": "Phóng to",
+  "TextRestoreWindow.Text": "Khôi phục",
+  "TextSortBy.Text": "Sắp xếp theo"
+ },
+ "zh-CN": {
+  "TextAll.Text": "全部",
+  "TextNoResults.Text": "未找到壁纸",
+  "TextMoreOptions.Text": "更多选项",
+  "TextMinimize.Text": "最小化",
+  "TextMaximize.Text": "最大化",
+  "TextRestoreWindow.Text": "还原",
+  "TextSortBy.Text": "排序方式"
+ },
+ "zh-Hant": {
+  "TextAll.Text": "全部",
+  "TextNoResults.Text": "找不到桌布",
+  "TextMoreOptions.Text": "更多選項",
+  "TextMinimize.Text": "最小化",
+  "TextMaximize.Text": "最大化",
+  "TextRestoreWindow.Text": "還原",
+  "TextSortBy.Text": "排序方式"
+ }
+}

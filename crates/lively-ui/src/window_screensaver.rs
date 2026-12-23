@@ -221,6 +221,7 @@ pub fn stop_picking(app: &App, ui: &MainWindow) {
     app.state().screensaver_picking = false;
     ui.set_screensaver_picking(false);
     if ui.get_page() == "Library" {
+        ui.set_panel_tab(1);
         ui.set_page(PAGE.into());
         refresh(app);
     }

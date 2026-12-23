@@ -1,0 +1,160 @@
+// The two buttons of the top bar that show a state: the control panel with its badge and first
+// tip, and the volume with its flyout.
+import { Button, Slider, Palette } from "std-widgets.slint";
+import { Look, Glyph, Pressable, IconButton } from "parts.slint";
+import { UiText } from "text.slint";
+import { HoverTip } from "tip.slint";
+
+// The first-time tip under the control-panel button (UI-10). Part of the page and not a
+// popup window, so that it takes neither the focus nor a press meant for something else.
+export component Callout inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> close;
+    in property <bool> right-to-left;
+    // Where the beak points, from the left edge.
+    in property <length> beak: 40px;
+    callback closed();
+    width: 300px;
+    height: max(58px, content.preferred-height + 28px);
+    accessible-role: region;
+    accessible-label: root.title;
+    accessible-description: root.text;
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.stroke;
+    border-radius: 8px;
+    Image { source: @image-url("beak.svg"); colorize: Look.stroke; x: root.beak - 8px; y: -8px; width: 16px; height: 8px; }
+    Image { source: @image-url("beak.svg"); colorize: Look.panel; x: root.beak - 8px; y: -7px; width: 16px; height: 8px; }
+    TouchArea { }
+    content := VerticalLayout {
+        x: 14px;
+        y: 14px;
+        width: root.width - 62px;
+        height: self.preferred-height;
+        spacing: 4px;
+        Text { text: root.title; font-weight: 600; wrap: word-wrap; horizontal-alignment: root.right-to-left ? right : left; }
+        Text { text: root.text; wrap: word-wrap; horizontal-alignment: root.right-to-left ? right : left; accessible-live-region: polite; }
+    }
+    IconButton {
+        glyph: "\u{E8BB}";
+        size: 32px;
+        width: self.size;
+        x: root.width - self.width - 8px;
+        y: 10px;
+        label: root.close;
+        clicked => { root.closed(); }
+    }
+}
+
+// Opens the control panel; a badge counts the displays with a wallpaper, and the button hops
+// once when a wallpaper starts (UI-09).
+export component ControlPanelButton inherits Rectangle {
+    in property <UiText> text;
+    in property <int> count;
+    in property <int> hops;
+    in property <bool> enabled: true;
+    callback clicked();
+    // Tells the page where the tip has to point.
+    callback placed(length);
+    property <string> running: root.text.right-to-left
+        ? root.text.active-wallpapers + " " + root.count
+        : root.count + " " + root.text.active-wallpapers;
+    // Only a new hop moves this; nothing is animated afterwards.
+    property <float> hop: root.hops;
+    animate hop { duration: 700ms; }
+    property <length> middle: self.absolute-position.x + self.width / 2;
+    init => { root.placed(root.middle); }
+    changed middle => { root.placed(root.middle); }
+    width: 40px;
+    height: 40px;
+    IconButton {
+        y: -6px * abs(sin(root.hop * 180deg));
+        size: 40px;
+        glyph: "\u{E7F4}";
+        label: root.count > 0 ? root.text.control-panel + ", " + root.running : root.text.control-panel;
+        tip: root.count > 0 ? root.text.control-panel + "\n" + root.running : root.text.control-panel;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        if root.count > 0: Rectangle {
+            x: parent.width - self.width - 1px;
+            y: 2px;
+            width: max(16px, number.preferred-width + 8px);
+            height: 16px;
+            border-radius: 8px;
+            background: Palette.accent-background;
+            number := Text {
+                text: root.count;
+                font-size: 10px;
+                font-weight: 700;
+                color: Palette.accent-foreground;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// The volume of all wallpapers, one press away.
+export component VolumeButton inherits Rectangle {
+    in property <UiText> text;
+    in property <int> volume;
+    in property <bool> enabled: true;
+    callback changed-to(int);
+    // What "mute" gives back.
+    property <int> before: 50;
+    width: 40px;
+    height: 40px;
+    pure function icon(volume: int) -> string {
+        return volume == 0 ? "\u{E74F}" : volume <= 25 ? "\u{E992}" : volume <= 50 ? "\u{E993}" : volume <= 75 ? "\u{E994}" : "\u{E995}";
+    }
+    IconButton {
+        size: 40px;
+        glyph: root.icon(root.volume);
+        label: root.text.volume + ", " + root.volume;
+        tip: root.text.volume + ": " + root.volume;
+        enabled: root.enabled;
+        clicked => { flyout.show(); }
+    }
+    flyout := PopupWindow {
+        x: root.width - 280px;
+        y: root.height + 6px;
+        width: 280px;
+        height: 56px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Look.panel;
+            border-width: 1px;
+            border-color: Look.stroke;
+            border-radius: 8px;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                IconButton {
+                    glyph: root.icon(round(level.value));
+                    label: root.text.mute;
+                    tip: root.text.mute;
+                    checkable: true;
+                    checked: level.value == 0;
+                    clicked => {
+                        if level.value > 0 {
+                            root.before = round(level.value);
+                            root.changed-to(0);
+                        } else {
+                            root.changed-to(root.before);
+                        }
+                    }
+                }
+                level := Slider {
+                    minimum: 0;
+                    maximum: 100;
+                    value: root.volume;
+                    accessible-label: root.text.volume;
+                    released(value) => { root.changed-to(round(value)); }
+                }
+                Text { text: round(level.value); width: 28px; horizontal-alignment: right; vertical-alignment: center; }
+            }
+        }
+    }
+}

@@ -386,6 +386,12 @@ pub fn finish_before_exit(app: &App) {
     }
 }
 
+/// Whether files dropped now would be imported.
+pub fn takes_files(ui: &MainWindow) -> bool {
+    ["Library", "Add wallpaper"].contains(&ui.get_page().as_str())
+        && ui.get_preview_session().is_empty()
+}
+
 /// A file dropped on the window (LIB-15, LIB-16).
 pub fn dropped(app: &App, file: PathBuf) {
     if file.extension().is_none_or(|ext| ext.is_empty()) {
@@ -402,8 +408,7 @@ pub fn dropped(app: &App, file: PathBuf) {
                 let Some(ui) = app.window.upgrade() else {
                     return;
                 };
-                let accepts = ["Library", "Add wallpaper"].contains(&ui.get_page().as_str());
-                if accepts && ui.get_preview_session().is_empty() {
+                if takes_files(&ui) {
                     import_files(&app, &ui, files);
                 }
             },

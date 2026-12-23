@@ -110,7 +110,7 @@ pub fn extract_reader<R: Read + Seek>(
             let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(destination))?;
             std::io::copy(&mut f, &mut temp)?;
             temp.as_file().sync_all()?;
-            temp.persist(target).map_err(|e| e.error)?;
+            crate::storage::replace(temp, &target)?;
         }
         Ok(())
     };
@@ -148,8 +148,7 @@ pub fn create(path: &Path, groups: &[FileData]) -> Result<()> {
         writer.finish()?.flush()?;
     }
     temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    crate::storage::replace(temporary, path)
 }
 /// Archive the contents of each supplied folder, preserving relative subdirectories.
 pub fn create_from_folders(path: &Path, folders: &[PathBuf]) -> Result<()> {

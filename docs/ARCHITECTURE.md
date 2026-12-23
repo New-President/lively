@@ -249,6 +249,12 @@ repeat them, except to give a missing reason.
 | Most built-in wallpapers are downloaded at the first start. Three come with the installer. | The installer is about 32 MB smaller, and an update never carries wallpapers again that the user has. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
+| The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-14` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
+| Updates, Help, About and the themes are in the list of the settings, not in the navigation and an overflow menu. The update badge is on the settings button. | One place instead of three. The top bar keeps what is used daily. |
+| The window draws its own caption buttons from Windows 11 on. Windows still handles the presses, so snap layouts work. | The search box and the buttons share one bar of 48 pixels, and the buttons follow the app's theme. |
+| Subscription and promotion parts of the Store version are left out. | Everything in the app is free. |
+| Core, interface and players refuse DLLs that other programs load through window hooks. | Overlays of audio and graphics tools are such DLLs. That of Nahimic ended the interface now and then with a stack overflow. Programs that Lively starts are not affected. |
+| Saving a file waits up to a second while another program has it open. | A virus scanner that reads a settings file at that moment would otherwise lose the change. |
 | Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
 | A saved WMF or Windows picture player is kept while mpv is missing. Upstream always changes it to mpv. | Without mpv, pictures would not work at all. |
 | A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |

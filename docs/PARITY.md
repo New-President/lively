@@ -72,9 +72,10 @@ the behaviour the rewrite should have and the defect is listed under
 | TASK | Taskbar theming | 15 |
 | L10N | Localisation | 9 |
 | UI | Windows, pages and dialogs | 68 |
+| LOOK | Interface improvements | 14 |
 | PKG | Packaged (MSIX) build | 10 |
 | INST | Installer | 16 |
-| | **Total** | **789** |
+| | **Total** | **803** |
 
 ## Startup, single instance, lifecycle and crash handling (START)
 
@@ -1056,6 +1057,29 @@ Settings effects are in SET rows, library actions in LIB rows and property contr
 | UI-66 | The import preview dialog limits title and author to 100 characters and description to 5000. | `Lively/Views/LibraryPreview.xaml:48-86` | lively-ui | UI test: paste >100-char strings into title/author and >5000-char string into description in import preview; assert lengths clamp to 100 and 5000. | verified |
 | UI-67 | The import preview dialog opens topmost, centred over the UI when visible, else on screen, with taskbar progress during capture. | `Lively/Services/WindowService.cs:58-86` `Lively/Views/LibraryPreview.xaml:24-29` | lively-ui, lively-core | Integration test: start import preview with UI visible and hidden; assert topmost style, centering over UI or screen, and taskbar progress state during capture. | verified |
 | UI-68 | The message, confirm, text-input, wait and progress dialogs used by the flows above show the upstream titles and buttons. | `Lively.UI.WinUI/Services/DialogService.cs:66-128` `Lively.UI.WinUI/Services/DialogService.cs:450-516` | lively-ui | UI test: trigger message, confirm, text-input, wait and progress dialogs across error, project confirm, exe args, channel cancel and first-run tray help flows; assert upstream titles and buttons. | verified |
+
+## Interface improvements (LOOK)
+
+The interface starts from upstream's and improves it. These rows state what the rewrite does
+better on purpose; "Upstream source" says what upstream has instead. Subscription and
+promotion parts of the Store version are left out.
+
+| ID | Behaviour | Upstream source | Target crate | How to verify | Status |
+|---|---|---|---|---|---|
+| LOOK-01 | The library can be narrowed to one kind of wallpaper and ordered by title or author. Each filter shows its count. | No filters, always by title: `Lively.UI.Shared/ViewModels/LibraryViewModel.cs:82` | lively-ui | UI test: click a filter and both orders; assert the tiles, and that a filter without wallpapers falls back to all. | verified |
+| LOOK-02 | Ctrl+F goes to the search box in the title bar; Escape and the cross empty it. | Search box without a shortcut: `Lively.UI.WinUI/Views/MainWindow.xaml:119` | lively-ui | UI test: Ctrl+F, type, Escape, cross; assert the tiles. | verified |
+| LOOK-03 | Arrow keys move between tiles and Enter applies one, as upstream; Delete asks whether to delete it. | No Delete key: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml:42` | lively-ui | UI test: reach a tile with Tab, use the keys; assert the focus ring, the command and the question. | verified |
+| LOOK-04 | Besides upstream's title, description and menu button, a tile shows its kind, the numbers of the displays it runs on, and a Customise button. | None of the three: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml:127` | lively-ui | UI test: run a wallpaper on two displays; assert the numbers, open the menu by its button and choose About. | verified |
+| LOOK-05 | The volume of all wallpapers and mute are in the top bar. | Only in the settings: `Lively.UI.WinUI/Views/Pages/Settings/SettingsGeneralView.xaml` | lively-ui | UI test: mute, unmute, drag; assert the stored volume. | verified |
+| LOOK-06 | Every settings page, Updates, About and Help are in one list, one press from the library. The settings button carries the update badge. | Settings mode without Updates, Help and About, which are in the navigation and an overflow menu: `Lively.UI.WinUI/Views/MainWindow.xaml:303` | lively-ui | UI test: click every entry; assert the page and its rows. | verified |
+| LOOK-07 | The search box finds a setting on any page, and it can be changed in the results. | Searches wallpapers only: `Lively.UI.WinUI/Views/MainWindow.xaml:119` | lively-ui | UI test: search, change a result, leave by the list; assert the rows and the stored value. | verified |
+| LOOK-08 | Themes are chosen by their pictures on the General page; the last tile adds one. | In a dialog of their own: `Lively.UI.WinUI/Views/Pages/AppThemeView.xaml` | lively-ui | UI test: click a theme's picture and the last tile; assert the stored theme and the command. | verified |
+| LOOK-09 | Every dialog has a cross in the same corner, and Escape closes it. The library stays visible behind it but cannot be used. | The way out is a button at the bottom: `Lively.UI.WinUI/Services/DialogService.cs` | lively-ui | UI test: click behind a dialog, then its cross and Escape; assert the page. | verified |
+| LOOK-10 | The control panel shows the arrangements side by side, one press each, and returns to the tab it was left at. | `Lively.UI.WinUI/Views/Pages/ControlPanel/ControlPanelView.xaml` | lively-ui | UI test: click the tabs, the arrangements and Customise; assert the stored value and the tab. | verified |
+| LOOK-11 | A message disappears after 8 seconds, but not while the pointer is on it. | Stays until it is closed: `Lively.UI.WinUI/Views/MainWindow.xaml:325` | lively-ui | UI test with a fake clock: assert when the message goes. | verified |
+| LOOK-12 | Files held over the library or the Add wallpaper dialog are answered with a sign that they can be dropped; other pages do not take them. | The library's sign: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` (`AddFilePanel`) | lively-ui | UI test: assert the sign and the pages that take files. | verified |
+| LOOK-13 | An empty library offers to add a wallpaper. | An empty page: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` | lively-ui | UI test: click the button of the empty library. | verified |
+| LOOK-14 | In the smallest window (700 wide) every button of the top bar stays inside, in languages with long words too. | `Lively.UI.WinUI/Views/MainWindow.xaml:21` | lively-ui | UI test: 700 pixels wide in German, Greek and Russian; click the last button. | verified |
 
 ## Packaged (MSIX) build (PKG)
 

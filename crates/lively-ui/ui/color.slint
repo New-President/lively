@@ -2,6 +2,7 @@
 // a colour field, a hue slider, a hex input and red/green/blue channel inputs. No alpha:
 // upstream switches it off, and the properties store "#RRGGBB".
 import { Button, LineEdit, Palette } from "std-widgets.slint";
+import { Look } from "parts.slint";
 
 export global Hex {
     // "#RRGGBB" to its colour, `transparent` for anything else. Set by Rust, because Slint
@@ -173,9 +174,9 @@ component Flyout inherits Rectangle {
         }
     }
 
-    background: Palette.background;
+    background: Look.panel;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Look.stroke;
     border-radius: 8px;
     // Presses between the controls stay here.
     TouchArea { }

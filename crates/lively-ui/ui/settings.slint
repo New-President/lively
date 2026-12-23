@@ -1,7 +1,9 @@
 // The typed cards of the five settings pages. `kind` follows
 // settings_controls::Kind: 0 toggle, 1 choice, 2 slider, 3 folder, 4 check,
-// 5 action, 6 info, 7 group header.
+// 5 action, 6 info, 7 group header, 8 theme pictures.
 import { Button, CheckBox, ComboBox, Slider, Switch, ScrollView, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, Pressable, IconButton, Segmented } from "parts.slint";
+import { UiText } from "text.slint";
 
 export struct SettingRow {
     key: string,
@@ -13,16 +15,23 @@ export struct SettingRow {
     checked: bool,
     number: int,
     items: [string],
+    // The pictures of `items` (themes).
+    pictures: [image],
     index: int,
     enabled: bool,
     glyph: string,
+    icon: string,
+    // Belongs to the card above it.
+    nested: bool,
+    // Few and short choices, shown side by side.
+    segmented: bool,
 }
 
 export component Card inherits Rectangle {
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Look.stroke;
     border-radius: 6px;
-    background: Palette.alternate-background;
+    background: Look.card;
 }
 
 component Caption inherits VerticalLayout {
@@ -30,13 +39,178 @@ component Caption inherits VerticalLayout {
     in property <string> description;
     horizontal-stretch: 1;
     alignment: center;
-    spacing: 4px;
+    spacing: 3px;
     Text { text: root.title; wrap: word-wrap; }
-    if root.description != "": Text {
-        text: root.description;
-        font-size: 12px;
-        wrap: word-wrap;
-        opacity: 0.75;
+    if root.description != "": Note { text: root.description; }
+}
+
+component ThemeTile inherits Pressable {
+    in property <string> text;
+    in property <image> picture;
+    in property <bool> own-theme;
+    width: 124px;
+    height: 100px;
+    label: root.text;
+    checkable: true;
+    ring: 6px;
+    border-radius: 6px;
+    background: root.hovered ? Look.hover : transparent;
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: 112px;
+        height: 63px;
+        border-radius: 4px;
+        clip: true;
+        background: Look.hover;
+        if root.picture.width == 0: Glyph { text: root.own-theme ? "\u{E8B9}" : "\u{E790}"; font-size: 22px; opacity: 0.6; }
+        if root.picture.width > 0: Image { source: root.picture; image-fit: cover; width: 100%; height: 100%; }
+        Rectangle { border-radius: 4px; border-width: root.checked ? 2px : 1px; border-color: root.checked ? Palette.accent-background : Look.stroke; }
+    }
+    Text { x: 6px; y: 73px; width: 112px; text: root.text; font-size: 12px; overflow: elide; horizontal-alignment: center; accessible-role: none; }
+}
+
+export component SettingCard inherits Card {
+    in property <SettingRow> setting;
+    in property <bool> busy;
+    callback edit(string, string);
+    callback activate(string);
+    property <bool> usable: root.setting.enabled && !root.busy;
+    opacity: root.setting.enabled || root.setting.kind == 3 ? 1 : (root.setting.key == "SelectedAudioOutputDisplay" ? 0.25 : 0.55);
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: root.setting.nested ? 46px : 16px;
+            spacing: 14px;
+            min-height: root.setting.nested ? 48px : 62px;
+            if root.setting.icon != "" && !root.setting.nested: Glyph { text: root.setting.icon; width: 18px; font-size: 18px; }
+            if root.setting.kind == 4: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                CheckBox {
+                    text: root.setting.label;
+                    checked: root.setting.checked;
+                    enabled: root.usable;
+                    accessible-label: root.setting.label;
+                    toggled => { root.edit(root.setting.key, self.checked ? "true" : "false"); }
+                }
+            }
+            if root.setting.kind != 4: Caption {
+                title: root.setting.label;
+                description: root.setting.kind == 3 && root.setting.value != "" ? root.setting.description + "\n" + root.setting.value : root.setting.description;
+            }
+            if root.setting.kind == 0: VerticalLayout {
+                alignment: center;
+                Switch {
+                    checked: root.setting.checked;
+                    enabled: root.usable;
+                    accessible-label: root.setting.label;
+                    toggled => { root.edit(root.setting.key, self.checked ? "true" : "false"); }
+                }
+            }
+            if root.setting.kind == 1 && root.setting.segmented: VerticalLayout {
+                alignment: center;
+                Segmented {
+                    items: root.setting.items;
+                    index: root.setting.index;
+                    enabled: root.usable;
+                    label: root.setting.label;
+                    selected(index) => { root.edit(root.setting.key, "" + index); }
+                }
+            }
+            if root.setting.kind == 1 && !root.setting.segmented: VerticalLayout {
+                alignment: center;
+                ComboBox {
+                    width: 240px;
+                    model: root.setting.items;
+                    current-index: root.setting.index;
+                    enabled: root.usable;
+                    accessible-label: root.setting.label;
+                    selected => { root.edit(root.setting.key, "" + self.current-index); }
+                }
+            }
+            if root.setting.kind == 2: HorizontalLayout {
+                width: 240px;
+                spacing: 8px;
+                if root.setting.glyph != "": Glyph {
+                    text: slider.value == 0 ? "\u{E74F}" : slider.value <= 25 ? "\u{E992}" : slider.value <= 50 ? "\u{E993}" : slider.value <= 75 ? "\u{E994}" : "\u{E995}";
+                    width: 24px;
+                }
+                slider := Slider {
+                    minimum: 0;
+                    maximum: 100;
+                    value: root.setting.number;
+                    enabled: root.usable;
+                    accessible-label: root.setting.label;
+                    released(value) => { root.edit(root.setting.key, "" + round(value)); }
+                }
+                Text {
+                    text: round(slider.value);
+                    width: 28px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+            if root.setting.kind == 3: VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 6px;
+                    IconButton {
+                        glyph: "\u{E838}";
+                        outlined: true;
+                        size: 32px;
+                        label: root.setting.value;
+                        tip: root.setting.value;
+                        clicked => { root.activate(root.setting.key + ":open"); }
+                    }
+                    Button {
+                        text: root.setting.action;
+                        enabled: !root.busy;
+                        accessible-label: root.setting.action + " " + root.setting.label;
+                        clicked => { root.activate(root.setting.key + ":change"); }
+                    }
+                }
+            }
+            if (root.setting.kind == 5 || root.setting.kind == 6) && root.setting.action != "": VerticalLayout {
+                alignment: center;
+                Button {
+                    text: root.setting.action;
+                    enabled: !root.busy;
+                    accessible-label: root.setting.action + " " + root.setting.label;
+                    clicked => { root.activate(root.setting.key); }
+                }
+            }
+        }
+        // The themes as pictures; the last tile adds an own one.
+        if root.setting.kind == 8: Rectangle {
+            property <int> per-line: max(1, floor((self.width - 80px) / 130px));
+            height: ceil((root.setting.items.length + 1) / self.per-line) * 104px + 8px;
+            for item[i] in root.setting.items: ThemeTile {
+                x: 40px + mod(i, parent.per-line) * 130px;
+                y: floor(i / parent.per-line) * 104px;
+                text: item;
+                picture: root.setting.pictures[i];
+                own-theme: i >= 2;
+                checked: root.setting.index == i;
+                enabled: root.usable;
+                clicked => { if !self.checked { root.edit(root.setting.key, "" + i); } }
+            }
+            Pressable {
+                x: 46px + mod(root.setting.items.length, parent.per-line) * 130px;
+                y: 6px + floor(root.setting.items.length / parent.per-line) * 104px;
+                width: 112px;
+                height: 63px;
+                label: root.setting.action;
+                tip: root.setting.action;
+                enabled: root.usable;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Look.stroke;
+                background: self.hovered ? Look.hover : transparent;
+                clicked => { root.activate("theme:open"); }
+                Glyph { text: "\u{E710}"; }
+            }
+        }
     }
 }
 
@@ -44,116 +218,30 @@ export component SettingList inherits ScrollView {
     in property <[SettingRow]> rows;
     in property <bool> busy;
     in property <string> page;
+    in property <UiText> text;
     // Each page starts at its top; edits keep the position.
     changed page => { self.content-y = 0px; }
     callback edit(string, string);
     callback activate(string);
+    horizontal-scrollbar-policy: always-off;
 
     VerticalLayout {
         alignment: start;
-        spacing: 6px;
-        padding-right: 16px;
-        padding-bottom: 8px;
-        for row in root.rows: VerticalLayout {
+        padding-right: 20px;
+        padding-bottom: 20px;
+        // Nothing fits what was searched for.
+        if root.rows.length == 0: Text { text: "–"; font-size: 20px; opacity: 0.6; }
+        for row[i] in root.rows: VerticalLayout {
+            padding-top: row.kind == 7 ? (i == 0 ? 0px : 18px) : row.nested ? 1px : 4px;
             if row.kind == 7: VerticalLayout {
-                padding-top: 12px;
-                padding-bottom: 2px;
+                padding-bottom: 4px;
                 Text { text: row.label; font-weight: 600; wrap: word-wrap; }
             }
-            if row.kind == 4: Card {
-                HorizontalLayout {
-                    padding: 10px;
-                    CheckBox {
-                        text: row.label;
-                        checked: row.checked;
-                        enabled: row.enabled && !root.busy;
-                        accessible-label: row.label;
-                        toggled => { root.edit(row.key, self.checked ? "true" : "false"); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-            }
-            if row.kind != 4 && row.kind != 7: Card {
-                opacity: row.enabled || row.kind == 3 ? 1 : (row.key == "SelectedAudioOutputDisplay" ? 0.25 : 0.55);
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 16px;
-                    min-height: 56px;
-                    Caption {
-                        title: row.label;
-                        description: row.kind == 3 && row.value != "" ? row.description + "\n" + row.value : row.description;
-                    }
-                    if row.kind == 0: VerticalLayout {
-                        alignment: center;
-                        Switch {
-                            checked: row.checked;
-                            enabled: row.enabled && !root.busy;
-                            accessible-label: row.label;
-                            toggled => { root.edit(row.key, self.checked ? "true" : "false"); }
-                        }
-                    }
-                    if row.kind == 1: VerticalLayout {
-                        alignment: center;
-                        ComboBox {
-                            width: 280px;
-                            model: row.items;
-                            current-index: row.index;
-                            enabled: row.enabled && !root.busy;
-                            accessible-label: row.label;
-                            selected => { root.edit(row.key, "" + self.current-index); }
-                        }
-                    }
-                    if row.kind == 2: HorizontalLayout {
-                        width: 270px;
-                        spacing: 8px;
-                        if row.glyph != "": Text {
-                            text: slider.value == 0 ? "\u{E74F}" : slider.value <= 25 ? "\u{E992}" : slider.value <= 50 ? "\u{E993}" : slider.value <= 75 ? "\u{E994}" : "\u{E995}";
-                            font-family: "Segoe Fluent Icons";
-                            width: 24px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        slider := Slider {
-                            minimum: 0;
-                            maximum: 100;
-                            value: row.number;
-                            enabled: row.enabled && !root.busy;
-                            accessible-label: row.label;
-                            released(value) => { root.edit(row.key, "" + round(value)); }
-                        }
-                        Text {
-                            text: round(slider.value);
-                            width: 32px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                        }
-                    }
-                    if row.kind == 3: VerticalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        Button {
-                            text: row.action;
-                            enabled: !root.busy;
-                            accessible-label: row.action + " " + row.label;
-                            clicked => { root.activate(row.key + ":change"); }
-                        }
-                        Button {
-                            icon: @image-url("open.svg");
-                            colorize-icon: true;
-                            accessible-label: row.value;
-                            clicked => { root.activate(row.key + ":open"); }
-                        }
-                    }
-                    if (row.kind == 5 || row.kind == 6) && row.action != "": VerticalLayout {
-                        alignment: center;
-                        Button {
-                            text: row.action;
-                            enabled: !root.busy;
-                            accessible-label: row.action + " " + row.label;
-                            clicked => { root.activate(row.key); }
-                        }
-                    }
-                }
+            if row.kind != 7: SettingCard {
+                setting: row;
+                busy: root.busy;
+                edit(key, value) => { root.edit(key, value); }
+                activate(key) => { root.activate(key); }
             }
         }
     }

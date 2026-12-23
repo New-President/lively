@@ -27,48 +27,44 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
-fn tiles() -> ModelRc<TileRow> {
-    model(
-        (0..4)
-            .map(|row| TileRow {
-                images: model(
-                    (0..3)
-                        .map(|column| {
-                            let mut pixels =
-                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 180);
-                            for (index, pixel) in pixels
-                                .make_mut_bytes()
-                                .as_chunks_mut::<4>()
-                                .0
-                                .iter_mut()
-                                .enumerate()
-                            {
-                                let x = (index % 320 * 255 / 320) as u8;
-                                let y = (index / 320) as u8;
-                                pixel.copy_from_slice(&[
-                                    40 + column * 35,
-                                    70 + y / 2,
-                                    110 + x / 3,
-                                    255,
-                                ]);
-                            }
-                            slint::Image::from_rgba8(pixels)
-                        })
-                        .collect(),
-                ),
-                titles: model(
-                    (0..3)
-                        .map(|i| format!("Wallpaper {}", row * 3 + i + 1).into())
-                        .collect(),
-                ),
-                ids: model(vec!["test".into(); 3]),
-                progress: model(vec![slint::SharedString::default(); 3]),
-                customisable: model(vec![true, false, true]),
-                subscribed: model(vec![false, row == 0, false]),
-                active: model(vec![row == 0, false, false]),
-            })
-            .collect(),
-    )
+/// Twelve wallpapers, `columns` to a row.
+fn tiles(columns: usize) -> ModelRc<TileRow> {
+    let shades = [
+        [[24, 48, 110], [235, 150, 90]],
+        [[10, 60, 60], [120, 200, 150]],
+        [[70, 30, 100], [230, 120, 160]],
+        [[30, 30, 40], [130, 150, 180]],
+        [[110, 40, 30], [250, 190, 100]],
+    ];
+    let items: Vec<usize> = (0..12).collect();
+    let rows = items.chunks(columns).map(|row| {
+        fn cells<T: Clone + 'static>(row: &[usize], cell: impl Fn(usize) -> T) -> ModelRc<T> {
+            model(row.iter().map(|index| cell(*index)).collect())
+        }
+        TileRow {
+            images: cells(row, |i| {
+                let [from, to] = shades[i % shades.len()];
+                gradient(from, to)
+            }),
+            titles: cells(row, |i| format!("Wallpaper {}", i + 1).into()),
+            notes: cells(row, |i| {
+                [
+                    "A calm landscape that follows the time of day",
+                    "Wallpaper author",
+                    "",
+                ][i % 3]
+                    .into()
+            }),
+            kinds: cells(row, |i| ["Video", "Website", "Picture"][i % 3].into()),
+            screens: cells(row, |i| ["1", "2"].get(i).copied().unwrap_or("").into()),
+            ids: cells(row, |i| i.to_string().into()),
+            progress: cells(row, |_| Default::default()),
+            customisable: cells(row, |i| i % 3 != 1),
+            subscribed: cells(row, |i| i == 1),
+            active: cells(row, |i| i == 0),
+        }
+    });
+    model(rows.collect())
 }
 
 /// A picture fixture with hard edges to show the effect of the production blur.
@@ -225,58 +221,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         audio_devices: vec![("speakers".into(), "Speakers (Test Audio Device)".into())],
         default_audio_device: Some("Speakers (Test Audio Device)".into()),
         music_restart_needed: true,
+        themes: ["sunset", "forest"]
+            .map(|name| lively_ui::themes::Theme {
+                directory: name.into(),
+                name: name.into(),
+                description: String::new(),
+                picture: None,
+            })
+            .to_vec(),
         ..Default::default()
     };
 
     // Window size per page: settings pages are tall enough to show every card.
     let pages = [
-        ("Library", 1000, 760, ""),
-        ("General", 1000, 1520, ""),
-        ("Performance", 1000, 1000, ""),
-        ("Wallpaper", 1000, 1360, ""),
-        ("Screensaver", 1000, 900, ""),
-        ("System", 1000, 760, ""),
-        ("Add wallpaper", 1000, 760, ""),
-        ("Control panel", 1000, 760, ""),
+        ("Library", 875, 760, ""),
+        ("General", 875, 1320, ""),
+        ("Performance", 875, 1000, ""),
+        ("Wallpaper", 875, 1360, ""),
+        ("Screensaver", 875, 900, ""),
+        ("System", 875, 760, ""),
+        ("Add wallpaper", 875, 760, ""),
+        ("Control panel", 875, 760, ""),
         // The screensaver tab in custom mode, per screen and span.
-        ("Control panel", 1000, 1000, "-screensaver"),
-        ("Control panel", 1000, 1000, "-screensaver-span"),
-        ("Library", 1000, 760, "-selecting"),
-        ("Choose display", 1000, 760, ""),
-        ("Customise", 1000, 760, ""),
-        ("App rules", 1000, 760, ""),
-        ("App exclusion", 1000, 760, ""),
-        ("Choose application", 1000, 760, ""),
-        ("App exclusion", 760, 480, "-small"),
-        ("Choose application", 760, 480, "-small"),
-        ("Library preview", 1000, 760, ""),
-        ("App rules", 760, 480, "-small"),
-        ("Library preview", 760, 480, "-small"),
-        ("Details", 1000, 760, ""),
-        ("Details", 760, 480, "-small"),
-        ("Launch options", 1000, 760, ""),
+        ("Control panel", 875, 1000, "-screensaver"),
+        ("Control panel", 875, 1000, "-screensaver-span"),
+        ("Library", 875, 760, "-selecting"),
+        ("Choose display", 875, 760, ""),
+        ("Customise", 875, 760, ""),
+        ("App rules", 875, 760, ""),
+        ("App exclusion", 875, 760, ""),
+        ("Choose application", 875, 760, ""),
+        ("App exclusion", 700, 700, "-small"),
+        ("Choose application", 700, 700, "-small"),
+        ("Library preview", 875, 760, ""),
+        ("App rules", 700, 700, "-small"),
+        ("Library preview", 700, 700, "-small"),
+        ("Details", 875, 760, ""),
+        ("Details", 700, 700, "-small"),
+        ("Launch options", 875, 760, ""),
         // The error, runtime and import bars over the grid.
-        ("Library", 1000, 760, "-bars"),
-        ("Library", 760, 480, "-bars-small"),
-        ("Library", 760, 480, "-small"),
-        ("Confirm delete", 1000, 760, ""),
-        ("Confirm delete", 760, 480, "-external"),
-        ("Updates", 1000, 760, ""),
-        ("Gallery", 1000, 760, ""),
-        ("About", 1000, 760, ""),
-        ("Help", 1000, 760, ""),
-        ("Share", 1000, 760, ""),
+        ("Library", 875, 760, "-bars"),
+        ("Library", 700, 700, "-bars-small"),
+        ("Library", 700, 700, "-small"),
+        ("Confirm delete", 875, 760, ""),
+        ("Confirm delete", 700, 700, "-external"),
+        ("Updates", 875, 760, ""),
+        ("Gallery", 875, 760, ""),
+        ("About", 875, 760, ""),
+        ("Help", 875, 760, ""),
+        ("Share", 875, 760, ""),
         // The minimum window size.
-        ("Wallpaper", 760, 480, "-small"),
-        ("Control panel", 760, 480, "-small"),
-        ("Control panel", 760, 480, "-screensaver-small"),
+        ("Wallpaper", 700, 700, "-small"),
+        ("Control panel", 700, 700, "-small"),
+        ("Control panel", 700, 700, "-screensaver-small"),
         // The first-time tip, and the open colour picker.
-        ("Library", 1000, 760, "-tip"),
-        ("Customise", 1000, 900, "-color"),
-        ("Library", 1000, 760, "-frame"),
+        ("Library", 875, 760, "-tip"),
+        ("Customise", 875, 900, "-color"),
+        // Windows' own title bar, before Windows 11.
+        ("Library", 875, 760, "-native"),
+        ("Library", 875, 760, "-empty"),
+        ("Library", 875, 760, "-search"),
+        ("Library", 875, 760, "-drop"),
+        ("Library", 1600, 900, "-wide"),
+        ("General", 875, 760, "-search"),
+        ("Create wallpaper", 875, 760, ""),
+        ("Depth wallpaper", 875, 760, ""),
+        ("Customise", 375, 580, "-tray"),
         // A picture theme behind a busy and a sparse page.
-        ("General", 1000, 760, "-theme"),
-        ("Library", 1000, 760, "-theme"),
+        ("General", 875, 760, "-theme"),
+        ("Library", 875, 760, "-theme"),
     ];
     let theme_picture = theme_picture()?;
     for (theme, name) in [(1, "light"), (2, "dark")] {
@@ -297,7 +310,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window.set_wallpaper_aspect(4480. / 1440.);
             window.set_wallpaper_selectable(true);
             window.set_displays(model(vec!["Display 1".into(), "Display 2".into()]));
-            window.set_tiles(tiles());
+            if suffix != "-empty" {
+                window.set_tiles(tiles((width as usize - 28) / 232));
+                window.set_filters(model(
+                    [("All", 12), ("Video", 4), ("Website", 4), ("Picture", 4)]
+                        .map(|(label, count)| FilterRow {
+                            label: label.into(),
+                            count,
+                        })
+                        .to_vec(),
+                ));
+            }
+            window.set_library_loaded(true);
+            window.set_dropping(suffix == "-drop");
+            window.set_tray_widget(suffix == "-tray");
+            window.set_picture_selected(true);
+            window.set_depth_installed(true);
+            window.set_depth_picture(gradient([20, 60, 140], [230, 150, 60]));
+            window.set_window_maximized(suffix == "-wide");
+            window.set_update_version_text("v2.2.1".into());
+            window.set_update_status_text("Update available (v2.3.0)".into());
+            window.set_update_can_install(true);
+            window.set_audio_volume(60);
             window.set_controls(properties());
             window.set_rules(model(vec![
                 "notepad".into(),
@@ -333,6 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 window.set_preview_source_folder(r"C:\Users\Example\Projects\Landscape".into());
             }
             if suffix.starts_with("-screensaver") {
+                window.set_panel_tab(1);
                 let span = suffix.contains("span");
                 let arrangement = if span {
                     lively_models::WallpaperArrangement::span
@@ -348,7 +383,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             window.set_screensaver_picking(suffix == "-selecting");
             window.set_theme(theme);
-            if matches!(suffix, "-frame" | "-theme" | "-tip" | "-color") {
+            if suffix != "-native" {
                 window.set_backdrop(1);
             }
             if suffix == "-theme" {
@@ -380,8 +415,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 window.set_import_label("a-long-wallpaper-package-name.zip (2/5)".into());
                 window.set_import_fraction(0.4);
             }
+            if suffix == "-search" {
+                let query = if page == "Library" { "land" } else { "pause" };
+                window.set_library_query(query.into());
+                window.set_settings_query(query.into());
+            }
             window.set_settings(ui_model::setting_rows(
-                &settings, page, &resources, &context,
+                &settings,
+                page,
+                &window.get_settings_query(),
+                &resources,
+                &context,
+                |folder| match folder {
+                    "sunset" => gradient([200, 60, 90], [250, 190, 90]),
+                    "forest" => gradient([10, 60, 40], [120, 190, 110]),
+                    _ => Default::default(),
+                },
             ));
             window.show()?;
             slint::platform::update_timers_and_animations();
