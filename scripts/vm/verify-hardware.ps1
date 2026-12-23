@@ -479,6 +479,9 @@ try {
         if ($script:Results | Where-Object status -eq 'FAIL') {
             Get-Content -LiteralPath "$env:windir\inf\setupapi.dev.log" -Tail 200 -ErrorAction SilentlyContinue |
                 Set-Content -LiteralPath (Join-Path $OutputDirectory 'setupapi-tail.log')
+            # Kernel-PnP and the driver frameworks say here why a driver did not start.
+            Get-WinEvent -LogName System -MaxEvents 200 -ErrorAction SilentlyContinue |
+                Format-List TimeCreated, ProviderName, Id, Message | Out-File -LiteralPath (Join-Path $OutputDirectory 'system-events.log') -Width 400
         }
         Write-GuestResults
     }
