@@ -50,7 +50,7 @@ public static class Wizard {
         var h = (IntPtr)long.Parse(handle); Send(h, 0x14E, (IntPtr)index, IntPtr.Zero);
         Send(GetParent(h), 0x111, (IntPtr)(GetDlgCtrlID(h) & 0xffff | 1 << 16), h);
     }
-    /// The icon Explorer shows for a file, without the arrow of a shortcut.
+    /// The icon Explorer shows for a file, with the arrow of a shortcut.
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct FileInfo { public IntPtr Icon; public int Index; public uint Attributes; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string Type; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfoW(string p, uint a, ref FileInfo i, int n, uint f);
     public static IntPtr IconOf(string path) { var i = new FileInfo(); SHGetFileInfoW(path, 0, ref i, Marshal.SizeOf(typeof(FileInfo)), 0x100); return i.Icon; }
@@ -95,7 +95,7 @@ function Get-Pages {
     Stop-Setup
     $null = Start-Process -FilePath (Join-Path $InputDirectory $Setup) -ArgumentList "/CURRENTUSER /LANG=$Language" -PassThru
     $window = Find-Window 'TWizardForm'
-    $pages = [Collections.Generic.List[object]]::new()
+    $pages = [Collections.Generic.List[object]]::new(); $next = $null
     foreach ($step in 0..9) {
         Start-Sleep -Milliseconds 700
         $controls = @(Get-Controls $window)
@@ -109,8 +109,10 @@ function Get-Pages {
         $accept = @($controls | Where-Object { $_.Class -eq 'TNewRadioButton' })
         # The licence page: accept, which enables Next.
         if ($accept.Count -eq 2) { [Wizard]::Click($accept[0].Handle); Start-Sleep -Milliseconds 400; $controls = @(Get-Controls $window) }
-        # On the last page the button installs: it is the only one that names no next page.
-        $forward = @($controls | Where-Object { $_.Class -eq 'TNewButton' -and $_.Enabled -and $_.Text -match '>|&[^>]*$' -and $_.Text -notmatch '<' } | Where-Object { $_.Text -match '>' })
+        # Newer versions of Inno Setup write "Next" without a ">". On the first page it is the left one of the
+        # two buttons; on the last page the button installs and has another name.
+        if (-not $next) { $next = @($controls | Where-Object { $_.Class -eq 'TNewButton' -and $_.Enabled -and $_.Text } | Sort-Object { [Guest]::RectOf([IntPtr][long]$_.Handle).Left })[0].Text }
+        $forward = @($controls | Where-Object { $_.Class -eq 'TNewButton' -and $_.Enabled -and $_.Text -eq $next })
         if (-not $forward.Count) { break }
         [Wizard]::Click($forward[0].Handle)
     }
@@ -165,7 +167,9 @@ try {
             $null = Save-Window $dialog "languages-$setup"
             , @([Wizard]::Items($combo.Handle))
         }
-        if (($lists[0] -join '|') -ne ($lists[1] -join '|')) { throw "Offered: $($lists[0] -join ', '). The original: $($lists[1] -join ', ')" }
+        # Inno Setup's own list writes the Hebrew name with vowel points since a newer version.
+        $names = @($lists | ForEach-Object { ($_ -join '|') -replace '[\u0591-\u05C7]', '' })
+        if ($names[0] -ne $names[1]) { throw "Offered: $($lists[0] -join ', '). The original: $($lists[1] -join ', ')" }
         # Pick two in the dialog, as a user does.
         $picked = foreach ($index in @([Array]::IndexOf($lists[0], 'Deutsch'), ($lists[0].Count - 4))) {
             Stop-Setup
@@ -209,7 +213,8 @@ try {
         $wrong = [Collections.Generic.List[string]]::new()
         $text = foreach ($path in @('Lively.exe', 'Lively.UI.exe', 'Lively.Player.Media.exe', 'Lively.Player.Web.exe' | ForEach-Object { Join-Path $app $_ }) + $link.FullName) {
             $look = Get-FileLook $path; $leaf = Split-Path -Leaf $path; $look.Save((Join-Path $OutputDirectory "icon-$leaf.png"))
-            $off = Get-Difference $look $want 0 0 32 32
+            # The arrow of a shortcut covers the lower left.
+            $off = Get-Difference $look $want 0 0 32 $(if ($leaf -like '*.lnk') { 18 } else { 32 })
             if ($off -gt 6) { $wrong.Add($leaf) }
             "$leaf $off"
         }
