@@ -114,7 +114,13 @@ Build-Driver 'SimpleAudioSample' $sources @("/I$audio", "/I$audio\Inc", "/I$audi
     "/I$audio\Utilities", '/D_USE_WAVERT_', '/D_USE_IPortClsRuntimePower', '/D_NEW_DELETE_OPERATORS_',
     '/DPC_IMPLEMENTATION') @('portcls.lib', 'stdunk.lib', 'libcntpr.lib') $inf
 
-# Keep the key in a file. Sign the SYS before making the catalog that covers it.
+# Windows refuses a signature by a certificate that is its own authority, so there are two.
+# Keep the keys in files. Sign the SYS before making the catalog that covers it.
+$authority = Join-Path $package 'lively-vm-authority.cer'
+$authorityPem = Join-Path $work 'authority.pem'
+$authorityKey = Join-Path $work 'authority-private.pem'
+$request = Join-Path $work 'request.pem'
+$extensions = Join-Path $work 'extensions.txt'
 $cert = Join-Path $package 'lively-vm-hardware.cer'
 $pem = Join-Path $work 'certificate.pem'
 $key = Join-Path $work 'private.pem'
@@ -122,27 +128,35 @@ $pfx = Join-Path $work 'signing.pfx'
 $pass = [Guid]::NewGuid().ToString('N')
 try {
     Invoke-Tool $OpenSsl @('req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '365',
-        '-subj', '/CN=Lively VM Hardware Test', '-addext', 'extendedKeyUsage=codeSigning',
-        '-addext', 'keyUsage=critical,digitalSignature,keyCertSign', '-keyout', $key, '-out', $pem)
+        '-subj', '/CN=Lively VM Hardware Authority', '-addext', 'keyUsage=critical,keyCertSign',
+        '-keyout', $authorityKey, '-out', $authorityPem)
+    Invoke-Tool $OpenSsl @('x509', '-in', $authorityPem, '-outform', 'DER', '-out', $authority)
+    Invoke-Tool $OpenSsl @('req', '-new', '-newkey', 'rsa:2048', '-sha256', '-nodes',
+        '-subj', '/CN=Lively VM Hardware Test', '-keyout', $key, '-out', $request)
+    'basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature', 'extendedKeyUsage=codeSigning' |
+        Set-Content -LiteralPath $extensions -Encoding ascii
+    Invoke-Tool $OpenSsl @('x509', '-req', '-in', $request, '-CA', $authorityPem, '-CAkey', $authorityKey, '-CAcreateserial',
+        '-sha256', '-days', '365', '-extfile', $extensions, '-out', $pem)
     Invoke-Tool $OpenSsl @('x509', '-in', $pem, '-outform', 'DER', '-out', $cert)
     Invoke-Tool $OpenSsl @('pkcs12', '-export', '-in', $pem, '-inkey', $key, '-out', $pfx, '-passout', "pass:$pass")
     $thumbprint = ([Security.Cryptography.X509Certificates.X509Certificate2]::new($cert)).Thumbprint
-    $untrustedRoot = [ComponentModel.Win32Exception]::new(-2146762487).Message # CERT_E_UNTRUSTEDROOT
+    # CERT_E_UNTRUSTEDROOT and CERT_E_CHAINING
+    $untrusted = -2146762487, -2146762486 | ForEach-Object { [ComponentModel.Win32Exception]::new($_).Message }
     Add-Type -AssemblyName System.Security.Cryptography.Pkcs
     foreach ($name in 'simbatt', 'SimpleAudioSample') {
         $dir = Join-Path $package $name
         $driver = Join-Path $dir "$name.sys"
         $catalog = Join-Path $dir "$name.cat"
-        Invoke-Tool $signTool @('sign', '/fd', 'SHA256', '/f', $pfx, '/p', $pass, $driver)
+        Invoke-Tool $signTool @('sign', '/fd', 'SHA256', '/f', $pfx, '/p', $pass, '/ac', $authority, $driver)
         Invoke-Tool $inf2cat @("/driver:$dir", '/os:10_VB_X64')
-        Invoke-Tool $signTool @('sign', '/fd', 'SHA256', '/f', $pfx, '/p', $pass, $catalog)
+        Invoke-Tool $signTool @('sign', '/fd', 'SHA256', '/f', $pfx, '/p', $pass, '/ac', $authority, $catalog)
         $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
         $cms.Decode([IO.File]::ReadAllBytes($catalog))
         $cms.CheckSignature($true)
         foreach ($file in $driver, $catalog) {
             $sig = Get-AuthenticodeSignature -LiteralPath $file
             # The test root is deliberately absent from the host trust store.
-            if (($sig.Status -ne 'Valid' -and $sig.StatusMessage -ne $untrustedRoot) -or
+            if (($sig.Status -ne 'Valid' -and $sig.StatusMessage -notin $untrusted) -or
                 -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumbprint) {
                 throw "Signature verification failed for ${file}: $($sig.StatusMessage)"
             }
@@ -150,7 +164,7 @@ try {
         }
     }
 } finally {
-    Remove-Item -LiteralPath $key, $pfx -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $key, $authorityKey, $pfx -ErrorAction SilentlyContinue
 }
 Copy-Item -LiteralPath (Join-Path $wdk "tools\$kit\x64\devcon.exe") -Destination $package
 Copy-Item -LiteralPath "$samples\LICENSE" -Destination "$package\Windows-driver-samples-MS-PL.txt"

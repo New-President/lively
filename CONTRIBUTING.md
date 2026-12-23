@@ -6,7 +6,7 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RUST_BUILD.md](docs/
 
 - The C# source in `src/` (and on the `old-lively` branch) defines upstream Lively Wallpaper 2.2.1.0 behaviour. Read it before porting a feature, and do not edit `src/`.
 - Port behaviour, not bugs. When you differ from upstream on purpose, state why in the pull request and record it in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#differences-from-upstream).
-- Check [docs/PARITY.md](docs/PARITY.md), [docs/AUTOMATED_CHECKS.md](docs/AUTOMATED_CHECKS.md), and [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md) for open work. When a row becomes `verified`, add its evidence line to [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md).
+- Check [docs/PARITY.md](docs/PARITY.md) and [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md) for open work. When a row becomes `verified`, add its evidence line to [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md).
 
 ## Code and safety rules
 
