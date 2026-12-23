@@ -255,7 +255,8 @@ fn only_pictures_become_themes() {
     assert!(source.is_file());
 }
 
-// UI-46: the video player list offers wmf, libVlc, mpv and vlc; the deprecated libmpv, libmpv
+// UI-46: the video player list offers Lively's own player, which stands in for mpv (5), wmf,
+// libVlc and vlc; the deprecated libmpv, libmpv
 // (external) and in-process libvlc values are not listed.
 #[test]
 fn deprecated_video_players_are_not_listed() {
@@ -263,7 +264,7 @@ fn deprecated_video_players_are_not_listed() {
     let values: Vec<_> = control.choices.iter().map(|c| c.value.clone()).collect();
     assert_eq!(
         values,
-        [0, 2, 5, 6].map(serde_json::Value::from),
+        [5, 0, 2, 6].map(serde_json::Value::from),
         "{:?}",
         control.choices.iter().map(|c| &c.label).collect::<Vec<_>>()
     );

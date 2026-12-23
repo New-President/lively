@@ -369,6 +369,20 @@ function Invoke-Cli {
     $out = & $script:Cli @Words 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Livelycu $($Words -join ' ') failed ($LASTEXITCODE): $out" }
 }
+# The picture a video wallpaper shows now. The player itself writes it, so this works while the
+# session is locked or shown elsewhere.
+function Get-Frame {
+    $file = Join-Path $env:TEMP "frame-$([Guid]::NewGuid().ToString('N')).jpg"
+    try {
+        Invoke-Cli @('screenshot', '--file', $file)
+        return (Get-FileHash -LiteralPath $file).Hash
+    } finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+}
+function Test-Playing {
+    $first = Get-Frame
+    Start-Sleep -Milliseconds 700
+    return $first -ne (Get-Frame)
+}
 function Set-Number {
     param([string]$Name, [int]$Value)
     $ErrorActionPreference = 'Continue'

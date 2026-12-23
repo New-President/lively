@@ -37,9 +37,10 @@ Optional build-time settings for release builds:
 
 ### Runtime directory layout
 
-Release staging (`-Profile release`) requires `-RuntimeDirectory` containing only allowed top-level entries (`plugins`, `libvlc`, `THIRD_PARTY_NOTICES.txt`, `bundle`, `licenses`):
+Release staging (`-Profile release`) requires `-RuntimeDirectory` containing only allowed top-level entries (`plugins`, `libvlc`, `THIRD_PARTY_NOTICES.txt`, `bundle`, `licenses`, `lively-ffmpeg.dll`):
 
-- `plugins/mpv/mpv.exe`
+- `lively-ffmpeg.dll` and its `licenses`, from the workflow `FFmpeg for the video player` or `scripts/ffmpeg/build.sh`
+- `plugins/mpv/mpv.exe` from the release that `installer/mpv-download.json` names. It is not packaged: the app downloads it when a wallpaper needs it. Staging reads which Microsoft DLLs it imports. `-IncludeMpv` packages it for use offline.
 - `THIRD_PARTY_NOTICES.txt`
 - `bundle/themes/` (upstream theme archives)
 - `bundle/wallpapers/` (`0.zip` and `download.json`)

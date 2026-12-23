@@ -289,7 +289,7 @@ try {
         Set-Displays '0 0 1280 800'
         $picture = Join-Path $env:TEMP 'picture.png'
         $bmp = [Drawing.Bitmap]::new(640, 400); $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::FromArgb(200, 160, 20)); $g.Dispose(); $bmp.Save($picture); $bmp.Dispose()
-        $text = foreach ($case in @('picture (mpv)', $picture, 5, 'mpv'), @('video (mpv)', $video, 5, 'mpv'), @('video (WMF)', $video, 0, 'Lively.Player.Media'), @('web page', $red, 5, 'Lively.Player.Web')) {
+        $text = foreach ($case in @('picture', $picture, 5, 'Lively.Player.Media'), @('video', $video, 5, 'Lively.Player.Media'), @('video (WMF)', $video, 0, 'Lively.Player.Media'), @('web page', $red, 5, 'Lively.Player.Web')) {
             Stop-Lively
             $null = Start-Lively @{ VideoPlayer = $case[2] }
             $before = Get-Color 900 300

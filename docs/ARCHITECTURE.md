@@ -11,8 +11,8 @@ To build, test or contribute, see [RUST_BUILD.md](RUST_BUILD.md).
 | `Lively.exe` | lively-core | always |
 | `Lively.Watchdog.exe` | lively-watchdog | always, blocked on a pipe read |
 | `Lively.Player.Web.exe` | lively-player-web | only while a web wallpaper is set; one process hosts all of them |
-| `Lively.Player.Media.exe` | lively-player-media | only for WMF or libVLC video, and pictures |
-| `mpv.exe` | third party, GPL | only for mpv video, controlled over its JSON pipe |
+| `Lively.Player.Media.exe` | lively-player-media | only for videos, GIFs and pictures; one process for each |
+| `mpv.exe` | third party, GPL, downloaded | only for wallpapers that need it, controlled over its JSON pipe |
 | `Lively.UI.exe` | lively-ui (Slint) | only while the window is open |
 | `Livelycu.exe` | lively-cli | one command |
 | `Lively.scr` | lively-screensaver | started by Windows |
@@ -128,13 +128,15 @@ taskbar and startup entry alone. `--data-dir` and `--ipc-pipe` choose the profil
 and pipe. `--no-desktop` alone still uses the default data folder, so always add
 `--data-dir`. `--virtual-displays <json>` and `--persistent-web-profile` need
 `--no-desktop`.
-`--player native` opts local video, GIF and picture wallpapers assigned to mpv
-into Lively's player for the current run. Lively uses mpv when it is available
-and the wallpaper requires `portable_config`, mpv launch arguments, an
-unsupported property, a source colour-space hint, or another decoder after a
-native load failure. HDR videos also go to mpv while a screen is in HDR mode, and
-if Lively's FFmpeg library is missing. Online video wallpapers still use mpv or WebView2,
-according to the stream playback setting.
+
+Where the settings say mpv (their default, shown as "Lively"), Lively's own player shows videos,
+GIFs and pictures. `native_factory.rs` gives a wallpaper to mpv only when it has mpv arguments, a
+`portable_config`, a property that the player lacks or a source colour-space hint, when the
+player cannot load the file, for HDR while a screen is in HDR mode, and for online videos if the
+settings send them to a video player.
+mpv is not in the package. `mpv_download.rs` fetches mpv's own release once, checks it against
+the size and SHA-256 value in `plugins/mpv/download.json` and keeps it in the profile under
+`plugins/`. Until then Lively's player shows the wallpaper, and mpv takes over when it is there.
 The player decodes on the graphics card through Windows, and through
 `lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) for
 formats Windows lacks, for HDR, and for videos larger than Full HD, where that
@@ -254,6 +256,7 @@ repeat them, except to give a missing reason.
 | Difference | Reason |
 |---|---|
 | Most built-in wallpapers are downloaded at the first start. Three come with the installer. | The installer is about 32 MB smaller, and an update never carries wallpapers again that the user has. |
+| Lively's own player shows videos, GIFs and pictures. mpv is downloaded when a wallpaper needs it. | It starts faster and needs less memory and processor time, and the installer is about 18 MB smaller. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
 | The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-14` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
@@ -263,7 +266,6 @@ repeat them, except to give a missing reason.
 | Core, interface and players refuse DLLs that other programs load through window hooks. | Overlays of audio and graphics tools are such DLLs. That of Nahimic ended the interface now and then with a stack overflow. Programs that Lively starts are not affected. |
 | Saving a file waits up to a second while another program has it open. | A virus scanner that reads a settings file at that moment would otherwise lose the change. |
 | Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
-| A saved WMF or Windows picture player is kept while mpv is missing. Upstream always changes it to mpv. | Without mpv, pictures would not work at all. |
 | A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |
 | The chosen idle delay is stored in minutes. Upstream stores the position in the list. | In upstream, a choice of 10 minutes became 5. |
 | The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
@@ -289,6 +291,7 @@ Reasons for differences named above:
 | `LIVELY_DATA_DIR` | data folder |
 | `LIVELY_WEB_PLAYER`, `LIVELY_MEDIA_PLAYER`, `LIVELY_WATCHDOG`, `LIVELY_UI` | path of that program |
 | `LIVELY_MPV`, `LIVELY_VLC`, `LIVELY_LIBVLC_DIR` | mpv, VLC and the libVLC folder; default is under `plugins/` |
+| `LIVELY_MPV_DOWNLOAD` | another `download.json` for mpv |
 | `LIVELY_MEDIA_CONVERT_FORCE_CPU` | `1` converts animated pictures without the GPU |
 | `LIVELY_UI_TEST_PIPE` | pipe the UI connects to; the core sets it for its own UI |
 | `LIVELY_UPDATE_LOOPBACK_URL` | local update server; needs the feature `test-loopback-updater` |

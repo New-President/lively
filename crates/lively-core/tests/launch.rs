@@ -84,13 +84,8 @@ fn native_player_receives_absolute_and_relative_seek_through_the_core() {
     let log = file.with_extension("mp4.log");
 
     lively_ipc::runtime().unwrap().block_on(async {
-        let mut core = Core::start_with(
-            &data,
-            "NativeSeek",
-            &[("LIVELY_MEDIA_PLAYER", &fake)],
-            &["--player", "native"],
-        )
-        .await;
+        let mut core =
+            Core::start_with(&data, "NativeSeek", &[("LIVELY_MEDIA_PLAYER", &fake)], &[]).await;
         core.set(&folder, 1).await.unwrap();
         core.command(&["seekwp", "--value", "65", "--monitor", "1"])
             .await
@@ -123,7 +118,7 @@ fn native_player_receives_absolute_and_relative_seek_through_the_core() {
 
 #[test]
 #[ignore = "requires the fake_media and fake_mpv examples in a private core"]
-fn native_opt_in_preserves_mpv_settings_and_recovers_from_a_load_failure() {
+fn settings_and_files_that_need_mpv_get_it() {
     let data = Data::new(1, |_| {});
     let (unreadable, unreadable_file) = data.wallpaper("unreadable", VIDEO, "load-fail.mp4");
     let (custom, custom_file) = data.wallpaper("custom", VIDEO, "custom.mp4");
@@ -144,7 +139,7 @@ fn native_opt_in_preserves_mpv_settings_and_recovers_from_a_load_failure() {
             &data,
             "NativeMpvFallback",
             &[("LIVELY_MEDIA_PLAYER", &native), ("LIVELY_MPV", &mpv)],
-            &["--player", "native"],
+            &[],
         )
         .await;
         let cases = [
@@ -171,6 +166,128 @@ fn native_opt_in_preserves_mpv_settings_and_recovers_from_a_load_failure() {
     });
 }
 
+/// Offers this file as mpv's release: one answer, or none.
+fn offer_mpv(folder: &Path, zip: &[u8], sha256: &str, answer: bool) -> PathBuf {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mpv.zip", listener.local_addr().unwrap());
+    let list = folder.join("download.json");
+    std::fs::write(
+        &list,
+        serde_json::json!({"url": url, "size": zip.len(), "sha256": sha256}).to_string(),
+    )
+    .unwrap();
+    if answer {
+        let zip = zip.to_vec();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                zip.len()
+            )
+            .unwrap();
+            // Late enough that the wallpaper is seen without mpv first.
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = socket.write_all(&zip);
+        });
+    }
+    list
+}
+
+#[test]
+#[ignore = "requires the fake_media and fake_mpv examples in a private core"]
+// mpv is not in the package: Lively's player shows the wallpaper until mpv has been fetched, once.
+fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
+    use sha2::Digest;
+    let data = Data::new(1, |_| {});
+    let (custom, file) = data.wallpaper("custom", VIDEO, "custom.mp4");
+    std::fs::write(&file, "stand-in").unwrap();
+    std::fs::write(
+        file.with_file_name("LivelyProperties.json"),
+        r#"{"deband":{"type":"checkbox","value":true}}"#,
+    )
+    .unwrap();
+    let release = data.temp.path().join("release");
+    std::fs::create_dir(&release).unwrap();
+    std::fs::copy(example("fake_mpv"), release.join("mpv.exe")).unwrap();
+    let offer = data.temp.path().join("offer");
+    std::fs::create_dir(&offer).unwrap();
+    // The runtime that the package keeps beside the list goes with it.
+    std::fs::write(offer.join("runtime.dll"), "runtime").unwrap();
+    let zip = data.temp.path().join("mpv.zip");
+    lively_common::archive::create_from_folders(&zip, &[release]).unwrap();
+    let zip = std::fs::read(zip).unwrap();
+    let sum = format!("{:x}", sha2::Sha256::digest(&zip));
+    let native = example("fake_media");
+    let plugins = data.temp.path().join("plugins");
+
+    let start = |list: PathBuf| {
+        let (data, native) = (&data, &native);
+        async move {
+            Core::start_with(
+                data,
+                "MpvDownload",
+                &[
+                    ("LIVELY_MEDIA_PLAYER", native),
+                    ("LIVELY_MPV_DOWNLOAD", &list),
+                ],
+                &[],
+            )
+            .await
+        }
+    };
+    lively_ipc::runtime().unwrap().block_on(async {
+        // Something else than what the list promises is never used.
+        let mut core = start(offer_mpv(&offer, &zip, &"0".repeat(64), true)).await;
+        core.set(&custom, 1).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(core.players("mpv.exe").is_empty());
+        core.wait_players(PLAYER, 1)
+            .await
+            .into_iter()
+            .for_each(Pinned::release);
+        assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 0);
+        core.close(1).await.unwrap();
+
+        core.shut_down().await;
+        let mut core = start(offer_mpv(&offer, &zip, &sum, true)).await;
+        core.set(&custom, 1).await.unwrap();
+        core.wait_players(PLAYER, 1)
+            .await
+            .into_iter()
+            .for_each(Pinned::release);
+        let mpv = core.wait_players("mpv.exe", 1).await;
+        let home = plugins.join(format!("mpv-{}", &sum[..8]));
+        assert!(home.join("runtime.dll").is_file());
+        assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 1);
+        core.wait_players(PLAYER, 0).await;
+        core.close(1).await.unwrap();
+        for process in mpv {
+            assert!(process.exited(0));
+            process.release();
+        }
+
+        // From now on mpv is there at once, and nobody answers a second request.
+        core.shut_down().await;
+        let mut core = start(offer_mpv(&offer, &zip, &sum, false)).await;
+        core.set(&custom, 1).await.unwrap();
+        assert!(core.players(PLAYER).is_empty());
+        core.wait_players("mpv.exe", 1)
+            .await
+            .into_iter()
+            .for_each(Pinned::release);
+        core.close(1).await.unwrap();
+        core.shut_down().await;
+    });
+}
+
 #[test]
 #[ignore = "requires the fake_media example in a private core"]
 fn native_startup_reports_initialization_and_file_errors_without_mpv() {
@@ -188,7 +305,7 @@ fn native_startup_reports_initialization_and_file_errors_without_mpv() {
             &data,
             "NativeStartupErrors",
             &[("LIVELY_MEDIA_PLAYER", &native), ("LIVELY_MPV", &missing)],
-            &["--player", "native"],
+            &[],
         )
         .await;
         for (wallpaper, expected) in [

@@ -9,7 +9,9 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
   watchdog and screensaver. [ARCHITECTURE.md](ARCHITECTURE.md) describes them.
 - The interface was redesigned from upstream's. What it does better is in the rows `LOOK-01` to
   `LOOK-14`, each with a test that uses the window.
-- Every row that a test on a developer machine or in Windows Sandbox can prove is verified.
+- Every row of PARITY.md is verified, except `DESK-06` (Windows 7), which was dropped. The checks
+  in virtual machines need no person: [RUST_BUILD.md](RUST_BUILD.md) lists them.
+- Videos play in a player of our own. mpv is fetched only for wallpapers that need it.
 - Files, commands, messages and the JavaScript API of upstream work unchanged.
 - `scripts/package.ps1` stages the app and `installer/` builds the Setup program from it. The
   Microsoft C++ runtime is in the package, so Setup does not install it.
@@ -17,14 +19,10 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- Rows that need a Windows 10, two-display or MSIX virtual machine:
-  [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md). The scripts are in `scripts/vm/`.
-- Rows that need a person or real hardware: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
-- The app has a video player of its own (`--player native`). It starts faster and needs less memory
-  than mpv. Next it becomes the default, and mpv is fetched only for wallpapers that need it.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
   proven. The comparison in Windows Sandbox is ready and has not been run in full. See
   [RESULTS.md](../bench/RESULTS.md).
+- A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Known limits
 
@@ -46,8 +44,7 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Next steps
 
-1. Run the open virtual machine rows and record them in PARITY_VERIFIED.md.
-2. Do the manual sessions.
-3. Compare upstream and the rewrite in Windows Sandbox with `scripts/sandbox-bench-run.ps1`
-   until all runs are accepted. Then generate RESULTS.md ([WHOLE_APP.md](../bench/WHOLE_APP.md)).
-4. Remove `src/` when every row is verified.
+1. Bring every value in RESULTS.md to at least 90 % better, the worst first.
+2. Run all scripts in `scripts/vm/` on the build that will be released.
+3. Do the tour in MANUAL_CHECKS.md.
+4. Remove `src/`.

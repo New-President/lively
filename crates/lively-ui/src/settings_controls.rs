@@ -527,7 +527,7 @@ fn wallpaper(b: &mut Builder, s: &SettingsModel, context: &Context) {
     }
 
     b.header("WallpaperPluginGroup.Text");
-    let choices = [("wmf", 0), ("libVlc", 2), ("mpv", 5), ("vlc", 6)]
+    let choices = [("Lively", 5), ("wmf", 0), ("libVlc", 2), ("vlc", 6)]
         .map(|(label, value)| Choice {
             label: label.into(),
             value: json!(value),

@@ -160,7 +160,6 @@ pub struct Wallpapers {
     sync_pending: bool,
     next: u64,
     no_desktop: bool,
-    pub(crate) prefer_native_player: bool,
     /// The fresh browser profile of this engine, made when a web wallpaper first needs one.
     temp_profile: Option<PathBuf>,
     /// Allow `CefDiskCache` to keep per-display/Span/Duplicate profiles even under `--no-desktop`.
@@ -193,7 +192,6 @@ impl Wallpapers {
             sync_pending: false,
             next: 0,
             no_desktop: true,
-            prefer_native_player: false,
             temp_profile: None,
             allow_persistent_web_profile: false,
             primary: true,
@@ -269,18 +267,7 @@ impl Wallpapers {
             .lively_info
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("missing wallpaper metadata"))?;
-        let backend = match crate::plugins::select(info.kind, settings, packaged, no_desktop)? {
-            Backend::Mpv
-                if self.prefer_native_player
-                    && matches!(
-                        info.kind,
-                        WallpaperType::video | WallpaperType::gif | WallpaperType::picture
-                    ) =>
-            {
-                Backend::Native
-            }
-            backend => backend,
-        };
+        let backend = crate::plugins::select(info.kind, settings, packaged, no_desktop)?;
         let mut base_options = if backend == Backend::Web {
             let mut options = web_options(info.arguments.as_deref().unwrap_or_default())?;
             options.wallpaper_url = model.file_path.clone();
@@ -2534,17 +2521,22 @@ mod tests {
         };
 
         let cases = [
-            ("video", WallpaperType::video, "clip.mp4", false),
-            ("gif", WallpaperType::gif, "anim.gif", false),
-            ("picture", WallpaperType::picture, "still.png", false),
+            ("video", WallpaperType::video, "clip.mp4", Backend::Native),
+            ("gif", WallpaperType::gif, "anim.gif", Backend::Native),
+            (
+                "picture",
+                WallpaperType::picture,
+                "still.png",
+                Backend::Native,
+            ),
             (
                 "stream",
                 WallpaperType::videostream,
                 "https://example.com/stream",
-                true,
+                Backend::Mpv,
             ),
         ];
-        for (name, kind, file_name, online) in cases {
+        for (name, kind, file_name, backend) in cases {
             let folder = root.path().join(name);
             std::fs::create_dir(&folder).unwrap();
             lively_common::JsonStorage::store(
@@ -2552,7 +2544,7 @@ mod tests {
                 &json!({"Type": kind.0, "FileName": file_name}),
             )
             .unwrap();
-            if !online {
+            if backend == Backend::Native {
                 std::fs::write(folder.join(file_name), "stand-in").unwrap();
             }
             #[derive(Default)]
@@ -2580,7 +2572,7 @@ mod tests {
             wallpapers
                 .set(&paths, &settings, &folder, "test-1", true)
                 .unwrap();
-            assert_eq!(wallpapers.running["1"].backend, Backend::Mpv);
+            assert_eq!(wallpapers.running["1"].backend, backend);
             wallpapers
                 .event(
                     json!({"id":"1","msg":{"Type":0,"Hwnd":200}}),

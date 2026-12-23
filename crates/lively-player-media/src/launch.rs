@@ -7,6 +7,8 @@ use std::path::Path;
 
 /// File name of the player executable once packaged.
 pub const PLAYER_EXE: &str = "Lively.Player.Media.exe";
+/// Refuse a video in HDR while a screen is in HDR mode, so that mpv shows it.
+pub const HDR_BY_MPV: &str = "--hdr-by-mpv";
 
 /// The command line was not understood (Windows `ERROR_INVALID_PARAMETER`,
 /// which upstream's core reports as a player error).
@@ -80,7 +82,7 @@ pub fn native_player_args(
         args.push("--windowed".into());
     }
     if hdr_by_mpv {
-        args.push("--hdr-by-mpv".into());
+        args.push(HDR_BY_MPV.into());
     }
     if let Some(property) = property_path {
         args.push("--property".into());

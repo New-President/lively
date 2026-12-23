@@ -27,8 +27,14 @@ class Packaging(unittest.TestCase):
   for source,name in [('runner.rs','Lively.UI.exe'),('host.rs','Lively.Player.Web.exe'),('watchdog.rs','Lively.Watchdog.exe')]:
    self.assertIn(name,(ROOT/'crates/lively-core/src'/source).read_text());self.assertIn("Name = '"+name+"'",script)
   factory=(ROOT/'crates/lively-core/src/native_factory.rs').read_text()
-  for path in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','plugins/vlc']:
+  for path in ['plugins/vlc/vlc.exe','plugins/vlc']:
    self.assertIn(path,factory);self.assertIn(path,script)
+  download=(ROOT/'crates/lively-core/src/mpv_download.rs').read_text()
+  for path in ['plugins/mpv/mpv.exe','plugins/mpv/download.json']:
+   self.assertIn(path,download);self.assertIn(path,script)
+  self.assertIn('lively-ffmpeg.dll',(ROOT/'crates/lively-player-media/src/native/foreign.rs').read_text())
+  source=json.loads((ROOT/'installer/mpv-download.json').read_text())
+  self.assertTrue(source['url'].startswith('https://'));self.assertRegex(source['sha256'],'^[0-9a-f]{64}$');self.assertGreater(source['size'],0)
   self.assertIn('shipped.join("libvlc.dll").is_file()',factory)
   self.assertIn('Lively.Player.Media.exe',(ROOT/'crates/lively-player-media/src/launch.rs').read_text())
   self.assertIn("Name = 'Lively.Player.Media.exe'",script)
@@ -51,7 +57,7 @@ class Packaging(unittest.TestCase):
    before=(out/'package.json').read_bytes();r=self.invoke(*args)
    self.assertNotEqual(r.returncode,0);self.assertIn('Output already exists',r.stderr);self.assertEqual(before,(out/'package.json').read_bytes())
    r=self.invoke('-TargetDirectory',target,'-OutputDirectory',t/'release')
-   self.assertNotEqual(r.returncode,0);self.assertIn('release',r.stderr);self.assertIn('plugins/mpv/mpv.exe',r.stderr);self.assertFalse((t/'release').exists())
+   self.assertNotEqual(r.returncode,0);self.assertIn('release',r.stderr);self.assertIn('plugins/mpv/mpv.exe',r.stderr);self.assertIn('lively-ffmpeg.dll',r.stderr);self.assertFalse((t/'release').exists())
  def test_identity_marker_in_packages(self):
   src=identity_source()
   self.assertIn('pub const MARKER_FILE: &str = "Lively.identity";',src)
@@ -83,7 +89,7 @@ class Packaging(unittest.TestCase):
    t=Path(temp);target=t/'target';(target/'release').mkdir(parents=True);runtime=t/'runtime'
    fixture=Path(os.environ['SystemRoot'])/'System32/where.exe'
    for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:shutil.copyfile(fixture,target/'release'/n)
-   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','libvlc/win-x64/libvlc.dll','libvlc/win-x64/libvlccore.dll','libvlc/win-x64/plugins/p.dll','THIRD_PARTY_NOTICES.txt']:
+   for n in ['lively-ffmpeg.dll','plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','libvlc/win-x64/libvlc.dll','libvlc/win-x64/libvlccore.dll','libvlc/win-x64/plugins/p.dll','THIRD_PARTY_NOTICES.txt']:
     (runtime/n).parent.mkdir(parents=True,exist_ok=True)
     if n.endswith('.txt'):(runtime/n).write_bytes(b'fixture')
     else:shutil.copyfile(fixture,runtime/n)
@@ -106,13 +112,17 @@ class Packaging(unittest.TestCase):
     self.assertEqual((t/'out/plugins/mpv'/n).read_bytes(),(redist/n).read_bytes())
     self.assertFalse((t/'out'/n).exists())
    self.assertFalse((t/'out/plugins/mpv/msvcp140_1.dll').exists())
+   # mpv itself is fetched by the app; what it needs from Microsoft is there.
+   self.assertFalse((t/'out/plugins/mpv/mpv.exe').exists())
+   self.assertEqual((t/'out/plugins/mpv/download.json').read_bytes(),(ROOT/'installer/mpv-download.json').read_bytes())
+   self.assertTrue((t/'out/lively-ffmpeg.dll').is_file())
    self.assertFalse((t/'out/plugins/vlc/vcruntime140.dll').exists())
    self.assertTrue(json.loads((t/'out/package.json').read_text(encoding='utf-8-sig'))['appLocalCrt'])
- def test_vlc_is_optional_and_shared(self):
+ def test_vlc_and_mpv_are_optional(self):
   with tempfile.TemporaryDirectory(prefix='lively-installer-test-') as temp:
    t=Path(temp);target=t/'target';(target/'debug').mkdir(parents=True);runtime=t/'runtime'
    for n in ['Lively.exe','lively-ui.exe','lively-player-web.exe','Lively_Player_Media.exe','Livelycu.exe','lively-watchdog.exe','lively-screensaver.exe']:(target/'debug'/n).write_bytes(b'x')
-   for n in ['plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','THIRD_PARTY_NOTICES.txt','libvlc/NOTICE.txt']:
+   for n in ['lively-ffmpeg.dll','plugins/mpv/mpv.exe','plugins/vlc/vlc.exe','THIRD_PARTY_NOTICES.txt','libvlc/NOTICE.txt','licenses/mpv-LICENSE.txt','licenses/VLC-COPYING.txt','licenses/ffmpeg-COPYING.txt']:
     (runtime/n).parent.mkdir(parents=True,exist_ok=True);(runtime/n).write_bytes(n.encode())
    for root in ['plugins/vlc','libvlc/win-x64']:
     for n in ['libvlc.dll','libvlccore.dll','plugins/p.dll']:
@@ -124,7 +134,11 @@ class Packaging(unittest.TestCase):
    # By default nothing of VLC is packaged, and the rest is.
    r=self.invoke(*args,'-OutputDirectory',t/'plain');self.assertEqual(r.returncode,0,r.stderr)
    self.assertEqual([p for p in (t/'plain').rglob('*vlc*')],[])
-   self.assertTrue((t/'plain/plugins/mpv/mpv.exe').is_file())
+   self.assertEqual([p.name for p in (t/'plain/plugins/mpv').iterdir()],['download.json'])
+   self.assertEqual([p.name for p in (t/'plain/licenses').iterdir()],['ffmpeg-COPYING.txt'])
+   r=self.invoke(*args,'-IncludeMpv','-OutputDirectory',t/'offline');self.assertEqual(r.returncode,0,r.stderr)
+   self.assertEqual([p.name for p in (t/'offline/plugins/mpv').iterdir()],['mpv.exe'])
+   self.assertTrue((t/'offline/licenses/mpv-LICENSE.txt').is_file())
    self.assertFalse(json.loads((t/'plain/package.json').read_text(encoding='utf-8-sig'))['vlc'])
    args.append('-IncludeVlc')
    # VLC and libVLC share one copy under plugins/vlc.

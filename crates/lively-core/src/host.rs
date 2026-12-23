@@ -99,16 +99,6 @@ pub fn run() -> anyhow::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let no_desktop = args.iter().any(|s| s == "--no-desktop");
     args.retain(|s| s != "--no-desktop");
-    let prefer_native_player = if let Some(index) = args.iter().position(|arg| arg == "--player") {
-        anyhow::ensure!(
-            args.get(index + 1).is_some_and(|value| value == "native"),
-            "--player expects native"
-        );
-        args.drain(index..index + 2);
-        true
-    } else {
-        false
-    };
     let persistent_web_profile = args.iter().any(|s| s == "--persistent-web-profile");
     if persistent_web_profile {
         anyhow::ensure!(no_desktop, "--persistent-web-profile requires --no-desktop");
@@ -376,21 +366,18 @@ pub fn run() -> anyhow::Result<()> {
             let wallpapers = state.wallpapers.as_mut().expect("wallpapers initialized");
             wallpapers.native_sender = Some(native_sender.clone());
             wallpapers.allow_persistent_web_profile = persistent_web_profile;
-            wallpapers.prefer_native_player = prefer_native_player;
         }
-        let mut screensaver = crate::screensaver::Screensaver::new(
+        let screensaver = crate::screensaver::Screensaver::new(
             window.handle(),
             web_sender.clone(),
             native_sender.clone(),
             private_profile,
         );
-        screensaver.players.prefer_native_player = prefer_native_player;
         state.screensaver = Some(screensaver);
         state.with_screensaver(|screensaver, state| screensaver.sync(&state.settings))?;
         let mut viewers = crate::viewer::Viewers::new(web_sender.clone(), native_sender.clone());
         let mut preview =
             crate::preview::Preview::new(window.handle(), web_sender.clone(), native_sender);
-        preview.use_native_player(prefer_native_player);
         if let (Some(runner), Some(wallpapers)) = (state.runner.as_mut(), state.wallpapers.as_ref())
         {
             runner.displays.clone_from(&wallpapers.displays);

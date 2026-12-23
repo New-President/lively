@@ -86,7 +86,7 @@ class Msix(unittest.TestCase):
                 "Lively.exe", "Lively.UI.exe", "Lively.Player.Web.exe", "Lively.Player.Media.exe",
                 "Lively.Watchdog.exe", "Livelycu.exe", "Lively.scr",
                 "resources/en-US.json", "bundle/wallpapers/0.zip",
-                "bundle/themes/0.zip", "plugins/mpv/mpv.exe", "plugins/vlc/vlc.exe",
+                "bundle/themes/0.zip", "lively-ffmpeg.dll", "plugins/mpv/download.json", "plugins/vlc/vlc.exe",
                 "plugins/vlc/libvlc.dll", "plugins/mpv/vcruntime140.dll", "msvcp140.dll",
             )
             for name in contents:

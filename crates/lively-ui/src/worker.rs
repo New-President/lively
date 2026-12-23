@@ -1614,7 +1614,8 @@ fn missing_players_with(
     let video = [
         (0, media),
         (2, media && libvlc),
-        (5, present("LIVELY_MPV", "plugins/mpv/mpv.exe")),
+        // Lively's own player, which fetches mpv for the few files that need it.
+        (5, media || present("LIVELY_MPV", "plugins/mpv/mpv.exe")),
         (6, present("LIVELY_VLC", "plugins/vlc/vlc.exe")),
     ];
     let web = [
@@ -1649,8 +1650,6 @@ mod availability_tests {
         assert_eq!(video, [0, 2, 5, 6]);
         assert_eq!(web, [0, 1]);
         std::fs::write(core.path().join("Lively.Player.Media.exe"), "").unwrap();
-        std::fs::create_dir_all(core.path().join("plugins/mpv")).unwrap();
-        std::fs::write(core.path().join("plugins/mpv/mpv.exe"), "").unwrap();
         let (video, _) = missing_players_with(core.path(), none);
         assert_eq!(video, [2, 6]);
         // A VLC added to the application folder brings both players back.

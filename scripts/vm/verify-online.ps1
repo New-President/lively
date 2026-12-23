@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-Sound and web sites on Windows 10: APP-06, WEB-06, WEB-03, WEB-04, WEB-17.
+Sound, web sites and the download of mpv on Windows 10: APP-06, WEB-06, WEB-03, WEB-04, WEB-17.
 .DESCRIPTION
 Runs inside the disposable VM only (see run-guest.ps1). The sound is read from Windows' audio
 sessions, whose level does not depend on the speaker volume, so the VM's speakers are muted. The
 pages are read over WebView2's own debugging port, which an environment variable of WebView2
 switches on; the app itself is unchanged. WEB-03, WEB-04 and WEB-17 need internet.
-Inputs: lively_installer.exe, sandbox_rpc.exe.
+Inputs: lively_installer.exe, sandbox_rpc.exe, sample.mp4.
 #>
 param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
 . (Join-Path $PSScriptRoot 'guest-common.ps1')
@@ -149,6 +149,33 @@ static class Program { [STAThread] static void Main() {
             "$value -> $([Math]::Round($script:Now, 2)) (peak $(Get-Peak $id 1.5))"
         }
         "The program's own mixer session followed the setting: $($text -join '; ')"
+    }
+
+    # A wallpaper with mpv's own arguments: Lively's player shows it until mpv has been downloaded.
+    Invoke-Check 'MPV-DOWNLOAD' {
+        if (-not (Test-Internet 'https://github.com')) { throw 'No internet' }
+        $dir = Join-Path $script:Library 'wallpapers\arguments'
+        $null = New-Item -ItemType Directory -Path $dir -Force
+        Copy-Item (Join-Path $InputDirectory 'sample.mp4') $dir
+        [IO.File]::WriteAllText("$dir\LivelyInfo.json", (@{ AppVersion = '1.0.0.0'; Title = 'arguments'; Thumbnail = ''; Preview = ''; Desc = ''; Author = ''; License = ''; Contact = ''; Type = 7; FileName = 'sample.mp4'; IsAbsolutePath = $false; Arguments = '--contrast=20' } | ConvertTo-Json))
+        $null = Start-Lively
+        if (Test-Path "$script:Data\plugins\mpv-*") { throw 'mpv is there before anything needs it' }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-Cli @('setwp', '--file', $dir)
+        $null = Wait-Cond "Lively's player" { Get-Process Lively.Player.Media -ErrorAction SilentlyContinue } -Seconds 30 -PollMs 50
+        if (-not (Test-Playing)) { throw 'The video stands still while mpv is downloaded' }
+        $first = $clock.Elapsed.TotalSeconds
+        $mpv = Wait-Cond 'mpv' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 180
+        $after = $clock.Elapsed.TotalSeconds
+        if ($mpv.Path -notlike "$script:Data\plugins\mpv-*\mpv.exe") { throw "mpv runs from $($mpv.Path)" }
+        $null = Wait-Cond 'mpv to play' { try { Test-Playing } catch { $false } } -Seconds 30
+        if (Get-Process Lively.Player.Media -ErrorAction SilentlyContinue) { throw 'Both players run' }
+        Invoke-Cli @('closewp', '--monitor', '-1')
+        $null = Wait-Cond 'mpv to end' { -not (Get-Process mpv -ErrorAction SilentlyContinue) } -Seconds 15
+        Invoke-Cli @('setwp', '--file', $dir)
+        $null = Wait-Cond 'mpv again' { Get-Process mpv -ErrorAction SilentlyContinue } -Seconds 30 -PollMs 50
+        if (Get-Process Lively.Player.Media -ErrorAction SilentlyContinue) { throw 'The own player started although mpv is there' }
+        "Lively's player showed the video after $([Math]::Round($first, 1)) s, mpv from the profile took over after $([Math]::Round($after, 1)) s; the next time mpv started at once"
     }
 
     Invoke-Check 'WEB-06' {

@@ -133,66 +133,28 @@ function Restore-Console {
     } finally { Remove-SystemTask $name }
 }
 
-function Get-MpvState {
-    param([string]$PipeName)
-    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $PipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    try {
-        $pipe.Connect(500)
-        $bytes = [Text.Encoding]::UTF8.GetBytes("{`"command`":[`"get_property`",`"pause`"],`"request_id`":1}`n{`"command`":[`"get_property`",`"time-pos`"],`"request_id`":2}`n")
-        if (-not $pipe.WriteAsync($bytes, 0, $bytes.Length).Wait(500)) { throw 'Timed out sending mpv queries' }
-        $reader = [IO.StreamReader]::new($pipe)
-        $pause = $position = $null
-        while ($clock.ElapsedMilliseconds -lt 1500) {
-            $line = $reader.ReadLineAsync()
-            if (-not $line.Wait([Math]::Max(0, 1500 - [int]$clock.ElapsedMilliseconds)) -or $null -eq $line.Result) { break }
-            $answer = $line.Result | ConvertFrom-Json
-            if (-not $answer.PSObject.Properties['request_id'] -or -not $answer.PSObject.Properties['data']) { continue }
-            if ($answer.request_id -eq 1) { $pause = $answer.data }
-            if ($answer.request_id -eq 2) { $position = $answer.data }
-            if ($pause -is [bool] -and $null -ne $position) {
-                return [pscustomobject]@{ Pause = $pause; Position = [double]$position }
-            }
-        }
-        throw 'mpv did not report both pause and time-pos'
-    } finally { $pipe.Dispose() }
-}
-
+# For 2.5 seconds without a break, the session is as expected and the video plays or stands still.
 function Confirm-Playback {
-    param([string]$Phase, $Core, $Player, [string]$PipeName, [bool]$Remote, [bool]$Paused)
+    param([string]$Phase, $Core, $Player, [bool]$Remote, [bool]$Paused)
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $first = $null
+    $since = $still = $null
     $last = 'no samples'
     while ($clock.Elapsed.TotalSeconds -lt 13) {
-        if ($Core.HasExited -or $Player.HasExited) { throw "$Phase lost the original Lively or mpv process" }
+        if ($Core.HasExited -or $Player.HasExited) { throw "$Phase lost the original Lively or player process" }
+        $before = Test-SessionState (Get-SessionState) $Remote
+        $frame = $null
+        try { $frame = Get-Frame; Start-Sleep -Milliseconds 500; $stands = $frame -eq (Get-Frame); $last = "stands still: $stands" } catch { $frame = $null; $last = $_.Exception.Message }
         $session = Get-SessionState
-        $last = Format-SessionState $session
-        if (Test-SessionState $session $Remote) {
-            try { $mpv = Get-MpvState $PipeName } catch { $mpv = $null; $last += ", $($_.Exception.Message)" }
-            $session = Get-SessionState
-            if ($mpv -and (Test-SessionState $session $Remote)) {
-                $last = "$(Format-SessionState $session), pause=$($mpv.Pause), time-pos=$($mpv.Position)s"
-                if ($mpv.Pause -eq $Paused) {
-                    if ($null -eq $first) {
-                        $first = $mpv.Position
-                        $since = $clock.Elapsed.TotalSeconds
-                    }
-                    $change = $mpv.Position - $first
-                    $elapsed = $clock.Elapsed.TotalSeconds - $since
-                    if ($Paused -and $change -ne 0) { throw "$Phase reported pause=true but moved from $first to $($mpv.Position)s" }
-                    if ($elapsed -ge 2.5 -and ($Paused -or $change -ge 0.7)) {
-                        Write-Evidence "$Phase ($([Math]::Round($elapsed, 1))s), $last, position from ${first}s"
-                        return
-                    }
-                    Start-Sleep -Milliseconds 300
-                    continue
-                }
-            }
-        }
-        $first = $null
-        Start-Sleep -Milliseconds 300
+        $last = "$(Format-SessionState $session), $last"
+        if ($before -and $frame -and (Test-SessionState $session $Remote) -and $stands -eq $Paused) {
+            if ($null -eq $since) { $since = $clock.Elapsed.TotalSeconds; $still = $frame }
+            if ($Paused -and $still -ne $frame) { throw "$Phase stood still at two different pictures" }
+            $elapsed = $clock.Elapsed.TotalSeconds - $since
+            if ($elapsed -ge 2.5) { Write-Evidence "$Phase ($([Math]::Round($elapsed, 1))s), $last"; return }
+        } else { $since = $null }
+        Start-Sleep -Milliseconds 200
     }
-    throw "Timed out verifying $Phase (expected SM_REMOTESESSION=$([int]$Remote), unlocked and mpv pause=$Paused). Last sample: $last"
+    throw "Timed out verifying $Phase (expected SM_REMOTESESSION=$([int]$Remote), unlocked and standing still: $Paused). Last sample: $last"
 }
 
 function Test-RemoteRule {
@@ -204,14 +166,11 @@ function Test-RemoteRule {
         ProcessMonitorAlgorithm = 0; IsRestartAfterLockscreen = $false; ScreensaverIdleDelay = 0
     }
     Invoke-Cli @('setwp', '--file', $Clip)
-    $player = Wait-Cond 'mpv in the original user session' {
-        Get-Process -Name mpv -ErrorAction SilentlyContinue | Where-Object SessionId -eq $script:SessionId | Select-Object -First 1
+    $player = Wait-Cond 'the player in the original user session' {
+        Get-Process -Name Lively.Player.Media -ErrorAction SilentlyContinue | Where-Object SessionId -eq $script:SessionId | Select-Object -First 1
     } -Seconds 40
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($player.Id)"
-    if ($process.CommandLine -notmatch '(mpvsocket[0-9a-f{}-]+)(?=["\s]|$)') { throw 'mpv has no IPC pipe in its command line' }
-    $pipe = $Matches[1]
-    Write-Evidence "$Mode in session $script:SessionId, Lively PID $($core.Id), mpv PID $($player.Id)"
-    Confirm-Playback "$Mode before RDP" $core $player $pipe $false $false
+    Write-Evidence "$Mode in session $script:SessionId, Lively PID $($core.Id), player PID $($player.Id)"
+    Confirm-Playback "$Mode before RDP" $core $player $false $false
 
     $name = "LivelyVmRdp-$Mode-$PID"
     $logName = "rdp-$Mode.log"
@@ -224,7 +183,7 @@ function Test-RemoteRule {
             (Test-SessionState (Get-SessionState) $true) -and (Test-Path -LiteralPath $log) -and
                 (Select-String -LiteralPath $log -Pattern '^RDP active for ' -Quiet)
         } -Seconds 35
-        Confirm-Playback "$Mode while connected" $core $player $pipe $true ($Rule -eq 0)
+        Confirm-Playback "$Mode while connected" $core $player $true ($Rule -eq 0)
         $done = Wait-Cond "the RDP client to disconnect (see $logName)" { Get-TaskExit $name } -Seconds 55
         if ($done.LastTaskResult -ne 0 -or -not (Select-String -LiteralPath $log -Pattern '^RDP disconnected$' -Quiet)) {
             throw "RDP client did not finish its hold and disconnect (exit $($done.LastTaskResult)). See $logName"
@@ -237,7 +196,7 @@ function Test-RemoteRule {
     } finally {
         try { Remove-SystemTask $name } finally { Restore-Console }
     }
-    Confirm-Playback "$Mode after console return" $core $player $pipe $false $false
+    Confirm-Playback "$Mode after console return" $core $player $false $false
 }
 
 $savedRdp = $null

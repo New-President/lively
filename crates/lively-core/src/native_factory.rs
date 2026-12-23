@@ -9,13 +9,13 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-fn app_dir() -> anyhow::Result<PathBuf> {
+pub(crate) fn app_dir() -> anyhow::Result<PathBuf> {
     Ok(std::env::current_exe()?
         .parent()
         .ok_or_else(|| anyhow::anyhow!("installation directory missing"))?
         .to_path_buf())
 }
-fn executable(variable: &str, relative: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn executable(variable: &str, relative: &str) -> anyhow::Result<PathBuf> {
     let path = match std::env::var_os(variable) {
         Some(path) => PathBuf::from(path),
         None => app_dir()?.join(relative),
@@ -58,18 +58,13 @@ fn mpv_options(
     Ok(options)
 }
 
-struct NativeCompatibility {
-    prefer_mpv: bool,
-    skipped: Vec<String>,
-}
-
-fn native_compatibility(
-    mpv_present: bool,
+/// What this wallpaper asks for that only mpv can do.
+fn only_in_mpv(
     config_present: bool,
     property: Option<&Path>,
     arguments: &str,
     color_space: TargetColorspaceHintMode,
-) -> NativeCompatibility {
+) -> Vec<String> {
     let mut skipped = Vec::new();
     if config_present {
         skipped.push("portable_config".into());
@@ -98,10 +93,7 @@ fn native_compatibility(
             Err(_) => skipped.push("LivelyProperties.json".into()),
         }
     }
-    NativeCompatibility {
-        prefer_mpv: mpv_present && !skipped.is_empty(),
-        skipped,
-    }
+    skipped
 }
 
 pub fn launch(
@@ -139,7 +131,7 @@ pub fn launch(
         },
         Backend::Mpv | Backend::Native => {
             let config_dir = resolve_config_dir(&config_dir_candidates(&app_dir()?, paths));
-            let mpv = executable("LIVELY_MPV", "plugins/mpv/mpv.exe");
+            let mpv = crate::mpv_download::locate(&paths.app_data_dir);
             let mpv_options = |exe| {
                 mpv_options(
                     exe,
@@ -154,8 +146,7 @@ pub fn launch(
             if backend == Backend::Mpv {
                 return Ok(Launch::Mpv(mpv_options(mpv?)?, settings.wallpaper_scaling));
             }
-            let compatibility = native_compatibility(
-                mpv.is_ok(),
+            let skipped = only_in_mpv(
                 config_dir.is_some(),
                 property.or_else(|| model.lively_property_path.as_deref().map(Path::new)),
                 info.arguments.as_deref().unwrap_or_default(),
@@ -165,8 +156,9 @@ pub fn launch(
                 "LIVELY_MEDIA_PLAYER",
                 lively_player_media::launch::PLAYER_EXE,
             );
-            if (compatibility.prefer_mpv || native.is_err())
-                && let Ok(mpv) = &mpv
+            // An mpv that has to be fetched first is waited for while this player shows the file.
+            if let Ok(mpv) = &mpv
+                && (native.is_err() || (!skipped.is_empty() && mpv.is_file()))
             {
                 return Ok(Launch::Mpv(
                     mpv_options(mpv.clone())?,
@@ -174,11 +166,6 @@ pub fn launch(
                 ));
             }
             let fallback = mpv.ok().map(mpv_options).transpose()?.map(Box::new);
-            let skipped = if fallback.is_some() {
-                Vec::new()
-            } else {
-                compatibility.skipped
-            };
             ProcessLaunch {
                 executable: native?,
                 args: lively_player_media::launch::native_player_args(
@@ -356,6 +343,7 @@ impl Drop for TestEnvGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn model(file: &str) -> LibraryModel {
         LibraryModel {
@@ -378,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn native_compatibility_keeps_mpv_for_unsupported_settings() {
+    fn what_needs_mpv_is_named() {
         let root = tempfile::tempdir().unwrap();
         let known = root.path().join("known.json");
         let custom = root.path().join("custom.json");
@@ -392,64 +380,95 @@ mod tests {
             r#"{"deband":{"type":"checkbox","value":true},"panscan":{"type":"slider","value":1}}"#,
         )
         .unwrap();
-        for (mpv, config, property, args, prefer_mpv, skipped) in [
-            (true, false, Some(known.as_path()), "", false, vec![]),
-            (true, true, None, "", true, vec!["portable_config"]),
-            (
-                true,
-                false,
-                Some(custom.as_path()),
-                "",
-                true,
-                vec!["property deband", "property panscan"],
-            ),
-            (
-                true,
-                false,
-                None,
-                "--loop=inf",
-                true,
-                vec!["LivelyInfo.Arguments"],
-            ),
-            (
-                false,
-                true,
-                Some(custom.as_path()),
-                "--loop=inf",
-                false,
-                vec![
-                    "portable_config",
-                    "LivelyInfo.Arguments",
-                    "property deband",
-                    "property panscan",
-                ],
-            ),
-        ] {
-            let actual = native_compatibility(
-                mpv,
-                config,
-                property,
-                args,
-                TargetColorspaceHintMode::target,
-            );
-            assert_eq!(actual.prefer_mpv, prefer_mpv);
-            assert_eq!(actual.skipped, skipped);
-        }
-        assert!(
-            native_compatibility(true, false, None, "", TargetColorspaceHintMode::source)
-                .prefer_mpv
+        use TargetColorspaceHintMode as Mode;
+        let (known, custom) = (Some(known.as_path()), Some(custom.as_path()));
+        assert!(only_in_mpv(false, known, " ", Mode::target).is_empty());
+        assert_eq!(
+            only_in_mpv(true, custom, "--loop=inf", Mode::source),
+            [
+                "portable_config",
+                "LivelyInfo.Arguments",
+                "ColorSpaceMode source",
+                "property deband",
+                "property panscan",
+            ]
         );
         assert_eq!(
-            native_compatibility(
-                false,
-                false,
-                None,
-                "",
-                TargetColorspaceHintMode::sourceDynamic
-            )
-            .skipped,
+            only_in_mpv(false, None, "", Mode::sourceDynamic),
             ["ColorSpaceMode source-dynamic"]
         );
+    }
+
+    #[test]
+    // Lively's own player starts first. mpv is used at once if it is there and needed, else it is
+    // the fallback; if it can only be fetched, the own player starts in any case.
+    fn mpv_is_used_when_needed_and_named_when_it_has_to_be_fetched() {
+        let root = tempfile::tempdir().unwrap();
+        let player = root.path().join("player.exe");
+        let mpv = root.path().join("mpv.exe");
+        let list = root.path().join("download.json");
+        for file in [&player, &mpv] {
+            std::fs::write(file, "x").unwrap();
+        }
+        std::fs::write(
+            &list,
+            json!({"url": "https://localhost/mpv.zip", "size": 1, "sha256": "ab".repeat(32)})
+                .to_string(),
+        )
+        .unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let start = |mode| {
+            let settings = SettingsModel {
+                video_target_color_space_mode: mode,
+                ..Default::default()
+            };
+            launch(
+                Backend::Native,
+                &model("a.mp4"),
+                &settings,
+                &paths,
+                None,
+                Rectangle::new(0, 0, 320, 240),
+                true,
+            )
+            .unwrap()
+        };
+        let policy = |launch| match launch {
+            Launch::Process(process) => {
+                let hdr = lively_player_media::launch::HDR_BY_MPV;
+                let native = process.native.unwrap();
+                let hands_over = process.args.iter().any(|arg| arg == hdr);
+                assert_eq!(hands_over, native.fallback.is_some());
+                (native.fallback.map(|mpv| mpv.executable), native.skipped)
+            }
+            Launch::Mpv(..) => panic!("mpv was started first"),
+        };
+        use TargetColorspaceHintMode as Mode;
+        {
+            let _env = TestEnvGuard::set(&[("LIVELY_MEDIA_PLAYER", &player), ("LIVELY_MPV", &mpv)]);
+            assert_eq!(policy(start(Mode::target)), (Some(mpv.clone()), vec![]));
+            assert!(matches!(start(Mode::source), Launch::Mpv(..)));
+        }
+        let skipped = vec!["ColorSpaceMode source".to_owned()];
+        {
+            let _env = TestEnvGuard::set(&[
+                ("LIVELY_MEDIA_PLAYER", &player),
+                ("LIVELY_MPV_DOWNLOAD", &list),
+            ]);
+            let later = root.path().join("plugins/mpv-abababab/mpv.exe");
+            assert_eq!(
+                policy(start(Mode::source)),
+                (Some(later.clone()), skipped.clone())
+            );
+            std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+            std::fs::write(&later, "x").unwrap();
+            assert!(matches!(start(Mode::source), Launch::Mpv(..)));
+        }
+        let _env = TestEnvGuard::set(&[
+            ("LIVELY_MEDIA_PLAYER", &player),
+            ("LIVELY_MPV_DOWNLOAD", &root.path().join("absent.json")),
+        ]);
+        assert_eq!(policy(start(Mode::source)), (None, skipped));
     }
 
     #[test]
