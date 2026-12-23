@@ -467,3 +467,34 @@ impl Media for Foreign {
         )?))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Silent MP3 frames, each a header and zeros: 128 kbit/s, 44.1 kHz.
+    fn frames(mono: bool, count: usize) -> Vec<u8> {
+        let mut frame = [0; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, if mono { 0xC0 } else { 0 }]);
+        frame.repeat(count)
+    }
+
+    #[test]
+    #[ignore = "requires LIVELY_FFMPEG"]
+    fn sound_that_changes_its_channels_keeps_the_layout_it_began_with() {
+        let file = tempfile::Builder::new().suffix(".mp3").tempfile().unwrap();
+        let sound = [frames(false, 60), frames(true, 60)].concat();
+        std::fs::write(file.path(), sound).unwrap();
+        let path = CString::new(file.path().to_str().unwrap()).unwrap();
+        let mut reader = Reader::open(&path, true, None).unwrap();
+        assert_eq!((reader.info.channels, reader.info.sample_rate), (2, 44100));
+        let mut bytes = 0;
+        while let Some(sample) = reader.read().unwrap() {
+            // SAFETY: a query on a live sample.
+            bytes += unsafe { sample.GetTotalLength() }.unwrap();
+        }
+        // The decoder can leave out a few frames at the start and at the change.
+        let seen = bytes / (1152 * 2 * 4);
+        assert!((100..=121).contains(&seen), "{seen} frames");
+    }
+}

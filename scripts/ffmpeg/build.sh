@@ -58,7 +58,7 @@ demuxers=mov,matroska,avi,asf,flv,mpegts,mpegps,mpegvideo,m4v,h264,hevc,ivf,obu,
 parsers=h264,hevc,av1,vp8,vp9,mpeg4video,mpegvideo,vc1,h263,mjpeg,png,gif,webp,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis
 ./configure --prefix="$out" --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
   --pkg-config=pkg-config --pkg-config-flags=--static \
-  --extra-cflags="-I$out/include -ffunction-sections -fdata-sections" --extra-ldflags="-L$out/lib -static" \
+  --extra-cflags="-I$out/include -ffunction-sections" --extra-ldflags="-L$out/lib -static" \
   --disable-everything --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
   --disable-autodetect --disable-debug --enable-small \
   --enable-static --disable-shared --disable-gpl --disable-version3 --disable-nonfree \
@@ -76,11 +76,11 @@ cp ../dav1d/COPYING "$out/licenses/dav1d-COPYING"
 cp ../zlib/LICENSE "$out/licenses/zlib-LICENSE"
 
 dll=$out/lively-ffmpeg.dll
-# GNU ld for MinGW keeps uninitialized tables in .bss with no bytes in the file.
-# Keep the decoder set intact and let the linker discard unused sections.
+# The linker leaves out unused functions. Do not add -fdata-sections: with it GCC for Windows puts
+# tables that are filled at run time into .data, which writes 18 MB of zeros into the file.
 link_flags=$(pkg-config --static --libs-only-l --libs-only-other libavformat libavcodec libswscale libswresample libavutil)
 read -r -a libraries <<< "$link_flags"
-x86_64-w64-mingw32-gcc -fuse-ld=bfd -O2 -shared -static -s -ffunction-sections -fdata-sections \
+x86_64-w64-mingw32-gcc -fuse-ld=bfd -O2 -shared -static -s -ffunction-sections \
   -Wl,--gc-sections,--no-insert-timestamp -I"$out/include" "$script_dir/bridge.c" \
   -o "$dll" -L"$out/lib" "${libraries[@]}"
 xz --force --keep --threads=1 -9e "$dll"
