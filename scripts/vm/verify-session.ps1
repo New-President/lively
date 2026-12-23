@@ -75,7 +75,8 @@ function Get-MpvProperty {
             $line = $reader.ReadLineAsync()
             if (-not $line.Wait(3000)) { break }
             $answer = $line.Result | ConvertFrom-Json
-            if ($answer.PSObject.Properties['request_id'] -and $answer.request_id -eq 77) { return $answer.data }
+            # While a file loads mpv answers without a value: 'property unavailable'.
+            if ($answer.PSObject.Properties['request_id'] -and $answer.request_id -eq 77) { if ($answer.PSObject.Properties['data']) { return $answer.data }; return $null }
         }
         throw "mpv did not answer for $Name"
     } finally { $pipe.Dispose() }
