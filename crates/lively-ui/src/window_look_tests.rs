@@ -782,7 +782,10 @@ fn the_real_window_has_its_own_title_bar() {
     use windows::Win32::{
         Foundation::{LPARAM, POINT, RECT, WPARAM},
         Graphics::{Dwm::*, Gdi::ClientToScreen},
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE},
+            WindowsAndMessaging::*,
+        },
     };
     with_real_window(|window, native| {
         let build = lively_ui::title_bar::windows_build();
@@ -802,6 +805,11 @@ fn the_real_window_has_its_own_title_bar() {
             };
             assert_ne!(icon.0, 0, "icon {kind}");
         }
+        // PROP-29: raw input would keep keys from the eye-dropper's hook.
+        let mut raw = 0;
+        // SAFETY: without a buffer this only counts the registered devices.
+        unsafe { GetRegisteredRawInputDevices(None, &mut raw, size_of::<RAWINPUTDEVICE>() as u32) };
+        assert_eq!(raw, 0);
         if window.get_backdrop() == 2 {
             let mut backdrop = DWM_SYSTEMBACKDROP_TYPE::default();
             // SAFETY: DWM writes the attribute into the local enumeration.
@@ -917,4 +925,77 @@ fn the_real_window_has_its_own_title_bar() {
             SetWindowLongPtrW(native, GWL_STYLE, style);
         }
     });
+}
+
+// UI-03: with Windows' own title bar too (Windows 10), a window that is closed and opened again
+// has the size and place it had.
+#[cfg(windows)]
+#[test]
+fn a_window_with_the_systems_frame_keeps_its_size() {
+    if !in_own_main_thread("look::a_window_with_the_systems_frame_keeps_its_size") {
+        return;
+    }
+    use slint::winit_030::winit::platform::windows::*;
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
+    };
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(|attributes| {
+            attributes.with_active(false).with_skip_taskbar(true)
+        })
+        .select()
+        .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let folder = lively_ui::profile_paths(Some(data.path())).unwrap();
+    lively_ui::save_ui_bounds(
+        &folder.app_data_dir,
+        lively_models::Rectangle::new(FAR, FAR, 1104, 720),
+    )
+    .unwrap();
+    for round in 0..3 {
+        // Without `own_title_bar` the frame stays the system's.
+        let window = MainWindow::new().unwrap();
+        restore_window_bounds(&window, Some(data.path()));
+        window.show().unwrap();
+        let weak = window.as_weak();
+        let seen = Rc::new(std::cell::Cell::new(None));
+        let slot = seen.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+            let window = weak.upgrade().unwrap();
+            let native = HWND(native_owner(&window) as *mut _);
+            let (mut client, mut outer) = (RECT::default(), RECT::default());
+            // SAFETY: both rectangles are writable and the window is this thread's.
+            unsafe {
+                GetClientRect(native, &mut client).unwrap();
+                GetWindowRect(native, &mut outer).unwrap();
+            }
+            slot.set(Some((client.right, client.bottom, outer.left, outer.top)));
+            // The core sends the outer rectangle it saw at the last closing.
+            apply_core_command(
+                &window,
+                CoreCommand::Rect {
+                    x: outer.left,
+                    y: outer.top,
+                    width: (outer.right - outer.left) as u32,
+                    height: (outer.bottom - outer.top) as u32,
+                },
+            );
+            let mut again = RECT::default();
+            // SAFETY: as above.
+            unsafe { GetWindowRect(native, &mut again) }.unwrap();
+            assert_eq!(again, outer);
+            window.hide().unwrap();
+            slint::quit_event_loop().unwrap();
+        });
+        window.run().unwrap();
+        assert_eq!(seen.get(), Some((1104, 720, FAR, FAR)), "opened {round}");
+        save_window_bounds(&window, Some(data.path()));
+        let saved = lively_ui::load_ui_bounds(&folder.app_data_dir).unwrap();
+        assert_eq!(
+            (saved.width, saved.height, saved.x, saved.y),
+            (1104, 720, FAR, FAR),
+            "saved {round}"
+        );
+    }
 }

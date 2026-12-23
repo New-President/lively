@@ -33,8 +33,11 @@ use windows::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             Controls::MARGINS,
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
-            Input::KeyboardAndMouse::{
-                TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_SPACE,
+            Input::{
+                KeyboardAndMouse::{
+                    TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_SPACE,
+                },
+                RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices,
             },
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
@@ -329,6 +332,22 @@ fn set_icons(window: HWND) {
     }
 }
 
+/// winit asks for raw mouse and keyboard input, which the interface does not use. It costs a
+/// wake-up for each movement, and while it is on and the window is in front, Windows does not
+/// call this program's own keyboard hook, with which any key ends the eye-dropper (PROP-29).
+fn stop_raw_input() {
+    // Mouse and keyboard on the page of generic desktop devices.
+    let devices = [2, 6].map(|usage| RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: usage,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND::default(),
+    });
+    // SAFETY: plain structures, whose size is passed along. Without it all still works, but
+    // for that key.
+    let _ = unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) };
+}
+
 fn borders(window: HWND) -> (i32, i32) {
     let dpi = dpi(window);
     // SAFETY: queries only.
@@ -552,6 +571,7 @@ unsafe extern "system" fn procedure(
             let result = next();
             apply(window);
             set_icons(window);
+            stop_raw_input();
             if OWN.get() {
                 // SAFETY: a window of this thread. The menu stays its own when the style goes.
                 unsafe {

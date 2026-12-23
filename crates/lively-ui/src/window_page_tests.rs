@@ -449,6 +449,42 @@ fn themes_are_pictures() {
     assert_eq!(asked.get(), 1);
 }
 
+// L10N-08: a card grows with its text. Some languages describe a setting in several lines.
+#[cfg(windows)]
+#[test]
+fn a_long_description_fits_its_card() {
+    if !in_own_process("pages::a_long_description_fits_its_card") {
+        return;
+    }
+    let h = Harness::new(|_| {});
+    h.app.send(Command::SettingsUi);
+    h.until("settings", || h.app.state().ready);
+    h.window.set_theme(1);
+    h.window.set_page("Performance".into());
+    let draw = |lines: usize, nested: bool| {
+        let row = SettingRow {
+            kind: 5,
+            label: "Title".into(),
+            description: vec!["Line"; lines].join("\n").into(),
+            enabled: true,
+            nested,
+            ..Default::default()
+        };
+        h.window
+            .set_settings(slint::ModelRc::new(slint::VecModel::from(vec![row])));
+        h.draw()
+    };
+    for nested in [false, true] {
+        let short = draw(1, nested);
+        let below = short.at(700, 860);
+        assert_ne!(short.at(700, 180), below, "the card");
+        // Longer than the window, where a page gives each card no more than its minimum.
+        let long = draw(60, nested);
+        assert!((840..860).any(|y| (225..300).any(|x| long.at(x, y)[0] < 0xa0)));
+        assert_ne!(long.at(700, 860), below, "the card ends before its text");
+    }
+}
+
 // LOOK-09: dialogs lie over the library, which stays visible and out of reach. The cross and
 // Escape close them.
 #[cfg(windows)]

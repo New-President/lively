@@ -191,32 +191,34 @@ try {
         $none = Find-Node 'Control Panel' 'Button'
         [Guest]::SetCursorPos(900, 780) | Out-Null
         function Test-Step {
-            param([string]$What, [int]$Count, [bool]$Hop, [scriptblock]$Do)
+            param([string]$What, [int]$Count, [scriptblock]$Do)
             $button = Find-Node 'Control Panel*' 'Button'
             $moved = Watch-Button $button.Rect $Do
             $name = if ($Count) { "Control Panel, $Count Active Wallpaper(s)" } else { 'Control Panel' }
             $null = Find-Node $name 'Button' 15
-            if (($moved.Pixels -ge 3) -ne $Hop) { $wrong.Add("$What`: the button moved $($moved.Pixels) pixels, expected $(if ($Hop) { 'a bounce' } else { 'none' })") }
+            # One bounce lasts 0.7 s, of which the highest 0.5 s are seen here.
+            if ($moved.Pixels -lt 3 -or $moved.Milliseconds -gt 750) { $wrong.Add("$What`: the button moved $($moved.Pixels) pixels for $($moved.Milliseconds) ms, expected one bounce") }
             $text.Add("$What`: count $Count, moved $($moved.Pixels) px for $($moved.Milliseconds) ms")
         }
-        Test-Step 'first display' 1 $true { Invoke-Cli @('setwp', '--file', $red, '--monitor', '1') }
-        Test-Step 'second display' 2 $true { Invoke-Cli @('setwp', '--file', $blue, '--monitor', '2') }
+        Test-Step 'first display' 1 { Invoke-Cli @('setwp', '--file', $red, '--monitor', '1') }
+        Test-Step 'second display' 2 { Invoke-Cli @('setwp', '--file', $blue, '--monitor', '2') }
         # The tooltip, over the resting pointer.
         $button = Find-Node 'Control Panel*' 'Button'
         [Guest]::SetCursorPos([int]($button.Rect.X + 30), [int]($button.Rect.Y + 12)) | Out-Null; Start-Sleep -Milliseconds 300
         [Guest]::SetCursorPos([int]($button.Rect.X + 32), [int]($button.Rect.Y + 14)) | Out-Null; Start-Sleep -Seconds 2
         Save-Nodes 'badge-tooltip'
-        $tip = Test-Node '2 Active Wallpaper(s)'
+        $tip = Test-Node "Control Panel`n2 Active Wallpaper(s)" 'Text'
         [Guest]::SetCursorPos(900, 780) | Out-Null; Start-Sleep -Seconds 1
         if (-not $tip) { $wrong.Add('no tooltip "2 Active Wallpaper(s)"') }
-        Test-Step 'closing one' 1 $true { Invoke-Cli @('closewp', '--monitor', '2') }
-        Test-Step 'closing the last' 0 $true { Invoke-Cli @('closewp', '--monitor', '-1') }
+        Test-Step 'closing one' 1 { Invoke-Cli @('closewp', '--monitor', '2') }
+        Test-Step 'closing the last' 0 { Invoke-Cli @('closewp', '--monitor', '-1') }
         Invoke-Cli @('app', '--layout', 'span'); Start-Sleep -Seconds 1
-        Test-Step 'span' 1 $true { Invoke-Cli @('setwp', '--file', $red) }
+        Test-Step 'span' 1 { Invoke-Cli @('setwp', '--file', $red) }
         Invoke-Cli @('closewp', '--monitor', '-1'); Start-Sleep -Seconds 2
         Invoke-Cli @('app', '--layout', 'duplicate'); Start-Sleep -Seconds 1
-        Test-Step 'the first one in duplicate' 2 $false { Invoke-Cli @('setwp', '--file', $red) }
-        Test-Step 'another one in duplicate' 2 $false { Invoke-Cli @('setwp', '--file', $blue) }
+        # As in the original (MainWindow.xaml.cs:87): one bounce, not one for each copy.
+        Test-Step 'the first one in duplicate' 2 { Invoke-Cli @('setwp', '--file', $red) }
+        Test-Step 'another one in duplicate' 2 { Invoke-Cli @('setwp', '--file', $blue) }
         Save-Nodes 'badge-duplicate'
         if ($wrong.Count) { throw "$($wrong -join '; '). All steps: $($text -join '; ')" }
         $text -join '; '
@@ -294,7 +296,8 @@ try {
         }
         $on = Get-CardColors
         Save-Nodes 'card-animated'
-        if ($on.Seen.Count -lt 3) { throw "With animations the hovered card shows only $($on.Seen -join ' ')" }
+        # The two pictures of the animation; the still one is blue.
+        if (@($on.Seen | Where-Object { $_ -ne $on.Still }).Count -lt 2) { throw "With animations the hovered card shows only $($on.Seen -join ' ')" }
         Open-Page 'General'
         Save-Nodes 'general'
         Click-Node (Find-Node 'User interface*' '[BC]*' 5)

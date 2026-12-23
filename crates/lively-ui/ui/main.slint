@@ -28,7 +28,8 @@ component LinkRow inherits Card {
         padding: 12px;
         padding-left: 16px;
         spacing: 14px;
-        min-height: 62px;
+        // Never less than the texts need (see SettingCard).
+        min-height: max(62px, self.preferred-height);
         if root.glyph != "": Glyph { text: root.glyph; width: 18px; font-size: 18px; }
         VerticalLayout {
             horizontal-stretch: 1;

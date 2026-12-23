@@ -82,7 +82,8 @@ export component SettingCard inherits Card {
             padding: 12px;
             padding-left: root.setting.nested ? 46px : 16px;
             spacing: 14px;
-            min-height: root.setting.nested ? 48px : 62px;
+            // A plain number here would replace the height that longer texts need.
+            min-height: max(root.setting.nested ? 48px : 62px, self.preferred-height);
             if root.setting.icon != "" && !root.setting.nested: Glyph { text: root.setting.icon; width: 18px; font-size: 18px; }
             if root.setting.kind == 4: VerticalLayout {
                 alignment: center;

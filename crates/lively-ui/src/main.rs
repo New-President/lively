@@ -2503,6 +2503,10 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
             width,
             height,
         } => {
+            #[cfg(windows)]
+            if move_with_frame(ui, x, y, width, height) {
+                return;
+            }
             ui.window().set_position(slint::PhysicalPosition::new(x, y));
             ui.window()
                 .set_size(slint::PhysicalSize::new(width, height));
@@ -2776,6 +2780,28 @@ fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
         ui.set_notification(error.to_string().into());
         next_picker(app, ui);
     }
+}
+
+/// The core remembers the window with its frame, and Slint's size is without it: with
+/// Windows' own title bar the window would grow each time it is opened.
+#[cfg(windows)]
+fn move_with_frame(ui: &MainWindow, x: i32, y: i32, width: u32, height: u32) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    let window = native_owner(ui);
+    // SAFETY: plain numbers for a window of this thread.
+    window != 0
+        && unsafe {
+            SetWindowPos(
+                HWND(window as *mut _),
+                None,
+                x,
+                y,
+                width as i32,
+                height as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .is_ok()
 }
 
 fn native_owner(ui: &MainWindow) -> isize {
