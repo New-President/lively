@@ -2,6 +2,7 @@
 use crate::{
     contract::PlaybackCommand,
     display,
+    events::Watched,
     playback::{self, CommandChanges, DisplayState, Snapshot},
 };
 use lively_common::{
@@ -123,6 +124,30 @@ impl PlaybackMonitor {
     pub fn set_app_rules(&mut self, rules: Vec<(String, AppRules)>) {
         self.app_rules = Some(rules);
         self.state.app_pause = false;
+    }
+    /// The windows that can change what the next pass finds. `None` for exclusive fullscreen
+    /// games, which Windows does not report: only looking again finds them.
+    pub fn watched(settings: &SettingsModel) -> Option<Watched> {
+        match settings.process_monitor_algorithm {
+            ProcessMonitorAlgorithm::foreground => {
+                // SAFETY: Read-only query; no handle ownership is transferred.
+                let window = unsafe { GetForegroundWindow() };
+                let pid = platform::window_pid(window);
+                Some(
+                    if pid == 0
+                        || lively_common::window::is_excluded_desktop_class(&platform::class_name(
+                            window,
+                        ))
+                    {
+                        Watched::Foreground
+                    } else {
+                        Watched::Process(pid)
+                    },
+                )
+            }
+            ProcessMonitorAlgorithm::all | ProcessMonitorAlgorithm::grid => Some(Watched::All),
+            _ => None,
+        }
     }
     pub fn tick(
         &mut self,

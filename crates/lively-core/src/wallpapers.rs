@@ -919,6 +919,18 @@ impl Wallpapers {
             })
             .collect()
     }
+    /// Whether a playing wallpaper reacts to the mouse or the keyboard. Videos and pictures do
+    /// not, so the core does not listen to either for them.
+    pub fn takes_input(&self) -> bool {
+        self.running.values().any(|r| {
+            r.ready
+                && !r.paused
+                && r.window.is_some()
+                && matches!(r.backend, Backend::Web | Backend::Application)
+                && lively_common::factories::is_device_input_allowed(r.category())
+        })
+    }
+
     pub fn surfaces(&self) -> Vec<WallpaperSurface> {
         self.running
             .values()

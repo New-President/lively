@@ -150,6 +150,10 @@ pub fn run() -> anyhow::Result<()> {
     let (sender, receiver) = mpsc::channel();
     let initial_args = args.clone();
     let exclusive = crate::commandline::exclusive_screensaver(&initial_args);
+    crate::player_host::ON_DESKTOP.store(
+        !(no_desktop || exclusive),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let ui_pipe = pipe.clone();
     let (ready, election) = mpsc::sync_channel(1);
     let (shutdown, stopped) = tokio::sync::oneshot::channel();
@@ -499,11 +503,10 @@ pub fn run() -> anyhow::Result<()> {
                 &state.settings,
                 !saver_input
                     && state.settings.input_forward != lively_models::InputForwardMode::off
-                    && state.wallpapers.as_ref().is_some_and(|w| {
-                        w.running
-                            .values()
-                            .any(|r| r.ready && !r.paused && r.window.is_some())
-                    }),
+                    && state
+                        .wallpapers
+                        .as_ref()
+                        .is_some_and(crate::wallpapers::Wallpapers::takes_input),
             )?;
             if saver_input && let Some(saver) = state.screensaver.as_mut() {
                 saver.register_input()?;
@@ -526,6 +529,16 @@ pub fn run() -> anyhow::Result<()> {
             if code == 0 || crate::session_end::has_ended() {
                 break;
             }
+            // Mouse movement comes up to a thousand times per second. For the wallpapers it
+            // changes nothing below.
+            if msg.message == crate::input::FLUSH {
+                if let Some(wallpapers) = state.wallpapers.as_ref()
+                    && let Err(error) = input.flush(wallpapers)
+                {
+                    tracing::warn!("input forwarding: {error}");
+                }
+                continue;
+            }
             if msg.message == WM_INPUT {
                 match crate::input::read_raw(&msg) {
                     Ok(Some(event)) if saver_input => {
@@ -541,6 +554,9 @@ pub fn run() -> anyhow::Result<()> {
                     Ok(None) => {}
                     Err(error) => tracing::warn!(%error, "cannot read raw input"),
                 }
+                if !saver_input {
+                    continue;
+                }
             }
             // Looked at with every message, as a menu's own loop may have taken the wake-up.
             if packs
@@ -548,12 +564,6 @@ pub fn run() -> anyhow::Result<()> {
                 .is_some_and(|packs| packs.advance(&mut state))
             {
                 packs = None;
-            }
-            if msg.message == crate::input::FLUSH
-                && let Some(wallpapers) = state.wallpapers.as_ref()
-                && let Err(error) = input.flush(wallpapers)
-            {
-                tracing::warn!("input forwarding: {error}");
             }
             let (broadcast, detail) =
                 if msg.message == crate::message_window::FORWARDED && msg.hwnd == window.handle() {
@@ -900,13 +910,17 @@ pub fn run() -> anyhow::Result<()> {
                     viewers.event(event);
                     if let Some(pid) = event["player_started"].as_u64() {
                         watched.remove(&(pid as u32));
-                        if !watchdog_active {
-                            if let Some(pid) = ui_pid {
-                                watchdog.add(pid)?;
+                        if event["cleans_up"] == true {
+                            watched.insert(pid as u32);
+                        } else {
+                            if !watchdog_active {
+                                if let Some(pid) = ui_pid {
+                                    watchdog.add(pid)?;
+                                }
+                                watchdog_active = true;
                             }
-                            watchdog_active = true;
+                            watchdog.add(pid as u32)?;
                         }
-                        watchdog.add(pid as u32)?;
                     }
                     if let Some(pid) = event["player_exited"].as_u64() {
                         watchdog.remove(pid as u32)?;
@@ -1311,6 +1325,7 @@ pub fn run() -> anyhow::Result<()> {
                     .as_ref()
                     .is_some_and(|w| !w.running.is_empty()),
                 state.manual_pause,
+                !(msg.message == WM_TIMER && msg.wParam.0 == crate::playback::TIMER),
             )?;
             if state.manual_pause != manual_pause
                 && let Some(wallpapers) = state.wallpapers.as_mut()

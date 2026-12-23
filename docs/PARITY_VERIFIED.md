@@ -352,7 +352,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | NP-02 | `sysinfo/src/now_playing.rs`: `untitled_and_unchanged_tracks_are_not_reported` | |
 | NP-03 | `scripts/sandbox-verify-gsmtc.ps1`: `NP-03` | |
 | NP-04 | `sysinfo/src/now_playing.rs`: `windows_10_artwork_with_a_transparent_corner_is_cropped` | |
-| PAUSE-01 | `core/src/playback.rs`: `timer_period_follows_the_settings_and_only_runs_while_needed` | Difference: a changed interval applies at once, not after a restart. |
+| PAUSE-01 | `core/src/playback.rs`: `timer_period_follows_the_settings_and_only_runs_while_needed`, `the_rules_rest_until_something_happens`; `desktop/src/events.rs`: `the_first_change_of_a_window_is_told_once`, `the_hooks_cover_the_windows_that_matter` | Difference: the rules are looked at when a window changed, at most once per interval, and every ten seconds without a change. |
 | PAUSE-02 | `desktop/src/tests.rs`: `screensaver_and_deferral` | |
 | PAUSE-03 | `desktop/src/tests.rs`: `system_rules_table` | |
 | PAUSE-04 | `scripts/vm/verify-session.ps1`: `PAUSE-04` | |
@@ -778,12 +778,12 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | VLC-01 | `player-media/tests/contracts.rs`: `external_vlc_arguments_match_upstream` | |
 | VLC-02 | `player-media/tests/contracts.rs`: `external_vlc_arguments_match_upstream` | |
 | VLC-03 | `core/src/native_players.rs`: `external_vlc_controls_are_no_ops_or_unsupported_without_error` | |
-| WDOG-01 | `core/tests/watchdog_crash.rs`: `watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle`\* | |
+| WDOG-01 | `core/tests/watchdog_crash.rs`: `watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle`\* | Difference: only for programs of others. Lively's own players clean up themselves. |
 | WDOG-02 | `core/tests/watchdog_crash.rs`: `watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle`\* | |
 | WDOG-03 | `watchdog/tests/lifecycle.rs`: `command_protocol_handles_bad_lines_and_case`, `stdin_applies_add_remove_clear_and_stops_reading_at_eof` | |
-| WDOG-04 | `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once`; `core/tests/watchdog_crash.rs`: `helper_survives_parent_job_lifetime_and_cleans_tracked_fixture`\* | |
+| WDOG-04 | `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once`; `core/tests/watchdog_crash.rs`: `helper_survives_parent_job_lifetime_and_cleans_tracked_fixture`\*, `our_own_players_end_after_the_core_died`\*; `common/src/platform/orphan.rs`: `a_player_that_hangs_ends_after_the_core` | |
 | WDOG-05 | `watchdog/tests/lifecycle.rs`: `automatic_ui_cleanup_is_scoped_to_original_parent_and_install` | Difference: only UI processes of the same core or installation are ended. |
-| WDOG-06 | `scripts/sandbox-verify-part2-b.ps1`: `WDOG-06` | |
+| WDOG-06 | `scripts/sandbox-verify-part2-b.ps1`: `WDOG-06`; `vm/verify-desktop.ps1`: `WDOG-06`; `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once` | |
 | WEB-01 | `player-web/tests/parity.rs`: `entry_files_with_reserved_characters_load` | |
 | WEB-02 | `common/tests/compatibility.rs`: `stable_host_name_has_fixed_upstream_hash`; `player-web/tests/webview.rs`: `virtual_origin_storage_survives_restart` | |
 | WEB-03 | `scripts/vm/verify-online.ps1`: `WEB-03` | |

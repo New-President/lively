@@ -637,7 +637,7 @@ def results_page(sizes, downloads, runs=None):
     else:
         lines += ["Only the sizes are measured so far. The full run needs a quiet PC."]
     lines += ["Goal: at least 90 % better in every line. \"Our code\" and \"other parts\" split the rewrite's value.",
-              "Other parts are WebView2 and mpv, which this project does not control.", "",
+              "Other parts are WebView2, and mpv or VLC where a wallpaper uses them; this project does not control them.", "",
               "| Line | Original | Rewrite | % better | Our code | Other parts |", "|---|---:|---:|---:|---:|---:|"]
     for heading, fields, decimals, states in REPORT_METRICS:
         for state in states:

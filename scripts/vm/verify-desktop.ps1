@@ -333,6 +333,26 @@ try {
         if (@($icon | Where-Object { $_ -in $beside }).Count -or @($again | Where-Object { $_ -in $beside }).Count) { throw "The icon is covered: $($icon -join ' ')" }
         "On Windows $([Environment]::OSVersion.Version) the page changes colour beside the icon ($($beside -join ' and ')) while the icon stays on top ($($icon -join ' ')); without icons the page shows there. The layer is the $([Guest]::ClassOf($worker)) behind the $holder with the icons"
     }
+    Invoke-Check 'WDOG-06' {
+        Set-Displays '0 0 1280 800'
+        Stop-Lively; Start-Sleep -Seconds 1
+        $points = @(700, 300), @(300, 600), @(1100, 120)
+        $own = @($points | ForEach-Object { (Get-Color $_[0] $_[1]) -join ',' })
+        $text = foreach ($case in @('page', $blue, 'Lively.Player.Web'), @('video', $video, 'Lively.Player.Media')) {
+            $core = Start-Lively
+            Invoke-Cli @('setwp', '--file', $case[1])
+            $null = Wait-Cond "the $($case[0])" { -not @(foreach ($i in 0..2) { if (Test-Near (Get-Color $points[$i][0] $points[$i][1]) @($own[$i] -split ',' | ForEach-Object { [int]$_ })) { $i } }).Count } -Seconds 40
+            Start-Sleep -Seconds 1
+            if (Get-Process 'Lively.Watchdog' -ErrorAction SilentlyContinue) { throw "A watchdog runs for the $($case[0])" }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Stop-Process -Id $core.Id -Force
+            $null = Wait-Cond "the desktop's own picture after the $($case[0])" { -not (Compare-Object $own @($points | ForEach-Object { (Get-Color $_[0] $_[1]) -join ',' }) -SyncWindow 0) } -Seconds 15 -PollMs 50
+            $back = $clock.ElapsedMilliseconds
+            $null = Wait-Cond "the end of $($case[2])" { -not (Get-Process $case[2], 'msedgewebview2' -ErrorAction SilentlyContinue) } -Seconds 10
+            "$($case[0]): the picture is back after $back ms, no process after $($clock.ElapsedMilliseconds) ms"
+        }
+        "The core was ended by force. $($text -join '; '). No watchdog ran"
+    }
     Invoke-Check 'UI-61' {
         Set-PlainDisplays '0 0 1280 800', '1280 0 1024 768'
         $null = Start-Lively @{ ProcessMonitorGridTileSize = 100; ProcessTimerInterval = 500 }
