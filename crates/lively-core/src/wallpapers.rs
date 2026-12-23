@@ -400,6 +400,7 @@ impl Wallpapers {
                 );
                 std::fs::create_dir_all(&profile)?;
                 options.wallpaper_user_data = Some(profile.to_string_lossy().into_owned());
+                options.wallpaper_temporary_profile = !keep;
                 // A page's own `--scale` stays; upstream appends it last.
                 options.wallpaper_scale = options.wallpaper_scale.or_else(|| {
                     web_scale(self.displays.len() > 1, no_desktop, || {
@@ -1659,6 +1660,24 @@ mod tests {
                     .join("Monitor_2")
             );
             assert!(profile.is_dir());
+            // Only a profile thrown away with the program may go without the browser's caches.
+            assert!(!flag("wallpaper_temporary_profile"));
+            wallpapers
+                .set(
+                    &paths,
+                    &SettingsModel {
+                        cef_disk_cache: false,
+                        ..settings
+                    },
+                    &folder,
+                    "test-2",
+                    false,
+                )
+                .unwrap();
+            let create = std::iter::from_fn(|| receiver.try_recv().ok())
+                .find_map(|line| line.get("create").cloned())
+                .unwrap();
+            assert_eq!(create["wallpaper_temporary_profile"], true);
         }
     }
     #[test]

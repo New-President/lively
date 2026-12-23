@@ -125,6 +125,7 @@ fn metadata_opt_ins_reach_the_player_one_by_one() {
             "{name}: {profile}"
         );
         assert!(!profile.contains("PerScreen"), "{name}: {profile}");
+        assert_eq!(create["wallpaper_temporary_profile"], true, "{name}");
     }
 }
 

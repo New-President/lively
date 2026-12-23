@@ -9,7 +9,8 @@ import threading
 import time
 import os
 
-LIBRARY = pathlib.Path(os.environ['LOCALAPPDATA']) / 'Lively Wallpaper/Library/wallpapers'
+# A folder of unpacked wallpapers; by default those of an installed Lively, which are only copied.
+LIBRARY = pathlib.Path(os.environ.get('LIVELY_LIBRARY') or pathlib.Path(os.environ['LOCALAPPDATA']) / 'Lively Wallpaper/Library/wallpapers')
 
 
 class Host:

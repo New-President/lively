@@ -1,10 +1,10 @@
-use lively_player_web::browser_arguments;
+use lively_player_web::{StartArgs, browser_arguments};
 
 #[test]
 fn default_flags_retain_only_the_existing_wallpaper_requirements() {
     assert_eq!(
         browser_arguments("").trim_end(),
-        "--autoplay-policy=no-user-gesture-required --process-per-site --disable-features=HardwareMediaKeyHandling"
+        "--autoplay-policy=no-user-gesture-required --process-per-site --disable-gpu-process-for-dx12-info-collection --disable-features=HardwareMediaKeyHandling"
     );
     assert_eq!(
         browser_arguments("--process-per-site")
@@ -45,7 +45,12 @@ fn supplied_background_flags_preserve_rendering_and_audio_defaults() {
         "--renderer-process-limit",
         "--disable-site-isolation-trials",
     ] {
-        assert!(!flags.contains(flag), "{flags}");
+        assert!(
+            flags
+                .split_whitespace()
+                .all(|token| token.split('=').next() != Some(flag)),
+            "{flags}"
+        );
     }
 }
 
@@ -74,4 +79,42 @@ fn escaped_quotes_do_not_consume_the_following_feature_switch() {
     assert!(flags.contains(r#"--test="a\" b""#));
     assert!(flags.contains(r#"--test2="c\\""#));
     assert!(flags.contains("--disable-features=HardwareMediaKeyHandling,One,Two"));
+}
+
+#[test]
+fn only_local_pages_on_a_temporary_profile_go_without_browser_services() {
+    let switches = |kind: &str, temporary| {
+        browser_arguments(
+            &StartArgs {
+                wallpaper_type: kind.into(),
+                wallpaper_temporary_profile: temporary,
+                browser_flags: "--enable-features=One --mute-audio".into(),
+                ..Default::default()
+            }
+            .flags(),
+        )
+    };
+    let local = switches("local", true);
+    // The page's own switch does not replace ours, nor the other way round.
+    assert!(local.contains("--enable-features=NetworkServiceInProcess2,One"));
+    assert_eq!(local.matches("--enable-features=").count(), 1);
+    for switch in [
+        "--disable-component-update",
+        "--disable-gpu-shader-disk-cache",
+        "--mute-audio",
+    ] {
+        assert!(local.contains(switch), "{local}");
+    }
+    // Websites, and profiles that are kept, stay as they were.
+    for other in [
+        switches("online", true),
+        switches("online", false),
+        switches("local", false),
+    ] {
+        assert_eq!(
+            other,
+            browser_arguments("--enable-features=One --mute-audio")
+        );
+        assert!(!other.contains("NetworkService") && !other.contains("component-update"));
+    }
 }
