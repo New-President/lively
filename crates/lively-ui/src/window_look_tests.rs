@@ -204,8 +204,75 @@ fn the_color_picker_changes_the_wallpaper_live() {
         return;
     }
     let h = Harness::new(|_| {});
+    h.app.send(Command::SettingsUi);
+    h.until("settings", || h.app.state().ready);
     h.window.set_theme(1);
-    h.window.set_page("Customise".into());
+    let select_all = || {
+        let window = h.window.window();
+        let control = slint::SharedString::from(slint::platform::Key::Control);
+        window.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: control.clone(),
+        });
+        h.press("a");
+        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: control });
+    };
+    let type_text = |text: &str| {
+        for key in text.chars() {
+            h.press(key);
+        }
+    };
+    let popup_origin = |swatch_left: usize| {
+        let popup = h.draw();
+        // The green band is unique to the hue track. Recover the popup's origin from it.
+        let [_, track_top, _, _] = bounds((0..popup.0.len()).filter(|&i| {
+            let [r, g, b] = popup.at(i % WIDTH, i / WIDTH);
+            r < 32 && g > 240 && b < 32
+        }))
+        .expect("green in the hue track");
+        (
+            swatch_left as f32 - 6.0 + 14.0,
+            track_top as f32 - 2.0 - 12.0 - 160.0,
+        )
+    };
+
+    // Real wallpaper path: typing in an RGB box reaches the wallpaper through Customise.
+    let folder = h.rig.data.path().join("Library/wallpapers/picker");
+    crate::common::wallpaper(&folder, "Picker");
+    std::fs::write(
+        folder.join("LivelyProperties.json"),
+        json!({
+            "tint": {"type": "color", "text": "Tint", "value": "#123456"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    h.window
+        .invoke_action("Customise".into(), folder.to_string_lossy().as_ref().into());
+    h.until("panel", || {
+        h.window.get_page() == "Customise" && h.window.get_controls().row_count() == 1
+    });
+    let [left, top, right, bottom] = h.draw().area_of([0x12, 0x34, 0x56]).expect("the swatch");
+    h.click(((left + right) / 2) as f32, ((top + bottom) / 2) as f32);
+    let (x, y) = popup_origin(left);
+    let rgb_y = y + 160.0 + 12.0 + 16.0 + 12.0 + 32.0 + 12.0 + 16.0;
+    h.click(x + 30.0, rgb_y);
+    select_all();
+    type_text("300");
+    h.press(slint::platform::Key::Return);
+    h.until("wallpaper message", || {
+        h.rig.core().messages.iter().any(|(_, text)| {
+            serde_json::from_str::<Value>(text).ok()
+                == Some(json!({"Type": 17, "Name": "tint", "Value": "#FF3456"}))
+        })
+    });
+    h.until("swatch updated", || {
+        h.window
+            .get_controls()
+            .row_data(0)
+            .is_some_and(|row| row.value == "#FF3456")
+    });
+    h.press(slint::platform::Key::Escape);
+
     let color = |value: &str| PropertyRow {
         name: "tint".into(),
         label: "Tint".into(),
@@ -246,15 +313,10 @@ fn the_color_picker_changes_the_wallpaper_live() {
 
     // A press at the field's top right corner is the pure colour, at its bottom black.
     let blue = |hex: &str| u32::from_str_radix(&hex[5..], 16).unwrap();
-    let popup = h.draw();
-    // The green band is unique to the hue track. Recover the popup's origin from it.
-    let [_, track_top, _, _] = bounds((0..popup.0.len()).filter(|&i| {
-        let [r, g, b] = popup.at(i % WIDTH, i / WIDTH);
-        r < 32 && g > 240 && b < 32
-    }))
-    .expect("green in the hue track");
-    let x = left as f32 - 6.0 + 14.0;
-    let y = track_top as f32 - 2.0 - 12.0 - 160.0;
+    let (x, y) = popup_origin(left);
+    let hex_y = y + 160.0 + 12.0 + 16.0 + 12.0 + 16.0;
+    let rgb_y = y + 160.0 + 12.0 + 16.0 + 12.0 + 32.0 + 12.0 + 16.0;
+    let (red_x, green_x, blue_x) = (x + 30.0, x + 118.0, x + 206.0);
     h.click(x + 254.0, y + 2.0);
     let pure = last("done");
     assert!(pure.starts_with("#0") && blue(&pure) > 0xf8, "{pure}");
@@ -270,23 +332,83 @@ fn the_color_picker_changes_the_wallpaper_live() {
     assert!(rgb[1] > 248 && rgb[2] < 4 && rgb[3] < 4, "{red}");
 
     // Typing a value: only complete ones count.
-    h.click(x + 150.0, y + 160.0 + 12.0 + 16.0 + 12.0 + 16.0);
+    h.click(x + 150.0, hex_y);
     let before = calls.borrow().len();
-    let window = h.window.window();
-    let control = slint::SharedString::from(slint::platform::Key::Control);
-    window.dispatch_event(slint::platform::WindowEvent::KeyPressed {
-        text: control.clone(),
-    });
-    h.press("a");
-    window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: control });
-    for key in "#a0b0c".chars() {
-        h.press(key);
-    }
+    select_all();
+    type_text("#a0b0c");
     assert_eq!(calls.borrow().len(), before);
     h.press("0");
     assert_eq!(last("live"), "#A0B0C0");
     h.press(slint::platform::Key::Return);
     assert_eq!(last("done"), "#A0B0C0");
+
+    // RGB boxes: 300 clamps to 255, other channels keep their exact values, leaving focus commits
+    // `done` and normalises the box back to 255, and the hex box follows.
+    h.click(red_x, rgb_y);
+    select_all();
+    type_text("300");
+    assert_eq!(last("live"), "#FFB0C0");
+    h.click(green_x, rgb_y);
+    h.draw();
+    assert_eq!(last("done"), "#FFB0C0");
+    // Deleting the last digit of the normalised Red box ("255" -> "25") confirms it returned to 255.
+    h.click(red_x, rgb_y);
+    h.press(slint::platform::Key::End);
+    h.press(slint::platform::Key::Backspace);
+    assert_eq!(last("live"), "#19B0C0");
+    h.press(slint::platform::Key::Return);
+    assert_eq!(last("done"), "#19B0C0");
+    // The hex box followed the RGB edit: replacing its last hex digit yields "#19B0C5".
+    h.click(x + 150.0, hex_y);
+    h.press(slint::platform::Key::End);
+    h.press(slint::platform::Key::Backspace);
+    h.press("5");
+    assert_eq!(last("live"), "#19B0C5");
+    h.press(slint::platform::Key::Return);
+    assert_eq!(last("done"), "#19B0C5");
+
+    // Letters and empty text change nothing and restore the current value on focus loss.
+    h.click(green_x, rgb_y);
+    let before = calls.borrow().len();
+    select_all();
+    h.press(slint::platform::Key::Backspace);
+    assert_eq!(calls.borrow().len(), before);
+    type_text("abc");
+    assert_eq!(calls.borrow().len(), before);
+    h.click(blue_x, rgb_y);
+    h.draw();
+    assert_eq!(calls.borrow().len(), before);
+    // Green was restored to 176 ("176" -> Backspace -> "17" = 0x11).
+    h.click(green_x, rgb_y);
+    h.press(slint::platform::Key::End);
+    h.press(slint::platform::Key::Backspace);
+    assert_eq!(last("live"), "#1911C5");
+    h.press(slint::platform::Key::Return);
+    assert_eq!(last("done"), "#1911C5");
+
+    // A stale reply for step 1 arriving after step 2 is ignored; once step 2 catches up, a
+    // foreign colour is taken over and updates the three boxes.
+    h.click(x + 128.0, y + 80.0);
+    h.press(slint::platform::Key::UpArrow);
+    let step1 = last("done");
+    h.press(slint::platform::Key::UpArrow);
+    let step2 = last("done");
+    assert_ne!(step1, step2);
+    rows.set_row_data(0, color(&step1));
+    h.draw();
+    h.click(x + 150.0, hex_y);
+    h.press(slint::platform::Key::Return);
+    assert_eq!(last("done"), step2);
+    rows.set_row_data(0, color(&step2));
+    h.draw();
+    rows.set_row_data(0, color("#010203"));
+    h.draw();
+    h.click(blue_x, rgb_y);
+    h.press(slint::platform::Key::End);
+    h.press("4");
+    assert_eq!(last("live"), "#010222");
+    h.press(slint::platform::Key::Return);
+    assert_eq!(last("done"), "#010222");
 
     // Escape closes the picker; the arrow keys do not reach it any more.
     h.press(slint::platform::Key::Escape);
@@ -303,6 +425,14 @@ fn only_complete_hex_colors_are_read() {
     );
     for text in ["", "#", "#12345", "123456", "#12345g", "#+12345"] {
         assert_eq!(hex_color(text), None, "{text}");
+    }
+    assert_eq!(color_channel("0"), Some(0));
+    assert_eq!(color_channel(" 42 "), Some(42));
+    assert_eq!(color_channel("255"), Some(255));
+    assert_eq!(color_channel("300"), Some(255));
+    assert_eq!(color_channel("99999999999999999999"), Some(255));
+    for text in ["", " ", "abc", "12a", "-1", "+1", "1.5"] {
+        assert_eq!(color_channel(text), None, "{text}");
     }
 }
 

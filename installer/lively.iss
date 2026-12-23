@@ -204,8 +204,9 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     // query user to confirm deletion; if user chose "Yes", then...
+    // Enter must not delete the user's wallpapers, so No is the default button.
     if SuppressibleMsgBox(ExpandConstant('{cm:DeleteEverythigMsgBox}')+ ' ' + ExpandConstant('{localappdata}\{#MyAppName}') + ' ?',
-      mbConfirmation, MB_YESNO, IDNO) = IDYES
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES
     then
       // deletion confirmed by user.
       begin
