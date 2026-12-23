@@ -196,17 +196,17 @@ All `scripts/run-sandbox-tests.ps1` parameters: `-PackageDirectory`, `-Installer
 
 ### Disposable VM checks
 
-The 8 remaining automated parity rows require disposable Windows 10 VMs under VMware Workstation (see [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md)). Create a VM with a `clean` snapshot and run a guest script:
+The 8 remaining automated parity rows require disposable Windows 10 VMs under VMware Workstation (see [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md)). Create a VM with a `clean` snapshot and run a guest script. `-Files` takes one string with commas between the paths:
 
 ```powershell
 # Create a disposable Windows 10 VM with a 'clean' snapshot
 pwsh -File scripts/vm/new-vm.ps1 -Iso '<win10.iso>' -Directory '<vm-dir>'
 
 # Run clean-setup checks (INST-13, SCR2-09)
-pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-clean-setup.ps1 -Files '<out>\lively_installer.exe','<staged-dir>\Lively.scr','<dir>\sample.mp4' -OutputDirectory '<out-dir>'
+pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-clean-setup.ps1 -Files '<out>\lively_installer.exe,<staged-dir>\Lively.scr,<dir>\sample.mp4' -OutputDirectory '<out-dir>'
 
 # Run MSIX checks (WEB-26, SCR2-08, PKG-02, PKG-03, PKG-05, PKG-08)
-pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-msix.ps1 -Files '<dir>\lively.msix','<dir>\lively-test.cer','<dir>\lively-test.pfx','<dir>\upstream.exe','<dir>\webview-offline.exe','<staged-dir>\Livelycu.exe','<staged-dir>\Lively.scr','installer\AppxManifest.xml','<dir>\sdk.zip' -OutputDirectory '<out-dir>'
+pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-msix.ps1 -Files '<dir>\lively.msix,<dir>\lively-test.cer,<dir>\lively-test.pfx,<dir>\upstream.exe,<dir>\webview-offline.exe,<staged-dir>\Livelycu.exe,<staged-dir>\Lively.scr,installer\AppxManifest.xml,<dir>\sdk.zip' -OutputDirectory '<out-dir>'
 ```
 
 Optional `scripts/vm/run-guest.ps1` parameters: `-Only`, `-Snapshot` (default `clean`), `-KeepRunning`, `-Reuse`, `-Displays` (default `0`), `-Minutes` (default `45`), and `-VMware`. Optional `scripts/vm/new-vm.ps1` parameters: `-MemoryMB` (default `4096`) and `-VMware`.
