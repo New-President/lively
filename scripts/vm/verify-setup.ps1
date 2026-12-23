@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-INST-06, INST-07 and INST-16: Setup's wizard and the question after uninstalling.
+INST-06, INST-07 and INST-16: Setup's wizard and the question after uninstalling; ICONS: the installed programs' icons.
 .DESCRIPTION
 Runs inside the disposable VM only (see run-guest.ps1). The original's Setup runs beside the
 candidate's, so that languages, pages and texts are compared with the real thing.
-Inputs: lively_installer.exe, upstream.exe, Script_x64.iss (the original's Setup script).
+Inputs: lively_installer.exe, upstream.exe, Script_x64.iss (the original's Setup script),
+appicon.ico (crates/lively-shell/assets).
 #>
 param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
 . (Join-Path $PSScriptRoot 'guest-common.ps1')
@@ -48,6 +49,10 @@ public static class Wizard {
         var h = (IntPtr)long.Parse(handle); Send(h, 0x14E, (IntPtr)index, IntPtr.Zero);
         Send(GetParent(h), 0x111, (IntPtr)(GetDlgCtrlID(h) & 0xffff | 1 << 16), h);
     }
+    /// The icon Explorer shows for a file, without the arrow of a shortcut.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct FileInfo { public IntPtr Icon; public int Index; public uint Attributes; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string Type; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfoW(string p, uint a, ref FileInfo i, int n, uint f);
+    public static IntPtr IconOf(string path) { var i = new FileInfo(); SHGetFileInfoW(path, 0, ref i, Marshal.SizeOf(typeof(FileInfo)), 0x100); return i.Icon; }
     /// The button that Enter presses in a message box (DM_GETDEFID).
     public static int DefaultButton(IntPtr h) { return (int)Send(h, 0x400, IntPtr.Zero, IntPtr.Zero) & 0xffff; }
 }
@@ -165,6 +170,33 @@ try {
             if (@($c.Ours | Where-Object { @($_.Classes | Where-Object { $_ -match 'RichEdit' }).Count }).Count) { throw "$language shows the licence page, only English should" }
         }
         "The dialog offers the original's $($lists[0].Count) languages in the same order. Picked: $($picked -join '; '). German and Korean show the original's texts and no licence page"
+    }
+    Invoke-Check 'ICONS' {
+        Install-Candidate $InputDirectory
+        $app = Split-Path $script:Core
+        # On white, so that see-through parts count alike.
+        function Get-Look {
+            param([Drawing.Icon]$Icon)
+            $b = [Drawing.Bitmap]::new(32, 32); $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::White)
+            $g.DrawIcon($Icon, [Drawing.Rectangle]::new(0, 0, 32, 32)); $g.Dispose(); return $b
+        }
+        function Get-FileLook { param([string]$Path) $h = [Wizard]::IconOf($Path); if ($h -eq [IntPtr]::Zero) { throw "Windows has no icon for $Path" }; return Get-Look ([Drawing.Icon]::FromHandle($h)) }
+        $want = Get-Look ([Drawing.Icon]::new((Join-Path $InputDirectory 'appicon.ico'), 32, 32))
+        # A program without an icon shows what Windows puts in its place.
+        $bare = Join-Path $env:TEMP 'bare.exe'; Add-Type -OutputAssembly $bare -OutputType ConsoleApplication -TypeDefinition 'static class Bare { static void Main() { } }'
+        $none = Get-Difference (Get-FileLook $bare) $want 0 0 32 32
+        if ($none -lt 15) { throw "Windows' stand-in icon cannot be told from Lively's ($none)" }
+        $link = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Lively*.lnk')[0]
+        if (-not $link) { throw 'Setup made no Start menu shortcut' }
+        $wrong = [Collections.Generic.List[string]]::new()
+        $text = foreach ($path in @('Lively.exe', 'Lively.UI.exe', 'Lively.Player.Media.exe', 'Lively.Player.Web.exe' | ForEach-Object { Join-Path $app $_ }) + $link.FullName) {
+            $look = Get-FileLook $path; $leaf = Split-Path -Leaf $path; $look.Save((Join-Path $OutputDirectory "icon-$leaf.png"))
+            $off = Get-Difference $look $want 0 0 32 32
+            if ($off -gt 6) { $wrong.Add($leaf) }
+            "$leaf $off"
+        }
+        if ($wrong.Count) { throw "Not Lively's icon: $($wrong -join ', '). Difference of 255: $($text -join ', '), a program without an icon $none" }
+        "Lively's icon in Explorer (difference of 255): $($text -join ', '); a program without an icon $none"
     }
     Invoke-Check 'INST-16' {
         $script = Get-Content -LiteralPath (Join-Path $InputDirectory 'Script_x64.iss') -Encoding UTF8
