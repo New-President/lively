@@ -104,7 +104,10 @@ function Start-Site {
     Stop-Lively
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort"
     $null = Start-Lively @{ AudioVolumeGlobal = 75 }
-    Invoke-Cli @('setwp', '--file', $Url)
+    # The command line takes files and folders only, as the original's does. This is what the library keeps for a link.
+    $site = Join-Path $script:Library 'wallpapers\site'; $null = New-Item -ItemType Directory -Path $site -Force
+    [IO.File]::WriteAllText("$site\LivelyInfo.json", (@{ AppVersion = '1.0.0.0'; Title = 'site'; Thumbnail = ''; Preview = ''; Desc = ''; Author = ''; License = ''; Contact = ''; Type = 3; FileName = $Url; IsAbsolutePath = $true; Arguments = '' } | ConvertTo-Json))
+    Invoke-Cli @('setwp', '--file', $site)
     $script:Why = ''
     try { $null = Wait-Cond 'the page' { try { (Invoke-Page 'document.readyState') -eq 'complete' } catch { $script:Why = "$_" } } -Seconds 60 -PollMs 1000 } catch { throw "$_ ($script:Why)" }
     $line = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*--autoplay-policy*' -and $_.CommandLine -notlike '*--type=*' })[0].CommandLine
