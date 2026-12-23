@@ -6,7 +6,7 @@ import unittest
 from isolated import write_solid_png
 from whole_app import (
     Invalid, SANDBOX_METRICS, SANDBOX_ORDER, SANDBOX_SIZES, SANDBOX_STATES, SANDBOX_TIMES,
-    sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
+    add_host_values, report_metric, report_row, results_page, sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
 )
 
 
@@ -22,22 +22,23 @@ def sample_run(index=1):
         exe_names = ["Lively.exe", "Lively.Watchdog.exe"]
         if name in ("web", "paused", "interface"):
             exe_names.append("msedgewebview2.exe")
-        if name == "video":
+        if name in ("video", "pausedVideo"):
             exe_names.append("mpv.exe")
         if name == "interface":
             exe_names.append("Lively.UI.exe")
         rows = [dict(pid=i, name=exe, **{metric: None if metric in absent else 1 for metric in SANDBOX_METRICS})
                 for i, exe in enumerate(exe_names, 1)]
         states[name] = dict(elapsed=15.2, samples=15, jobStartProcesses=len(rows), jobEndProcesses=len(rows),
-                            jobNewProcesses=0, cpuPercent=len(rows), guestCpuPercent=12.5,
+                            jobNewProcesses=0, cpuPercent=len(rows), guestCpuPercent=12.5, dwmCpuPercent=0.5,
                             cpuRemainder=0, unavailable=absent, processes=rows)
-    return dict(schema=1, app=SANDBOX_ORDER[index - 1], index=index, smoke=False, error=None,
+    return dict(schema=2, app=SANDBOX_ORDER[index - 1], index=index, smoke=False, error=None,
                 startUtc=f"2026-12-22T07:{index * 2:02}:00+00:00",
                 endUtc=f"2026-12-22T07:{index * 2 + 1:02}:00+00:00",
                 environment=env, fingerprints=dict.fromkeys(("installer", "runtime", "video", "web", "core"), "a" * 64),
-                sizes=dict.fromkeys(SANDBOX_SIZES, 2**20), times={key: [1, 1.1, 1.2] for key in SANDBOX_TIMES},
+                sizes=dict.fromkeys(SANDBOX_SIZES, 2**20) | {"installedPlugins": 2**18},
+                times={key: [1, 1.1, 1.2] for key in SANDBOX_TIMES} | {"command": [0.1, 0.2, 0.3]},
                 proof=dict(web=frames, interface=copy.deepcopy(frames), paused=dict(frozen=True, before=101, after=101, resumed=126),
-                           libraryCards=["Bench A Animation", "Bench B Video"],
+                           pausedVideo=dict(frozen=True), libraryCards=["Bench A Animation", "Bench B Video"],
                            video=["1" * 96, "2" * 96], import1="one", import2="two", import3="three"),
                 states=states)
 
@@ -88,10 +89,10 @@ class SandboxResultsTests(unittest.TestCase):
     def test_comparison_enforces_runtime_and_run_order(self):
         runs = [(sample_run(i), self.directory) for i in range(1, 7)]
         table = sandbox_compare(list(reversed(runs)))
-        self.assertIn("| Web · rendered FPS | 60.000 (60.000–60.000)", table)
-        self.assertIn("| Video · CPU (%)", table)
+        self.assertIn("| Web wallpaper playing · rendered FPS | 60.000 (60.000–60.000)", table)
+        self.assertIn("| Video playing · CPU from processor cycles (%)", table)
         self.assertIn("Lively 2.000, WebView2 0.000, mpv 1.000", table)
-        self.assertIn("| Idle · Disk read B/s | not measured | not measured | not measured |", table)
+        self.assertIn("| Idle · Physical disk read B/s | not measured | not measured | not measured |", table)
         runs[2][0]["environment"]["webViewVersion"] = "122.0.0.0"
         with self.assertRaisesRegex(Invalid, "runtime|WebView2"):
             sandbox_compare(runs)
@@ -99,6 +100,64 @@ class SandboxResultsTests(unittest.TestCase):
         runs[2][0]["app"] = "upstream"
         with self.assertRaisesRegex(Invalid, "out of order"):
             sandbox_compare(runs)
+
+    def test_smoke_runs_are_checked_but_never_results(self):
+        runs = [(sample_run(i), self.directory) for i in (1, 2)]
+        for run, _ in runs:
+            run["smoke"] = True
+            run["environment"].update(seconds=5, repeats=1)
+            run["times"] = {key: values[:1] for key, values in run["times"].items()}
+        self.assertIn("not results", sandbox_compare(runs, smoke=True))
+        with self.assertRaisesRegex(Invalid, "expected a full"):
+            validate_sandbox(runs[0][0], self.directory)
+        with self.assertRaisesRegex(Invalid, "exactly 6"):
+            results_page([run for run, _ in runs], (0, 0), runs)
+
+    def test_paused_video_must_stand_still_in_the_rewrite(self):
+        run = sample_run(2)
+        run["proof"]["pausedVideo"]["frozen"] = False
+        with self.assertRaisesRegex(Invalid, "video kept moving"):
+            validate_sandbox(run, self.directory)
+        validate_sandbox(sample_run() | {"proof": sample_run()["proof"] | {"pausedVideo": {"frozen": False}}}, self.directory)
+
+    def test_results_page_before_and_after_the_comparison(self):
+        runs = [(sample_run(i), self.directory) for i in range(1, 7)]
+        page = results_page([runs[0][0], runs[1][0]], (2**20, 2**21))
+        self.assertIn("| CPU, % of the PC: idle | not measured yet | not measured yet | — | not measured yet | not measured yet |", page)
+        self.assertIn("| Installer and the wallpapers fetched at the first start, MiB | 1.0 | 2.0 | -100.0 | — | — |", page)
+        self.assertIn("| Installed files, MiB | 1.0 | 1.0 | 0.0 | 0.8 | 0.2 |", page)
+        self.assertIn("first start, with those wallpapers, MiB | 1.0 | 3.0 | -200.0 |", page)
+        for run, _ in runs:
+            if run["app"] == "rewrite":
+                run["states"]["video"]["processes"][-1]["privateMiB"] = 0.25
+        page = results_page([runs[0][0], runs[1][0]], (0, 0), runs)
+        self.assertNotIn("not measured yet", page)
+        self.assertIn("| Power, W: idle | no counter | no counter | — | — | — |", page)
+        self.assertIn("| Memory, MiB: video playing | 3.0 | 2.2 | 25.0 | 2.0 | 0.2 |", page)
+        # The time of the command itself is taken off: 1.1 s less 0.2 s.
+        self.assertIn("| Switch to a video, s | 0.90 | 0.90 | 0.0 | — | — |", page)
+
+    def test_host_values_leave_out_the_empty_desktop(self):
+        def at(second):
+            return f"2026-12-22T07:00:{second:02}+00:00"
+        run = {"baseline": {"startUtc": at(0), "endUtc": at(5)}, "states": {"web": {"startUtc": at(10), "endUtc": at(15)},
+                                                                            "idle": {"startUtc": at(20), "endUtc": at(25)}}}
+        rows = [f"{at(second)},{20 if second < 8 else 32}" for second in range(1, 16)]
+        (self.directory / "host-power.csv").write_text("utc,watts\n" + "\n".join(rows), encoding="ascii")
+        add_host_values(run, self.directory)
+        self.assertEqual(run["states"]["web"]["pcWatts"], 12)
+        # Nothing was recorded then, and there is no file for the GPU.
+        self.assertIsNone(run["states"]["idle"]["pcWatts"])
+        self.assertIsNone(run["states"]["web"]["vmGpuPercent"])
+        self.assertIn("no counter", report_row("GPU", [None], [None], 1))
+
+    def test_a_program_we_do_not_know_counts_as_our_code(self):
+        run = sample_run(2)
+        run["states"]["idle"]["processes"][-1]["name"] = "surprise.exe"
+        self.assertEqual(report_metric(run, "idle", "threads"), (2, 2, 0))
+
+    def test_missing_counter_is_named(self):
+        self.assertIn("no counter", report_row("GPU", [1], [None], 1))
 
     def test_range_and_percent_use_medians(self):
         self.assertIn("| +50.0% |", sandbox_row("Metric", [10, 20, 99], [5, 10, 100]))

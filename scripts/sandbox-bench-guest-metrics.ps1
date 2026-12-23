@@ -41,6 +41,14 @@ public sealed class BenchJob : SafeHandleZeroOrMinusOneIsInvalid {
     [DllImport("kernel32", SetLastError=true)]
     private static extern bool QueryInformationJobObject(BenchJob job, int type, IntPtr information, int size, IntPtr returned);
 
+    [DllImport("kernel32", SetLastError=true)] private static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    // Process times advance in steps of 15.6 ms. Cycles are exact, also for a process that has ended.
+    public static long Cycles(Process process) {
+        ulong cycles;
+        if (!QueryProcessCycleTime(process.Handle, out cycles)) throw new Win32Exception();
+        return (long)cycles;
+    }
+
     public BenchJob() : base(true) {
         SetHandle(CreateJobObject(IntPtr.Zero, null));
         if (IsInvalid) throw new Win32Exception();
@@ -99,8 +107,21 @@ public static class BenchDiskTrace {
         XElement field = data.Elements().FirstOrDefault(element => names.Contains((string)element.Attribute("Name"),
             StringComparer.OrdinalIgnoreCase));
         long value;
-        return field != null && long.TryParse(field.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
-            ? value : -1;
+        if (field == null) return -1;
+        string text = field.Value.Trim();
+        bool hex = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+        return long.TryParse(hex ? text.Substring(2) : text, hex ? NumberStyles.HexNumber : NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out value) ? value : -1;
+    }
+    // Tracerpt of newer Windows versions cannot decode some kernel events (error 15005) and writes
+    // their bytes instead. The fields read here lie at fixed offsets of the 64-bit layout.
+    private static long Raw(XElement item, int offset) {
+        string bytes = (string)Child(Child(item, "ProcessingErrorData"), "EventPayload");
+        if (bytes == null || bytes.Length < (offset + 4) * 2) return -1;
+        long value = 0;
+        for (int i = 3; i >= 0; i--)
+            value = value << 8 | byte.Parse(bytes.Substring((offset + i) * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        return value;
     }
     public static Dictionary<int, long[]> Read(string path, DateTime localBegin, DateTime localEnd, int[] processes) {
         var owned = new HashSet<int>(processes);
@@ -118,16 +139,16 @@ public static class BenchDiskTrace {
                 string operation = (string)Child(rendering, "Opcode");
                 XElement data = Child(item, "EventData");
                 if (name == "Thread" && (operation == "Start" || operation == "DCStart")) {
-                    long tid = Field(data, "TThreadId", "ThreadId");
-                    long pid = Field(data, "ProcessId");
+                    long tid = data != null ? Field(data, "TThreadId", "ThreadId") : Raw(item, 4);
+                    long pid = data != null ? Field(data, "ProcessId") : Raw(item, 0);
                     if (tid >= 0 && pid >= 0) {
                         threadOwners[tid] = pid;
                         threadEvents++;
                     }
                 }
                 if (name != "DiskIo" || (operation != "Read" && operation != "Write")) continue;
-                long thread = Field(data, "IssuingThreadId");
-                long size = Field(data, "TransferSize");
+                long thread = data != null ? Field(data, "IssuingThreadId") : Raw(item, 48);
+                long size = data != null ? Field(data, "TransferSize") : Raw(item, 8);
                 if (thread < 0 || size < 0) throw new InvalidOperationException("DiskIo event lacks issuing TID or byte count.");
                 diskEvents++;
                 string time = (string)Child(Child(item, "System"), "TimeCreated").Attribute("SystemTime");
@@ -148,7 +169,7 @@ public static class BenchDiskTrace {
 '@
 
 function Get-BenchPerformance {
-    Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,WorkingSetPrivate,PrivateBytes,HandleCount,ThreadCount |
+    Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property Name,IDProcess,WorkingSetPrivate,PrivateBytes,HandleCount,ThreadCount,PercentProcessorTime,IOReadBytesPersec,IOWriteBytesPersec |
         Where-Object { $_.IDProcess -gt 0 }
 }
 function Get-BenchSwitches {
@@ -162,7 +183,8 @@ function Invoke-BenchTraceTool([string]$Tool, [string[]]$Arguments) {
 }
 function Measure-BenchState([string]$State) {
     Write-Host "Measuring $State for $Seconds seconds"
-    Start-Sleep -Seconds 3
+    # Let the work that started this state finish, so that only the state itself is measured.
+    Start-Sleep -Seconds $Settle
     $counterPaths = [ordered]@{
         gpuPercent = '\GPU Engine(*)\Utilization Percentage'
         dedicatedMiB = '\GPU Process Memory(*)\Dedicated Usage'
@@ -194,9 +216,16 @@ function Measure-BenchState([string]$State) {
     $rows = @{}
     $proc = @{}
     $cpuStart = @{}
+    $cycleStart = @{}
+    # Rate of the cycle counter, as Windows measured it at start.
+    $cyclesPerSecond = 1e6 * (Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').'~MHz'
+    $gpuOwned = @{}
+    $gpuNonzero = @{}
     $switchLast = @{}
     $gpuCounts = @{}
     $gpuInvalid = @{}
+    $ioLast = @{}
+    $dwm = @()
     $threadSamples = 0
     foreach ($metric in $counterPaths.Keys) { $gpuCounts[$metric] = 0 }
     $count = 0
@@ -210,6 +239,7 @@ function Measure-BenchState([string]$State) {
                 $null = $process.Handle
                 $proc[$id] = $process
                 $cpuStart[$id] = $process.TotalProcessorTime.Ticks
+                $cycleStart[$id] = [BenchJob]::Cycles($process)
             } catch [ArgumentException] { }
         }
         $begin = [DateTime]::UtcNow
@@ -224,6 +254,7 @@ function Measure-BenchState([string]$State) {
                         $null = $process.Handle
                         $proc[$id] = $process
                         $cpuStart[$id] = 0L
+                        $cycleStart[$id] = 0L
                     } catch [ArgumentException] { continue }
                 }
                 if (!$rows.ContainsKey($id)) {
@@ -231,12 +262,14 @@ function Measure-BenchState([string]$State) {
                         pid = $id; name = $proc[$id].ProcessName + '.exe'
                         processes = 0; privateMiB = 0.0; commitMiB = 0.0; handles = 0.0; threads = 0.0
                         gpuPercent = 0.0; dedicatedMiB = 0.0; sharedMiB = 0.0
-                        contextSwitchesPerSecond = 0.0; networkBytes = 0L; cpuPercent = 0.0
+                        ioReadBytesPerSecond = 0.0; ioWriteBytesPerSecond = 0.0
+                        contextSwitchesPerSecond = 0.0; networkBytes = 0L; cpuPercent = 0.0; cyclePercent = 0.0
                     }
                 }
             }
             foreach ($sample in (Get-BenchPerformance)) {
                 $id = [int]$sample.IDProcess
+                if ($sample.Name -eq 'dwm') { $dwm += [long]$sample.PercentProcessorTime }
                 if ($id -notin $ids -or !$rows.ContainsKey($id)) { continue }
                 $row = $rows[$id]
                 $row.processes++
@@ -244,8 +277,16 @@ function Measure-BenchState([string]$State) {
                 $row.commitMiB += $sample.PrivateBytes / 1MB
                 $row.handles += $sample.HandleCount
                 $row.threads += $sample.ThreadCount
+                # Totals since the process started. Everything of a process that is new in this
+                # window belongs to the window.
+                $io = @([long]$sample.IOReadBytesPersec, [long]$sample.IOWriteBytesPersec)
+                $previous = if ($ioLast.ContainsKey($id)) { $ioLast[$id] } elseif ($count) { @(0L,0L) } else { $io }
+                $row.ioReadBytesPerSecond += [Math]::Max(0, $io[0] - $previous[0])
+                $row.ioWriteBytesPerSecond += [Math]::Max(0, $io[1] - $previous[1])
+                $ioLast[$id] = $io
             }
-            foreach ($thread in (Get-BenchSwitches)) {
+            # Listing every thread of the guest is slow. Both ends of the window give the same difference.
+            foreach ($thread in $(if ($count -eq 0 -or $count -eq $Seconds) { Get-BenchSwitches })) {
                 $id = [int]$thread.IDProcess
                 if ($id -notin $ids -or !$rows.ContainsKey($id)) { continue }
                 $threadSamples++
@@ -268,12 +309,19 @@ function Measure-BenchState([string]$State) {
                 elseif ($path -like '*\gpu process memory(*)\dedicated usage') { $metric = 'dedicatedMiB' }
                 elseif ($path -like '*\gpu process memory(*)\shared usage') { $metric = 'sharedMiB' }
                 else { continue }
-                if ($valid) { $seen[$metric] = $true }
+                if ($valid) {
+                    $seen[$metric] = $true
+                    if ($counter.CookedValue -gt 0) { $gpuNonzero[$metric] = $true }
+                }
                 if ($counter.InstanceName -match '^pid_(\d+)_' -and [int]$Matches[1] -in $ids -and $rows.ContainsKey([int]$Matches[1])) {
                     if (!$valid) {
-                        $gpuInvalid[$metric] = 'PDH status 0x{0:X8} for {1}' -f $counter.Status, $counter.InstanceName
+                        # An engine that a process has just begun to use has no first value to subtract.
+                        if (!$gpuInvalid.ContainsKey($metric)) { $gpuInvalid[$metric] = @{ ticks = @{}; first = '' } }
+                        $gpuInvalid[$metric].ticks[$count] = $true
+                        $gpuInvalid[$metric].first = 'PDH status 0x{0:X8} for {1}' -f $counter.Status, $counter.InstanceName
                         continue
                     }
+                    $gpuOwned[$metric] = $true
                     $value = $counter.CookedValue
                     if ($metric -ne 'gpuPercent') { $value /= 1MB }
                     $rows[[int]$Matches[1]][$metric] += $value
@@ -293,6 +341,8 @@ function Measure-BenchState([string]$State) {
             $delta = $proc[$id].TotalProcessorTime.Ticks - $cpuStart[$id]
             $cpuTicksByProcess += $delta
             $rows[$id].cpuPercent = $delta * $cpuScale
+            $rows[$id].cyclePercent = 100.0 * ([BenchJob]::Cycles($proc[$id]) - $cycleStart[$id]) /
+                ($cyclesPerSecond * $elapsed * [Environment]::ProcessorCount)
         }
         $cpuRemainder = ($after.CpuTicks - $before.CpuTicks - $cpuTicksByProcess) * $cpuScale
     } finally {
@@ -331,7 +381,16 @@ function Measure-BenchState([string]$State) {
     }
     foreach ($metric in $counterPaths.Keys) {
         if (!$gpuCounts[$metric]) { $unavailable[$metric] = "No valid counter samples: $($counterPaths[$metric]); $($logIssues -join '; ')" }
-        elseif ($gpuInvalid.ContainsKey($metric)) { $unavailable[$metric] = $gpuInvalid[$metric] }
+        elseif ($gpuInvalid.ContainsKey($metric) -and $gpuInvalid[$metric].ticks.Count -gt [Math]::Max(1, $count * 0.1)) {
+            $unavailable[$metric] = "$($gpuInvalid[$metric].ticks.Count) of $count samples invalid, last: $($gpuInvalid[$metric].first)"
+        }
+    }
+    # A guest without its own GPU accounting reports 0 for everything. That is no measurement.
+    foreach ($metric in $counterPaths.Keys) {
+        if (!$unavailable.ContainsKey($metric) -and !($gpuNonzero[$metric] -and $gpuOwned[$metric])) {
+            $unavailable[$metric] = if ($gpuNonzero[$metric]) { 'The guest lists no value for these processes.' }
+                                    else { 'The guest reports 0 for every process.' }
+        }
     }
     if (!$threadSamples) { $unavailable.contextSwitchesPerSecond = 'PerfProc_Thread returned no observations for the job members.' }
     if ($diskTracing) {
@@ -348,7 +407,13 @@ function Measure-BenchState([string]$State) {
                 $rows[$id].diskReadBytesPerSecond = $diskTotals[$id][0] / $elapsed
                 $rows[$id].diskWriteBytesPerSecond = $diskTotals[$id][1] / $elapsed
             }
-        } catch { $diskError = $_.Exception.Message }
+        } catch {
+            $diskError = $_.Exception.Message
+            if (Test-Path -LiteralPath $diskXml) {
+                $lines = [IO.File]::ReadLines($diskXml) | Select-Object -First 4000
+                [IO.File]::WriteAllLines("$out\$State-disk-sample.xml", [string[]]$lines)
+            }
+        }
     }
     if ($diskError) {
         $unavailable.diskReadBytesPerSecond = $diskError
@@ -360,14 +425,19 @@ function Measure-BenchState([string]$State) {
         foreach ($field in $counterPaths.Keys) {
             if ($gpuCounts[$field]) { $row[$field] /= $gpuCounts[$field] }
         }
-        $row.contextSwitchesPerSecond /= $elapsed
+        foreach ($field in @('contextSwitchesPerSecond','ioReadBytesPerSecond','ioWriteBytesPerSecond')) { $row[$field] /= $elapsed }
         foreach ($field in $unavailable.Keys) { $row[$field] = $null }
     }
+    $gpuInvalidSamples = @{}
+    foreach ($metric in $gpuInvalid.Keys) { $gpuInvalidSamples[$metric] = $gpuInvalid[$metric].ticks.Count }
     @{
         startUtc = $begin.ToString('o'); endUtc = $end.ToString('o')
         elapsed = $elapsed; samples = $count; cpuPercent = $cpu; cpuRemainder = $cpuRemainder
         jobNewProcesses = $after.TotalProcesses - $before.TotalProcesses
         jobStartProcesses = $before.ActiveProcesses; jobEndProcesses = $after.ActiveProcesses
+        gpuInvalidSamples = $gpuInvalidSamples
+        # The compositor works for the wallpaper too, but it is not part of the process tree.
+        dwmCpuPercent = if ($dwm.Count -ge 2) { ($dwm[-1] - $dwm[0]) * $cpuScale } else { $null }
         guestCpuPercent = if ($machine.Count) { ($machine | Measure-Object -Average).Average } else { $null }
         unavailable = $unavailable; processes = @($rows.Values | Sort-Object pid)
     }

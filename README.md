@@ -50,7 +50,7 @@ The Rust rewrite builds on Windows x64. Feature parity, performance validation, 
 
 ## `old-lively` vs. `lively-rs` Comparison
 
-The historical whole-app runs and isolated measurements are recorded in [bench/RESULTS.md](bench/RESULTS.md). All three upstream runs in the historical comparison failed the collector’s checks. A fresh paired comparison is pending. See [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) for the staged payload and installer build.
+[bench/RESULTS.md](bench/RESULTS.md) has every measured line, and [bench/WHOLE_APP.md](bench/WHOLE_APP.md) says how they are measured. The comparison of load and speed is still to be run. [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) lists what the installer consists of.
 
 ---
 

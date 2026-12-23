@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$WebViewInstaller,
     [int]$Seconds = 15,
     [int]$Repeats = 3,
+    [int]$Settle = 10,
     [switch]$Smoke
 )
 $ErrorActionPreference = 'Stop'
@@ -23,12 +24,14 @@ $video = Join-Path $PSScriptRoot 'loop.mp4'
 $web = Join-Path $PSScriptRoot 'index.html'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $report = [ordered]@{
-    schema = 1; app = $App; index = $Index; smoke = [bool]$Smoke; error = $null
+    schema = 2; app = $App; index = $Index; smoke = [bool]$Smoke; error = $null
     startUtc = [DateTimeOffset]::UtcNow.ToString('o')
     fingerprints = [ordered]@{}; environment = [ordered]@{}; sizes = [ordered]@{}
-    times = [ordered]@{ ready = @(); visible = @(); library = @(); set = @(); switch = @(); import = @() }
+    times = [ordered]@{ command = @(); ready = @(); visible = @(); library = @(); set = @(); switch = @(); import = @() }
     proof = [ordered]@{}; states = [ordered]@{}
 }
+# mpv, or the rewrite's own player once it plays the video.
+$videoPlayers = 'mpv','Lively.PlayerMpv','Lively.Player.Media'
 $core = $null
 $job = $null
 
@@ -50,11 +53,14 @@ function Run-Installer([string]$Path, [string]$Arguments, [string]$Name) {
     if ($p.ExitCode -ne 0) { throw "$Name installer exit code $($p.ExitCode)" }
 }
 function Folder-Bytes([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return 0L }
     [long](Get-ChildItem -LiteralPath $Path -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
 }
 function Find-WebViewRuntime {
     $root = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
-    @(Get-ChildItem -Path "$root\*\msedgewebview2.exe" -File -ErrorAction SilentlyContinue)
+    # An update of Windows can leave the version before beside the current one. Take the newest.
+    @(Get-ChildItem -Path "$root\*\msedgewebview2.exe" -File -ErrorAction SilentlyContinue |
+        Sort-Object { [version]$_.Directory.Name } -Descending | Select-Object -First 1)
 }
 function Launch-Cli([string]$Arguments) {
     Start-Process -FilePath $cliPath -ArgumentList $Arguments -WorkingDirectory $install -PassThru -WindowStyle Hidden
@@ -66,13 +72,9 @@ function Invoke-Cli([string]$Arguments) {
 }
 function Start-Core {
     $start = $clock.Elapsed.TotalSeconds
-    if ($Smoke) {
-        $script:core = Start-Process -FilePath $corePath -WorkingDirectory $install -PassThru
-    } else {
-        if ($script:job) { $script:job.Dispose() }
-        $script:job = [BenchJob]::new()
-        $script:core = $script:job.Start($corePath,$install)
-    }
+    if ($script:job) { $script:job.Dispose() }
+    $script:job = [BenchJob]::new()
+    $script:core = $script:job.Start($corePath,$install)
     $pipe = if ($App -eq 'upstream') {
         'Grpc_LIVELY:DESKTOPWALLPAPERSYSTEM' + [Environment]::UserName
     } else {
@@ -83,8 +85,8 @@ function Start-Core {
         $null = Wait-Value 'core IPC readiness' {
             if ($core.HasExited) { throw "Core exited with code $($core.ExitCode)" }
             $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipe, [IO.Pipes.PipeDirection]::InOut)
-            try { $client.Connect(25); $true } catch [TimeoutException] { $false } finally { $client.Dispose() }
-        } -Timeout 100 -Interval 50
+            try { $client.Connect(5); $true } catch [TimeoutException] { $false } finally { $client.Dispose() }
+        } -Timeout 100 -Interval 5
     } catch {
         cmd.exe /c dir '\\.\pipe\' | Select-String -Pattern 'lively' | ForEach-Object { Write-Host $_ }
         throw
@@ -129,8 +131,17 @@ function Web-Frame {
     if ($sample) { return $sample.frames }
     0
 }
+# Everything the app has written for this user, without the benchmark's own wallpapers.
+function App-Data {
+    $total = Folder-Bytes $data
+    foreach ($place in Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter '*Lively*' -ErrorAction SilentlyContinue) {
+        $total += Folder-Bytes $place.FullName
+    }
+    if ($webDir) { $total -= $fixtureBytes }
+    $total
+}
 function Video-Frame {
-    if (!(Get-Process -Name mpv,Lively.PlayerMpv -ErrorAction SilentlyContinue) -or (Web-Frame)) { return }
+    if (!(Get-Process -Name $videoPlayers -ErrorAction SilentlyContinue) -or (Web-Frame)) { return }
     $signature = [BenchScreen]::Signature($screen.Width, $screen.Height)
     # The sample contains a moving multicolour test pattern. Discard a solid
     # swap-chain clear between window creation and the first decoded picture.
@@ -275,6 +286,7 @@ public static class BenchScreen {
     $screen = $display[0].Bounds
     $report.environment.width = $screen.Width
     $report.environment.height = $screen.Height
+    "$($screen.Width)x$($screen.Height)" | Set-Content -LiteralPath "$out\screen.txt" -Encoding ascii
     $report.environment.logicalProcessors = [Environment]::ProcessorCount
     $report.environment.osBuild = [Environment]::OSVersion.Version.ToString()
     $report.environment.seconds = $Seconds
@@ -291,7 +303,7 @@ public static class BenchScreen {
     } else {
         $report.environment.webViewSource = 'Sandbox image'
     }
-    if ($runtime.Count -ne 1) { throw "Expected one guest WebView2 runtime, found: $runtime" }
+    if ($runtime.Count -ne 1) { throw 'The guest has no WebView2 runtime' }
     $report.environment.webViewVersion = $runtime[0].VersionInfo.FileVersion
     $report.environment.webViewBinary = Get-LivelyFileSha256 $runtime[0].FullName
     # The upstream loader cannot discover the runtime embedded in this image.
@@ -319,25 +331,41 @@ public static class BenchScreen {
         if ($version -ne '2.2.1.0') { throw "Unexpected upstream version $version" }
     }
     $report.sizes.installed = Folder-Bytes $install
-    if (!$Smoke) { . "$PSScriptRoot\sandbox-bench-guest-metrics.ps1" }
+    $report.sizes.installedPlugins = Folder-Bytes "$install\plugins"
+    . "$PSScriptRoot\sandbox-bench-guest-metrics.ps1"
 
     $null = New-Item -ItemType Directory -Path $data -Force
-    $config = @{ IsFirstRun = $false; Startup = $false; SysTrayIcon = $true; ControlPanelOpened = $false
+    # Presenting the version before makes both apps unpack what they carry, as after an update,
+    # without the windows of a very first start.
+    $config = @{ AppVersion = '2.2.0.0'; IsFirstRun = $false; Startup = $false; SysTrayIcon = $true; ControlPanelOpened = $false
         WallpaperDir = "$data\Library"; WallpaperArrangement = 0; DesktopAutoWallpaper = $false; InputForward = 0
         AppFocusPause = 1; AppFullscreenPause = 1; RemoteDesktopPause = 1; DisplayPauseSettings = 0
         BatteryPause = 1; PowerSaveModePause = 1; AudioVolumeGlobal = 0; VideoPlayer = 5; VideoPlayerHwAccel = $true
         PicturePlayer = 3; WebBrowser = 1; ApplicationTheme = 2 }
     Write-Settings $config
     '[]' | Set-Content -LiteralPath "$data\WallpaperLayout.json" -Encoding UTF8
+    # The empty desktop. The host subtracts it from what it measures for the whole Sandbox.
+    Write-Host 'Empty desktop'
+    Start-Sleep -Seconds $Settle
+    $report.baseline = @{ startUtc = [DateTime]::UtcNow.ToString('o') }
+    Start-Sleep -Seconds $Seconds
+    $report.baseline.endUtc = [DateTime]::UtcNow.ToString('o')
     Write-Host 'First core launch'
     $report.firstReady = Start-Core
     Start-Sleep -Seconds 5
     Stop-Core
-    $report.sizes.firstRunData = Folder-Bytes $data
+    $report.sizes.firstRunData = App-Data
     $library = "$data\BenchLibrary"
     $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
     $settings.WallpaperDir = $library
-    $settings.IsFirstRun = $false
+    $settings | Add-Member -NotePropertyName IsUpdatedNotify -NotePropertyValue $false -Force
+    # The everyday state: every built-in wallpaper is there. The Sandbox has no network, so the
+    # rewrite would otherwise wait for its next attempt to download them.
+    $packList = "$install\bundle\wallpapers\download.json"
+    if (Test-Path -LiteralPath $packList) {
+        $newest = ((Get-Content -LiteralPath $packList -Raw | ConvertFrom-Json).packs.version | Measure-Object -Maximum).Maximum
+        $settings | Add-Member -NotePropertyName WallpaperBundleVersion -NotePropertyValue ([int]$newest) -Force
+    }
     Write-Settings $settings
 
     $wallpapers = "$library\wallpapers"
@@ -352,21 +380,27 @@ public static class BenchScreen {
     $videoDir = "$wallpapers\video"
     New-Wallpaper $webDir 'Bench A Animation' $web 1 '--system-information true'
     New-Wallpaper $videoDir 'Bench B Video' $video 7 ''
+    $fixtureBytes = Folder-Bytes $wallpapers
 
     $n = if ($Smoke) { 1 } else { $Repeats }
     for ($r = 1; $r -le $n; $r++) {
         Write-Host "Scenario $r/$n"
         $report.times.ready += Start-Core
-        $null = Wait-Value 'desktop without a wallpaper' { !(Web-Frame) -and !(Get-Process -Name mpv,Lively.PlayerMpv -ErrorAction SilentlyContinue) }
+        $null = Wait-Value 'desktop without a wallpaper' { !(Web-Frame) -and !(Get-Process -Name $videoPlayers -ErrorAction SilentlyContinue) }
         $cards = @(Get-ChildItem -LiteralPath $wallpapers -Filter LivelyInfo.json -Recurse -File)
         if ($cards.Count -ne 2) { throw "Expected exactly two installed benchmark cards, found $($cards.Count)" }
         $report.proof.libraryCards = @('Bench A Animation','Bench B Video')
         $idlePixels = [BenchScreen]::Signature($screen.Width,$screen.Height)
-        if (!$Smoke -and $r -eq 1) { $report.states.idle = Measure-BenchState 'idle' }
+        if ($r -eq 1) { $report.states.idle = Measure-BenchState 'idle' }
+
+        # Each timed action starts with a command. A command that does nothing shows its share.
+        $start = $clock.Elapsed.TotalSeconds
+        Invoke-Cli 'app'
+        $report.times.command += $clock.Elapsed.TotalSeconds - $start
 
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli ('setwp --file "{0}"' -f $webDir)
-        $null = Wait-Value 'first web frame on desktop' { Web-Frame } -Timeout 120
+        $null = Wait-Value 'first web frame on desktop' { Web-Frame } -Timeout 120 -Interval 20
         $report.times.set += $clock.Elapsed.TotalSeconds - $start
         $initial = Wait-Value 'visible web counters with system-information callbacks' {
             $sample = Web-Report
@@ -380,7 +414,7 @@ public static class BenchScreen {
         if ($r -eq 1) {
             $browsers = @(Get-Process -Name msedgewebview2 | ForEach-Object Path | Sort-Object -Unique)
             if ($runtime[0].FullName -notin $browsers) { throw "Wallpaper did not load the matched WebView2 runtime" }
-            if (!$Smoke) { $report.states.web = Measure-BenchState 'web' } else { Start-Sleep -Seconds 4 }
+            $report.states.web = Measure-BenchState 'web'
             $report.proof.web = @($initial, (Wait-Value 'visible web counters' { Web-Report }))
             Screen-Shot 'web.png'
 
@@ -396,7 +430,7 @@ public static class BenchScreen {
                 $frozen = $before -and $before -eq (Web-Frame)
             } until ($frozen -or $clock.Elapsed.TotalSeconds -ge $limit)
             Screen-Shot 'paused-a.png'
-            if (!$Smoke) { $report.states.paused = Measure-BenchState 'paused' } else { Start-Sleep -Seconds 3 }
+            $report.states.paused = Measure-BenchState 'paused'
             $after = Web-Frame
             Screen-Shot 'paused-b.png'
             if (!$after) { throw 'Paused wallpaper is not visible' }
@@ -410,14 +444,14 @@ public static class BenchScreen {
         Write-Host 'Opening interface over playing wallpaper'
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli 'app --showApp true'
-        $ui = Wait-Value 'visible interface window' { UI-Window } -Timeout 50
+        $ui = Wait-Value 'visible interface window' { UI-Window } -Timeout 50 -Interval 20
         $report.times.visible += $clock.Elapsed.TotalSeconds - $start
-        $null = Wait-Value 'both benchmark cards visible in the library' { Library-Visible $ui } -Timeout 30 -Interval 250
+        $null = Wait-Value 'both benchmark cards visible in the library' { Library-Visible $ui } -Timeout 30 -Interval 50
         $report.times.library += $clock.Elapsed.TotalSeconds - $start
         if ($r -eq 1) {
             Screen-Shot 'library.png'
             $uiBefore = Wait-Value 'web counters beside the interface' { Web-Report }
-            if (!$Smoke) { $report.states.interface = Measure-BenchState 'interface' } else { Start-Sleep -Seconds 3 }
+            $report.states.interface = Measure-BenchState 'interface'
             $report.proof.interface = @($uiBefore, (Wait-Value 'web counters still updating beside the interface' { Web-Report }))
         }
         Invoke-Cli 'app --showApp false'
@@ -427,7 +461,7 @@ public static class BenchScreen {
         $webPixels = [BenchScreen]::Signature($screen.Width,$screen.Height)
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli ('setwp --file "{0}"' -f $videoDir)
-        $null = Wait-Value 'first visible video frame' { Video-Frame } -Timeout 60
+        $null = Wait-Value 'first visible video frame' { Video-Frame } -Timeout 60 -Interval 20
         $report.times.switch += $clock.Elapsed.TotalSeconds - $start
         if ($r -eq 1) {
             Start-Sleep -Milliseconds 500
@@ -436,7 +470,22 @@ public static class BenchScreen {
                 [BenchScreen]::SaveVideoEvidence($screen.Width,$screen.Height,"$out\video-b.png",$first)
             } -Interval 200
             $report.proof.video = @($first,$second)
-            if (!$Smoke) { $report.states.video = Measure-BenchState 'video' }
+            $report.states.video = Measure-BenchState 'video'
+
+            Write-Host 'Pausing video wallpaper'
+            Invoke-Cli 'app --play false'
+            $limit = $clock.Elapsed.TotalSeconds + 20
+            do {
+                $before = [BenchScreen]::Signature($screen.Width,$screen.Height)
+                Start-Sleep -Seconds 1
+                $still = $before -eq [BenchScreen]::Signature($screen.Width,$screen.Height)
+            } until ($still -or $clock.Elapsed.TotalSeconds -ge $limit)
+            $report.states.pausedVideo = Measure-BenchState 'pausedVideo'
+            $still = $before -eq [BenchScreen]::Signature($screen.Width,$screen.Height)
+            if (!$still -and $App -eq 'rewrite') { throw 'Paused video kept moving' }
+            Invoke-Cli 'app --play true'
+            $null = Wait-Value 'video moves again' { $before -ne [BenchScreen]::Signature($screen.Width,$screen.Height) }
+            $report.proof.pausedVideo = @{ frozen = $still }
         }
 
         Write-Host 'Importing standalone media'
@@ -444,13 +493,13 @@ public static class BenchScreen {
         Copy-Item -LiteralPath "$work\thumbnail.png" -Destination $source
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli ('setwp --file "{0}"' -f $source)
-        $imported = Wait-Value 'import metadata and thumbnail' { Import-Visible $source }
+        $imported = Wait-Value 'import metadata and thumbnail' { Import-Visible $source } -Interval 20
         $report.times.import += $clock.Elapsed.TotalSeconds - $start
         $report.proof["import$r"] = $imported
         Invoke-Cli 'closewp --monitor -1'
         Stop-Core
     }
-    $report.sizes.scenarioData = Folder-Bytes $data
+    $report.sizes.scenarioData = App-Data
 } catch {
     $report.error = $_.ToString() + "`n" + $_.ScriptStackTrace
     Write-Host $report.error
