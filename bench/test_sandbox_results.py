@@ -18,7 +18,7 @@ def sample_run(index=1):
               dict(width=160, height=90, frames=920, ms=16000, systemUpdates=16)]
     states = {}
     for name in SANDBOX_STATES:
-        absent = dict.fromkeys(("diskReadBytesPerSecond", "diskWriteBytesPerSecond", "powerWatts"), "unavailable in fixture")
+        absent = dict.fromkeys(("diskReadBytesPerSecond", "diskWriteBytesPerSecond", "networkBytes", "powerWatts"), "unavailable in fixture")
         exe_names = ["Lively.exe", "Lively.Watchdog.exe"]
         if name in ("web", "paused", "interface"):
             exe_names.append("msedgewebview2.exe")

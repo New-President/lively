@@ -199,12 +199,6 @@ function Measure-BenchState([string]$State) {
             $counterPaths.Remove($metric)
         }
     }
-    $traceName = 'LivelyBenchNetwork'
-    $etl = "$work\$State-network.etl"
-    $log = Invoke-BenchTraceTool logman.exe @('start',$traceName,'-ets','-p','Microsoft-Windows-Kernel-Network',
-        '0xffffffffffffffff','5','-o',$etl,'-bs','64','-nb','16','64')
-    $networkTracing = $log.Code -eq 0
-    if (!$networkTracing) { $unavailable.networkBytes = $log.Output }
     $diskTrace = "$work\$State-disk.etl"
     $kernelLogger = 'NT Kernel Logger'
     # Kernel process/thread rundown plus physical disk completion events.
@@ -353,32 +347,9 @@ function Measure-BenchState([string]$State) {
                 $diskError = $diskLog.Output
             }
         }
-        if ($networkTracing) {
-            $log = Invoke-BenchTraceTool logman.exe @('stop',$traceName,'-ets')
-            if ($log.Code -ne 0) {
-                $networkTracing = $false
-                $unavailable.networkBytes = $log.Output
-            }
-        }
         foreach ($process in $proc.Values) { $process.Dispose() }
     }
 
-    if ($networkTracing) {
-        try {
-            $reader = [Diagnostics.Eventing.Reader.EventLogReader]::new($etl, [Diagnostics.Eventing.Reader.PathType]::FilePath)
-            try {
-                while ($event = $reader.ReadEvent()) {
-                    try {
-                        if ($event.ProviderName -ne 'Microsoft-Windows-Kernel-Network' -or
-                            $event.Id -notin @(10,11,26,27,42,43,58,59) -or
-                            $event.TimeCreated.ToUniversalTime() -lt $begin -or $event.TimeCreated.ToUniversalTime() -gt $end) { continue }
-                        $id = [int]$event.Properties[0].Value
-                        if ($rows.ContainsKey($id)) { $rows[$id].networkBytes += [long]$event.Properties[1].Value }
-                    } finally { $event.Dispose() }
-                }
-            } finally { $reader.Dispose() }
-        } catch { $unavailable.networkBytes = $_.Exception.Message }
-    }
     foreach ($metric in $counterPaths.Keys) {
         if (!$gpuCounts[$metric]) { $unavailable[$metric] = "No valid counter samples: $($counterPaths[$metric]); $($logIssues -join '; ')" }
         elseif ($gpuInvalid.ContainsKey($metric) -and $gpuInvalid[$metric].ticks.Count -gt [Math]::Max(1, $count * 0.1)) {
@@ -420,6 +391,7 @@ function Measure-BenchState([string]$State) {
         $unavailable.diskWriteBytesPerSecond = $diskError
     }
     $unavailable.powerWatts = 'Physical package power is unavailable inside Windows Sandbox.'
+    $unavailable.networkBytes = 'The Sandbox runs without a network.'
     foreach ($row in $rows.Values) {
         foreach ($field in @('processes','privateMiB','commitMiB','handles','threads')) { $row[$field] /= $count }
         foreach ($field in $counterPaths.Keys) {

@@ -408,7 +408,7 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
         unavailable = state["unavailable"]
         require(isinstance(unavailable, dict) and not SANDBOX_REQUIRED.intersection(unavailable),
                 f"{key}: missing required counters")
-        require("powerWatts" in unavailable, f"{key}: physical power must be unavailable")
+        require({"powerWatts", "networkBytes"} <= set(unavailable), f"{key}: a Sandbox cannot measure power or network")
         for field in SANDBOX_METRICS:
             for row in rows:
                 if field in unavailable:
