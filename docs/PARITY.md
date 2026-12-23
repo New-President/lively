@@ -402,7 +402,7 @@ Type order in JSON and on the wire: app, web, webaudio, url, bizhawk, unity, god
 | PAUSE-04 | Wallpapers pause while the workstation is locked. | `Lively/Core/Suspend/Playback.cs:400-423` | lively-core | Manual: lock and check the player's pause log. | verified |
 | PAUSE-05 | A lock screen already showing at start (LockApp foreground) is detected. | `Lively/Core/Suspend/Playback.cs:460-474` | lively-core | Unit test: foreground process name check. | verified |
 | PAUSE-06 | With `RemoteDesktopPause` = pause, wallpapers pause after a remote session connects and resume when it disconnects. | `Lively/Core/Suspend/Playback.cs:400-423` `Lively/Core/Suspend/Playback.cs:64` | lively-core | Manual: connect by RDP. | verified |
-| PAUSE-07 | With `BatteryPause` = pause, wallpapers pause while running on battery. | `Lively/Core/Suspend/Playback.cs:400-423` `Lively.Common/Helpers/Hardware/PowerUtil.cs:25-27` | lively-core, lively-common | Unit test: fake power status; M: unplug a laptop. | todo |
+| PAUSE-07 | With `BatteryPause` = pause, wallpapers pause while running on battery. | `Lively/Core/Suspend/Playback.cs:400-423` `Lively.Common/Helpers/Hardware/PowerUtil.cs:25-27` | lively-core, lively-common | Unit test: fake power status; M: unplug a laptop. | verified |
 | PAUSE-08 | With `PowerSaveModePause` = pause, wallpapers pause while battery saver is on. | `Lively/Core/Suspend/Playback.cs:400-423` `Lively.Common/Helpers/Hardware/PowerUtil.cs:20-30` | lively-core, lively-common | Unit test: fake power status. | verified |
 | PAUSE-09 | `ProcessMonitorAlgorithm` selects foreground, all, grid or gamemode evaluation. | `Lively/Core/Suspend/Playback.cs:131-142` `Lively.Models/Enums/ProcessMonitorAlgorithm.cs` | lively-core, lively-models | Unit test: dispatch. | verified |
 | PAUSE-10 | Foreground algorithm: when the desktop or no valid window is in front, everything plays at the global volume. | `Lively/Core/Suspend/Playback.cs:155-222` | lively-core | Unit test: fake window state. | verified |
@@ -438,7 +438,7 @@ Type order in JSON and on the wire: app, web, webaudio, url, bizhawk, unity, god
 | AUD-03 | `DisplayAudioOutput` = all gives every display's wallpaper the volume in per arrangement. | `Lively/Core/Suspend/Playback.cs:296-334` | lively-core | Unit test: two displays. | verified |
 | AUD-04 | `DisplayAudioOutput` = selection gives the volume only to the selected display (primary if it is missing) and 0 to others, in per arrangement. | `Lively/Core/Suspend/Playback.cs:296-334` | lively-core | Unit test: two displays, with the foreground algorithm too. | verified |
 | AUD-05 | In duplicate arrangement only the primary display's copy is audible. | `Lively/Core/WinDesktopCore.cs:285-428` | lively-core | Integration test: record volume and mute per display. | verified |
-| AUD-06 | The audio visualiser captures the device in `VisualizerAudioDeviceId`, or the default output when empty. | `Lively.Common.Services/NAudioVisualizerService.cs:36` `Lively.Models/SettingsModel.cs:126` | lively-sysinfo | Manual: choose a second output device. | todo |
+| AUD-06 | The audio visualiser captures the device in `VisualizerAudioDeviceId`, or the default output when empty. | `Lively.Common.Services/NAudioVisualizerService.cs:36` `Lively.Models/SettingsModel.cs:126` | lively-sysinfo | Manual: choose a second output device. | verified |
 
 ## Input forwarding (INP)
 
@@ -644,7 +644,7 @@ One row per field of `SettingsModel`. Every field, read or not, keeps its name, 
 | SET-79 | `ProcessMonitorGridTileCoverageThreshold` (default 0.05) is the uncovered fraction under which the grid algorithm calls a display covered (hand edited). | `Lively.Models/SettingsModel.cs:138` `Lively/Core/Suspend/Playback.cs:141` | lively-core | Unit test: threshold. | verified |
 | SET-80 | `ProcessMonitorGridTileSize` (default 50) is the grid tile size in pixels (hand edited). | `Lively.Models/SettingsModel.cs:139` `Lively/Core/Suspend/Playback.cs:140` `Lively/Views/WindowCoverageDebugOverlay.xaml.cs:38` | lively-core | Unit test: tile size. | verified |
 | SET-81 | `VideoTargetColorSpaceMode` (default target) sets mpv colour-space hinting. | `Lively.Models/SettingsModel.cs:140` `Lively/Factories/WallpaperPluginFactory.cs:103` | lively-core, lively-ui | Unit test: player arguments. | verified |
-| SET-82 | `VisualizerAudioDeviceId` (default empty) is the audio device the visualiser listens to. | `Lively.Models/SettingsModel.cs:126` `Lively/Factories/WallpaperPluginFactory.cs:61` `Lively/Factories/WallpaperPluginFactory.cs:72` | lively-core, lively-sysinfo, lively-ui | Manual: second device. | todo |
+| SET-82 | `VisualizerAudioDeviceId` (default empty) is the audio device the visualiser listens to. | `Lively.Models/SettingsModel.cs:126` `Lively/Factories/WallpaperPluginFactory.cs:61` `Lively/Factories/WallpaperPluginFactory.cs:72` | lively-core, lively-sysinfo, lively-ui | Manual: second device. | verified |
 | SET-83 | `DisplayAudioOutput` (default all) plays audio on all displays or one. | `Lively.Models/SettingsModel.cs:141` `Lively/Core/Suspend/Playback.cs:299` | lively-core, lively-ui | Unit test: volume plan. | verified |
 | SET-84 | `SelectedAudioOutputDisplay` (default primary) is that one display. | `Lively.Models/SettingsModel.cs:142` `Lively/Core/Suspend/Playback.cs:303` | lively-core, lively-ui | Unit test: volume plan. | verified |
 | SET-85 | `IsRestartAfterLockscreen` (default false) restarts wallpapers on unlock. | `Lively.Models/SettingsModel.cs:143` `Lively/Core/WinDesktopCore.cs:1131` | lively-core, lively-ui | Unit test: decision. | verified |
@@ -744,7 +744,7 @@ Upstream gRPC over named pipe `Grpc_LIVELY:DESKTOPWALLPAPERSYSTEM{user name}`.
 |---|---|---|---|---|---|
 | AV-01 | The spectrum comes from WASAPI loopback of the chosen or default output device. | `Lively.Common.Services/NAudioVisualizerService.cs:36-64` | lively-sysinfo | Integration test: play a tone. | verified |
 | AV-02 | Each block is Fourier transformed, the first 128 bins smoothed over 2 frames in time and neighbouring bins in frequency, with upstream's scaling. | `Lively.Common.Services/NAudioVisualizerService.cs:66-116` | lively-sysinfo | Unit test: fixed input buffer gives upstream's output within tolerance. | verified |
-| AV-03 | A change of the default output device restarts capture. | `Lively.Common.Services/NAudioVisualizerService.cs:118-134` | lively-sysinfo | Manual: switch output device. | todo |
+| AV-03 | A change of the default output device restarts capture. | `Lively.Common.Services/NAudioVisualizerService.cs:118-134` | lively-sysinfo | Manual: switch output device. | verified |
 | AV-04 | A device id that no longer exists falls back to the default device. | `Lively.Common.Services/NAudioVisualizerService.cs:54-57` `Lively.Common.Services/NAudioVisualizerService.cs:165-175` | lively-sysinfo | Unit test: bogus id. | verified |
 
 ## Now playing (NP)

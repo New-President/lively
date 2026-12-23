@@ -34,8 +34,10 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | AUD-03 | `desktop/src/tests.rs`: `audio_display_table` | |
 | AUD-04 | `desktop/src/tests.rs`: `audio_selection_applies_in_every_algorithm` | Difference: the setting applies in every pause algorithm. |
 | AUD-05 | `core/src/wallpapers.rs`: `duplicate_audio_uses_the_primary_display_before_and_after_volume_changes` | |
+| AUD-06 | `scripts/vm/verify-hardware.ps1`: `AUD-06` | |
 | AV-01 | `sysinfo/tests/audio.rs`: `wasapi_loopback_captures_tone_from_default_and_chosen_device`\* | |
 | AV-02 | `sysinfo/src/audio.rs`: `matches_upstream_output` | Difference: one frame of zeros is sent when the sound stops. |
+| AV-03 | `scripts/vm/verify-hardware.ps1`: `AV-03` | |
 | AV-04 | `sysinfo/src/audio.rs`: `device_selection_falls_back_to_the_default` | |
 | CLI-01 | `cli/tests/client.rs`: `warns_like_upstream_when_the_core_is_not_running` | |
 | CLI-02 | `cli/tests/client.rs`: `forwards_the_arguments_unchanged` | |
@@ -356,6 +358,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PAUSE-04 | `scripts/vm/verify-session.ps1`: `PAUSE-04` | |
 | PAUSE-05 | `core/src/playback.rs`: `foreground_lock_app_is_recognized_by_process_name`; `desktop/src/session.rs`: `session_changes_follow_the_notification_reason` | |
 | PAUSE-06 | `scripts/vm/verify-remote.ps1`: `PAUSE-06` | |
+| PAUSE-07 | `scripts/vm/verify-hardware.ps1`: `PAUSE-07` | |
 | PAUSE-08 | `desktop/src/monitor.rs`: `fake_power_status_pauses_as_configured` | |
 | PAUSE-09 | `desktop/src/tests.rs`: `gamemode_dispatch`; `desktop/src/monitor.rs`: `grid_settings_and_algorithm_choose_the_coverage_check` | |
 | PAUSE-10 | `desktop/src/tests.rs`: `foreground_desktop_volume` | |
@@ -588,6 +591,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | SET-79 | `desktop/src/monitor.rs`: `grid_settings_and_algorithm_choose_the_coverage_check`; `desktop/src/tests.rs`: `grid_threshold_boundaries` | |
 | SET-80 | `desktop/src/monitor.rs`: `grid_settings_and_algorithm_choose_the_coverage_check`; `desktop/src/tests.rs`: `grid_threshold_boundaries` | |
 | SET-81 | `core/src/native_factory.rs`: `color_space_setting_reaches_generated_mpv_arguments` | |
+| SET-82 | `scripts/vm/verify-hardware.ps1`: `SET-82` | |
 | SET-83 | `desktop/src/tests.rs`: `audio_display_table`, `audio_selection_applies_in_every_algorithm` | |
 | SET-84 | `desktop/src/tests.rs`: `audio_display_table`, `audio_selection_applies_in_every_algorithm` | |
 | SET-85 | `core/src/host.rs`: `only_unlock_with_the_setting_requests_an_immediate_reset` | |
