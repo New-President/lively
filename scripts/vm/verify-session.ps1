@@ -297,7 +297,8 @@ try {
             $start = $new.StartTime
             $told = Wait-Cond 'the message about unlocking' { if ([Session]::Told -ne [DateTime]::MinValue) { [Session]::Told } } -Seconds 10
             Write-Host "DESK-15 round $round`: ended $kills times, open $($open.ToString('HH:mm:ss.fff')), told $($told.ToString('HH:mm:ss.fff')), player $($start.ToString('HH:mm:ss.fff'))"
-            $null = Wait-Cond 'the video to play' { (Get-MpvProperty 'time-pos') -gt 0 } -Seconds 20
+            # mpv opens its pipe a moment after it has started.
+            $null = Wait-Cond 'the video to play' { try { (Get-MpvProperty 'time-pos') -gt 0 } catch { $false } } -Seconds 20
             [Math]::Round(($start - $told).TotalSeconds, 2)
         }
         if (@($delays | Where-Object { $_ -lt 0.6 -or $_ -gt 4 }).Count) { throw "It came back $($delays -join ', ') s after Windows reported the unlocking" }
