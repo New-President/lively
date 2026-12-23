@@ -17,13 +17,6 @@
 #ifndef PackageDir
   #error Define PackageDir as an absolute staged package path
 #endif
-#ifndef PrerequisitesDir
-  #error Define PrerequisitesDir with MicrosoftEdgeWebview2Setup.exe
-#endif
-; Refuse an offline runtime accidentally renamed as the small Evergreen bootstrapper.
-#if FileSize(PrerequisitesDir + "\MicrosoftEdgeWebview2Setup.exe") > 10485760
-  #error Supply the Evergreen WebView2 bootstrapper, not the offline runtime
-#endif
 #ifdef Release
   #if !FileExists(PackageDir + "\Lively.identity")
     #error A Release package needs Lively.identity: build it with package.ps1 -Identity Upstream
@@ -145,9 +138,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ;[UninstallDelete]
 
 [Files]
-; The small Evergreen bootstrapper downloads WebView2 only on machines missing it.
-; Keep it first so PrepareToInstall need not decode the entire solid app payload.
-Source: "{#PrerequisitesDir}\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy noencryption
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -175,6 +165,8 @@ begin
     WebView2VersionPresent(HKLM64) or WebView2VersionPresent(HKCU64));
 end;
 
+// Microsoft's small Evergreen bootstrapper is fetched only where WebView2 is missing. It needs
+// the internet itself, so carrying it along would not help a PC without a connection.
 // Run before uninstalling an older app so a failed prerequisite leaves it usable.
 function EnsureWebView2(): String;
 var
@@ -184,8 +176,9 @@ begin
   if not WebView2NeedsInstall() then
     Exit;
   try
-    ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
     WizardForm.StatusLabel.Caption := 'Downloading and installing WebView2 Runtime...';
+    DownloadTemporaryFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703',
+      'MicrosoftEdgeWebview2Setup.exe', '', nil);
     if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       Result := 'Could not start the WebView2 installer.'
@@ -193,7 +186,8 @@ begin
       Result := 'WebView2 installation did not complete (exit code ' + IntToStr(ResultCode) +
         '). Connect to the internet or install the Evergreen WebView2 Runtime, then retry.';
   except
-    Result := 'Could not install WebView2: ' + GetExceptionMessage;
+    Result := 'Could not install WebView2: ' + GetExceptionMessage +
+      ' Connect to the internet or install the Evergreen WebView2 Runtime, then retry.';
   end;
 end;
 

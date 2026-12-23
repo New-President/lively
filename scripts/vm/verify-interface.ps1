@@ -60,7 +60,12 @@ function Find-Node {
 }
 function Test-Node { param([string]$Name, [string]$Type = '*') try { $null = Find-Node $Name $Type 1; $true } catch { $false } }
 function Click-Node { param($Node) [Guest]::ClickAt([int]($Node.Rect.X + $Node.Rect.Width / 2), [int]($Node.Rect.Y + $Node.Rect.Height / 2)); Start-Sleep -Milliseconds 700 }
-function Open-Page { param([string]$Name) Click-Node (Find-Node $Name 'Button') }
+# The settings pages are behind the settings button, the others are always in the top bar.
+function Open-Page {
+    param([string]$Name)
+    if ($Name -eq 'General') { Click-Node (Find-Node 'Settings*' 'Button') }
+    Click-Node (Find-Node $Name 'Button')
+}
 function Save-Nodes { param([string]$Name) Get-LivelyUiaNodes -Hwnd (Get-Ui) | ForEach-Object { "$($_.ControlType)`t$($_.Name)`t$($_.Element.Current.HelpText)`t$($_.Rect)" } | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "nodes-$Name.txt"); Save-Screen $Name }
 function Get-Settings { Get-Content -LiteralPath (Join-Path $script:Data 'Settings.json') -Raw | ConvertFrom-Json }
 function Set-Theme { param([int]$Value) $ErrorActionPreference = 'Continue'; $out = & $script:Rpc set-theme $Value 2>&1; if ($LASTEXITCODE) { throw "set-theme failed: $out" } }
@@ -144,7 +149,7 @@ try {
         $null = Start-Lively @{ ControlPanelOpened = $false }
         $null = Open-Ui
         if (Test-Node 'Control Panel' 'Group') { throw 'The tip is there before a wallpaper was set' }
-        Click-Node (Find-Node 'Set wallpaper: red' 'Button')
+        Click-Node (Find-Node 'red' 'ListItem')
         $tip = Find-Node 'Control Panel' 'Group' 30
         $button = Find-Node 'Control Panel*' 'Button'
         Save-Nodes 'tip'
@@ -153,22 +158,22 @@ try {
         if (-not (Get-Settings).ControlPanelOpened) { throw 'It was not remembered' }
         Close-Ui
         $null = Open-Ui
-        Click-Node (Find-Node 'Set wallpaper: blue' 'Button')
+        Click-Node (Find-Node 'blue' 'ListItem')
         Start-Sleep -Seconds 4
         if (Test-Node 'Control Panel' 'Group') { throw 'The tip came again' }
         Stop-Lively
         "After the first wallpaper the tip stood right below the Control Panel button ($($tip.Rect) under $($button.Rect)); not before, and not again in a new window with another wallpaper"
     }
 
-    # How far the button leaves its place within 1.2 s: the rows above it that change.
+    # How far the button's picture rises: the highest row above it that changes. The badge is further right.
     function Watch-Button {
         param($Rect, [scriptblock]$Do)
-        $x = [int]$Rect.X + 6; $y = [int]$Rect.Y - 8; $rest = Get-Screen $x $y 20 7
+        $x = [int]$Rect.X + 6; $y = [int]$Rect.Y + 5; $rest = Get-Screen $x $y 20 7
         & $Do
         $clock = [Diagnostics.Stopwatch]::StartNew(); $best = 0; $time = 0; $first = 0
         while ($clock.ElapsedMilliseconds -lt 9000) {
             $now = Get-Screen $x $y 20 7; $moved = 0
-            foreach ($row in 0..6) { $p = $now.GetPixel(10, $row); $q = $rest.GetPixel(10, $row); if ([Math]::Abs($p.R - $q.R) + [Math]::Abs($p.G - $q.G) + [Math]::Abs($p.B - $q.B) -gt 6) { $moved++ } }
+            foreach ($row in 0..6) { $p = $now.GetPixel(10, $row); $q = $rest.GetPixel(10, $row); if ([Math]::Abs($p.R - $q.R) + [Math]::Abs($p.G - $q.G) + [Math]::Abs($p.B - $q.B) -gt 6) { $moved = 7 - $row; break } }
             $now.Dispose()
             if ($moved -gt $best) { $best = $moved }
             if ($moved) { if (-not $first) { $first = $clock.ElapsedMilliseconds }; $time = $clock.ElapsedMilliseconds - $first }
@@ -220,8 +225,8 @@ try {
     Invoke-Check 'UI-32' {
         # One display above and one to the left of the primary one.
         Set-Displays '0 0 1280 800', '1280 0 1024 768', '2304 0 800 600'
-        $screens = @([Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary })
-        $moved = [Guest]::MoveDisplays(@($screens[0].DeviceName, $screens[1].DeviceName), @(-1024, 200), @(40, -600)); if ($moved) { throw $moved }
+        $screens = @([Guest]::Displays() | Where-Object { -not $_.Primary })
+        $moved = [Guest]::MoveDisplays(@($screens[0].Name, $screens[1].Name), @(-1024, 200), @(40, -600)); if ($moved) { throw $moved }
         Start-Sleep -Seconds 3
         $monitors = @([Guest]::Monitors())
         if ($monitors.Count -ne 3 -or -not @($monitors | Where-Object Left -LT 0).Count -or -not @($monitors | Where-Object Top -LT 0).Count) { throw "Displays: $($monitors -join '; ')" }
@@ -278,9 +283,9 @@ try {
         # Colours in the middle of the card's picture while the pointer rests on it.
         function Get-CardColors {
             Open-Page 'Library'
-            $set = Find-Node 'Set wallpaper: animated' 'Button'
+            $card = Find-Node 'animated' 'ListItem'
             [Guest]::SetCursorPos(900, 780) | Out-Null; Start-Sleep -Milliseconds 800
-            $x = [int]($set.Rect.X + 60); $y = [int]($set.Rect.Y - 100)
+            $x = [int]($card.Rect.X + 60); $y = [int]($card.Rect.Y + 70)
             $still = (Get-Color $x $y 2) -join ','
             [Guest]::SetCursorPos($x - 20, $y + 20) | Out-Null; Start-Sleep -Milliseconds 100; [Guest]::SetCursorPos($x - 22, $y + 22) | Out-Null
             $seen = @{}; $until = [DateTime]::Now.AddSeconds(4)
@@ -292,7 +297,7 @@ try {
         if ($on.Seen.Count -lt 3) { throw "With animations the hovered card shows only $($on.Seen -join ' ')" }
         Open-Page 'General'
         Save-Nodes 'general'
-        Click-Node (Find-Node 'User interface*' 'CheckBox' 5)
+        Click-Node (Find-Node 'User interface*' '[BC]*' 5)
         $null = Wait-Cond 'UIMode lite to be saved' { (Get-Settings).UIMode -eq 1 } -Seconds 10
         $off = Get-CardColors
         Save-Nodes 'card-still'
@@ -359,7 +364,7 @@ try {
                 $low = ($part | Measure-Object -Minimum).Minimum; $high = ($part | Measure-Object -Maximum).Maximum
                 if ($low -lt 0.1 -or $high -gt 0.6 -or $high - $low -gt 0.08) { throw "Theme $theme with $([IO.Path]::GetFileName($p[0])): plain $($plain -join ','), now $($seen -join ',')" }
                 # Contrast of the title, whose pixels are the farthest from the page.
-                $title = @(Get-LivelyUiaNodes -Hwnd (Get-Ui) | Where-Object { $_.Name -eq 'Library' -and $_.ControlType -eq 'ControlType.Text' })[0]
+                $title = Find-Node 'Library' 'Button'
                 $light = { param($c) $v = @($c | ForEach-Object { $s = $_ / 255; if ($s -le 0.04045) { $s / 12.92 } else { [Math]::Pow(($s + 0.055) / 1.055, 2.4) } }); 0.2126 * $v[0] + 0.7152 * $v[1] + 0.0722 * $v[2] }
                 $bmp = Get-Screen ([int]$title.Rect.X) ([int]$title.Rect.Y) 100 ([int]$title.Rect.Height); $back = & $light $seen; $best = 0
                 for ($x = 0; $x -lt 100; $x++) { for ($y = 0; $y -lt $bmp.Height; $y++) { $q = $bmp.GetPixel($x, $y); $l = & $light @($q.R, $q.G, $q.B); $ratio = ([Math]::Max($l, $back) + 0.05) / ([Math]::Min($l, $back) + 0.05); if ($ratio -gt $best) { $best = $ratio } } }

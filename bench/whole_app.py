@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import datetime as dt
 import hashlib
 import json
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 
 from isolated import better_percent, classify
 
@@ -286,21 +288,28 @@ def quiet_window():
 
 
 SANDBOX_ORDER = ("upstream", "rewrite", "rewrite", "upstream", "upstream", "rewrite")
-SANDBOX_STATES = {"idle": "Idle", "web": "Web", "video": "Video", "paused": "Paused", "interface": "Interface open"}
+SMOKE_ORDER = ("upstream", "rewrite")
+SANDBOX_STATES = {"idle": "Idle", "web": "Web wallpaper playing", "paused": "Web wallpaper paused",
+                  "video": "Video playing", "pausedVideo": "Video paused", "interface": "Interface open"}
 SANDBOX_METRICS = {
-    "cpuPercent": "CPU (%)", "privateMiB": "Private working set (MiB)", "commitMiB": "Commit (MiB)",
+    "cyclePercent": "CPU from processor cycles (%)", "cpuPercent": "CPU from process times, steps of 15.6 ms (%)",
+    "privateMiB": "Private working set (MiB)", "commitMiB": "Commit (MiB)",
     "gpuPercent": "GPU engine sum (%)", "dedicatedMiB": "Dedicated GPU memory (MiB)",
     "sharedMiB": "Shared GPU memory (MiB)", "contextSwitchesPerSecond": "Context switches/s",
     "processes": "Processes", "threads": "Threads", "handles": "Handles",
-    "diskReadBytesPerSecond": "Disk read B/s", "diskWriteBytesPerSecond": "Disk write B/s",
+    "ioReadBytesPerSecond": "Read by the processes, files and pipes, B/s",
+    "ioWriteBytesPerSecond": "Written by the processes, files and pipes, B/s",
+    "diskReadBytesPerSecond": "Physical disk read B/s", "diskWriteBytesPerSecond": "Physical disk write B/s",
     "networkBytes": "Network bytes per window", "powerWatts": "Physical package power (W)",
 }
-SANDBOX_REQUIRED = {"cpuPercent", "privateMiB", "commitMiB", "processes", "threads", "handles"}
-SANDBOX_TIMES = {"ready": "Core to IPC ready", "visible": "Interface to visible", "library": "Interface to filled library",
+SANDBOX_REQUIRED = {"cyclePercent", "cpuPercent", "privateMiB", "commitMiB", "processes", "threads", "handles"}
+SANDBOX_TIMES = {"command": "Command that does nothing", "ready": "Core to IPC ready", "visible": "Interface to visible", "library": "Interface to filled library",
                  "set": "Set wallpaper to first desktop frame", "switch": "Switch to first desktop frame",
                  "import": "Import to metadata and thumbnail"}
 SANDBOX_SIZES = {"installer": "Installer", "installed": "Installed files",
                  "firstRunData": "App data after first background launch", "scenarioData": "App data after scenario"}
+# These start with a command, whose own time is taken off: people click, they do not type commands.
+SANDBOX_COMMAND_TIMES = ("visible", "library", "set", "switch", "import")
 
 
 def sandbox_frame_rate(first, last, environment, field):
@@ -315,19 +324,23 @@ def sandbox_frame_rate(first, last, environment, field):
     return (last["frames"] - first["frames"]) / ((last["ms"] - first["ms"]) / 1000)
 
 
-def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, repeats=None, paths=None):
-    require(report.get("schema") == 1 and report.get("smoke") is False, "expected a full Sandbox run")
+def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, repeats=None, paths=None, smoke=False):
+    """Check one guest result and return its frame rates. ``smoke`` accepts only short trial runs."""
+    order = SMOKE_ORDER if smoke else SANDBOX_ORDER
+    require(report.get("schema") == 2, "result of another harness version")
+    require(report.get("smoke") is smoke, f"expected a {'smoke' if smoke else 'full Sandbox'} run")
     require("error" in report and report["error"] is None, f"guest failure: {report.get('error')}")
-    require(report["app"] in SANDBOX_ORDER and type(report["index"]) is int and 1 <= report["index"] <= 6,
+    require(report["app"] in order and type(report["index"]) is int and 1 <= report["index"] <= len(order),
             "missing Sandbox run identity")
-    require(SANDBOX_ORDER[report["index"] - 1] == report["app"], "run is out of order")
+    # A smoke run may be for one app alone.
+    require(smoke or order[report["index"] - 1] == report["app"], "run is out of order")
     require(app is None or app == report["app"], "unexpected app")
     require(index is None or index == report["index"], "unexpected run index")
     require(timestamp(report["endUtc"]) > timestamp(report["startUtc"]), "invalid run timestamps")
     env = report["environment"]
     for key in ("width", "height", "logicalProcessors", "seconds", "repeats"):
         require(type(env[key]) is int and env[key] > 0, f"missing or invalid {key}")
-    require(env["seconds"] >= 10 and env["repeats"] >= 3, "under-length measurement protocol")
+    require(smoke or env["seconds"] >= 10 and env["repeats"] >= 3, "under-length measurement protocol")
     require(seconds is None or seconds == env["seconds"], "duration protocol changed")
     require(repeats is None or repeats == env["repeats"], "timing protocol changed")
     require(bool(env["osBuild"]) and bool(env["webViewVersion"]), "missing OS or runtime version")
@@ -343,6 +356,8 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
         require(fingerprints[key] == fingerprint(path), f"guest used a different {key}")
     for key in SANDBOX_SIZES:
         require(number(report["sizes"][key], key) > 0, f"missing byte count: {key}")
+    require(0 < number(report["sizes"]["installedPlugins"], "installedPlugins") < report["sizes"]["installed"],
+            "invalid plugin size")
     for key in SANDBOX_TIMES:
         values = report["times"][key]
         require(isinstance(values, list) and len(values) == env["repeats"], f"{key}: wrong repeat count")
@@ -358,6 +373,7 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
     require(stopped["frozen"] is (stopped["before"] == stopped["after"]), "paused counter contradicts the run")
     # Upstream can fail to freeze the page on some systems; the table says so.
     require(stopped["frozen"] or report["app"] == "upstream", "paused counter changed")
+    require(proof["pausedVideo"]["frozen"] is True or report["app"] == "upstream", "paused video kept moving")
     require(len(proof["video"]) == 2 and all(len(item) == 96 for item in proof["video"])
             and proof["video"][0] != proof["video"][1], "video frames did not change")
     require(all(proof[f"import{i}"] for i in range(1, env["repeats"] + 1)), "missing imported packages")
@@ -385,14 +401,14 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
             require(any("watchdog" in name for name in names), f"{key}: missing watchdog during playback")
         if key in ("web", "interface", "paused"):
             require("msedgewebview2.exe" in names, f"{key}: missing browser runtime")
-        if key == "video":
-            require("mpv.exe" in names, "video: missing mpv")
+        if key in ("video", "pausedVideo"):
+            require(names & {"mpv.exe", "lively.player.media.exe"}, f"{key}: missing video player")
         if key == "interface":
             require(any(name.startswith("lively.ui") for name in names), "interface: missing UI process")
         unavailable = state["unavailable"]
         require(isinstance(unavailable, dict) and not SANDBOX_REQUIRED.intersection(unavailable),
                 f"{key}: missing required counters")
-        require("powerWatts" in unavailable, f"{key}: physical power must be unavailable")
+        require({"powerWatts", "networkBytes"} <= set(unavailable), f"{key}: a Sandbox cannot measure power or network")
         for field in SANDBOX_METRICS:
             for row in rows:
                 if field in unavailable:
@@ -416,6 +432,32 @@ def sandbox_value(state, metric):
     return state["cpuPercent"] if metric == "cpuPercent" else sum(row[metric] for row in state["processes"])
 
 
+HOST_METRICS = {"pcWatts": ("host-power.csv", "watts", "Power of the whole PC (W)"),
+                "vmGpuPercent": ("host-gpu.csv", "gpuPercent", "GPU of the whole Sandbox (%)"),
+                "vmVideoMiB": ("host-gpu.csv", "videoMiB", "Video memory of the whole Sandbox (MiB)")}
+
+
+def host_window(rows, field, window):
+    """Mean of what the PC recorded during one window, or None. The first second belongs to the time before it."""
+    begin, end = timestamp(window["startUtc"]) + dt.timedelta(seconds=1), timestamp(window["endUtc"])
+    values = [float(row[field]) for row in rows if row[field] and begin <= timestamp(row["utc"]) <= end]
+    return statistics.fmean(values) if len(values) >= 2 else None
+
+
+def add_host_values(run, directory):
+    """Add to each state what the PC measured, less the empty desktop of the same Sandbox."""
+    for metric, (name, field, _) in HOST_METRICS.items():
+        rows = []
+        if (directory / name).is_file():
+            with (directory / name).open(encoding="ascii", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+        empty = host_window(rows, field, run["baseline"]) if "baseline" in run else None
+        for state in run["states"].values():
+            value = host_window(rows, field, state) if empty is not None else None
+            state[metric] = None if value is None else value - empty
+    return run
+
+
 def sandbox_range(values):
     if any(value is None for value in values):
         return "not measured"
@@ -433,14 +475,16 @@ def sandbox_row(label, original, rewrite, split="—", *, lower_is_better=True):
     return f"| {label} | {sandbox_range(original)} | {sandbox_range(rewrite)} | {improvement} | {split} |"
 
 
-def sandbox_compare(runs):
-    require(len(runs) == 6, "exactly six fresh Sandbox runs are required")
+def matched_runs(runs, smoke=False):
+    """Check that the runs belong together. Returns the (report, frame rates) pairs of each app."""
+    order = SMOKE_ORDER if smoke else SANDBOX_ORDER
+    require(len(runs) == len(order), f"exactly {len(order)} fresh Sandbox runs are required")
     ordered = sorted(runs, key=lambda item: item[0]["index"])
     first = ordered[0][0]
     groups = {"upstream": [], "rewrite": []}
     versions = {}
     for index, (run, directory) in enumerate(ordered, 1):
-        rates = validate_sandbox(run, directory, app=SANDBOX_ORDER[index - 1], index=index)
+        rates = validate_sandbox(run, directory, app=order[index - 1], index=index, smoke=smoke)
         require(run["environment"] == first["environment"], "guest configuration or WebView2 version changed")
         hashes = run["fingerprints"]
         require(all(hashes[key] == first["fingerprints"][key] for key in ("runtime", "web", "video")),
@@ -450,8 +494,23 @@ def sandbox_compare(runs):
         if index > 1:
             require(timestamp(ordered[index - 2][0]["endUtc"]) <= timestamp(run["startUtc"]), "guest runs overlapped")
         groups[run["app"]].append((run, rates))
-    original, rewrite = groups["upstream"], groups["rewrite"]
-    table = ["| Metric | Original median (range) | Rewrite median (range) | % better | Rewrite process split, median |",
+    return groups["upstream"], groups["rewrite"]
+
+
+def sandbox_time(run, key):
+    """Median seconds of one run, without the time of the command that started the action."""
+    seconds = statistics.median(run["times"][key])
+    if key in SANDBOX_COMMAND_TIMES:
+        seconds -= statistics.median(run["times"]["command"])
+        require(seconds > 0, f"{key}: shorter than the command that started it")
+    return seconds
+
+
+def sandbox_compare(runs, smoke=False):
+    """Every measured value of one set of runs."""
+    original, rewrite = matched_runs(runs, smoke)
+    table = ["Trial run with short windows on a busy PC. These figures are not results.", ""] if smoke else []
+    table += ["| Metric | Original median (range) | Rewrite median (range) | % better | Rewrite process split, median |",
              "|---|---:|---:|---:|---|"]
     for key, label in SANDBOX_STATES.items():
         for metric, description in SANDBOX_METRICS.items():
@@ -469,25 +528,161 @@ def sandbox_compare(runs):
                 split = ", ".join(f"{name} {statistics.median(row[name] for row in splits):.3f}"
                                   for name in splits[0] if any(row[name] for row in splits) or name in ("Lively", "WebView2", "mpv"))
             table.append(sandbox_row(f"{label} · {description}", old, new, split))
-        table.append(sandbox_row(f"{label} · guest CPU (%)",
-                                 [r["states"][key]["guestCpuPercent"] for r, _ in original],
-                                 [r["states"][key]["guestCpuPercent"] for r, _ in rewrite], lower_is_better=False))
+        for field, (_, _, description) in HOST_METRICS.items():
+            table.append(sandbox_row(f"{label} · {description}, less the empty desktop",
+                                     *([r["states"][key].get(field) for r, _ in group] for group in (original, rewrite))))
+        for field, description in (("dwmCpuPercent", "CPU of the Windows compositor, outside the app (%)"),
+                                   ("guestCpuPercent", "CPU of the whole guest, with the collector (%)")):
+            table.append(sandbox_row(f"{label} · {description}", [r["states"][key][field] for r, _ in original],
+                                     [r["states"][key][field] for r, _ in rewrite], lower_is_better=False))
     for key, label in SANDBOX_TIMES.items():
-        table.append(sandbox_row(f"{label} (s)", [statistics.median(r["times"][key]) for r, _ in original],
-                                 [statistics.median(r["times"][key]) for r, _ in rewrite]))
+        table.append(sandbox_row(f"{label} (s)", [sandbox_time(r, key) for r, _ in original],
+                                 [sandbox_time(r, key) for r, _ in rewrite]))
     for key, label in SANDBOX_SIZES.items():
         table.append(sandbox_row(f"{label} (MiB)", [r["sizes"][key] / 2**20 for r, _ in original],
                                  [r["sizes"][key] / 2**20 for r, _ in rewrite]))
     for key in ("web", "interface"):
         table.append(sandbox_row(f"{SANDBOX_STATES[key]} · rendered FPS", [fps[key] for _, fps in original],
                                  [fps[key] for _, fps in rewrite], lower_is_better=False))
-    moving = sum(not run["proof"]["paused"]["frozen"] for run, _ in original)
-    if moving:
-        table += ["", f"The original kept drawing the web wallpaper while paused in {moving} of {len(original)} runs."]
-    return "\n".join(table)
+    return "\n".join(table + paused_notes(original))
+
+
+def paused_notes(original):
+    notes = []
+    for key, name in (("paused", "web wallpaper"), ("pausedVideo", "video")):
+        moving = sum(not run["proof"][key]["frozen"] for run, _ in original)
+        if moving:
+            notes += ["", f"The original kept drawing the {name} while paused in {moving} of {len(original)} runs."]
+    return notes
+
+
+ALL_STATES = tuple(SANDBOX_STATES)
+# The lines of RESULTS.md: heading, metric, decimals and the states that say something about it.
+REPORT_METRICS = (
+    ("CPU, % of the PC", "cyclePercent", 3, ALL_STATES),
+    ("Power, W", "pcWatts", 1, ALL_STATES),
+    ("Memory, MiB", "privateMiB", 1, ALL_STATES),
+    ("GPU, %", "vmGpuPercent", 2, ALL_STATES[1:]),
+    ("Video memory, MiB", "vmVideoMiB", 1, ALL_STATES[1:]),
+    ("Thread switches per second (wake-ups)", "contextSwitchesPerSecond", 1, ALL_STATES),
+    ("Disk and pipe traffic, KiB/s", ("ioReadBytesPerSecond", "ioWriteBytesPerSecond"), 1, ("idle", "web", "paused")),
+    ("Processes", "processes", 0, ("idle", "web", "video", "interface")),
+    ("Threads", "threads", 0, ("idle", "web", "video", "interface")),
+    ("Handles", "handles", 0, ("idle", "web", "video", "interface")),
+)
+REPORT_TIMES = {"ready": "Start", "visible": "Open the interface", "library": "Open the interface with a filled library",
+                "set": "Show a web wallpaper", "switch": "Switch to a video", "import": "Import a picture",
+                "command": "Command line call"}
+PENDING = "not measured yet"
+
+
+def report_row(label, old, new, decimals, parts=(None, None)):
+    """``None`` instead of a list: not measured yet. ``None`` in a list: the guest had no such counter."""
+    def cell(values):
+        if values is None:
+            return PENDING
+        return "no counter" if None in values else f"{statistics.median(values):.{decimals}f}"
+    better = "—"
+    if old and new and None not in old + new:
+        percent = better_percent(statistics.median(old), statistics.median(new))
+        better = "—" if percent is None else f"{percent:.1f}"
+    cells = [PENDING if new is None and part is None else "—" if part is None else f"{statistics.median(part):.{decimals}f}"
+             for part in parts]
+    return f"| {label} | {cell(old)} | {cell(new)} | {better} | {cells[0]} | {cells[1]} |"
+
+
+def report_metric(run, state, fields):
+    """(all, our code, other parts) of one run. Only named third-party programs count as other parts."""
+    state = run["states"][state]
+    if fields in HOST_METRICS:
+        return state.get(fields), None, None
+    fields = (fields,) if isinstance(fields, str) else fields
+    if any(field in state["unavailable"] for field in fields):
+        return None, None, None
+    total = sum(sandbox_value(state, field) for field in fields)
+    if "cyclePercent" in fields:
+        # Processes that came and went between two samples are only in the job's own time.
+        total += max(0, state["cpuRemainder"])
+    other = sum(row[field] for field in fields for row in state["processes"]
+                if classify(row["name"]) in ("webview2", "mpv", "vlc"))
+    scale = 1024 if fields[0].startswith("io") else 1
+    return total / scale, max(0, total - other) / scale, other / scale
+
+
+def pack_bytes(package, folder):
+    """Download size and unpacked size of the wallpapers that the rewrite fetches at its first start."""
+    packs = json.loads((package / "bundle/wallpapers/download.json").read_text(encoding="utf-8"))["packs"]
+    unpacked = 0
+    for pack in packs:
+        path = folder / f"{pack['version']}.zip"
+        require(path.stat().st_size == pack["size"] and fingerprint(path) == pack["sha256"], f"{path.name}: not the listed pack")
+        with zipfile.ZipFile(path) as archive:
+            unpacked += sum(entry.file_size for entry in archive.infolist())
+    return sum(pack["size"] for pack in packs), unpacked
+
+
+def results_page(sizes, downloads, runs=None):
+    """RESULTS.md. ``sizes`` are one run of each app; file sizes do not depend on the load of the PC."""
+    original, rewrite = matched_runs(runs) if runs else (None, None)
+    if runs:
+        sizes = original[0][0], rewrite[0][0]
+    old_sizes, new_sizes = (run["sizes"] for run in sizes)
+    lines = ["# Results", "",
+             "Lively Wallpaper 2.2.1.0 against the rewrite. Generated by `whole_app.py sandbox-report`; do not edit.",
+             "How it is measured: [WHOLE_APP.md](WHOLE_APP.md).", ""]
+    if runs:
+        env = original[0][0]["environment"]
+        lines += [f"Medians of {len(original)} fresh Windows Sandbox runs per app, {env['seconds']} s per state, "
+                  f"{env['width']}×{env['height']}, {env['logicalProcessors']} processors, WebView2 {env['webViewVersion']}."]
+    else:
+        lines += ["Only the sizes are measured so far. The full run needs a quiet PC."]
+    lines += ["Goal: at least 90 % better in every line. \"Our code\" and \"other parts\" split the rewrite's value.",
+              "Other parts are WebView2 and mpv, which this project does not control.", "",
+              "| Line | Original | Rewrite | % better | Our code | Other parts |", "|---|---:|---:|---:|---:|---:|"]
+    for heading, fields, decimals, states in REPORT_METRICS:
+        for state in states:
+            old = new = None
+            parts = (None, None)
+            if runs:
+                old = [report_metric(run, state, fields)[0] for run, _ in original]
+                new, *parts = zip(*(report_metric(run, state, fields) for run, _ in rewrite))
+                old, new = list(old), list(new)
+                parts = [None if None in part else part for part in parts]
+            lines.append(report_row(f"{heading}: {SANDBOX_STATES[state].lower()}", old, new, decimals, parts))
+    for key, label in REPORT_TIMES.items():
+        old, new = ([sandbox_time(run, key) for run, _ in group] if runs else None for group in (original, rewrite))
+        lines.append(report_row(f"{label}, s", old, new, 2))
+    mib = 2**20
+    plugins = new_sizes["installedPlugins"] / mib
+    download, unpacked = downloads
+    for label, old, new, parts in (
+            ("Installer, MiB", old_sizes["installer"], new_sizes["installer"], (None, None)),
+            ("Installer and the wallpapers fetched at the first start, MiB", old_sizes["installer"],
+             new_sizes["installer"] + download, (None, None)),
+            ("Installed files, MiB", old_sizes["installed"], new_sizes["installed"],
+             ([new_sizes["installed"] / mib - plugins], [plugins])),
+            ("App data after the first start, with those wallpapers, MiB", old_sizes["firstRunData"],
+             new_sizes["firstRunData"] + unpacked, (None, None))):
+        lines.append(report_row(label, [old / mib], [new / mib], 1, parts))
+    lines += ["", "Power, GPU and video memory are measured from outside, because the Sandbox cannot see them: power for the whole",
+              "PC, the other two for the whole Sandbox. The empty desktop is taken off, and no process split exists.", "",
+              "The network cannot be measured, because the Sandbox runs without one. The wallpapers that are fetched at the",
+              "first start are in the sizes."]
+    if runs:
+        rates = {key: [statistics.median(fps[key] for _, fps in group) for group in (original, rewrite)]
+                 for key in ("web", "interface")}
+        lines += ["", "Frames per second of the web wallpaper, original and rewrite: " +
+                  ", ".join(f"{old:.0f} and {new:.0f} ({SANDBOX_STATES[key].lower()})" for key, (old, new) in rates.items()) + "."]
+        lines += paused_notes(original)
+    return "\n".join(lines) + "\n"
+
+
+def load_runs(paths):
+    return [(add_host_values(json.loads(path.read_text(encoding="utf-8-sig")), path.parent), path.parent) for path in paths]
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     collection = commands.add_parser("collect", help="measure an already configured core; controls no apps")
@@ -508,6 +703,15 @@ def main():
         sandbox_run.add_argument(f"--{key}", type=pathlib.Path, required=True)
     sandbox_suite = commands.add_parser("sandbox-compare", help="validate and summarize six Windows Sandbox runs")
     sandbox_suite.add_argument("reports", type=pathlib.Path, nargs="+")
+    for command in (sandbox_run, sandbox_suite):
+        command.add_argument("--smoke", action="store_true", help="short trial runs, which are never results")
+    page = commands.add_parser("sandbox-report", help="write RESULTS.md")
+    page.add_argument("--sizes", type=pathlib.Path, nargs=2, required=True, metavar=("ORIGINAL", "REWRITE"),
+                      help="results.json of one run of each app; a smoke run is enough")
+    page.add_argument("--package", type=pathlib.Path, required=True, help="staged rewrite, for its download list")
+    page.add_argument("--packs", type=pathlib.Path, required=True, help="folder with the downloadable wallpaper packs")
+    page.add_argument("--runs", type=pathlib.Path, nargs=6, help="results.json of a complete comparison")
+    page.add_argument("--out", type=pathlib.Path, default=ROOT / "bench/RESULTS.md")
     args = parser.parse_args()
     try:
         if args.command == "collect":
@@ -521,10 +725,16 @@ def main():
             paths = {key: getattr(args, key) for key in ("installer", "runtime", "video", "web")}
             report = json.loads(args.report.read_text(encoding="utf-8-sig"))
             validate_sandbox(report, args.report.parent, app=args.app, index=args.index, seconds=args.seconds,
-                             repeats=args.repeats, paths=paths)
+                             repeats=args.repeats, paths=paths, smoke=args.smoke)
             print(f"Accepted Sandbox run {args.index} ({args.app})")
+        elif args.command == "sandbox-compare":
+            print(sandbox_compare(load_runs(args.reports), args.smoke))
         else:
-            print(sandbox_compare([(json.loads(path.read_text(encoding="utf-8-sig")), path.parent) for path in args.reports]))
+            sizes = load_runs(args.sizes)
+            for (run, directory), app in zip(sizes, SMOKE_ORDER):
+                validate_sandbox(run, directory, app=app, smoke=run["smoke"])
+            args.out.write_text(results_page([run for run, _ in sizes], pack_bytes(args.package, args.packs),
+                                             load_runs(args.runs) if args.runs else None), encoding="utf-8", newline="\n")
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
         parser.exit(1, f"Rejected: {error}\n")
 

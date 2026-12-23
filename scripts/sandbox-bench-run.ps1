@@ -7,7 +7,7 @@ param(
     [string]$Video = 'target-parity-bcd6e0ba/cand-tools/sample_lib29.mp4',
     [ValidateRange(10,120)][int]$Seconds = 15,
     [ValidateRange(3,9)][int]$Repeats = 3,
-    [ValidateRange(60,3600)][int]$WaitForSandboxSeconds = 1200,
+    [ValidateRange(60,14400)][int]$WaitForSandboxSeconds = 1200,
     [switch]$Smoke,
     [ValidateSet('upstream','rewrite')][string]$SmokeApp
 )
@@ -15,15 +15,29 @@ $ErrorActionPreference = 'Stop'
 if ($SmokeApp -and !$Smoke) { throw '-SmokeApp requires -Smoke' }
 $repo = Split-Path -Parent $PSScriptRoot
 $wsb = (Get-Command wsb.exe).Source
+# A smoke run takes the same path as a full one, with short windows. Its figures are no results.
+$window = if ($Smoke) { 5 } else { $Seconds }
+$rounds = if ($Smoke) { 1 } else { $Repeats }
+$settle = if ($Smoke) { 2 } else { 10 }
 function SandboxIds {
-    $inventory = & $wsb list --raw
-    if ($LASTEXITCODE -ne 0) { throw 'wsb list failed' }
+    # The Sandbox service can refuse for a moment while a Sandbox starts or stops.
+    for ($try = 1; $true; $try++) {
+        $inventory = & $wsb list --raw
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($try -eq 5) { throw 'wsb list failed' }
+        Start-Sleep -Seconds 3
+    }
     if ($inventory) { ($inventory | ConvertFrom-Json).WindowsSandboxEnvironments | ForEach-Object { $_.Id } }
 }
 
+# Another virtual machine would take processor time and memory from this one.
+function Other-Machines {
+    @(SandboxIds) + @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue | ForEach-Object { "vmware-vmx $($_.Id)" })
+}
+
 # Check before doing any launch preparation. Recheck before every start.
-$initial = @(SandboxIds)
-if ($initial.Count) { Write-Host 'A different Windows Sandbox is running. Waiting for it to finish.' }
+$initial = @(Other-Machines)
+if ($initial.Count) { Write-Host 'Another virtual machine is running. Waiting for it to finish.' }
 
 function Resolve-Input([string]$Path) {
     if (![IO.Path]::IsPathRooted($Path)) { $Path = Join-Path $repo $Path }
@@ -35,9 +49,66 @@ function Map-Folder([string]$HostPath, [string]$GuestPath, [bool]$ReadOnly) {
 }
 function Wait-Free {
     $deadline = [DateTime]::UtcNow.AddSeconds($WaitForSandboxSeconds)
-    while (@(SandboxIds).Count) {
-        if ([DateTime]::UtcNow -ge $deadline) { throw 'Another Sandbox is still running.' }
-        Start-Sleep -Seconds 8
+    do {
+        while (@(Other-Machines).Count) {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Another virtual machine is still running.' }
+            Start-Sleep -Seconds 8
+        }
+        # Another check may be waiting for the same moment.
+        Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 4)
+    } while (@(Other-Machines).Count)
+}
+
+# The guest's screen follows the size of its window here. Every run needs the same.
+Add-Type -Namespace Bench -Name Window -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+'@
+function Set-SandboxWindow([DateTime]$Since) {
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        $session = Get-Process -Name WindowsSandboxRemoteSession -ErrorAction SilentlyContinue |
+            Where-Object { $_.StartTime -ge $Since -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+        if ($session) {
+            # Restore without taking the focus, then size without moving it to the front.
+            $null = [Bench.Window]::ShowWindow($session.MainWindowHandle, 4)
+            $null = [Bench.Window]::SetWindowPos($session.MainWindowHandle, [IntPtr]::Zero, 0, 0, 1536, 864, 0x14)
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Warning 'The Sandbox window was not found. Its size stays as it is.'
+}
+
+# What only the PC itself can see: its power, and the GPU work of the virtual machine.
+$powerRecorder = {
+    param([string]$File, [string]$Stop)
+    'utc,watts' | Set-Content -LiteralPath $File -Encoding ascii
+    $path = (Get-Counter -ListSet 'Energy Meter' -ErrorAction SilentlyContinue).PathsWithInstances |
+        Where-Object { $_ -match 'RAPL_Package\d+_PKG\)\\Power$' }
+    if (!$path) { return }
+    while (!(Test-Path -LiteralPath $Stop)) {
+        $power = ((Get-Counter -Counter $path).CounterSamples | Measure-Object CookedValue -Sum).Sum / 1000
+        "$([DateTime]::UtcNow.ToString('o')),$power" | Add-Content -LiteralPath $File -Encoding ascii
+    }
+}
+$gpuRecorder = {
+    param([string]$File, [string]$Stop)
+    'utc,gpuPercent,videoMiB' | Set-Content -LiteralPath $File -Encoding ascii
+    # The worker process of the Sandbox does its GPU work. Leave out those of machines started before.
+    $others = @(Get-Process -Name vmwp -ErrorAction SilentlyContinue | ForEach-Object Id)
+    while (!(Test-Path -LiteralPath $Stop)) {
+        $paths = @(Get-Process -Name vmwp -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $others } | ForEach-Object {
+            "\GPU Engine(pid_$($_.Id)_*)\Utilization Percentage"
+            "\GPU Process Memory(pid_$($_.Id)_*)\Dedicated Usage"; "\GPU Process Memory(pid_$($_.Id)_*)\Shared Usage" })
+        $samples = if ($paths) { (Get-Counter -Counter $paths -ErrorAction SilentlyContinue).CounterSamples }
+        $gpu = @($samples | Where-Object { $_.Path -like '*\utilization percentage' })
+        # Integrated graphics use shared memory only.
+        $memory = @($samples | Where-Object { $_.Path -like '*\* usage' })
+        if ($gpu -and $memory) {
+            $load = ($gpu | Measure-Object CookedValue -Sum).Sum
+            $used = ($memory | Measure-Object CookedValue -Sum).Sum / 1MB
+            "$([DateTime]::UtcNow.ToString('o')),$load,$used" | Add-Content -LiteralPath $File -Encoding ascii
+        } else { Start-Sleep -Seconds 1 }
     }
 }
 
@@ -56,17 +127,19 @@ $python = (Get-Command python.exe).Source
 $summary = Join-Path $repo 'bench/whole_app.py'
 $profiles = @()
 $smokeErrors = @()
+$suiteSize = $null
+$sizeRetries = 0
 Write-Host "Results directory $suite"
 
 for ($i = 0; $i -lt $sequence.Count; $i++) {
     $app = $sequence[$i]
     $index = $i + 1
     $installer = $installers[$app]
-    $out = (New-Item -ItemType Directory (Join-Path $suite "$index-$app")).FullName
-    $profiles += Join-Path $out 'results.json'
+    $out = (New-Item -ItemType Directory -Force (Join-Path $suite "$index-$app")).FullName
+    $profiles = @($profiles | Select-Object -First $i) + (Join-Path $out 'results.json')
     $guest = 'C:\LivelyBench'
     $mode = if ($Smoke) { ' -Smoke' } else { '' }
-    $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $guest\inputs\sandbox-bench-guest.ps1 -App $app -Index $index -Installer '$guest\installer\$(Split-Path -Leaf $installer)' -WebViewInstaller '$guest\webview\$(Split-Path -Leaf $webView)' -Seconds $Seconds -Repeats $Repeats$mode"
+    $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $guest\inputs\sandbox-bench-guest.ps1 -App $app -Index $index -Installer '$guest\installer\$(Split-Path -Leaf $installer)' -WebViewInstaller '$guest\webview\$(Split-Path -Leaf $webView)' -Seconds $window -Repeats $rounds -Settle $settle$mode"
     # LogonCommand is a CreateProcess command line. The -File path arguments are double-quoted.
     $command = $command.Replace("'", '"')
     $maps = @(
@@ -88,20 +161,57 @@ for ($i = 0; $i -lt $sequence.Count; $i++) {
     Set-Content -LiteralPath (Join-Path $out 'session.wsb') -Value $xml -Encoding UTF8
     Wait-Free
     $id = $null
+    $disturbed = $giveWay = $false
+    $size = $null
+    $sizeFile = Join-Path $out 'screen.txt'
+    if (Test-Path -LiteralPath $sizeFile) { Remove-Item -LiteralPath $sizeFile }
+    $stopFile = Join-Path $out 'host.stop'
+    $recording = @(
+        Start-ThreadJob -ScriptBlock $powerRecorder -ArgumentList (Join-Path $out 'host-power.csv'),$stopFile
+        Start-ThreadJob -ScriptBlock $gpuRecorder -ArgumentList (Join-Path $out 'host-gpu.csv'),$stopFile)
     try {
         Write-Host "Starting $index/$($sequence.Count) $app"
         $started = & $wsb start --config $xml --raw
         if ($LASTEXITCODE -ne 0 -or !$started) { throw "wsb start failed: $started" }
         $id = ($started | ConvertFrom-Json).Id
         if (!$id) { throw "wsb start returned no session ID: $started" }
+        # If another machine started at the same moment, give way before the guest does anything.
+        for ($check = 0; $check -lt 5; $check++) {
+            Start-Sleep -Seconds 3
+            if (@(Other-Machines | Where-Object { $_ -ne $id })) { $giveWay = $true; break }
+        }
+        if ($giveWay) { Write-Host 'Another machine started at the same moment. Waiting again.'; $i--; continue }
         Set-Content -LiteralPath (Join-Path $out 'session-id.txt') -Value $id -Encoding ascii
+        $connecting = Get-Date
         $null = Start-Process -FilePath $wsb -ArgumentList @('connect','--id',$id) -WindowStyle Hidden
+        Set-SandboxWindow $connecting
         $deadline = [DateTime]::UtcNow.AddMinutes(20)
         while (!(Test-Path -LiteralPath (Join-Path $out 'DONE.marker'))) {
             if ([DateTime]::UtcNow -ge $deadline) { throw "Guest timed out. See $out\guest.log" }
+            if (!$size -and (Test-Path -LiteralPath $sizeFile)) {
+                $size = (Get-Content -LiteralPath $sizeFile -Raw).Trim()
+                if (!$suiteSize) { $suiteSize = $size }
+                if ($size -ne $suiteSize) { $giveWay = $true; break }
+            }
+            $others = @(Other-Machines | Where-Object { $_ -ne $id })
+            if ($others -and !$disturbed) {
+                $disturbed = $true
+                if (!$Smoke) { throw "Another virtual machine started during the measurement: $others" }
+                Write-Warning "Another virtual machine started during this run: $others"
+            }
             Start-Sleep -Seconds 3
         }
+        if ($giveWay) {
+            if (++$sizeRetries -gt 3) { throw "The Sandbox screen is $size instead of $suiteSize." }
+            Write-Host "The Sandbox screen is $size instead of $suiteSize. Starting this run again."
+            $i--; continue
+        }
     } finally {
+        $null = New-Item -ItemType File -Path $stopFile -Force
+        $null = $recording | Wait-Job -Timeout 20
+        $recording | Receive-Job -ErrorAction Continue
+        $recording | Remove-Job -Force
+        Remove-Item -LiteralPath $stopFile
         if ($id) {
             for ($attempt = 0; $attempt -lt 3; $attempt++) {
                 & $wsb stop --id $id | Out-Null
@@ -111,23 +221,17 @@ for ($i = 0; $i -lt $sequence.Count; $i++) {
             if ($id -in @(SandboxIds)) { throw "Failed to stop Sandbox $id" }
         }
     }
-    if ($Smoke) {
-        $report = Get-Content -LiteralPath $profiles[-1] -Raw | ConvertFrom-Json
-        if ($report.error -or $report.app -ne $app -or !$report.proof.paused) {
-            $message = "Smoke failed in $out. $($report.error)"
-            Write-Warning $message
-            $smokeErrors += $message
-        } else {
-            Write-Host "Smoke passed in $out"
-        }
-    } else {
-        & $python $summary sandbox-validate $profiles[-1] --app $app --index $index --seconds $Seconds --repeats $Repeats --installer $installer --runtime $webView --video $videoFile --web (Join-Path $inputs 'index.html')
-        if ($LASTEXITCODE -ne 0) { throw "Rejected guest result in $out." }
+    $options = @(if ($Smoke) { '--smoke' })
+    & $python $summary sandbox-validate $profiles[-1] --app $app --index $index --seconds $window --repeats $rounds --installer $installer --runtime $webView --video $videoFile --web (Join-Path $inputs 'index.html') @options
+    if ($LASTEXITCODE -ne 0) {
+        if (!$Smoke) { throw "Rejected guest result in $out." }
+        $smokeErrors += "Smoke failed in $out."
     }
 }
 if ($smokeErrors.Count) { throw ($smokeErrors -join "`n") }
-if (!$Smoke) {
-    $table = & $python $summary sandbox-compare @profiles
+if (!$SmokeApp) {
+    $options = @(if ($Smoke) { '--smoke' })
+    $table = & $python $summary sandbox-compare @profiles @options
     if ($LASTEXITCODE -ne 0) { throw "Rejected comparison in $suite." }
     $table | Set-Content -LiteralPath (Join-Path $suite 'comparison.md') -Encoding UTF8
     $table

@@ -589,6 +589,56 @@ fn classic_and_worker_parent_modes_parent_to_the_worker() {
 }
 
 #[test]
+// DISP-16: a display moves to the left of the primary one. Explorer moves its WorkerW to
+// the new corner only after the wallpapers have been placed, and they move along with it.
+fn wallpapers_fit_when_explorer_moves_the_worker_later() {
+    use fake_desktop::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let main = display("a", 0, 0, 1024, 768);
+    let right = display("b", 1024, 0, 1600, 1200);
+    let left = display("b", -1600, 100, 1600, 1200);
+    let progman = make(WS_POPUP, None, 0, 0);
+    let view = make(WS_CHILD, Some(progman.0), 0, 0);
+    let worker = make(WS_POPUP, None, 0, 0);
+    let (first, second) = (make(WS_POPUP, None, 50, 50), make(WS_POPUP, None, 50, 50));
+    let on = |window: &Window, id, display: &DisplayMonitor| contract::WallpaperSurface {
+        id: WallpaperId(id),
+        ..surface(window.0, display)
+    };
+    let mut layer = layer::WinDesktopLayer::over_windows(
+        [progman.0, worker.0, view.0],
+        false,
+        false,
+        vec![main.clone(), right.clone()],
+    );
+    for surface in [on(&first, 1, &main), on(&second, 2, &right)] {
+        layer.attach(surface, WallpaperArrangement::per).unwrap();
+    }
+    assert_eq!(rect(first.0), (0, 0, 1024, 768));
+    assert_eq!(rect(second.0), (1024, 0, 1600, 1200));
+
+    layer.displays = vec![main.clone(), left.clone()];
+    for surface in [on(&first, 1, &main), on(&second, 2, &left)] {
+        layer.attach(surface, WallpaperArrangement::per).unwrap();
+    }
+    // SAFETY: Moves a hidden window of this test, as Explorer does with its WorkerW.
+    unsafe {
+        SetWindowPos(
+            worker.0,
+            None,
+            -1600,
+            0,
+            2624,
+            1300,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    assert_eq!(rect(first.0), (0, 0, 1024, 768));
+    assert_eq!(rect(second.0), (-1600, 100, 1600, 1200));
+}
+
+#[test]
 // DESK-15: the layer reports whether its WorkerW is still a window; a null one is
 // valid, as upstream's `DesktopWorkerW == IntPtr.Zero ||` test has it.
 fn worker_validity_follows_the_window() {

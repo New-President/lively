@@ -241,7 +241,7 @@ try {
     Invoke-Check 'INST-03' {
         $uninsFile = Get-ChildItem -LiteralPath $perUserDir -Filter 'unins*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
         $uninsExe = if ($uninsFile) { $uninsFile.FullName } else {
-            $regKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}_is1'
+            $regKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}}_is1'
             if (Test-Path $regKey) { ((Get-ItemProperty -LiteralPath $regKey -ErrorAction SilentlyContinue).UninstallString -replace '"','').Trim() } else { '' }
         }
         if (-not $uninsExe -or -not (Test-Path $uninsExe)) {

@@ -1,6 +1,6 @@
 # Rust build, packaging, and test guide
 
-This guide covers building, staging, packaging, running isolated, and testing `lively-rs` on Windows x64. For process design and crate responsibilities, see [ARCHITECTURE.md](ARCHITECTURE.md). For parity status (731 of 788 active rows verified, 1 dropped), see [PARITY.md](PARITY.md).
+This guide covers building, staging, packaging, running isolated, and testing `lively-rs` on Windows x64. For process design and crate responsibilities, see [ARCHITECTURE.md](ARCHITECTURE.md). For parity status (745 of 802 active rows verified, 1 dropped), see [PARITY.md](PARITY.md).
 
 ## Prerequisites
 
@@ -82,16 +82,16 @@ Additional `scripts/package.ps1` parameters:
 
 ## Build the installer
 
-`installer/lively.iss` requires Inno Setup 6 (`ISCC.exe`) and a prerequisites folder containing the Evergreen WebView2 bootstrapper `MicrosoftEdgeWebview2Setup.exe` (size `<= 10 MiB`; offline runtimes are rejected at compile time). No `VC_redist.x64.exe` is used.
+`installer/lively.iss` requires Inno Setup 6 (`ISCC.exe`). Setup downloads Microsoft's WebView2 bootstrapper itself, and only where WebView2 is missing.
 
 Pass an absolute staged path for `/DPackageDir` and choose exactly one identity define:
 
 ```powershell
 # Side-by-side installer (requires a package staged with -Identity Rust, no Lively.identity)
-ISCC.exe /DSideBySide /DPackageDir='<staged-dir>' /DPrerequisitesDir='<prereq-dir>' /O'<output-dir>' installer\lively.iss
+ISCC.exe /DSideBySide /DPackageDir='<staged-dir>' /O'<output-dir>' installer\lively.iss
 
 # Release replacement installer (requires a package staged with -Identity Upstream)
-ISCC.exe /DRelease /DPackageDir='<staged-dir>' /DPrerequisitesDir='<prereq-dir>' /O'<output-dir>' installer\lively.iss
+ISCC.exe /DRelease /DPackageDir='<staged-dir>' /O'<output-dir>' installer\lively.iss
 ```
 
 Pass `/DAppVersion='<version>'` to override the default version (`3.0.0-alpha.1`). Both modes output `lively_installer.exe` in `<output-dir>`.

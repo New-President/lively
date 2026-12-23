@@ -40,14 +40,24 @@ public static class Look {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint a, uint n, string s, uint f);
-    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, uint a, out Rect r, int n);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Pt p);
+    [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr h);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, uint a, ref int v, int n);
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref Rect margins);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-    /// The place of the caption buttons, relative to the window.
+    [StructLayout(LayoutKind.Sequential)] struct Pt { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt p);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Pt p);
+    /// The window that a click at the pointer goes to, and where the pointer is.
+    public static IntPtr UnderPointer(out string where) { Pt p; GetCursorPos(out p); where = p.X + "," + p.Y; return WindowFromPoint(p); }
+    /// The window's own three buttons, 46 wide and 48 high at the right end of the page, seen from the window.
     public static Rect Buttons(IntPtr h) {
-        Rect r; int e = DwmGetWindowAttribute(h, 5, out r, Marshal.SizeOf(typeof(Rect)));
-        if (e != 0) throw new Exception("DWMWA_CAPTION_BUTTON_BOUNDS 0x" + e.ToString("X8"));
+        Rect c, w; GetClientRect(h, out c); GetWindowRect(h, out w);
+        Pt p = new Pt(); ClientToScreen(h, ref p);
+        int dpi = GetDpiForWindow(h); Rect r;
+        r.Right = p.X - w.Left + c.Right; r.Left = r.Right - 138 * dpi / 96; r.Top = p.Y - w.Top; r.Bottom = r.Top + 48 * dpi / 96;
         return r;
     }
     public static bool Background(string path) { return SystemParametersInfoW(20, 0, path, 3); }
@@ -133,9 +143,21 @@ try {
         $strip = $start.Top + 14
         # The page draws the strip: the app's name is part of the page, not a caption above it.
         $title = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'Lively*' -and $_.Rect.Y -lt $start.Top + 40 }).Count
-        [Look]::Drag($start.Left + 400, $strip, 120, 60)
+        [Look]::Drag($start.Left + 700, $strip, 120, 60)
         $null = Wait-Cond 'the window to follow the title bar' { $r = [Guest]::RectOf($w); [Math]::Abs($r.Left - $start.Left - 120) -le 4 -and [Math]::Abs($r.Top - $start.Top - 60) -le 4 } -Seconds 15
         # Left to right: minimise, maximise, close.
+        # What Windows is told for each line of a button, from the top of the screen or window down.
+        function Get-HitMap {
+            $r = [Guest]::RectOf($w); $b = [Look]::Buttons($w); $each = ($b.Right - $b.Left) / 3; $top = [Math]::Max(0, $r.Top)
+            foreach ($i in 0..2) {
+                $x = [int]($r.Left + $b.Left + $each * ($i + 0.5)); $runs = [Collections.Generic.List[string]]::new(); $last = $null
+                foreach ($y in $top..($top + 44)) {
+                    $hit = [Guest]::SendMessageW($w, 0x84, [IntPtr]::Zero, [IntPtr](($y -shl 16) -bor ($x -band 0xffff)))
+                    if ("$hit" -ne $last) { $runs.Add("from $y`: $hit"); $last = "$hit" }
+                }
+                "button $i at x $x`: $($runs -join ', ')"
+            }
+        }
         function Press-Caption { param([int]$Index)
             $r = [Guest]::RectOf($w); $b = [Look]::Buttons($w); $each = ($b.Right - $b.Left) / 3
             $x = [int]($r.Left + $b.Left + $each * ($Index + 0.5)); $y = [int]($r.Top + ($b.Top + $b.Bottom) / 2)
@@ -143,6 +165,8 @@ try {
             $hit = [Guest]::SendMessageW($w, 0x84, [IntPtr]::Zero, [IntPtr](($y -shl 16) -bor ($x -band 0xffff)))
             Write-Host "caption button $Index`: window $r, buttons $($b.Left),$($b.Top)-$($b.Right),$($b.Bottom), click $x,$y, hit $hit"
             [Guest]::ClickAt($x, $y)
+            $where = $null; $under = [Look]::UnderPointer([ref]$where); $front = [Guest]::GetForegroundWindow()
+            Write-Host "  pointer at $where over $([Guest]::ClassOf($under)) of process $([Guest]::PidOf($under)), in front $([Guest]::ClassOf($front)); the interface is process $([Guest]::PidOf($w))"
         }
         Press-Caption 0
         $null = Wait-Cond 'the window to minimise' { [Look]::IsIconic($w) } -Seconds 15
@@ -152,11 +176,15 @@ try {
         Press-Caption 1
         $null = Wait-Cond 'the window to maximise' { [Look]::IsZoomed($w) } -Seconds 15
         Start-Sleep -Seconds 1; Save-Screen 'title-bar-maximised'
+        $map = @(Get-HitMap); $map | ForEach-Object { Write-Host "  maximised, $_" }
+        # The whole button works, up to the edge of the screen, where the pointer stops by itself.
+        $wrong = @(8, 9, 20 | ForEach-Object { $n = [array]::IndexOf(@(8, 9, 20), $_); if ($map[$n] -notlike "*: from 0: $_*") { "$($map[$n])" } })
         Press-Caption 1
-        $null = Wait-Cond 'the window to shrink again' { -not [Look]::IsZoomed($w) } -Seconds 15
+        try { $null = Wait-Cond 'the window to shrink again' { -not [Look]::IsZoomed($w) } -Seconds 15 } catch { throw "$_. Maximised, Windows is told: $($map -join '; ')" }
+        if ($wrong.Count) { throw "Part of the maximised window's buttons is dead: $($wrong -join '; ')" }
         Start-Sleep -Seconds 1
         $r = [Guest]::RectOf($w)
-        [Guest]::ClickAt($r.Left + 400, $r.Top + 14); [Guest]::ClickAt($r.Left + 400, $r.Top + 14)
+        [Guest]::ClickAt($r.Left + 700, $r.Top + 14); [Guest]::ClickAt($r.Left + 700, $r.Top + 14)
         $null = Wait-Cond 'a double click to maximise' { [Look]::IsZoomed($w) } -Seconds 15
         $null = [Look]::ShowWindow($w, 9); Start-Sleep -Seconds 1
         Press-Caption 2
@@ -190,23 +218,17 @@ try {
 
     Invoke-Check 'DESK-01' {
         $null = [Look]::Background($blue)
-        Set-Content -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'check.txt') -Value 'icon'
         $clip = Join-Path $env:TEMP 'clip.avi'; New-Clip $clip 60
         $null = Start-Lively @{}
         $before = Get-Color 700 400
         # A new Windows reads mpv from the mapped folder for the first time here, which can outlast its start limit.
         try { Invoke-Cli @('setwp', '--file', $clip) } catch { Write-Host "first try: $_"; Invoke-Cli @('setwp', '--file', $clip) }
         $null = Wait-Cond 'the video on the desktop' { -not (Test-Near (Get-Color 700 400) $before) } -Seconds 40
-        $list = Wait-Cond 'the desktop icon' {
-            $progman = [Guest]::FindWindowW('Progman', $null)
-            foreach ($w in @($progman) + @([Guest]::TopLevel(0, 'WorkerW'))) {
-                $n = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'check*' -and $_.Rect.Width -gt 10 })[0]
-                if ($n) { return $n }
-            }
-        } -Seconds 20
-        $r = $list.Rect; $colors = @{}; $over = 0
+        # The Recycle Bin is always the first icon, at the top left. UI Automation does not find the icons here.
+        $colors = @{}; $over = 0
+        $r = [pscustomobject]@{ X = 14; Y = 6; Width = 48; Height = 68; Bottom = 74 }
         foreach ($i in 1..8) {
-            $plain = Get-Color ([int]($r.X + $r.Width / 2)) ([int]($r.Bottom + 200)) 2
+            $plain = Get-Color ([int]($r.X + $r.Width / 2)) ([int]($r.Bottom + 500)) 2
             $colors[$plain -join ','] = 1
             $bmp = Get-Screen ([int]$r.X) ([int]$r.Y) ([int]$r.Width) ([int]$r.Height); $own = 0
             for ($x = 0; $x -lt $bmp.Width; $x += 2) { for ($y = 0; $y -lt $bmp.Height; $y += 2) { $p = $bmp.GetPixel($x, $y); if (-not (Test-Near @($p.R, $p.G, $p.B) $plain 40)) { $own++ } } }
@@ -215,6 +237,12 @@ try {
             Start-Sleep -Milliseconds 900
         }
         Save-Screen 'desktop'
+        # Without the icons the video shows at the same place.
+        Invoke-Cli @('app', '--showIcons', 'false'); Start-Sleep -Seconds 1
+        $bare = @{}
+        foreach ($i in 1..4) { $plain = Get-Color 38 574 2; if (Test-Near (Get-Color 38 30 2) $plain 40) { $bare["$i"] = 1 }; Start-Sleep -Milliseconds 700 }
+        Invoke-Cli @('app', '--showIcons', 'true')
+        if ($bare.Count -lt 3) { Save-Screen 'desktop-no-icons'; throw "Without icons the video showed at the icon's place in $($bare.Count) of 4 looks" }
         if ($colors.Count -lt 3) { throw "The picture does not move: $($colors.Keys -join ' ')" }
         if ($over -lt 8) { throw "The icon was over the picture in $over of 8 looks" }
         $holder = $null; $null = [Guest]::WallpaperWorker([ref]$holder)

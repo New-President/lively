@@ -22,7 +22,7 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - Rows that need a person or real hardware: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 - An own video player that replaces mpv is in work, for a smaller package and less load.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
-  proven. The collector rejected all three upstream runs of the last whole-app comparison. See
+  proven. The comparison in Windows Sandbox is ready and has not been run in full. See
   [RESULTS.md](../bench/RESULTS.md).
 
 ## Known limits
@@ -48,5 +48,5 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 1. Run the open virtual machine rows and record them in PARITY_VERIFIED.md.
 2. Do the manual sessions.
 3. Compare upstream and the rewrite in Windows Sandbox with `scripts/sandbox-bench-run.ps1`
-   until all runs are accepted. Then update RESULTS.md.
+   until all runs are accepted. Then generate RESULTS.md ([WHOLE_APP.md](../bench/WHOLE_APP.md)).
 4. Remove `src/` when every row is verified.
