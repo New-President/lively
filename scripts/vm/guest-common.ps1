@@ -246,6 +246,13 @@ function Install-Candidate {
     }
     if (-not $app) { throw 'Setup left no installed app' }
     $script:Core = Join-Path $app 'Lively.exe'
+    # A core built after the candidate, to try a fix before the next one; the results name its hash.
+    $newer = Join-Path $InputDirectory 'Lively.exe'
+    if (Test-Path -LiteralPath $newer) {
+        Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/c copy /y `"$newer`" `"$script:Core`""
+        if ((Get-FileHash -LiteralPath $newer).Hash -ne (Get-FileHash -LiteralPath $script:Core).Hash) { throw 'The newer core was not put in place' }
+        Write-Host 'The installed core was replaced by a newer one'
+    }
     $script:Cli = Join-Path $app 'Livelycu.exe'
 }
 # Lay out the virtual displays: each is 'x y width height', the primary one at 0 0 first.
