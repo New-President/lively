@@ -361,9 +361,8 @@ try {
     $package = Join-Path $env:TEMP ('Hardware-Package-' + [Guid]::NewGuid().ToString('N'))
     Expand-Archive -LiteralPath $archive -DestinationPath $package
     $cert = Join-Path $package 'lively-vm-hardware.cer'
-    foreach ($store in 'Root', 'TrustedPublisher') {
-        $null = Import-Certificate -FilePath $cert -CertStoreLocation "Cert:\LocalMachine\$store"
-    }
+    $null = Import-Certificate -FilePath (Join-Path $package 'lively-vm-authority.cer') -CertStoreLocation 'Cert:\LocalMachine\Root'
+    $null = Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher'
     $signer = ([Security.Cryptography.X509Certificates.X509Certificate2]::new($cert)).Thumbprint
     foreach ($name in 'simbatt', 'SimpleAudioSample') {
         foreach ($ext in 'sys', 'cat') {

@@ -23,6 +23,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | APP-03 | `core/tests/app_wallpapers.rs`: `godot_engine_and_unity_play_dialog_wallpapers`\* | |
 | APP-04 | `core/tests/app_wallpapers.rs`: `godot_engine_and_unity_play_dialog_wallpapers`\* | |
 | APP-05 | `core/tests/app_wallpapers.rs`: `program_wallpaper_cwd_args_delay_styles_pause_and_close`\* | |
+| APP-06 | `scripts/vm/verify-online.ps1`: `APP-06` | |
 | APP-07 | `core/tests/app_wallpapers.rs`: `program_wallpaper_cwd_args_delay_styles_pause_and_close`\* | |
 | APPR-01 | `desktop/src/tests.rs`: `app_rule_lookup_is_cached`, `app_rule_last_match` | |
 | APPR-02 | `core/src/playback.rs`: `matching_process_rule_pauses_all_displays_in_window_algorithms` | |
@@ -80,6 +81,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | CLI-42 | `cli/tests/grammar.rs`: `argument_table`; `core/tests/screensaver.rs`: `exclusive_mode`\* | |
 | CLI-43 | `core/tests/cli_verbs.rs`: `command_line_verbs`\* | The extension check is case-sensitive, as upstream: `a.JPG` becomes `a.JPG.jpg`. |
 | CLI-44 | `core/tests/cli_verbs.rs`: `command_line_verbs`\* | |
+| DESK-01 | `scripts/vm/verify-desktop.ps1`: `DESK-01` | |
 | DESK-02 | `scripts/vm/verify-win10.ps1`: `DESK-02` | |
 | DESK-03 | `desktop/src/tests.rs`: `the_raised_desktop_is_detected_by_the_no_redirection_style` | |
 | DESK-04 | `scripts/sandbox-verify.ps1`: `DESK-04` | |
@@ -92,6 +94,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | DESK-12 | `scripts/sandbox-verify.ps1`: `DESK-12`; `desktop/src/tests.rs`: `explorer_event_order` | |
 | DESK-13 | `core/src/host.rs`: `second_explorer_crash_warns_closes_every_wallpaper_and_resets` | |
 | DESK-14 | `core/src/host.rs`: `only_unlock_with_the_setting_requests_an_immediate_reset` | |
+| DESK-15 | `scripts/vm/verify-session.ps1`: `DESK-15` | |
 | DESK-16 | `desktop/src/tests.rs`: `classic_and_worker_parent_modes_parent_to_the_worker` | |
 | DESK-17 | `scripts/sandbox-verify-part2-b.ps1`: `DESK-17` | |
 | DESK-18 | `core/src/host.rs`: `exclusive_screensaver_skips_desktop_initialization` | |
@@ -104,9 +107,11 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | DESK-25 | `desktop/src/tests.rs`: `windows_wallpaper_position_follows_scaler_and_span` | |
 | DESK-26 | `scripts/vm/verify-win10.ps1`: `DESK-26` | |
 | DESK-27 | `core/src/wallpapers.rs`: `dispose_closes_every_wallpaper_before_refreshing` | |
+| DISP-01 | `scripts/vm/verify-desktop.ps1`: `DISP-01` | |
 | DISP-02 | `desktop/src/tests.rs`: `stable_display_identity` | |
 | DISP-03 | `desktop/src/tests.rs`: `stable_display_identity`; `desktop/src/display.rs`: `skips_detached_and_mirroring_devices` | |
 | DISP-04 | `desktop/src/tests.rs`: `stable_display_identity` | |
+| DISP-05 | `scripts/vm/verify-desktop.ps1`: `DISP-05` | |
 | DISP-06 | `core/tests/native_fixtures.rs`: `span_uses_one_player_and_per_display_keeps_two`\* | |
 | DISP-07 | `core/tests/native_fixtures.rs`: `span_uses_one_player_and_per_display_keeps_two`\* | |
 | DISP-08 | `core/tests/native_fixtures.rs`: `duplicate_syncs_three_players`\* | |
@@ -117,6 +122,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | DISP-13 | `core/src/commandline.rs`: `saved_layout_follows_the_displays`; `core/tests/native_fixtures.rs`: `display_disconnect_and_reconnect`\* | |
 | DISP-14 | `core/src/commandline.rs`: `duplicate_and_span_follow_the_displays` | |
 | DISP-15 | `core/src/wallpapers.rs`: `display_changes_move_and_resize_the_windows` | |
+| DISP-16 | `scripts/vm/verify-desktop.ps1`: `DISP-16` | |
 | DISP-17 | `core/tests/startup.rs`: `restores_readable_layout_entries_and_waits_for_missing_display`\* | |
 | DISP-18 | `core/src/commandline.rs`: `restore_by_arrangement` | |
 | DISP-19 | `core/src/commandline.rs`: `restore_by_arrangement` | |
@@ -190,13 +196,17 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | INST-03 | `scripts/sandbox-verify-part2-c.ps1`: `INST-03` | |
 | INST-04 | `installer/tests/test_package.py`: `test_release_matches_upstream`, `test_screensaver_stub_looks_for_the_key_setup_writes` | The tests compare the AppId with upstream's script. The upgrade from 2.2.1.0 was run once in Windows Sandbox; no script repeats it. |
 | INST-05 | None today | The upgrade from 2.2.1.0 (per user, 64-bit) was run once in Windows Sandbox. Other registry views were not tried. |
+| INST-06 | `scripts/vm/verify-setup.ps1`: `INST-06` | |
+| INST-07 | `scripts/vm/verify-setup.ps1`: `INST-07` | |
 | INST-08 | `scripts/sandbox-verify.ps1`: `INST-08` | |
 | INST-09 | `scripts/sandbox-verify.ps1`: `INST-01/09/14/16` | |
 | INST-10 | `scripts/sandbox-verify.ps1`: `INST-10` | |
 | INST-11 | `scripts/sandbox-verify-part2-c.ps1`: `INST-11` | |
 | INST-12 | `installer/tests/test_package.py`: `test_compiled_output_filename_matches_core_updater`; `core/src/updater.rs`: `compiled_installer_filename_matches_updater_asset` | |
+| INST-13 | `scripts/vm/verify-clean-setup.ps1`: `INST-13` | |
 | INST-14 | `scripts/sandbox-verify.ps1`: `INST-01/09/14/16` | The check compares the hash of every installed file with the package. |
 | INST-15 | None today | Uninstalling while the app runs was checked once in Windows Sandbox. |
+| INST-16 | `scripts/vm/verify-setup.ps1`: `INST-16` | |
 | IPC-01 | `models/tests/compatibility.rs`: `messages_written_by_upstream_have_no_unknown_fields` | |
 | IPC-02 | `models/tests/compatibility.rs`: `every_ipc_message_round_trips_and_keeps_discriminator` | |
 | IPC-03 | `models/tests/compatibility.rs`: `an_unknown_message_type_is_unknown_not_an_error`; `player-media/tests/wmf_playback.rs`: `unknown_message_type_is_ignored_and_later_messages_still_act` | |
@@ -229,6 +239,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | L10N-05 | `scripts/sandbox-verify-part2-d.ps1`: `L10N-05` | |
 | L10N-06 | `ui/tests/settings_controls.rs`: `invalid_culture_code_is_ignored_by_setter` | |
 | L10N-07 | `ui/tests/settings_controls.rs`: `wallpaper_type_labels_keep_product_names_untranslated` | |
+| L10N-08 | `ui/examples/screenshots.rs` (every page drawn in Arabic, Persian and Hebrew, pictures read); `ui/src/window_page_tests.rs`: `a_long_description_fits_its_card` | The pictures have to be looked at again after a change of fonts or layout |
 | L10N-09 | `ui/src/main.rs`: `help_settings_links_and_share_dialog_controls` | |
 | LIB-01 | `ui/tests/library.rs`: `both_library_folders_are_read_and_bad_items_are_skipped` | |
 | LIB-02 | `common/tests/compatibility.rs`: `metadata_errors_say_missing_or_corrupt` | |
@@ -342,7 +353,9 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PAUSE-01 | `core/src/playback.rs`: `timer_period_follows_the_settings_and_only_runs_while_needed`, `the_rules_rest_until_something_happens`; `desktop/src/events.rs`: `the_first_change_of_a_window_is_told_once`, `the_hooks_cover_the_windows_that_matter` | Difference: the rules are looked at when a window changed, at most once per interval, and every ten seconds without a change. |
 | PAUSE-02 | `desktop/src/tests.rs`: `screensaver_and_deferral` | |
 | PAUSE-03 | `desktop/src/tests.rs`: `system_rules_table` | |
+| PAUSE-04 | `scripts/vm/verify-session.ps1`: `PAUSE-04` | |
 | PAUSE-05 | `core/src/playback.rs`: `foreground_lock_app_is_recognized_by_process_name`; `desktop/src/session.rs`: `session_changes_follow_the_notification_reason` | |
+| PAUSE-06 | `scripts/vm/verify-remote.ps1`: `PAUSE-06` | |
 | PAUSE-08 | `desktop/src/monitor.rs`: `fake_power_status_pauses_as_configured` | |
 | PAUSE-09 | `desktop/src/tests.rs`: `gamemode_dispatch`; `desktop/src/monitor.rs`: `grid_settings_and_algorithm_choose_the_coverage_check` | |
 | PAUSE-10 | `desktop/src/tests.rs`: `foreground_desktop_volume` | |
@@ -363,13 +376,19 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PIC-02 | `scripts/sandbox-verify.ps1`: `PIC-02` | |
 | PIC-03 | `scripts/sandbox-verify-part2-d2.ps1`: `PIC-03` | |
 | PKG-01 | `common/src/platform/system.rs`: `package_identity_follows_win32_result_codes` | |
+| PKG-02 | `scripts/vm/verify-msix.ps1`: `PKG-02` | |
+| PKG-03 | `scripts/vm/verify-msix.ps1`: `PKG-03` | |
 | PKG-04 | `common/src/platform/system.rs`: `validate_and_resolve_path_handles_packaged_junction_and_missing` | |
+| PKG-05 | `scripts/vm/verify-msix.ps1`: `PKG-05` | |
+| PKG-06 | `scripts/vm/verify-msix.ps1`: `PKG-06` | |
 | PKG-07 | `core/src/runner.rs`: `ui_path_follows_the_package_layout` | |
+| PKG-08 | `scripts/vm/verify-msix.ps1`: `PKG-08` | |
 | PKG-09 | `ui/src/webview.rs`: `a_packaged_app_does_not_install` | |
 | PKG-10 | `ui/src/main.rs`: `updates_store_link_debug_audio_devices_and_app_picker` | |
 | PLAY-01 | `core/tests/playback.rs`: `failures_are_reported_and_cleaned_up`\* | |
 | PLAY-02 | `core/tests/playback.rs`: `missing_player`\* | |
 | PLAY-03 | `core/tests/playback.rs`: `failures_are_reported_and_cleaned_up`\* | |
+| PLAY-04 | `scripts/vm/verify-desktop.ps1`: `PLAY-04` | |
 | PLAY-05 | `core/tests/playback.rs`: `failures_are_reported_and_cleaned_up`\* | |
 | PLAY-06 | `core/tests/playback.rs`: `failures_are_reported_and_cleaned_up`\* | |
 | PLAY-07 | `core/tests/playback.rs`: `failures_are_reported_and_cleaned_up`\* | |
@@ -378,6 +397,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PLAY-10 | `core/tests/playback.rs`: `property_copies`\* | |
 | PLAY-11 | `common/tests/compatibility.rs`: `play11_media_wallpapers_use_default_mpv_properties_when_own_missing` | |
 | PLAY-12 | `core/tests/playback.rs`: `program_arguments`\*, `web_arguments`\* | |
+| PLAY-13 | `scripts/vm/verify-signout.ps1`: `PLAY-13` | |
 | PLAY-14 | `core/tests/playback.rs`: `player_panics_reach_the_core_log`\* | |
 | PROP-01 | `models/tests/compatibility.rs`: `every_control_type_selects_its_control`, `property_order_defaults_and_case` | |
 | PROP-02 | `ui/src/main.rs`: `the_customise_panel_shows_each_control_error_and_empty_state` | |
@@ -406,6 +426,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PROP-25 | `ui/tests/property_messages.rs`: `each_control_kind_sends_its_message_when_changed` | |
 | PROP-26 | `ui/tests/property_files.rs`: `a_changed_value_is_in_the_indented_copy` | Difference: each change is saved at once, not when the panel closes. |
 | PROP-27 | `ui/tests/view_models.rs`: `property_copies_persist_without_touching_source` | |
+| PROP-28 | `scripts/vm/verify-interface.ps1`: `PROP-28` | |
+| PROP-29 | `scripts/vm/verify-interface.ps1`: `PROP-29` | |
 | PROP-30 | `ui/tests/folder_controls.rs`: `folder_control_lists_filtered_files_and_imports_without_overwriting` | |
 | PROP-31 | `ui/src/main.rs`: `preview_capture_lock_dialogs_and_folder_dropdown_cache` | |
 | PROP-32 | `ui/tests/folder_controls.rs`: `folder_control_missing_selection_multi_add_and_delete_next_previous` | |
@@ -458,12 +480,15 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | SCR-13 | `scripts/vm/verify-win10.ps1`: `SCR-13` | |
 | SCR-14 | `core/tests/screensaver.rs`: `screensaver_windows_cover_each_display_rectangle_exactly`\*; `core/src/screensaver.rs`: `cover_windows_are_topmost_except_in_a_private_profile` | |
 | SCR-15 | `core/src/screensaver.rs`: `screensaver_plan_follows_the_arrangement` | |
+| SCR-16 | `scripts/vm/verify-desktop.ps1`: `SCR-16` | |
 | SCR-17 | `scripts/sandbox-verify-part2-b.ps1`: `SCR-17` | |
 | SCR-18 | `scripts/sandbox-verify-part2-b.ps1`: `SCR-18` | |
 | SCR-19 | `scripts/sandbox-verify.ps1`: `SCR-19` | |
 | SCR-20 | `core/tests/screensaver.rs`: `show_and_stop`\*, `exclusive_mode`\* | |
+| SCR-21 | `scripts/vm/verify-session.ps1`: `SCR-21` | |
 | SCR-22 | `core/src/screensaver.rs`: `lock_waits_for_the_session_event` | |
 | SCR-23 | `core/src/screensaver.rs`: `lock_waits_for_the_session_event` | |
+| SCR-24 | `scripts/vm/verify-desktop.ps1`: `SCR-24` | |
 | SCR-25 | `core/src/screensaver.rs`: `preview_guard` | |
 | SCR-26 | `ui/tests/screensaver.rs`: `adding_needs_the_different_type` | |
 | SCR-27 | `ui/tests/screensaver.rs`: `the_shown_arrangement_is_the_wallpapers_unless_the_type_is_different`; `ui/src/main.rs`: `screensaver_tab_follows_the_core` | |
@@ -480,6 +505,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | SCR2-05 | `screensaver/src/lib.rs`: `parses_windows_arguments`, `words_match_upstream_and_the_command_line_grammar` | |
 | SCR2-06 | `screensaver/tests/standalone.rs`: `needs_no_redistributable_and_ignores_unknown_arguments` | |
 | SCR2-07 | `screensaver/src/lib.rs`: `registry_lookup_preserves_precedence` | |
+| SCR2-08 | `scripts/vm/verify-msix.ps1`: `SCR2-08` | |
+| SCR2-09 | `scripts/vm/verify-clean-setup.ps1`: `SCR2-09` | |
 | SET-01 | `core/src/state.rs`: `version_change_and_language` | |
 | SET-02 | `core/src/initializer.rs`: `migrations_by_previous_version` | |
 | SET-03 | `scripts/sandbox-verify-part2-d.ps1`: `SET-03` | |
@@ -543,6 +570,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | SET-61 | `ui/tests/settings_table.rs`: `idle_delay_stores_the_listed_minutes` | Difference: the chosen minutes are stored, not the position in the list. |
 | SET-62 | `models/tests/unused_settings.rs`: `unused_settings_round_trip_non_default_values`, `unused_settings_match_upstream_names_and_defaults` | |
 | SET-63 | `models/tests/unused_settings.rs`: `unused_settings_round_trip_non_default_values`, `unused_settings_match_upstream_names_and_defaults` | |
+| SET-64 | `scripts/vm/verify-session.ps1`: `SET-64` | |
 | SET-65 | `core/src/screensaver.rs`: `screensaver_plan_follows_the_arrangement` | |
 | SET-66 | `core/src/commandline.rs`: `screensaver_fade_flag_overrides_setting` | |
 | SET-67 | `core/src/screensaver.rs`: `locking_waits_for_the_grace_period`, `stopping_locks_only_after_the_grace_period` | |
@@ -577,6 +605,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | START-11 | `scripts/sandbox-verify-part2.ps1`: `START-11` | |
 | START-12 | `core/tests/launch.rs`: `restore_after_a_kill_and_session_end`\* | |
 | START-13 | `scripts/sandbox-verify-part2-c.ps1`: `START-13` | |
+| START-14 | `scripts/vm/verify-signout.ps1`: `START-14` | |
 | START-15 | `scripts/sandbox-verify-part2-d2.ps1`: `START-15` | |
 | START-16 | `scripts/sandbox-verify-part2.ps1`: `START-16` | |
 | START-17 | `core/tests/launch.rs`: `restore_after_a_kill_and_session_end`\* | |
@@ -595,13 +624,20 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | TASK-01 | `shell/src/taskbar.rs`: `version_gate_is_at_22621_1343` | |
 | TASK-02 | `ui/src/settings_environment.rs`: `taskbar_section_follows_the_upstream_version_comparison` | |
 | TASK-03 | `ui/src/main.rs`: `settings_pages_persistence_links_and_taskbar_modes` | |
+| TASK-04 | `scripts/vm/verify-session.ps1`: `TASK-04` | |
+| TASK-05 | `scripts/vm/verify-session.ps1`: `TASK-05` | |
+| TASK-06 | `scripts/vm/verify-session.ps1`: `TASK-06` | |
 | TASK-07 | `shell/src/taskbar.rs`: `color_keeps_the_previous_accent` | |
+| TASK-08 | `scripts/vm/verify-session.ps1`: `TASK-08` | |
+| TASK-09 | `scripts/vm/verify-session.ps1`: `TASK-09` | |
 | TASK-10 | `shell/src/taskbar.rs`: `average_colour_is_the_mean_of_the_image` | |
 | TASK-11 | `scripts/vm/verify-win10.ps1`: `TASK-11` | |
 | TASK-12 | `scripts/vm/verify-win10.ps1`: `TASK-12` | |
+| TASK-13 | `scripts/vm/verify-session.ps1`: `TASK-13` | |
 | TASK-14 | `shell/src/taskbar.rs`: `another_taskbar_tool_disables_the_service`; `shell/src/native/taskbar.rs`: `other_tools_are_detected_by_mutex_and_process` | |
 | TASK-15 | `shell/src/taskbar.rs`: `a_failed_apply_stops_the_service` | |
 | THEME-01 | `ui/src/main.rs`: `theme_persistence_menu_actions_and_dynamic_events` | |
+| THEME-02 | `scripts/vm/verify-interface.ps1`: `THEME-02` | |
 | THEME-03 | `scripts/sandbox-verify-part2-d.ps1`: `THEME-03`; `core/src/host.rs`: `theme_change_restarts_the_ui_after_saving_and_unchanged_theme_does_not` | |
 | THEME-04 | `common/src/platform/system.rs`: `windows_theme_maps_registry_status_and_value` | |
 | THEME-05 | `ui/tests/settings_controls.rs`: `theme_list_order_and_reselection` | |
@@ -613,6 +649,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | THEME-11 | `ui/tests/settings_rpc.rs`: `picture_theme_is_added_shown_and_deleted` | |
 | THEME-12 | `ui/src/main.rs`: `theme_persistence_menu_actions_and_dynamic_events` | |
 | THEME-13 | `ui/src/main.rs`: `help_settings_links_and_share_dialog_controls` | |
+| THEME-14 | `scripts/sandbox-verify-win11.ps1`: `THEME-14` | |
+| THEME-15 | `scripts/vm/verify-interface.ps1`: `THEME-15` | |
 | THEME-16 | `ui/tests/settings_rpc.rs`: `dynamic_theme_follows_the_primary_wallpaper` | |
 | THEME-17 | `ui/tests/settings_rpc.rs`: `dynamic_theme_follows_the_primary_wallpaper` | |
 | THEME-18 | `ui/tests/settings_rpc.rs`: `dynamic_theme_follows_the_primary_wallpaper` | |
@@ -638,6 +676,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | TRAY-19 | `shell/src/tray.rs`: `update_status_decides_text_and_enabled_state` | |
 | TRAY-20 | `scripts/sandbox-verify-part2.ps1`: `TRAY-20` | |
 | TRAY-21 | `scripts/sandbox-verify-part2.ps1`: `TRAY-21` | |
+| TRAY-22 | `scripts/vm/verify-desktop.ps1`: `TRAY-22` | |
+| TRAY-23 | `scripts/vm/verify-desktop.ps1`: `TRAY-23` | |
 | TRAY-24 | `scripts/sandbox-verify-part2-d.ps1`: `TRAY-24` | |
 | TRAY-25 | `scripts/sandbox-verify-part2.ps1`: `TRAY-25` | |
 | TYPE-01 | `models/tests/compatibility.rs`: `wallpaper_and_screensaver_enum_numbers` | |
@@ -655,12 +695,15 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | TYPE-13 | `core/tests/app_wallpapers.rs`: `program_wallpaper_cwd_args_delay_styles_pause_and_close`\*, `godot_engine_and_unity_play_dialog_wallpapers`\* | |
 | TYPE-14 | `core/src/wallpapers.rs`: `program_wallpapers_are_refused_when_packaged` | |
 | UI-01 | `ui/src/main.rs`: `window_limits_customise_title_download_close_and_web_restart` | |
+| UI-02 | `scripts/sandbox-verify-win11.ps1`: `UI-02` | |
 | UI-03 | `ui/src/main.rs`: `ui03_window_bounds_persist_and_restore_through_main_window` | |
 | UI-04 | `ui/src/window_page_tests.rs`: `the_settings_are_one_list` | Settings, Updates, Help and About share one list; see ARCHITECTURE.md. |
 | UI-05 | `ui/src/events.rs`: `only_an_available_update_badges` | |
 | UI-06 | `ui/src/window_page_tests.rs`: `the_settings_are_one_list`, `themes_are_pictures`, `dialogs_are_sheets_over_the_library`, `the_control_panel_opens_over_the_library` | The entries of the overflow menu are in the list of the settings. |
 | UI-07 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
 | UI-08 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
+| UI-09 | `scripts/vm/verify-interface.ps1`: `UI-09` | |
+| UI-10 | `scripts/vm/verify-interface.ps1`: `UI-10` | |
 | UI-11 | `ui/src/main.rs`: `the_error_bar_and_the_runtime_bar_follow_the_core` | |
 | UI-12 | `ui/src/main.rs`: `the_error_bar_and_the_runtime_bar_follow_the_core` | |
 | UI-13 | `ui/src/main.rs`: `importing_many_files_shows_progress_and_can_be_cancelled` | |
@@ -682,9 +725,11 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | UI-29 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
 | UI-30 | `ui/src/main.rs`: `a_library_click_applies_to_the_remembered_display_or_asks` | |
 | UI-31 | `ui/src/main.rs`: `the_selected_display_survives_a_reload` | |
+| UI-32 | `scripts/vm/verify-interface.ps1`: `UI-32` | |
 | UI-33 | `ui/src/main.rs`: `navigation_search_about_and_control_panel_flows` | |
 | UI-34 | `ui/src/main.rs`: `settings_pages_persistence_links_and_taskbar_modes` | |
 | UI-35 | `ui/src/main.rs`: `settings_pages_persistence_links_and_taskbar_modes` | |
+| UI-36 | `scripts/vm/verify-interface.ps1`: `UI-36` | |
 | UI-37 | `ui/tests/settings_controls.rs`: `volume_glyph_follows_the_level` | |
 | UI-38 | `ui/tests/settings_rpc.rs`: `audio_display_choice_survives_switching_to_all_displays` | |
 | UI-39 | `ui/src/main.rs`: `the_focus_rule_is_disabled_while_fullscreen_is_ignored` | |
@@ -709,6 +754,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | UI-58 | `ui/src/main.rs`: `help_settings_links_and_share_dialog_controls` | |
 | UI-59 | `scripts/sandbox-verify-part2.ps1`: `UI-59` | |
 | UI-60 | `core/tests/windows.rs`: `debug_log_viewer_single_instance_cap_and_live_append`\* | |
+| UI-61 | `scripts/vm/verify-desktop.ps1`: `UI-61` | |
+| UI-62 | `scripts/vm/verify-interface.ps1`: `UI-62` | |
 | UI-63 | `core/tests/windows.rs`: `wallpaper_preview_locks_close_while_loading_and_formats_title_on_resize`\* | |
 | UI-64 | `core/tests/windows.rs`: `wallpaper_preview_locks_close_while_loading_and_formats_title_on_resize`\* | |
 | UI-65 | `core/tests/windows.rs`: `wallpaper_preview_window`\* | |
@@ -735,7 +782,10 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | WDOG-06 | `scripts/sandbox-verify-part2-b.ps1`: `WDOG-06`; `vm/verify-desktop.ps1`: `WDOG-06`; `watchdog/tests/lifecycle.rs`: `parent_exit_kills_only_retained_children_and_refreshes_once` | |
 | WEB-01 | `player-web/tests/parity.rs`: `entry_files_with_reserved_characters_load` | |
 | WEB-02 | `common/tests/compatibility.rs`: `stable_host_name_has_fixed_upstream_hash`; `player-web/tests/webview.rs`: `virtual_origin_storage_survives_restart` | |
+| WEB-03 | `scripts/vm/verify-online.ps1`: `WEB-03` | |
+| WEB-04 | `scripts/vm/verify-online.ps1`: `WEB-04` | |
 | WEB-05 | `player-web/tests/parity.rs`: `pause_stops_frames_and_media` | |
+| WEB-06 | `scripts/vm/verify-online.ps1`: `WEB-06` | |
 | WEB-07 | `player-web/tests/parity.rs`: `window_is_a_hidden_tool_window_until_placed` | |
 | WEB-08 | `player-web/tests/parity.rs`: `background_before_load_follows_the_theme` | |
 | WEB-09 | `player-web/tests/parity.rs`: `colour_scheme_and_scale_reach_the_page` | |
@@ -746,13 +796,16 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | WEB-14 | `player-web/tests/parity.rs`: `downloads_are_cancelled` | |
 | WEB-15 | `player-web/tests/parity.rs`: `a_dead_render_process_is_reported` | |
 | WEB-16 | `player-web/tests/parity.rs`: `pause_stops_frames_and_media` | |
+| WEB-17 | `scripts/vm/verify-online.ps1`: `WEB-17` | |
 | WEB-18 | `player-web/tests/parity.rs`: `pause_before_load_is_not_lost` | |
 | WEB-19 | `player-web/tests/parity.rs`: `online_pages_load_and_failures_show_the_error_page` | |
 | WEB-20 | `core/tests/web_real.rs`: `web20_and_set52_real_player_creates_kept_and_temporary_profiles`\* | Uses the test switch `--persistent-web-profile`. |
+| WEB-21 | `scripts/vm/verify-desktop.ps1`: `WEB-21` | |
 | WEB-22 | `core/tests/web_create.rs`: `metadata_opt_ins_reach_the_player_one_by_one`\*; `player-web/tests/parity.rs`: `each_wallpaper_only_receives_subscribed_callbacks` | |
 | WEB-23 | `core/tests/web_real.rs`: `type06_and_web23_audio_spectrum_reaches_only_opted_in_wallpapers`\* | |
 | WEB-24 | `player-web/tests/parity.rs`: `prefixed_command_line_options_reach_the_player` | |
 | WEB-25 | `scripts/sandbox-verify-part2-b.ps1`: `WEB-25` | |
+| WEB-26 | `scripts/vm/verify-msix.ps1`: `WEB-26` | |
 | WEB-27 | `player-web/tests/parity.rs`: `closing_input_leaves_no_process` | |
 | WEB-28 | `player-web/tests/parity.rs`: `screenshots_decode_in_every_format` | |
 | WEB-29 | `player-web/tests/parity.rs`: `reload_fetches_cached_resources_again` | |
