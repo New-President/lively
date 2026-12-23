@@ -2,7 +2,7 @@
 //! missing-codec contract. Arguments are returned unquoted, one per element,
 //! for `std::process::Command::args`.
 
-use lively_models::{AppTheme, TargetColorspaceHintMode, WallpaperScaler};
+use lively_models::{AppTheme, WallpaperScaler};
 use std::path::Path;
 
 /// File name of the player executable once packaged.
@@ -61,8 +61,8 @@ pub fn native_player_args(
     property_path: Option<&Path>,
     scaler: WallpaperScaler,
     hardware_decoding: bool,
-    color_space: TargetColorspaceHintMode,
     windowed: bool,
+    hdr_by_mpv: bool,
 ) -> Vec<String> {
     let mut args = strings([
         "--player",
@@ -75,11 +75,12 @@ pub fn native_player_args(
         &scaler.0.to_string(),
         "--hardware-decoding",
         if hardware_decoding { "true" } else { "false" },
-        "--color-space-mode",
-        &color_space.0.to_string(),
     ]);
     if windowed {
         args.push("--windowed".into());
+    }
+    if hdr_by_mpv {
+        args.push("--hdr-by-mpv".into());
     }
     if let Some(property) = property_path {
         args.push("--property".into());

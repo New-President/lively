@@ -33,6 +33,8 @@ pub struct Video {
     file: Option<(Arc<Timeline>, Endless)>,
     luma: Luma,
     hdr: Option<Hdr>,
+    /// The file has a high dynamic range, also if `hdr` is not known.
+    high_range: bool,
     _manager: IMFDXGIDeviceManager,
 }
 
@@ -86,6 +88,7 @@ impl Video {
             manager
         };
         let mut hdr = None;
+        let mut high_range = false;
         let (file, luma) = if path.contains("://") {
             (None, BT709)
         } else {
@@ -102,7 +105,8 @@ impl Video {
             } else {
                 let media = Native::open(path, !hardware_decoding)?;
                 // The engine does not map a high dynamic range well by itself.
-                match media.is_hdr().then(|| Foreign::open(path, graphics())) {
+                high_range = media.is_hdr();
+                match high_range.then(|| Foreign::open(path, graphics())) {
                     Some(Ok(media)) => {
                         hdr = media.hdr();
                         Box::new(media)
@@ -126,6 +130,7 @@ impl Video {
             file,
             luma,
             hdr,
+            high_range: high_range || hdr.is_some(),
             _manager: manager,
         })
     }
@@ -144,6 +149,12 @@ impl Video {
             Some((_, endless)) => endless.local(time),
             None => Ok((time * SECOND as f64) as i64),
         }
+    }
+
+    /// Whether mpv would show the file better: it can use the range of an HDR screen, and it
+    /// needs no other library to map the colours to a normal one.
+    pub fn better_in_mpv(&self, hdr_screen: impl FnOnce() -> bool) -> bool {
+        self.high_range && (self.hdr.is_none() || hdr_screen())
     }
 
     pub fn hdr(&self) -> Option<Hdr> {

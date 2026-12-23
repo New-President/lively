@@ -132,7 +132,8 @@ and pipe. `--no-desktop` alone still uses the default data folder, so always add
 into Lively's player for the current run. Lively uses mpv when it is available
 and the wallpaper requires `portable_config`, mpv launch arguments, an
 unsupported property, a source colour-space hint, or another decoder after a
-native load failure. Online video wallpapers still use mpv or WebView2,
+native load failure. HDR videos also go to mpv while a screen is in HDR mode, and
+if Lively's FFmpeg library is missing. Online video wallpapers still use mpv or WebView2,
 according to the stream playback setting.
 
 ### lively-desktop

@@ -463,6 +463,27 @@ fn a_file_without_a_codec_is_reported() {
 }
 
 #[test]
+// MPV-06: without FFmpeg only mpv maps the colours of HDR, so the core gets the video back.
+fn an_hdr_video_is_left_to_mpv_if_there_is_one() {
+    let media = Media::new();
+    let path = media.video(30, Pattern::Colour);
+    let normal = Player::start(&path, &["--hdr-by-mpv"]);
+    normal.close();
+    mark_as_hdr(&path);
+    let alone = Player::start(&path, &[]);
+    alone.close();
+    let mut player = Player::spawn(&path, &["--hdr-by-mpv"]);
+    assert!(!player.process.loaded());
+    let errors = player.process.errors();
+    assert!(
+        errors.iter().any(|e| e.contains("left to mpv")),
+        "{errors:?}"
+    );
+    player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+    assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
+}
+
+#[test]
 fn the_native_player_has_a_caption_only_in_windowed_mode() {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, WS_CAPTION};
 
@@ -559,19 +580,14 @@ fn a_jpeg_respects_its_exif_orientation() {
     // And through the player itself.
     tagged(6);
     let player = Player::start(&path, &["--stretch", "1"]);
-    let blue = [0, 0, 200];
-    assert!(near(
-        player.until(160, 90, |pixel| near(pixel, blue, 6)),
-        blue,
-        6
-    ));
-    let picture = capture(player.window);
+    // The first picture can still have the size of before `place`, so each point is waited for.
     for (x, y, expected) in [
+        (160, 90, [0, 0, 200]),
         (480, 90, [200, 0, 0]),
         (160, 270, [200, 200, 0]),
         (480, 270, [0, 200, 0]),
     ] {
-        let pixel = picture.pixel(x, y);
+        let pixel = player.until(x, y, |pixel| near(pixel, expected, 6));
         assert!(
             near(pixel, expected, 6),
             "{x},{y}: {pixel:?} != {expected:?}"

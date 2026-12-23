@@ -34,6 +34,8 @@ use video::Video;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::{Interface, Result};
@@ -83,6 +85,21 @@ fn device(video: bool) -> Result<ID3D11Device> {
         }
     }
     Err(last)
+}
+
+/// Whether Windows uses a screen in HDR mode now.
+fn hdr_screen() -> bool {
+    // SAFETY: plain queries; the interfaces live through each of them.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return false;
+        };
+        (0..)
+            .map_while(|number| factory.EnumAdapters1(number).ok())
+            .flat_map(|adapter| (0..).map_while(move |number| adapter.EnumOutputs(number).ok()))
+            .filter_map(|output| output.cast::<IDXGIOutput6>().ok()?.GetDesc1().ok())
+            .any(|screen| screen.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+    }
 }
 
 fn open(
@@ -650,7 +667,16 @@ pub fn run(options: NativeArgs) -> i32 {
     let mut announced = false;
     let mut player = Player::new(&host, &options)
         .inspect_err(|error| report_load_error(path, &error.to_string()))
-        .ok();
+        .ok()
+        .filter(|player| {
+            let refused = options.hdr_by_mpv
+                && matches!(&player.content, Content::Video { video, .. } if video.better_in_mpv(hdr_screen));
+            if refused {
+                console(ConsoleMessageType::error, "This HDR video is left to mpv.");
+                ipc::send_to_parent(&ipc::loaded(false));
+            }
+            !refused
+        });
     if let Some(player) = &player
         && !matches!(player.content, Content::Video { .. })
     {
@@ -695,15 +721,6 @@ pub fn run(options: NativeArgs) -> i32 {
             ..
         }) = &player
     {
-        if video.hdr().is_some() {
-            console(
-                ConsoleMessageType::log,
-                format!(
-                    "HDR is mapped to SDR. Requested ColorSpaceMode: {:?}",
-                    options.color_space
-                ),
-            );
-        }
         let (shown, dropped) = video.counts();
         console(
             ConsoleMessageType::log,

@@ -95,6 +95,42 @@ pub fn write_video_as(
     std::panic::catch_unwind(write).is_ok()
 }
 
+/// Mark an H.264 MP4 of the Windows encoder as BT.2020 with the PQ curve.
+pub fn mark_as_hdr(path: &Path) {
+    let mut file = std::fs::read(path).unwrap();
+    let size =
+        |file: &[u8], at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+    // Each box, and where in it the next one is searched.
+    let (mut from, mut to) = (0, file.len());
+    let mut parents = Vec::new();
+    for (name, header) in [
+        (b"moov", 8),
+        (b"trak", 8),
+        (b"mdia", 8),
+        (b"minf", 8),
+        (b"stbl", 8),
+        (b"stsd", 16),
+        (b"avc1", 86),
+    ] {
+        while &file[from + 4..from + 8] != name {
+            from += size(&file, from);
+            assert!(from < to, "no {name:?}");
+        }
+        parents.push(from);
+        to = from + size(&file, from);
+        from += header;
+    }
+    let media = file.windows(4).position(|name| name == b"mdat").unwrap();
+    assert!(media < parents[0], "the box would move the frames");
+    let colours = b"\0\0\0\x13colrnclx\0\x09\0\x10\0\x09\0";
+    for parent in parents {
+        let grown = (size(&file, parent) + colours.len()) as u32;
+        file[parent..parent + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    file.splice(to..to, *colours);
+    std::fs::write(path, file).unwrap();
+}
+
 /// Write video with a stereo track generated from zero-valued PCM samples.
 pub fn write_video_with_silent_audio(path: &Path) {
     let format = MFVideoFormat_H264;
