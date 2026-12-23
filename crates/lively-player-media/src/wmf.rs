@@ -15,16 +15,16 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 /// Upstream's window background, shown around and before the picture.
-const BACKGROUND: [u8; 3] = [0x2b, 0x2b, 0x2b];
+pub(crate) const BACKGROUND: [u8; 3] = [0x2b, 0x2b, 0x2b];
 const MF_VERSION_VALUE: u32 = (MF_SDK_VERSION << 16) | MF_API_VERSION;
 
-fn console(category: ConsoleMessageType, text: impl Into<String>) {
+pub(crate) fn console(category: ConsoleMessageType, text: impl Into<String>) {
     ipc::send_to_parent(&ipc::console(category, text));
 }
 
 /// `WallpaperScaler` from the `--stretch` number. Upstream casts it to WPF's
 /// `Stretch`, which has the same first four values.
-fn scaler_of(stretch: i32) -> WallpaperScaler {
+pub(crate) fn scaler_of(stretch: i32) -> WallpaperScaler {
     match stretch {
         0..=3 => WallpaperScaler(stretch),
         _ => WallpaperScaler::uniform,
@@ -67,7 +67,7 @@ pub fn run(options: WmfArgs) -> i32 {
 }
 
 /// Messages every mode handles. Returns false when the player must exit.
-fn common(event: &Event) -> bool {
+pub(crate) fn common(event: &Event) -> bool {
     match event {
         Event::Close | Event::Input(ipc::Input::Closed) => false,
         Event::Input(ipc::Input::Message(message))
@@ -119,7 +119,7 @@ fn run_picture(host: &HostWindow, options: &WmfArgs) {
 
 /// A file that exists but cannot be decoded needs a codec; anything else is a
 /// file problem.
-fn report_load_error(path: &Path, detail: &str) {
+pub(crate) fn report_load_error(path: &Path, detail: &str) {
     if path.is_file() {
         console(
             ConsoleMessageType::error,
@@ -137,10 +137,10 @@ fn report_load_error(path: &Path, detail: &str) {
     ipc::send_to_parent(&ipc::loaded(false));
 }
 
-struct MediaFoundation;
+pub(crate) struct MediaFoundation;
 
 impl MediaFoundation {
-    fn start() -> windows::core::Result<Self> {
+    pub(crate) fn start() -> windows::core::Result<Self> {
         // SAFETY: Balanced by MFShutdown in Drop.
         unsafe { MFStartup(MF_VERSION_VALUE, MFSTARTUP_FULL)? };
         Ok(Self)

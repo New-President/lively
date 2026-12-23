@@ -128,6 +128,18 @@ taskbar and startup entry alone. `--data-dir` and `--ipc-pipe` choose the profil
 and pipe. `--no-desktop` alone still uses the default data folder, so always add
 `--data-dir`. `--virtual-displays <json>` and `--persistent-web-profile` need
 `--no-desktop`.
+`--player native` opts local video, GIF and picture wallpapers assigned to mpv
+into Lively's player for the current run. Lively uses mpv when it is available
+and the wallpaper requires `portable_config`, mpv launch arguments, an
+unsupported property, a source colour-space hint, or another decoder after a
+native load failure. HDR videos also go to mpv while a screen is in HDR mode, and
+if Lively's FFmpeg library is missing. Online video wallpapers still use mpv or WebView2,
+according to the stream playback setting.
+The player decodes on the graphics card through Windows, and through
+`lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) for
+formats Windows lacks, for HDR, and for videos larger than Full HD, where that
+needs a third to half of the processor time. Without the DLL, Windows decodes
+what it can.
 
 ### lively-desktop
 

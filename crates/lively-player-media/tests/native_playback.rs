@@ -1,0 +1,876 @@
+#![cfg(windows)]
+//! The app's own player, with generated media and windows of the test only.
+mod common;
+use common::*;
+use lively_models::*;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use windows::Win32::Foundation::HWND;
+
+const SIZE: (i32, i32) = (640, 360);
+
+struct Player {
+    process: PlayerProcess,
+    window: HWND,
+}
+
+impl Player {
+    /// Start off screen and without sound, and wait for the first picture.
+    fn start(media: &Path, extra: &[&str]) -> Self {
+        let mut player = Self::spawn(media, extra);
+        assert!(player.process.loaded(), "{:?}", player.process.seen);
+        player
+    }
+
+    fn spawn(media: &Path, extra: &[&str]) -> Self {
+        Self::spawn_with(media, extra, &[])
+    }
+
+    fn spawn_with(media: &Path, extra: &[&str], variables: &[(&str, &str)]) -> Self {
+        dpi_aware();
+        let mut args = vec!["--player", "native", "--path", media.to_str().unwrap()];
+        args.extend(["--volume", "0"]);
+        args.extend(extra);
+        let args: Vec<_> = args.into_iter().map(String::from).collect();
+        let binary = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
+        let mut process = PlayerProcess::start_with(binary, &args, None, variables);
+        let window = process.window();
+        place(window, -9999, 0, SIZE.0, SIZE.1);
+        Self { process, window }
+    }
+
+    fn send(&mut self, message: IpcMessage) {
+        self.process.send(&message);
+    }
+
+    fn slider(&mut self, name: &str, value: f64, step: f64) {
+        self.send(IpcMessage::LivelySlider(LivelySlider {
+            name: Some(name.into()),
+            value,
+            step,
+            ..Default::default()
+        }));
+    }
+
+    fn volume(&mut self, volume: i32) {
+        self.send(IpcMessage::LivelyVolumeCmd(LivelyVolumeCmd {
+            volume,
+            ..Default::default()
+        }));
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> [u8; 3] {
+        capture(self.window).pixel(x, y)
+    }
+
+    /// Every change of the centre, with its time in milliseconds.
+    fn changes(&self, time: Duration) -> Vec<(u128, u8)> {
+        self.changes_at(SIZE.0 / 2, SIZE.1 / 2, time)
+    }
+
+    fn changes_at(&self, x: i32, y: i32, time: Duration) -> Vec<(u128, u8)> {
+        let started = Instant::now();
+        let mut seen: Vec<(u128, u8)> = Vec::new();
+        while started.elapsed() < time {
+            let level = self.pixel(x, y)[0];
+            if seen.last().is_none_or(|last| last.1 != level) {
+                seen.push((started.elapsed().as_millis(), level));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        seen
+    }
+
+    /// Wait for a pixel that satisfies `test`. The limit only ends a wait that is lost.
+    fn until(&self, x: i32, y: i32, test: impl Fn([u8; 3]) -> bool) -> [u8; 3] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let pixel = self.pixel(x, y);
+            if test(pixel) || Instant::now() > deadline {
+                return pixel;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn screenshot(&mut self, target: &Path) -> bool {
+        self.send(IpcMessage::LivelyScreenshotCmd(LivelyScreenshotCmd {
+            file_path: Some(target.to_string_lossy().into_owned()),
+            ..Default::default()
+        }));
+        self.process.wait_for(|m| match m {
+            IpcMessage::LivelyMessageScreenshot(m) => Some(m.success),
+            _ => None,
+        })
+    }
+
+    /// Close, and return what follows `start` in the log.
+    fn close_with_log(mut self, start: &str) -> Option<String> {
+        self.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+        assert_eq!(self.process.exit_code(Duration::from_secs(20)), Some(0));
+        self.process.drain(Duration::from_millis(50));
+        assert_eq!(self.process.errors(), Vec::<String>::new());
+        self.process.seen.iter().find_map(|message| match message {
+            IpcMessage::LivelyMessageConsole(m) => {
+                Some(m.message.as_deref()?.strip_prefix(start)?.to_owned())
+            }
+            _ => None,
+        })
+    }
+
+    fn close(mut self) {
+        self.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+        assert_eq!(self.process.exit_code(Duration::from_secs(20)), Some(0));
+        self.process.drain(Duration::from_millis(50));
+        assert_eq!(self.process.errors(), Vec::<String>::new());
+    }
+}
+
+/// What a frame's luma is on the screen.
+fn shade(index: u32) -> u8 {
+    ((f64::from(level(index)) - 16.0) * 255.0 / 219.0).round() as u8
+}
+
+/// The longest time one picture stayed, without the first and last.
+fn longest(seen: &[(u128, u8)]) -> u128 {
+    let times: Vec<_> = seen.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    times[1..].iter().copied().max().unwrap()
+}
+
+fn suspend(on: bool) -> IpcMessage {
+    if on {
+        IpcMessage::LivelySuspendCmd(LivelySuspendCmd::default())
+    } else {
+        IpcMessage::LivelyResumeCmd(LivelyResumeCmd::default())
+    }
+}
+
+/// A reload with the position the core adds to it.
+fn seek(percent: f64, relative: bool) -> IpcMessage {
+    let mut command = LivelyReloadCmd::default();
+    command.extra.insert("Position".into(), percent.into());
+    command.extra.insert("Relative".into(), relative.into());
+    IpcMessage::LivelyReloadCmd(command)
+}
+
+struct Media {
+    folder: tempfile::TempDir,
+}
+
+impl Media {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        Self { folder }
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+    fn video(&self, frames: u32, pattern: Pattern) -> PathBuf {
+        let path = self.path("wallpaper #100% 壁紙.mp4");
+        write_video(&path, 320, 240, 30, frames, pattern);
+        path
+    }
+}
+
+fn near(actual: [u8; 3], expected: [u8; 3], tolerance: u8) -> bool {
+    (0..3).all(|i| actual[i].abs_diff(expected[i]) <= tolerance)
+}
+
+type Expected<'a> = &'a dyn Fn([u8; 3]) -> bool;
+
+#[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+fn a_loop_has_no_gap() {
+    let media = Media::new();
+    let player = Player::start(&media.video(30, Pattern::Ring), &["--stretch", "3"]);
+    let seen = player.changes(Duration::from_secs(4));
+    println!("{} pictures, longest {} ms", seen.len(), longest(&seen));
+    // 30 pictures a second; a freeze at the loop would stay for more than three of them.
+    assert!(seen.len() > 95, "{seen:?}");
+    assert!(longest(&seen) < 100, "{seen:?}");
+    player.close();
+}
+
+#[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+fn sound_can_come_and_go_without_a_freeze() {
+    let media = Media::new();
+    let path = media.path("sound.mp4");
+    // The track is silent, so this test makes no noise.
+    write_video_with_silent_audio(&path);
+    let mut player = Player::start(&path, &["--stretch", "3", "--verbose-log"]);
+    let mut worst = Vec::new();
+    for volume in [0, 60, 0, 30] {
+        player.volume(volume);
+        let seen = player.changes(Duration::from_millis(1700));
+        println!(
+            "volume {volume}: {} pictures, longest {} ms",
+            seen.len(),
+            longest(&seen)
+        );
+        worst.push(longest(&seen));
+    }
+    // The five second file has looped with sound by now.
+    let seen = player.changes(Duration::from_secs(6));
+    println!(
+        "looped: {} pictures, longest {} ms",
+        seen.len(),
+        longest(&seen)
+    );
+    assert!(longest(&seen) < 100, "{seen:?}");
+    assert!(worst.iter().all(|time| *time < 100), "{worst:?}");
+    let ahead = player
+        .close_with_log("Sound ahead of the picture: ")
+        .unwrap();
+    println!("sound ahead: {ahead}");
+    let ahead: f64 = ahead.trim_end_matches(" ms").parse().unwrap();
+    assert!(ahead.abs() < 60.0, "{ahead}");
+}
+
+#[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+fn a_video_is_smooth_without_the_graphics_card_decoding_it() {
+    let media = Media::new();
+    let path = media.video(64, Pattern::Ring);
+    let player = Player::start(&path, &["--stretch", "3", "--hardware-decoding", "false"]);
+    let seen = player.changes(Duration::from_secs(4));
+    println!("{} pictures, longest {} ms", seen.len(), longest(&seen));
+    assert!(seen.len() > 100, "{seen:?}");
+    assert!(longest(&seen) < 100, "{seen:?}");
+    player.close();
+}
+
+#[test]
+fn a_video_plays_without_the_graphics_card_decoding_it() {
+    let media = Media::new();
+    let path = media.video(64, Pattern::Ring);
+    let mut player = Player::start(&path, &["--stretch", "3", "--hardware-decoding", "false"]);
+    player.send(suspend(true));
+    player.send(seek(50.5, false));
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(32)) <= 4);
+    assert!(pixel[0].abs_diff(shade(32)) <= 4, "{pixel:?}");
+    player.close();
+}
+
+#[test]
+fn seeks_go_to_a_place_and_by_a_distance() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(300, Pattern::Ring), &["--stretch", "3"]);
+    player.send(suspend(true));
+    // Frame 105 of 300 has the level of frame 15.
+    player.send(seek(35.0, false));
+    let wanted = shade(15);
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(wanted) <= 4);
+    assert!(pixel[0].abs_diff(wanted) <= 4, "{pixel:?}, not {wanted}");
+    player.send(seek(3.0, true));
+    let wanted = shade(24);
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(wanted) <= 4);
+    assert!(pixel[0].abs_diff(wanted) <= 4, "{pixel:?}, not {wanted}");
+    // It goes on from there.
+    player.send(suspend(false));
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(wanted) > 20);
+    assert!(pixel[0].abs_diff(wanted) > 20, "{pixel:?}");
+    player.close();
+}
+
+#[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+fn pause_rests_and_speed_changes_the_rate() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(300, Pattern::Ring), &["--stretch", "3"]);
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(300));
+    // A capture makes the player work, so measure first.
+    let before = cpu_time(player.process.pid());
+    std::thread::sleep(Duration::from_secs(1));
+    let used = cpu_time(player.process.pid()) - before;
+    let seen = player.changes(Duration::from_secs(1));
+    println!(
+        "paused: {} ms of processor time in a second",
+        used.as_millis()
+    );
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(used < Duration::from_millis(50), "{used:?}");
+    player.send(suspend(false));
+    std::thread::sleep(Duration::from_millis(300));
+    let normal = player.changes(Duration::from_secs(2)).len();
+    player.slider("speed", 0.5, 0.01);
+    std::thread::sleep(Duration::from_millis(300));
+    let slow = player.changes(Duration::from_secs(2)).len();
+    println!("{normal} pictures in 2 s, {slow} at half speed");
+    assert!((50..=64).contains(&normal), "{normal}");
+    assert!((24..=34).contains(&slow), "{slow}");
+    player.close();
+}
+#[test]
+fn every_scaler_places_the_picture() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(30, Pattern::Ring), &["--stretch", "0"]);
+    let black = |p: [u8; 3]| p[0] < 24;
+    let ring = |p: [u8; 3]| p[0] > 225;
+    let inside = |p: [u8; 3]| (24..=225).contains(&p[0]);
+    // 320x240 in 640x360: none is centred, uniform is 480x360, uniform-fill cuts the height.
+    let check = |player: &Player, name: &str, points: &[(i32, i32, Expected)]| {
+        // The first picture after a change can still have the old size.
+        std::thread::sleep(Duration::from_millis(300));
+        for (x, y, test) in points {
+            let pixel = player.until(*x, *y, test);
+            assert!(test(pixel), "{name}: {pixel:?} at {x},{y}");
+        }
+    };
+    check(
+        &player,
+        "none",
+        &[
+            (150, 180, &black),
+            (170, 180, &ring),
+            (320, 50, &black),
+            (320, 180, &inside),
+        ],
+    );
+    for (value, name, points) in [
+        (
+            1,
+            "fill",
+            [(10, 180), (320, 10)]
+                .map(|(x, y)| (x, y, &ring as &dyn Fn([u8; 3]) -> bool))
+                .to_vec(),
+        ),
+        (
+            2,
+            "uniform",
+            vec![
+                (40, 180, &black as &dyn Fn([u8; 3]) -> bool),
+                (100, 180, &ring),
+                (320, 10, &ring),
+            ],
+        ),
+        (
+            3,
+            "uniform-fill",
+            vec![
+                (10, 180, &ring as &dyn Fn([u8; 3]) -> bool),
+                (320, 10, &inside),
+            ],
+        ),
+        (
+            0,
+            "none",
+            vec![
+                (150, 180, &black as &dyn Fn([u8; 3]) -> bool),
+                (170, 180, &ring),
+            ],
+        ),
+    ] {
+        player.send(IpcMessage::LivelyDropdownScaler(LivelyDropdownScaler {
+            value,
+            ..Default::default()
+        }));
+        check(&player, name, &points);
+    }
+    // A new size lays the picture out again.
+    place(player.window, -9999, 0, 320, 360);
+    let pixel = player.until(160, 40, black);
+    assert!(black(pixel), "{pixel:?}");
+    player.close();
+}
+
+#[test]
+fn colours_follow_the_sliders_and_the_screenshot() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(30, Pattern::Colour), &["--stretch", "1"]);
+    let plain = player.until(320, 180, |p| p[0] > 40);
+    player.slider("brightness", 20.0, 1.0);
+    let bright = plain.map(|v| v.saturating_add(51));
+    let pixel = player.until(320, 180, |p| near(p, bright, 3));
+    assert!(near(pixel, bright, 3), "{pixel:?}, not {bright:?}");
+    player.slider("brightness", 0.0, 1.0);
+    player.slider("gamma", 50.0, 1.0);
+    let curved =
+        plain.map(|v| ((f64::from(v) / 255.0).powf(8f64.powf(-0.5)) * 255.0).round() as u8);
+    let pixel = player.until(320, 180, |p| near(p, curved, 3));
+    assert!(near(pixel, curved, 3), "{pixel:?}, not {curved:?}");
+    player.slider("gamma", 0.0, 1.0);
+    player.slider("saturation", -100.0, 1.0);
+    let grey = player.until(320, 180, |p| p[0].abs_diff(p[2]) <= 2);
+    assert!(grey[0].abs_diff(grey[2]) <= 2, "{grey:?}");
+    let target = media.path("shot");
+    assert!(player.screenshot(&target));
+    let shot = lively_player_media::picture::render(
+        &media.path("shot.jpg"),
+        WallpaperScaler::none,
+        (320, 240),
+        [0; 3],
+    );
+    // This thread has no COM of its own; the picture tests cover the decoder.
+    if let Ok(shot) = shot {
+        let at = (120 * 320 + 160) * 4;
+        assert!(
+            shot.pixels[at].abs_diff(grey[2]) <= 4,
+            "{:?}",
+            &shot.pixels[at..at + 4]
+        );
+    } else {
+        assert!(media.path("shot.jpg").metadata().unwrap().len() > 500);
+    }
+    player.slider("saturation", 0.0, 1.0);
+    let pixel = player.until(320, 180, |p| near(p, plain, 2));
+    assert!(near(pixel, plain, 2), "{pixel:?}, not {plain:?}");
+    player.close();
+}
+
+#[test]
+fn saved_properties_are_applied_and_restored() {
+    let media = Media::new();
+    let video = media.video(30, Pattern::Colour);
+    let file = media.path("LivelyProperties.json");
+    let text = include_str!("fixtures/media-LivelyProperties.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+    json["saturation"]["value"] = (-100).into();
+    json["scaler"]["value"] = 1.into();
+    std::fs::write(&file, json.to_string()).unwrap();
+    let mut player = Player::start(&video, &["--property", file.to_str().unwrap()]);
+    let grey = player.until(20, 180, |p| p[0] > 40 && p[0].abs_diff(p[2]) <= 2);
+    assert!(grey[0] > 40 && grey[0].abs_diff(grey[2]) <= 2, "{grey:?}");
+    player.slider("saturation", 0.0, 1.0);
+    let colour = player.until(20, 180, |p| p[0].abs_diff(p[2]) > 40);
+    assert!(colour[0].abs_diff(colour[2]) > 40, "{colour:?}");
+    player.send(IpcMessage::LivelyButton(LivelyButton {
+        is_default: true,
+        ..Default::default()
+    }));
+    let pixel = player.until(20, 180, |p| near(p, grey, 2));
+    assert!(near(pixel, grey, 2), "{pixel:?}, not {grey:?}");
+    player.close();
+}
+
+#[test]
+fn a_file_without_a_codec_is_reported() {
+    let media = Media::new();
+    let broken = media.path("broken.mp4");
+    break_codec(&media.video(30, Pattern::Ring), &broken);
+    for (path, text) in [
+        (broken, "MediaCodecMissing: "),
+        (media.path("none.mp4"), "cannot open"),
+    ] {
+        let mut player = Player::spawn(&path, &[]);
+        assert!(!player.process.loaded());
+        let errors = player.process.errors();
+        assert!(errors.iter().any(|e| e.contains(text)), "{errors:?}");
+        // As the other players, it stays until the core closes it.
+        player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+        assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
+    }
+}
+
+#[test]
+// MPV-06: without FFmpeg only mpv maps the colours of HDR, so the core gets the video back.
+fn an_hdr_video_is_left_to_mpv_if_there_is_one() {
+    let media = Media::new();
+    let path = media.video(30, Pattern::Colour);
+    let normal = Player::start(&path, &["--hdr-by-mpv"]);
+    normal.close();
+    mark_as_hdr(&path);
+    let alone = Player::start(&path, &[]);
+    alone.close();
+    // Without the FFmpeg library, whose decoder the player's own colour mapping needs.
+    let without = [("LIVELY_FFMPEG", ""), ("LIVELY_FFMPEG_ALWAYS", "")];
+    let mut player = Player::spawn_with(&path, &["--hdr-by-mpv"], &without);
+    assert!(!player.process.loaded());
+    let errors = player.process.errors();
+    assert!(
+        errors.iter().any(|e| e.contains("left to mpv")),
+        "{errors:?}"
+    );
+    player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+    assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
+}
+
+#[test]
+fn the_native_player_has_a_caption_only_in_windowed_mode() {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, WS_CAPTION};
+
+    let media = Media::new();
+    let path = media.path("border.bmp");
+    write_bmp(&path, 32, 32, [200, 100, 50]);
+    for windowed in [false, true] {
+        let args = if windowed { &["--windowed"][..] } else { &[] };
+        let player = Player::start(&path, args);
+        // SAFETY: read the style of the live window owned by this fixture.
+        let style = unsafe { GetWindowLongPtrW(player.window, GWL_STYLE) } as u32;
+        assert_eq!(style & WS_CAPTION.0 == WS_CAPTION.0, windowed);
+        player.close();
+    }
+}
+
+#[test]
+fn a_jpeg_respects_its_exif_orientation() {
+    use lively_models::WallpaperScaler;
+    use lively_player_media::picture::{self, Bitmap};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    let media = Media::new();
+    let path = media.path("rotated.jpg");
+    let colours = [
+        [0, 0, 200, 255],
+        [0, 200, 0, 255],
+        [200, 0, 0, 255],
+        [0, 200, 200, 255],
+    ];
+    let mut pixels = Vec::with_capacity(80 * 40 * 4);
+    for row in 0..40 {
+        for column in 0..80 {
+            let quadrant = 2 * usize::from(row >= 20) + usize::from(column >= 40);
+            pixels.extend(colours[quadrant]);
+        }
+    }
+    let bitmap = Bitmap {
+        width: 80,
+        height: 40,
+        pixels,
+    };
+    // SAFETY: WIC uses COM on this thread; every interface is released before CoUninitialize.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+    bitmap.save_jpeg(&path).unwrap();
+    let plain = std::fs::read(&path).unwrap();
+    assert_eq!(&plain[..2], &[0xff, 0xd8]);
+    let tagged = |orientation: u8| {
+        // A little-endian EXIF IFD with one SHORT entry.
+        let mut exif =
+            *b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0";
+        exif[24] = orientation;
+        let mut jpeg = plain.clone();
+        let length = (exif.len() as u16 + 2).to_be_bytes();
+        jpeg.splice(2..2, [0xff, 0xe1].into_iter().chain(length).chain(exif));
+        std::fs::write(&path, jpeg).unwrap();
+    };
+    // The stored quadrant (red, green, blue, yellow) that each shown quadrant comes from, as
+    // mpv 0.42 shows them. 9 is no valid value.
+    for (orientation, shown) in [
+        (1, [0, 1, 2, 3]),
+        (2, [1, 0, 3, 2]),
+        (3, [3, 2, 1, 0]),
+        (4, [2, 3, 0, 1]),
+        (5, [0, 2, 1, 3]),
+        (6, [2, 0, 3, 1]),
+        (7, [3, 1, 2, 0]),
+        (8, [1, 3, 0, 2]),
+        (9, [0, 1, 2, 3]),
+    ] {
+        tagged(orientation);
+        let size = picture::size(&path).unwrap();
+        let turned = (5..=8).contains(&orientation);
+        assert_eq!(
+            size,
+            if turned { (40, 80) } else { (80, 40) },
+            "{orientation}"
+        );
+        let picture = picture::render(&path, WallpaperScaler::fill, size, [0; 3]).unwrap();
+        for (quadrant, stored) in shown.into_iter().enumerate() {
+            let x = size.0 as usize * (1 + 2 * (quadrant % 2)) / 4;
+            let y = size.1 as usize * (1 + 2 * (quadrant / 2)) / 4;
+            let start = 4 * (y * size.0 as usize + x);
+            let (pixel, wanted) = (&picture.pixels[start..start + 3], &colours[stored][..3]);
+            assert!(
+                pixel.iter().zip(wanted).all(|(a, b)| a.abs_diff(*b) <= 6),
+                "{orientation}, quadrant {quadrant}: {pixel:?} is not {wanted:?}"
+            );
+        }
+    }
+    // SAFETY: Balances the initialisation above.
+    unsafe { CoUninitialize() };
+
+    // And through the player itself.
+    tagged(6);
+    let player = Player::start(&path, &["--stretch", "1"]);
+    // The first picture can still have the size of before `place`, so each point is waited for.
+    for (x, y, expected) in [
+        (160, 90, [0, 0, 200]),
+        (480, 90, [200, 0, 0]),
+        (160, 270, [200, 200, 0]),
+        (480, 270, [0, 200, 0]),
+    ] {
+        let pixel = player.until(x, y, |pixel| near(pixel, expected, 6));
+        assert!(
+            near(pixel, expected, 6),
+            "{x},{y}: {pixel:?} != {expected:?}"
+        );
+    }
+    player.close();
+}
+
+#[test]
+fn a_picture_is_shown_with_its_colours() {
+    let media = Media::new();
+    let path = media.path("picture.bmp");
+    write_bmp(&path, 320, 240, [200, 100, 50]);
+    let mut player = Player::start(&path, &["--stretch", "2"]);
+    let pixel = player.until(320, 180, |p| near(p, [200, 100, 50], 1));
+    assert!(near(pixel, [200, 100, 50], 1), "{pixel:?}");
+    assert_eq!(player.pixel(40, 180), [0; 3], "beside the picture");
+    player.slider("contrast", -50.0, 1.0);
+    let pixel = player.until(320, 180, |p| near(p, [100, 50, 25], 2));
+    assert!(near(pixel, [100, 50, 25], 2), "{pixel:?}");
+    let before = cpu_time(player.process.pid());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(cpu_time(player.process.pid()) - before < Duration::from_millis(20));
+    assert!(player.screenshot(&media.path("shot.jpg")));
+    player.close();
+}
+
+/// Four 8x6 frames of 60 ms: red, then a green square on it, then blue, then the first again.
+fn write_gif(path: &Path) {
+    let mut out = b"GIF89a\x08\0\x06\0\xf1\0\0".to_vec();
+    out.extend([200, 0, 0, 0, 200, 0, 0, 0, 200, 0, 0, 0]);
+    let mut frame = |x: u8, y: u8, width: u8, height: u8, colour: u8, disposal: u8| {
+        out.extend([0x21, 0xf9, 4, disposal << 2, 6, 0, 0, 0]);
+        out.extend([0x2c, x, 0, y, 0, width, 0, height, 0, 0]);
+        // Every pixel as a three bit code, with a clear code before each two of them.
+        let (mut bits, mut count, mut data) = (0u32, 0, Vec::new());
+        let mut put = |code: u32| {
+            bits |= code << count;
+            count += 3;
+            while count >= 8 {
+                data.push(bits as u8);
+                bits >>= 8;
+                count -= 8;
+            }
+        };
+        for pixel in 0..u32::from(width) * u32::from(height) {
+            if pixel % 2 == 0 {
+                put(4);
+            }
+            put(u32::from(colour));
+        }
+        put(5);
+        put(0);
+        put(0);
+        out.extend([2, data.len() as u8]);
+        out.extend(data);
+        out.push(0);
+    };
+    frame(0, 0, 8, 6, 0, 1);
+    frame(4, 3, 2, 2, 1, 3);
+    frame(0, 0, 2, 2, 2, 1);
+    out.push(0x3b);
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+fn an_animated_picture_keeps_its_time() {
+    let media = Media::new();
+    let path = media.path("animation.gif");
+    write_gif(&path);
+    let mut player = Player::start(&path, &["--stretch", "1"]);
+    // The green square covers 4..6 of 8 across and 3..5 of 6 down.
+    let seen = player.changes_at(330, 190, Duration::from_secs(3));
+    println!("{} changes, longest {} ms", seen.len(), longest(&seen));
+    // 180 ms a round, two changes in it.
+    assert!((28..=38).contains(&seen.len()), "{seen:?}");
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(200));
+    let before = cpu_time(player.process.pid());
+    assert_eq!(
+        player
+            .changes_at(330, 190, Duration::from_millis(500))
+            .len(),
+        1
+    );
+    println!("paused: {:?}", cpu_time(player.process.pid()) - before);
+    player.close();
+}
+
+#[test]
+fn an_animated_picture_keeps_hard_pixels() {
+    let media = Media::new();
+    let path = media.path("animation.gif");
+    write_gif(&path);
+    let mut player = Player::start(&path, &["--stretch", "1"]);
+    let pixel = player.until(330, 190, |p| near(p, [0, 200, 0], 1));
+    assert!(near(pixel, [0, 200, 0], 1), "{pixel:?}");
+    player.send(suspend(true));
+    // In the last frame the first pixels are blue and the square is gone.
+    player.send(seek(90.0, false));
+    let pixel = player.until(10, 10, |p| near(p, [0, 0, 200], 1));
+    assert!(near(pixel, [0, 0, 200], 1), "{pixel:?}");
+    let picture = capture(player.window);
+    assert_eq!(picture.pixel(330, 190), [200, 0, 0]);
+    // The edge between two enlarged pixels is sharp.
+    assert_eq!(picture.pixel(158, 60), [0, 0, 200]);
+    assert_eq!(picture.pixel(161, 60), [200, 0, 0]);
+    assert!(player.screenshot(&media.path("shot.jpg")));
+    player.close();
+}
+
+#[test]
+fn transparent_gif_pixels_keep_the_previous_frame() {
+    let media = Media::new();
+    let path = media.path("transparent.gif");
+    // The first frame is blue. In the second, index 0 is transparent and index 1 is green.
+    std::fs::write(
+        &path,
+        [
+            &b"GIF89a\x02\0\x01\0\xf1\0\0"[..],
+            b"\xff\0\0\0\xc8\0\0\0\xc8\0\0\0",
+            b"\x21\xf9\x04\x04\x0a\0\0\0\x2c\0\0\0\0\x02\0\x01\0\0\x02\x02\x94\x0a\0",
+            b"\x21\xf9\x04\x05\x0a\0\0\0\x2c\0\0\0\0\x02\0\x01\0\0\x02\x02\x44\x0a\0\x3b",
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let mut player = Player::start(&path, &["--stretch", "1"]);
+    player.send(suspend(true));
+    player.send(seek(75.0, false));
+    let green = [0, 200, 0];
+    assert_eq!(player.until(480, 180, |pixel| pixel == green), green);
+    assert_eq!(player.pixel(160, 180), [0, 0, 200]);
+    player.close();
+}
+
+/// Whether a process has a sound stream that is running now.
+fn sounds(pid: u32) -> bool {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::{Interface, Result};
+    // SAFETY: COM is started for this thread and left on; all objects are used here only.
+    let find = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let sessions = manager.GetSessionEnumerator()?;
+        for index in 0..sessions.GetCount()? {
+            let session: IAudioSessionControl2 = sessions.GetSession(index)?.cast()?;
+            if session.GetProcessId()? == pid && session.GetState()? == AudioSessionStateActive {
+                return Result::Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    find().expect("a sound card")
+}
+
+/// Waits up to three seconds for the stream to come or go.
+fn sound_becomes(pid: u32, expected: bool) -> bool {
+    let started = Instant::now();
+    while sounds(pid) != expected {
+        if started.elapsed() > Duration::from_secs(3) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+#[ignore = "needs a sound card"]
+fn a_sound_stream_exists_only_while_it_can_be_heard() {
+    let media = Media::new();
+    let path = media.path("silence.mp4");
+    // The track holds silence, so nothing can be heard on the PC that runs this.
+    write_video_with_silent_audio(&path);
+    let mut player = Player::start(&path, &["--stretch", "3"]);
+    let pid = player.process.pid();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!sounds(pid), "muted, so there must be no stream");
+    player.volume(100);
+    assert!(sound_becomes(pid, true));
+    // It goes on after the end of the file.
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(sounds(pid));
+    }
+    player.send(IpcMessage::LivelyCheckbox(LivelyCheckbox {
+        name: Some("mute".into()),
+        value: true,
+        ..Default::default()
+    }));
+    assert!(sound_becomes(pid, false), "muted by the property");
+    player.close();
+}
+
+/// A format Windows has no decoder for: a value of colour for every two pixels, in planes.
+fn write_foreign(path: &Path, frames: u32) {
+    let (width, height) = (320u32, 240u32);
+    write_avi(path, b"Y42B", (width, height), 16, frames, |index| {
+        let mut data = vec![level(index); (width * height) as usize];
+        data.resize((width * height * 2) as usize, 128);
+        data
+    });
+}
+
+#[test]
+#[ignore = "needs LIVELY_FFMPEG, the path of lively-ffmpeg.dll"]
+fn a_format_windows_does_not_know_plays_and_loops() {
+    let media = Media::new();
+    let path = media.path("foreign 壁紙.avi");
+    write_foreign(&path, 30);
+    let mut player = Player::start(&path, &["--stretch", "3"]);
+    let seen = player.changes(Duration::from_secs(3));
+    player.process.drain(Duration::from_millis(50));
+    assert!(seen.len() > 70, "{seen:?} {:?}", player.process.seen);
+    println!("{} pictures, longest {} ms", seen.len(), longest(&seen));
+    assert!(seen.len() > 70, "{seen:?}");
+    assert!(longest(&seen) < 100, "{seen:?}");
+    player.send(suspend(true));
+    player.send(seek(50.5, false));
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(15)) <= 4);
+    assert!(pixel[0].abs_diff(shade(15)) <= 4, "{pixel:?}");
+    player.close();
+}
+
+/// Real files, which the repository does not hold.
+#[test]
+#[ignore = "needs LIVELY_TEST_MEDIA, files with moving pictures separated by `;`"]
+fn given_files_play() {
+    let files = std::env::var_os("LIVELY_TEST_MEDIA").expect("LIVELY_TEST_MEDIA");
+    for path in std::env::split_paths(&files) {
+        let mut player = Player::start(&path, &["--stretch", "3", "--verbose-log"]);
+        // Long enough for the loop of a short file.
+        let normal = longest(&player.changes(Duration::from_secs(6)));
+        player.send(seek(50.0, false));
+        let after = player.changes(Duration::from_secs(3));
+        println!(
+            "longest still: {normal} ms, {} ms at a seek",
+            longest(&after)
+        );
+        assert!(after.len() > 30, "{after:?}");
+        let shown = player.close_with_log("Frames shown: ").unwrap();
+        println!("{}: {shown}", path.file_name().unwrap().to_string_lossy());
+        let shown: u32 = shown.split(',').next().unwrap().parse().unwrap();
+        // It counts from the seek.
+        assert!(shown > 20, "{}", path.display());
+    }
+}
+
+/// Closes the player at many different moments. The window is gone within a tenth of a second, but
+/// on a busy PC Windows can need seconds to clean up after its VP9 decoder.
+#[test]
+#[ignore = "needs LIVELY_TEST_MEDIA, files separated by `;`"]
+fn given_files_close_at_any_time() {
+    let files = std::env::var_os("LIVELY_TEST_MEDIA").expect("LIVELY_TEST_MEDIA");
+    for path in std::env::split_paths(&files) {
+        let ends: Vec<_> = (0..20)
+            .map(|round| {
+                let mut player = Player::start(&path, &["--stretch", "3"]);
+                std::thread::sleep(Duration::from_millis(round * 37));
+                if round % 2 == 1 {
+                    player.send(seek(50.0, false));
+                }
+                player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+                let started = Instant::now();
+                let code = player.process.exit_code(Duration::from_secs(20));
+                (code, started.elapsed().as_millis())
+            })
+            .collect();
+        println!("{}: {ends:?}", path.file_name().unwrap().to_string_lossy());
+        assert!(
+            ends.iter()
+                .all(|(code, time)| *code == Some(0) && *time < 5000)
+        );
+    }
+}

@@ -20,6 +20,22 @@ use windows::core::{HSTRING, PCWSTR, w};
 const WM_WAKE: u32 = WM_APP + 1;
 const CLASS: PCWSTR = w!("LivelyPlayerMedia");
 
+/// What the player does after the audio worker handles an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundAction {
+    Nothing,
+    Schedule {
+        at: std::time::Instant,
+        /// A measured delay to use the next time sound starts.
+        delay: Option<std::time::Duration>,
+    },
+    /// Prepare the sound again, further ahead or with a better estimate of its delay.
+    Again {
+        attempt: u32,
+        delay: std::time::Duration,
+    },
+}
+
 /// Something the player's window thread has to act on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -29,6 +45,17 @@ pub enum Event {
     Resized,
     /// A native MFPlay callback, copied before its borrowed header expires.
     MfPlay { event: i32, result: i32 },
+    /// The media engine's event, with its error kind and code.
+    Engine { event: i32, kind: i32, error: i32 },
+    /// The same from the engine that plays a video's sound.
+    Sound { generation: u64, event: i32 },
+    /// The sound's next action, returned by its worker.
+    SoundProgress {
+        generation: u64,
+        next: std::result::Result<SoundAction, i32>,
+    },
+    /// The time asked for has come, with the number of the request.
+    Tick(u64),
     /// libVLC started playing.
     VlcPlaying,
     /// libVLC created a video output that can accept filters and snapshots.
@@ -94,7 +121,7 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
-/// A borderless window that starts off screen, stays out of the taskbar and
+/// A player window that starts off screen, stays out of the taskbar and
 /// never takes focus. The core moves it onto the desktop.
 pub struct HostWindow {
     hwnd: HWND,
@@ -109,6 +136,16 @@ impl HostWindow {
         Self::create(title, size, background, None)
     }
 
+    /// Like `new`, for a window that only shows DirectComposition content.
+    pub fn composed(title: &str, size: (i32, i32), windowed: bool) -> windows::core::Result<Self> {
+        let style = if windowed {
+            WS_OVERLAPPEDWINDOW
+        } else {
+            WS_POPUP
+        };
+        Self::create_with(title, size, [0; 3], None, style, WS_EX_NOREDIRECTIONBITMAP)
+    }
+
     /// An owned child render surface. Its events wake the parent's loop.
     pub fn child(parent: &Self, background: [u8; 3]) -> windows::core::Result<Self> {
         let child = Self::create("Video", (1, 1), background, Some(parent.hwnd()))?;
@@ -121,6 +158,24 @@ impl HostWindow {
         size: (i32, i32),
         background: [u8; 3],
         parent: Option<HWND>,
+    ) -> windows::core::Result<Self> {
+        Self::create_with(
+            title,
+            size,
+            background,
+            parent,
+            WS_POPUP,
+            WINDOW_EX_STYLE(0),
+        )
+    }
+
+    fn create_with(
+        title: &str,
+        size: (i32, i32),
+        background: [u8; 3],
+        parent: Option<HWND>,
+        style: WINDOW_STYLE,
+        extended: WINDOW_EX_STYLE,
     ) -> windows::core::Result<Self> {
         let [red, green, blue] = background.map(u32::from);
         // SAFETY: Creates a brush from a scalar colour; freed in Drop.
@@ -146,13 +201,13 @@ impl HostWindow {
             // A second window in the same process finds the class registered.
             RegisterClassExW(&class);
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | extended,
                 CLASS,
                 &HSTRING::from(title),
                 if parent.is_some() {
                     WS_CHILD | WS_CLIPCHILDREN | WS_VISIBLE
                 } else {
-                    WS_POPUP | WS_CLIPCHILDREN
+                    style | WS_CLIPCHILDREN
                 },
                 if parent.is_some() { 0 } else { -9999 },
                 0,

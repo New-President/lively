@@ -4,7 +4,7 @@
 #[cfg(windows)]
 fn main() {
     use lively_models::ConsoleMessageType;
-    use lively_player_media::{args, ipc, launch, vlc, wmf};
+    use lively_player_media::{args, ipc, launch, native, vlc, wmf};
 
     lively_common::platform::system::refuse_foreign_dlls();
     ipc::report_panics();
@@ -13,6 +13,7 @@ fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned());
     let code = match args::parse(arguments) {
+        Ok(args::Player::Native(options)) => native::run(options),
         Ok(args::Player::Wmf(options)) => wmf::run(options),
         Ok(args::Player::Vlc(options)) => vlc::run(options),
         Err(error) => {

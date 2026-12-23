@@ -11,6 +11,7 @@ pub mod geometry;
 pub mod ipc;
 pub mod launch;
 pub mod mpv;
+pub mod native;
 pub mod picture;
 pub mod vlc;
 pub mod window;

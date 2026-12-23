@@ -1,9 +1,10 @@
 //! Builds library-owned launch options, scoped to this installation/profile.
 use crate::{
-    native_players::{Launch, ProcessLaunch, Screenshot},
+    native_players::{Launch, NativePolicy, ProcessLaunch, Screenshot},
     plugins::Backend,
 };
 use lively_models::*;
+use lively_player_media::mpv::{MpvOptions, config_dir_candidates, resolve_config_dir};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -36,6 +37,73 @@ fn libvlc_dir_in(
         shipped.join("libvlc.dll").is_file().then_some(shipped)
     })
 }
+fn mpv_options(
+    executable: PathBuf,
+    file: &str,
+    info: &LivelyInfoModel,
+    settings: &SettingsModel,
+    property: Option<&Path>,
+    config_dir: Option<PathBuf>,
+    windowed: bool,
+) -> anyhow::Result<MpvOptions> {
+    let mut options = MpvOptions::new(executable, file, info.kind);
+    options.hardware_decoding = settings.video_player_hw_accel;
+    options.windowed = windowed;
+    options.color_space = settings.video_target_color_space_mode;
+    options.property_file = property.map(Path::to_path_buf);
+    options.window_timeout = Duration::from_millis(settings.wallpaper_wait_time.max(1) as u64);
+    options.config_dir = config_dir;
+    options.extra_args =
+        crate::wallpapers::split_arguments(info.arguments.as_deref().unwrap_or_default())?;
+    Ok(options)
+}
+
+struct NativeCompatibility {
+    prefer_mpv: bool,
+    skipped: Vec<String>,
+}
+
+fn native_compatibility(
+    mpv_present: bool,
+    config_present: bool,
+    property: Option<&Path>,
+    arguments: &str,
+    color_space: TargetColorspaceHintMode,
+) -> NativeCompatibility {
+    let mut skipped = Vec::new();
+    if config_present {
+        skipped.push("portable_config".into());
+    }
+    if !arguments.trim().is_empty() {
+        skipped.push("LivelyInfo.Arguments".into());
+    }
+    if color_space != TargetColorspaceHintMode::target {
+        let mode = match color_space {
+            TargetColorspaceHintMode::source => "source",
+            TargetColorspaceHintMode::sourceDynamic => "source-dynamic",
+            _ => "unknown",
+        };
+        skipped.push(format!("ColorSpaceMode {mode}"));
+    }
+    if let Some(property) = property.filter(|path| path.is_file()) {
+        match lively_common::JsonStorage::load::<LivelyProperties>(property) {
+            Ok(controls) => skipped.extend(
+                controls
+                    .iter()
+                    .filter(|(name, control)| {
+                        !lively_player_media::launch::native_supports_control(name, control)
+                    })
+                    .map(|(name, _)| format!("property {name}")),
+            ),
+            Err(_) => skipped.push("LivelyProperties.json".into()),
+        }
+    }
+    NativeCompatibility {
+        prefer_mpv: mpv_present && !skipped.is_empty(),
+        skipped,
+    }
+}
+
 pub fn launch(
     backend: Backend,
     model: &LibraryModel,
@@ -61,30 +129,79 @@ pub fn launch(
                 info.arguments.as_deref().unwrap_or_default(),
             )?,
             protocol: false,
+            seek: false,
+            native: None,
             mixer_volume: true,
             window_kind: info.kind,
             timeout,
             screenshot: Screenshot::Unsupported,
             windowless: false,
         },
-        Backend::Mpv => {
-            let mut options = lively_player_media::mpv::MpvOptions::new(
-                executable("LIVELY_MPV", "plugins/mpv/mpv.exe")?,
-                file,
-                info.kind,
+        Backend::Mpv | Backend::Native => {
+            let config_dir = resolve_config_dir(&config_dir_candidates(&app_dir()?, paths));
+            let mpv = executable("LIVELY_MPV", "plugins/mpv/mpv.exe");
+            let mpv_options = |exe| {
+                mpv_options(
+                    exe,
+                    file,
+                    info,
+                    settings,
+                    property,
+                    config_dir.clone(),
+                    no_desktop,
+                )
+            };
+            if backend == Backend::Mpv {
+                return Ok(Launch::Mpv(mpv_options(mpv?)?, settings.wallpaper_scaling));
+            }
+            let compatibility = native_compatibility(
+                mpv.is_ok(),
+                config_dir.is_some(),
+                property.or_else(|| model.lively_property_path.as_deref().map(Path::new)),
+                info.arguments.as_deref().unwrap_or_default(),
+                settings.video_target_color_space_mode,
             );
-            options.hardware_decoding = settings.video_player_hw_accel;
-            options.windowed = no_desktop;
-            options.color_space = settings.video_target_color_space_mode;
-            options.property_file = property.map(Path::to_path_buf);
-            options.window_timeout = timeout;
-            let install = app_dir()?;
-            options.config_dir = lively_player_media::mpv::resolve_config_dir(
-                &lively_player_media::mpv::config_dir_candidates(&install, paths),
+            let native = executable(
+                "LIVELY_MEDIA_PLAYER",
+                lively_player_media::launch::PLAYER_EXE,
             );
-            options.extra_args =
-                crate::wallpapers::split_arguments(info.arguments.as_deref().unwrap_or_default())?;
-            return Ok(Launch::Mpv(options, settings.wallpaper_scaling));
+            if (compatibility.prefer_mpv || native.is_err())
+                && let Ok(mpv) = &mpv
+            {
+                return Ok(Launch::Mpv(
+                    mpv_options(mpv.clone())?,
+                    settings.wallpaper_scaling,
+                ));
+            }
+            let fallback = mpv.ok().map(mpv_options).transpose()?.map(Box::new);
+            let skipped = if fallback.is_some() {
+                Vec::new()
+            } else {
+                compatibility.skipped
+            };
+            ProcessLaunch {
+                executable: native?,
+                args: lively_player_media::launch::native_player_args(
+                    file,
+                    property,
+                    settings.wallpaper_scaling,
+                    settings.video_player_hw_accel,
+                    no_desktop,
+                    fallback.is_some(),
+                ),
+                protocol: true,
+                seek: info.kind != WallpaperType::picture,
+                native: Some(NativePolicy {
+                    fallback,
+                    scaler: settings.wallpaper_scaling,
+                    skipped,
+                }),
+                mixer_volume: false,
+                window_kind: info.kind,
+                timeout,
+                screenshot: Screenshot::Player,
+                windowless: true,
+            }
         }
         Backend::Wmf => ProcessLaunch {
             executable: executable(
@@ -93,6 +210,8 @@ pub fn launch(
             )?,
             args: lively_player_media::launch::wmf_player_args(file, 0, settings.wallpaper_scaling),
             protocol: true,
+            seek: false,
+            native: None,
             mixer_volume: false,
             window_kind: info.kind,
             timeout,
@@ -120,6 +239,8 @@ pub fn launch(
                     },
                 ),
                 protocol: true,
+                seek: false,
+                native: None,
                 mixer_volume: false,
                 window_kind: info.kind,
                 timeout,
@@ -137,6 +258,8 @@ pub fn launch(
                 settings.video_player_hw_accel,
             ),
             protocol: false,
+            seek: false,
+            native: None,
             mixer_volume: false,
             window_kind: info.kind,
             timeout,
@@ -252,6 +375,81 @@ mod tests {
             Launch::Process(process) => process,
             Launch::Mpv(..) => panic!("not a process"),
         }
+    }
+
+    #[test]
+    fn native_compatibility_keeps_mpv_for_unsupported_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let known = root.path().join("known.json");
+        let custom = root.path().join("custom.json");
+        std::fs::write(
+            &known,
+            r#"{"gamma":{"type":"slider","value":10},"mute":{"type":"checkbox","value":true}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &custom,
+            r#"{"deband":{"type":"checkbox","value":true},"panscan":{"type":"slider","value":1}}"#,
+        )
+        .unwrap();
+        for (mpv, config, property, args, prefer_mpv, skipped) in [
+            (true, false, Some(known.as_path()), "", false, vec![]),
+            (true, true, None, "", true, vec!["portable_config"]),
+            (
+                true,
+                false,
+                Some(custom.as_path()),
+                "",
+                true,
+                vec!["property deband", "property panscan"],
+            ),
+            (
+                true,
+                false,
+                None,
+                "--loop=inf",
+                true,
+                vec!["LivelyInfo.Arguments"],
+            ),
+            (
+                false,
+                true,
+                Some(custom.as_path()),
+                "--loop=inf",
+                false,
+                vec![
+                    "portable_config",
+                    "LivelyInfo.Arguments",
+                    "property deband",
+                    "property panscan",
+                ],
+            ),
+        ] {
+            let actual = native_compatibility(
+                mpv,
+                config,
+                property,
+                args,
+                TargetColorspaceHintMode::target,
+            );
+            assert_eq!(actual.prefer_mpv, prefer_mpv);
+            assert_eq!(actual.skipped, skipped);
+        }
+        assert!(
+            native_compatibility(true, false, None, "", TargetColorspaceHintMode::source)
+                .prefer_mpv
+        );
+        assert_eq!(
+            native_compatibility(
+                false,
+                false,
+                None,
+                "",
+                TargetColorspaceHintMode::sourceDynamic
+            )
+            .skipped,
+            ["ColorSpaceMode source-dynamic"]
+        );
     }
 
     #[test]

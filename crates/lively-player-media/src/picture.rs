@@ -9,8 +9,9 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HDC, SRCCOPY, StretchDIBits,
 };
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt32};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, Interface, w};
 
 /// A top-down 32 bit BGRA image.
 #[derive(Debug, Clone)]
@@ -60,12 +61,64 @@ impl Bitmap {
     }
 }
 
-fn factory() -> windows::core::Result<IWICImagingFactory> {
+impl Bitmap {
+    /// Write the image as a JPEG.
+    pub fn save_jpeg(&self, destination: &Path) -> windows::core::Result<()> {
+        let factory = factory()?;
+        // SAFETY: the pixels have the size and stride given; the bitmap copies them.
+        let bitmap = unsafe {
+            factory.CreateBitmapFromMemory(
+                self.width as u32,
+                self.height as u32,
+                &GUID_WICPixelFormat32bppBGR,
+                self.width as u32 * 4,
+                &self.pixels,
+            )?
+        };
+        save_jpeg(&factory, &bitmap.cast()?, destination)
+    }
+}
+
+/// Size of a picture in pixels.
+pub fn size(path: &Path) -> windows::core::Result<(i32, i32)> {
+    size_of_source(&first_frame(&factory()?, path)?)
+}
+
+pub(crate) fn factory() -> windows::core::Result<IWICImagingFactory> {
     // SAFETY: Standard COM activation of an in-process class.
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
-/// First frame of a file as premultiplied BGRA.
+fn exif_transform(frame: &IWICBitmapFrameDecode) -> Option<WICBitmapTransformOptions> {
+    // SAFETY: the reader and output variant live through each query.
+    let orientation = unsafe {
+        let reader = frame.GetMetadataQueryReader().ok()?;
+        [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")]
+            .into_iter()
+            .find_map(|query| {
+                let mut value = PROPVARIANT::default();
+                reader.GetMetadataByName(query, &mut value).ok()?;
+                PropVariantToUInt32(&value).ok()
+            })?
+    };
+    // WIC flips before it rotates. A vertical flip followed by 90 degrees transposes the axes.
+    Some(match orientation {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => WICBitmapTransformOptions(
+            WICBitmapTransformRotate90.0 | WICBitmapTransformFlipVertical.0,
+        ),
+        6 => WICBitmapTransformRotate90,
+        7 => WICBitmapTransformOptions(
+            WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0,
+        ),
+        8 => WICBitmapTransformRotate270,
+        _ => return None,
+    })
+}
+
+/// First frame of a file as premultiplied BGRA, respecting its orientation.
 fn first_frame(
     factory: &IWICImagingFactory,
     path: &Path,
@@ -89,7 +142,16 @@ fn first_frame(
             0.0,
             WICBitmapPaletteTypeCustom,
         )?;
-        converter.cast()
+        let source: IWICBitmapSource = converter.cast()?;
+        let Some(transform) = exif_transform(&frame) else {
+            return Ok(source);
+        };
+        // Buffer before rotating so WIC can read pixels in a different order without decoding
+        // the same scanline again for every pixel.
+        let cached = factory.CreateBitmapFromSource(&source, WICBitmapCacheOnDemand)?;
+        let rotated = factory.CreateBitmapFlipRotator()?;
+        rotated.Initialize(&cached, transform)?;
+        rotated.cast()
     }
 }
 
@@ -204,7 +266,15 @@ pub fn save_first_frame_jpeg(
             WICBitmapInterpolationModeNearestNeighbor,
         )?;
     }
-    let (width, height) = size_of_source(&frame)?;
+    save_jpeg(&factory, &frame, destination)
+}
+
+fn save_jpeg(
+    factory: &IWICImagingFactory,
+    frame: &IWICBitmapSource,
+    destination: &Path,
+) -> windows::core::Result<()> {
+    let (width, height) = size_of_source(frame)?;
     // SAFETY: Every interface comes from this factory, the path outlives the
     // stream initialisation, and the encoder is committed before it is dropped.
     unsafe {
@@ -219,7 +289,7 @@ pub fn save_first_frame_jpeg(
         target.SetSize(width as u32, height as u32)?;
         let mut format = GUID_WICPixelFormat24bppBGR;
         target.SetPixelFormat(&mut format)?;
-        target.WriteSource(&frame, std::ptr::null())?;
+        target.WriteSource(frame, std::ptr::null())?;
         target.Commit()?;
         encoder.Commit()?;
     }

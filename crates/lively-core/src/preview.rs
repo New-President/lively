@@ -175,6 +175,10 @@ impl Preview {
             current: None,
         }
     }
+    pub fn use_native_player(&mut self, enabled: bool) {
+        self.players.prefer_native_player = enabled;
+    }
+
     pub fn begin(&mut self, state: &mut State, call: Call) {
         if self.current.is_some() {
             let _ = call.reply.send(Err(Status::resource_exhausted(

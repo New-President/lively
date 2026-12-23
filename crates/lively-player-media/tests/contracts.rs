@@ -32,6 +32,20 @@ fn player_launch_arguments_round_trip_spaces_unicode_and_hardware_setting() {
     }
     for hardware in [false, true] {
         let property = Path::new(r"C:\test folder\LivelyProperties.json");
+        for property in [None, Some(property)] {
+            let scaler = WallpaperScaler::uniform;
+            let input =
+                launch::native_player_args(media, property, scaler, hardware, !hardware, hardware);
+            let args::Player::Native(parsed) = args::parse(input).unwrap() else {
+                panic!("wrong player")
+            };
+            assert_eq!((parsed.path.as_str(), parsed.volume), (media, 0));
+            assert_eq!(parsed.stretch, scaler.0);
+            assert_eq!(parsed.windowed, !hardware);
+            assert_eq!(parsed.hdr_by_mpv, hardware);
+            assert_eq!(parsed.hardware_decoding, hardware);
+            assert_eq!(parsed.property.as_deref(), property);
+        }
         let library = Path::new(r"C:\plugins\Vlc");
         let input = launch::LibVlcLaunch {
             path: media,

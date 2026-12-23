@@ -48,6 +48,9 @@ pub struct ProcessLaunch {
     pub args: Vec<String>,
     /// Speaks the JSON line protocol. Otherwise it is an ordinary program.
     pub protocol: bool,
+    /// The player accepts percent seeks through the JSON line protocol.
+    pub seek: bool,
+    pub native: Option<NativePolicy>,
     /// Applies volume changes through the Windows audio session mixer (program wallpapers only).
     pub mixer_volume: bool,
     /// Wallpaper category used for non-protocol window discovery (Godot `Engine`, Unity `Play!`).
@@ -56,6 +59,13 @@ pub struct ProcessLaunch {
     pub screenshot: Screenshot,
     /// Start without a console window. Program wallpapers are left as they were.
     pub windowless: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativePolicy {
+    pub(crate) fallback: Option<Box<MpvOptions>>,
+    pub(crate) scaler: lively_models::WallpaperScaler,
+    pub(crate) skipped: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,7 +83,7 @@ pub enum Command {
         id: String,
         message: IpcMessage,
     },
-    /// Percent of the duration. Only mpv can seek.
+    /// Percent of the duration.
     Seek {
         id: String,
         position: f32,
@@ -162,8 +172,20 @@ fn close_requested(inbox: &mut mpsc::UnboundedReceiver<Input>, emit: &Emit, id: 
     requested
 }
 
-/// What a media player exits with when it cannot use the arguments it was given.
-const ERROR_INVALID_PARAMETER: i32 = 87;
+fn startup_failure(native: bool, status: Option<i32>) -> Option<&'static str> {
+    match (native, status) {
+        (_, Some(lively_player_media::launch::EXIT_INVALID_ARGUMENTS)) => {
+            Some("WallpaperPluginFail: Error initializing. Unknown options are passed.")
+        }
+        (true, Some(lively_player_media::launch::EXIT_FAILURE)) => {
+            Some("WallpaperPluginFail: Error initializing the native media player.")
+        }
+        (true, Some(2 | 3) | None) => {
+            Some("WallpaperFile: The native media player could not play this file.")
+        }
+        _ => None,
+    }
+}
 
 fn exit_text(status: ExitStatus) -> String {
     match status.code() {
@@ -265,11 +287,21 @@ impl Manager {
 /// Returns why a requested close did not go cleanly.
 async fn run(
     id: &str,
-    launch: Launch,
+    mut launch: Launch,
     mut inbox: mpsc::UnboundedReceiver<Input>,
     emit: &Emit,
     session: &session_end::Watch,
 ) -> Option<String> {
+    if let Launch::Process(options) = &launch
+        && let Some(native) = &options.native
+        && !native.skipped.is_empty()
+    {
+        tracing::warn!(
+            wallpaper = id,
+            "mpv is unavailable. The native player cannot apply {}.",
+            native.skipped.join(", ")
+        );
+    }
     let mut restarts = 0;
     loop {
         let started = Instant::now();
@@ -285,6 +317,18 @@ async fn run(
                 End::Crashed(error.to_string())
             }
         });
+        if let End::LoadFailed(reason) = &end
+            && let Launch::Process(options) = &mut launch
+            && let Some(native) = &mut options.native
+            && let Some(fallback) = native.fallback.take()
+        {
+            tracing::info!(
+                wallpaper = id,
+                "Starting mpv after the native player could not load the wallpaper. {reason}"
+            );
+            launch = Launch::Mpv(*fallback, native.scaler);
+            continue;
+        }
         let reason = match end {
             End::Closed => return None,
             End::Faulted(fault) => {
@@ -468,6 +512,12 @@ async fn process(
             command = inbox.recv() => {
                 let command = match command {
                     Some(Input::Message(command)) => Some(*command),
+                    Some(Input::Seek { position, relative }) if options.seek => {
+                        let mut reload = lively_models::LivelyReloadCmd::default();
+                        reload.extra.insert("Position".into(), json!(position));
+                        reload.extra.insert("Relative".into(), json!(relative));
+                        Some(IpcMessage::LivelyReloadCmd(reload))
+                    }
                     Some(Input::Seek { .. }) => continue,
                     None => None,
                 };
@@ -545,10 +595,14 @@ async fn process(
                 };
                 match event["Type"].as_i64() {
                     Some(0) => window = event["Hwnd"].as_i64(),
+                    Some(1) if !ready && options.native.is_some() && event["Category"] == 1 => {
+                        tracing::warn!(wallpaper = id, "Native media startup: {}", event["Message"]);
+                        continue;
+                    }
                     Some(2) if event["Success"].as_bool() == Some(false) => {
-                        break End::LoadFailed(
-                            "PlayerLoadFailed: native player could not load wallpaper".into(),
-                        );
+                        let reason = startup_failure(options.native.is_some(), None)
+                            .unwrap_or("PlayerLoadFailed: native player could not load wallpaper");
+                        break End::LoadFailed(reason.into());
                     }
                     Some(2) => ready = true,
                     Some(3) => {
@@ -578,13 +632,10 @@ async fn process(
                     .await;
                 }
                 break if !close_requested(inbox, emit, id) {
-                    if !ready && status.code() == Some(ERROR_INVALID_PARAMETER) {
-                        // LVLC-06: the player refused its launch arguments. Starting it again
-                        // with the same arguments cannot help, so it is not restarted.
-                        End::LoadFailed(
-                            "WallpaperPluginFail: Error initializing. Unknown options are passed."
-                                .into(),
-                        )
+                    if !ready
+                        && let Some(reason) = startup_failure(options.native.is_some(), status.code())
+                    {
+                        End::LoadFailed(reason.into())
                     } else {
                         End::Crashed(format!("native player exited: {}", exit_text(status)))
                     }
@@ -860,12 +911,29 @@ mod tests {
             executable: PathBuf::from("vlc.exe"),
             args: vec![],
             protocol: false,
+            seek: false,
+            native: None,
             mixer_volume,
             window_kind: WallpaperType::video,
             timeout: Duration::from_secs(20),
             screenshot: Screenshot::Unsupported,
             windowless: true,
         }
+    }
+
+    #[test]
+    fn native_startup_distinguishes_plugin_and_file_errors() {
+        for (status, category) in [
+            (Some(1), 2),
+            (Some(87), 2),
+            (Some(2), 9),
+            (Some(3), 9),
+            (None, 9),
+        ] {
+            let message = startup_failure(true, status).unwrap();
+            assert_eq!(crate::plugins::error_category(message), category);
+        }
+        assert_eq!(startup_failure(false, Some(1)), None);
     }
 
     #[test]

@@ -160,6 +160,7 @@ pub struct Wallpapers {
     sync_pending: bool,
     next: u64,
     no_desktop: bool,
+    pub(crate) prefer_native_player: bool,
     /// The fresh browser profile of this engine, made when a web wallpaper first needs one.
     temp_profile: Option<PathBuf>,
     /// Allow `CefDiskCache` to keep per-display/Span/Duplicate profiles even under `--no-desktop`.
@@ -192,6 +193,7 @@ impl Wallpapers {
             sync_pending: false,
             next: 0,
             no_desktop: true,
+            prefer_native_player: false,
             temp_profile: None,
             allow_persistent_web_profile: false,
             primary: true,
@@ -267,7 +269,18 @@ impl Wallpapers {
             .lively_info
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("missing wallpaper metadata"))?;
-        let backend = crate::plugins::select(info.kind, settings, packaged, no_desktop)?;
+        let backend = match crate::plugins::select(info.kind, settings, packaged, no_desktop)? {
+            Backend::Mpv
+                if self.prefer_native_player
+                    && matches!(
+                        info.kind,
+                        WallpaperType::video | WallpaperType::gif | WallpaperType::picture
+                    ) =>
+            {
+                Backend::Native
+            }
+            backend => backend,
+        };
         let mut base_options = if backend == Backend::Web {
             let mut options = web_options(info.arguments.as_deref().unwrap_or_default())?;
             options.wallpaper_url = model.file_path.clone();
@@ -589,14 +602,14 @@ impl Wallpapers {
     pub fn take_close_results(&mut self) -> Vec<(String, Result<(), String>)> {
         std::mem::take(&mut self.results)
     }
-    /// Seek in percent. Only mpv can seek; web and libVLC wallpapers can only start over.
+    /// Seek in percent. Web and libVLC wallpapers can only start over.
     pub fn seek(&self, ids: &[String], position: f32, relative: bool) -> anyhow::Result<()> {
         for id in ids {
             let Some(running) = self.running.get(id) else {
                 continue;
             };
             match running.backend {
-                Backend::Mpv if running.category() != WallpaperType::picture => {
+                Backend::Mpv | Backend::Native if running.category() != WallpaperType::picture => {
                     self.native_sender
                         .as_ref()
                         .ok_or_else(|| anyhow::anyhow!("native manager stopped"))?
