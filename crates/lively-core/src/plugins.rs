@@ -4,6 +4,7 @@ use lively_models::*;
 pub enum Backend {
     Web,
     Mpv,
+    Native,
     Wmf,
     LibVlc,
     Vlc,

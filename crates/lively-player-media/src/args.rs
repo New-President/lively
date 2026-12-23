@@ -73,7 +73,7 @@ pub struct VlcArgs {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ArgError {
     /// `--player` is missing or names no player.
-    #[error("--player must be 'wmf' or 'vlc'")]
+    #[error("--player must be 'native', 'wmf' or 'vlc'")]
     Player,
     /// An option that the player does not have.
     #[error("unknown option '{0}'")]

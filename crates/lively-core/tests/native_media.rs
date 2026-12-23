@@ -225,6 +225,42 @@ fn media_foundation_picture_and_video() {
 }
 
 #[test]
+#[ignore = "requires the built media player; creates an ordinary window in a private core"]
+fn native_player_plays_and_closes_a_video_without_mpv() {
+    let data = Data::new(1, |_| {});
+    let player = media_player();
+    let (video, file) = data.wallpaper("video", VIDEO, "green.mp4");
+    green_video_wmf(&file);
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start_with(
+            &data,
+            "NativeVideo",
+            &[
+                ("LIVELY_MEDIA_PLAYER", &player),
+                ("LIVELY_MPV", &data.temp.path().join("absent-mpv.exe")),
+            ],
+            &["--player", "native"],
+        )
+        .await;
+        core.set(&video, 1).await.unwrap();
+        let screenshot = data.temp.path().join("native.jpg");
+        core.screenshot(1, &screenshot).await.unwrap();
+        let image = image::open(screenshot).unwrap().to_rgb8();
+        let [r, g, b] = image.get_pixel(image.width() / 2, image.height() / 2).0;
+        assert!(g > 180 && r < 80 && b < 80, "{r}, {g}, {b}");
+
+        let players = core.players(&file_name(&player));
+        assert_eq!(players.len(), 1);
+        core.close(1).await.unwrap();
+        for process in players {
+            assert!(process.exited(0), "close replied before the player exited");
+            process.release();
+        }
+        core.shut_down().await;
+    });
+}
+
+#[test]
 #[ignore = "requires LIVELY_MPV; creates ordinary windows"]
 // RPC-12/13/19: mpv picture and video, then recovery from a killed player.
 fn mpv_picture_video_and_crash_recovery() {

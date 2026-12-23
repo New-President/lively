@@ -74,6 +74,54 @@ fn launch_again(data: &Data, label: &str, ui: &Ui) -> std::process::ExitStatus {
 }
 
 #[test]
+#[ignore = "requires the fake_media example; creates an ordinary window in a private core"]
+fn native_player_receives_absolute_and_relative_seek_through_the_core() {
+    let data = Data::new(1, |_| {});
+    let (folder, file) = data.wallpaper("video", VIDEO, "native.mp4");
+    std::fs::write(&file, "stand-in").unwrap();
+    let fake = example("fake_media");
+    let args_path = file.with_extension("mp4.args");
+    let log = file.with_extension("mp4.log");
+
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start_with(
+            &data,
+            "NativeSeek",
+            &[("LIVELY_MEDIA_PLAYER", &fake)],
+            &["--player", "native"],
+        )
+        .await;
+        core.set(&folder, 1).await.unwrap();
+        core.command(&["seekwp", "--value", "65", "--monitor", "1"])
+            .await
+            .unwrap();
+        core.command(&["seekwp", "--value=-20", "--monitor", "1"])
+            .await
+            .unwrap();
+        core.close(1).await.unwrap();
+        core.shut_down().await;
+    });
+
+    let args = std::fs::read_to_string(args_path).unwrap();
+    assert!(args.starts_with("--player\nnative\n"), "{args}");
+    let log = std::fs::read_to_string(log).unwrap();
+    let seeks: Vec<_> = log
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line.split_once(' ').unwrap().1).unwrap()
+        })
+        .filter(|command| command["Type"] == 4)
+        .collect();
+    assert_eq!(
+        seeks,
+        [
+            serde_json::json!({"Type":4,"Position":65.0,"Relative":false}),
+            serde_json::json!({"Type":4,"Position":-20.0,"Relative":true}),
+        ]
+    );
+}
+
+#[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
 // START-01, START-03, RUN-01, RUN-02, RUN-05, CLI-08, CLI-14, CLI-41: a second launch shows
 // the one UI of the running core; closing it does not wait for a UI that ignores it.

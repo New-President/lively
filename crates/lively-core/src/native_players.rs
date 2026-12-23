@@ -48,6 +48,8 @@ pub struct ProcessLaunch {
     pub args: Vec<String>,
     /// Speaks the JSON line protocol. Otherwise it is an ordinary program.
     pub protocol: bool,
+    /// The player accepts percent seeks through the JSON line protocol.
+    pub seek: bool,
     /// Applies volume changes through the Windows audio session mixer (program wallpapers only).
     pub mixer_volume: bool,
     /// Wallpaper category used for non-protocol window discovery (Godot `Engine`, Unity `Play!`).
@@ -73,7 +75,7 @@ pub enum Command {
         id: String,
         message: IpcMessage,
     },
-    /// Percent of the duration. Only mpv can seek.
+    /// Percent of the duration.
     Seek {
         id: String,
         position: f32,
@@ -468,6 +470,12 @@ async fn process(
             command = inbox.recv() => {
                 let command = match command {
                     Some(Input::Message(command)) => Some(*command),
+                    Some(Input::Seek { position, relative }) if options.seek => {
+                        let mut reload = lively_models::LivelyReloadCmd::default();
+                        reload.extra.insert("Position".into(), json!(position));
+                        reload.extra.insert("Relative".into(), json!(relative));
+                        Some(IpcMessage::LivelyReloadCmd(reload))
+                    }
                     Some(Input::Seek { .. }) => continue,
                     None => None,
                 };
@@ -860,6 +868,7 @@ mod tests {
             executable: PathBuf::from("vlc.exe"),
             args: vec![],
             protocol: false,
+            seek: false,
             mixer_volume,
             window_kind: WallpaperType::video,
             timeout: Duration::from_secs(20),

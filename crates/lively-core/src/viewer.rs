@@ -450,6 +450,10 @@ impl Viewers {
             self.web.clone(),
         );
         players.native_sender = Some(self.native.clone());
+        players.prefer_native_player = state
+            .wallpapers
+            .as_ref()
+            .is_some_and(|wallpapers| wallpapers.prefer_native_player);
         let first = FIRST_ID + self.opened * IDS_PER_WINDOW;
         players.start_ids_at(first..first + IDS_PER_WINDOW);
         self.opened += 1;

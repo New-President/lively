@@ -61,6 +61,7 @@ pub fn launch(
                 info.arguments.as_deref().unwrap_or_default(),
             )?,
             protocol: false,
+            seek: false,
             mixer_volume: true,
             window_kind: info.kind,
             timeout,
@@ -86,6 +87,25 @@ pub fn launch(
                 crate::wallpapers::split_arguments(info.arguments.as_deref().unwrap_or_default())?;
             return Ok(Launch::Mpv(options, settings.wallpaper_scaling));
         }
+        Backend::Native => ProcessLaunch {
+            executable: executable(
+                "LIVELY_MEDIA_PLAYER",
+                lively_player_media::launch::PLAYER_EXE,
+            )?,
+            args: lively_player_media::launch::native_player_args(
+                file,
+                property,
+                settings.wallpaper_scaling,
+                settings.video_player_hw_accel,
+            ),
+            protocol: true,
+            seek: info.kind != WallpaperType::picture,
+            mixer_volume: false,
+            window_kind: info.kind,
+            timeout,
+            screenshot: Screenshot::Player,
+            windowless: true,
+        },
         Backend::Wmf => ProcessLaunch {
             executable: executable(
                 "LIVELY_MEDIA_PLAYER",
@@ -93,6 +113,7 @@ pub fn launch(
             )?,
             args: lively_player_media::launch::wmf_player_args(file, 0, settings.wallpaper_scaling),
             protocol: true,
+            seek: false,
             mixer_volume: false,
             window_kind: info.kind,
             timeout,
@@ -120,6 +141,7 @@ pub fn launch(
                     },
                 ),
                 protocol: true,
+                seek: false,
                 mixer_volume: false,
                 window_kind: info.kind,
                 timeout,
@@ -137,6 +159,7 @@ pub fn launch(
                 settings.video_player_hw_accel,
             ),
             protocol: false,
+            seek: false,
             mixer_volume: false,
             window_kind: info.kind,
             timeout,
