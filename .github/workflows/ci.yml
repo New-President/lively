@@ -5,6 +5,7 @@ on:
     branches: [lively-rs]
   pull_request:
     branches: [lively-rs]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
