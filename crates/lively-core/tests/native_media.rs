@@ -239,7 +239,7 @@ fn native_player_plays_and_closes_a_video_without_mpv() {
                 ("LIVELY_MEDIA_PLAYER", &player),
                 ("LIVELY_MPV", &data.temp.path().join("absent-mpv.exe")),
             ],
-            &["--player", "native"],
+            &[],
         )
         .await;
         core.set(&video, 1).await.unwrap();

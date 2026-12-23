@@ -18,6 +18,7 @@ pub mod layouts;
 #[cfg(windows)]
 mod message_window;
 #[cfg(windows)]
+pub mod mpv_download;
 pub mod native_factory;
 #[cfg(windows)]
 pub mod native_players;

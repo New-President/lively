@@ -58,30 +58,6 @@ function Unlock-Session {
     Request-Host 'unlock'
     $null = Wait-Cond 'the session to be unlocked' { -not [Session]::Locked() } -Seconds 20 -PollMs 20
 }
-# Ask mpv itself over its own pipe, as the core does.
-function Get-MpvProperty {
-    param([string]$Name)
-    # Listing the pipes fails now and then while others come and go.
-    $path = foreach ($try in 1..5) { try { [IO.Directory]::GetFiles('\\.\pipe\'); break } catch { Start-Sleep -Milliseconds 100 } }
-    $path = $path | Where-Object { $_ -like '*mpvsocket*' } | Select-Object -First 1
-    if (-not $path) { throw 'mpv has no pipe' }
-    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $path.Substring(9), [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
-    try {
-        $pipe.Connect(3000)
-        $bytes = [Text.Encoding]::UTF8.GetBytes("{`"command`":[`"get_property`",`"$Name`"],`"request_id`":77}`n")
-        $pipe.Write($bytes, 0, $bytes.Length); $pipe.Flush()
-        $reader = [IO.StreamReader]::new($pipe)
-        foreach ($i in 1..200) {
-            $line = $reader.ReadLineAsync()
-            if (-not $line.Wait(3000)) { break }
-            $answer = $line.Result | ConvertFrom-Json
-            # While a file loads mpv answers without a value: 'property unavailable'.
-            if ($answer.PSObject.Properties['request_id'] -and $answer.request_id -eq 77) { if ($answer.PSObject.Properties['data']) { return $answer.data }; return $null }
-        }
-        throw "mpv did not answer for $Name"
-    } finally { $pipe.Dispose() }
-}
-
 # The free part of each taskbar, primary first: 160 pixels in one row, and the same columns just above it.
 function Get-Bars {
     foreach ($bar in @([Guest]::FindWindowW('Shell_TrayWnd', $null)) + @([Guest]::TopLevel(0, 'Shell_SecondaryTrayWnd'))) {
@@ -259,46 +235,42 @@ try {
     Invoke-Check 'PAUSE-04' {
         $null = Start-Lively
         Invoke-Cli @('setwp', '--file', $clip)
-        $null = Wait-Cond 'mpv to play' { (Get-Process mpv -ErrorAction SilentlyContinue) -and (Get-MpvProperty 'pause') -eq $false -and (Get-MpvProperty 'time-pos') -gt 0 } -Seconds 40
+        $null = Wait-Cond 'the video to play' { (Get-Process Lively.Player.Media -ErrorAction SilentlyContinue) -and (Test-Playing) } -Seconds 40
         Start-Sleep -Seconds 2
-        if (Get-MpvProperty 'pause') { throw 'Paused although the session is not locked' }
+        if (-not (Test-Playing)) { throw 'Paused although the session is not locked' }
         Lock-Session
-        $null = Wait-Cond 'the player to pause' { Get-MpvProperty 'pause' } -Seconds 6
-        $first = Get-MpvProperty 'time-pos'; Start-Sleep -Seconds 2; $second = Get-MpvProperty 'time-pos'
-        if ($null -eq $first -or $null -eq $second) { throw 'mpv tells no position while the session is locked' }
-        if ($first -ne $second) { throw "The video ran on from $first to $second" }
+        $null = Wait-Cond 'the player to pause' { -not (Test-Playing) } -Seconds 8
+        $first = Get-Frame; Start-Sleep -Seconds 2
+        if ($first -ne (Get-Frame)) { throw 'The video ran on while the session was locked' }
         Unlock-Session
-        $null = Wait-Cond 'the player to go on' { (Get-MpvProperty 'pause') -eq $false } -Seconds 6
-        $third = Get-MpvProperty 'time-pos'
-        try { $null = Wait-Cond 'the position to change' { (Get-MpvProperty 'time-pos') -gt $third + 1 } -Seconds 10 } catch { throw "The video stands still at $third s after unlocking" }
-        "mpv reported pause=false before, pause=true and the same position ($second s) while locked, and pause=false with a moving picture after unlocking"
+        $null = Wait-Cond 'the player to go on' { Test-Playing } -Seconds 8
+        'The pictures of the player changed before, stayed the same for 2 s while locked, and changed again after unlocking'
     }
     Invoke-Check 'DESK-15' {
         $null = Start-Lively @{ IsRestartAfterLockscreen = $false }
         Invoke-Cli @('setwp', '--file', $clip)
-        $old = Wait-Cond 'mpv' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 40
+        $null = Wait-Cond 'the player' { Get-Process Lively.Player.Media -ErrorAction SilentlyContinue } -Seconds 40
         # Three times, because one slow start on a busy computer proves nothing.
         $delays = foreach ($round in 1..3) {
             # The core restarts a crashed player three times, after 1, 2 and 4 s. Then it is really gone.
             $kills = 0; $until = [DateTime]::Now.AddSeconds(50); $quiet = [Diagnostics.Stopwatch]::StartNew()
             while ($quiet.Elapsed.TotalSeconds -lt 9) {
-                $now = @(Get-Process mpv -ErrorAction SilentlyContinue)
+                $now = @(Get-Process Lively.Player.Media -ErrorAction SilentlyContinue)
                 if ($now) { Start-Sleep -Milliseconds 700; $now | Stop-Process -Force -ErrorAction SilentlyContinue; $kills++; $quiet.Restart() }
                 if ([DateTime]::Now -gt $until) { throw "The player still came back after $kills kills" }
                 Start-Sleep -Milliseconds 100
             }
             Lock-Session
             Start-Sleep -Seconds 3
-            if (Get-Process mpv -ErrorAction SilentlyContinue) { throw 'The player came back while the session was locked' }
+            if (Get-Process Lively.Player.Media -ErrorAction SilentlyContinue) { throw 'The player came back while the session was locked' }
             [Session]::Told = [DateTime]::MinValue
             Unlock-Session
             $open = [DateTime]::Now
-            $new = Wait-Cond 'the player to come back' { @(Get-Process mpv -ErrorAction SilentlyContinue)[0] } -Seconds 30 -PollMs 30
+            $new = Wait-Cond 'the player to come back' { @(Get-Process Lively.Player.Media -ErrorAction SilentlyContinue)[0] } -Seconds 30 -PollMs 30
             $start = $new.StartTime
             $told = Wait-Cond 'the message about unlocking' { if ([Session]::Told -ne [DateTime]::MinValue) { [Session]::Told } } -Seconds 10
             Write-Host "DESK-15 round $round`: ended $kills times, open $($open.ToString('HH:mm:ss.fff')), told $($told.ToString('HH:mm:ss.fff')), player $($start.ToString('HH:mm:ss.fff'))"
-            # mpv opens its pipe a moment after it has started.
-            $null = Wait-Cond 'the video to play' { try { (Get-MpvProperty 'time-pos') -gt 0 } catch { $false } } -Seconds 20
+            $null = Wait-Cond 'the video to play' { try { Test-Playing } catch { $false } } -Seconds 20
             [Math]::Round(($start - $told).TotalSeconds, 2)
         }
         if (@($delays | Where-Object { $_ -lt 0.6 -or $_ -gt 4 }).Count) { throw "It came back $($delays -join ', ') s after Windows reported the unlocking" }

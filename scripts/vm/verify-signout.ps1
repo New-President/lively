@@ -25,7 +25,7 @@ function Invoke-Admin {
     if ($p.ExitCode -ne 0) { throw "'$Code' ended with $($p.ExitCode)" }
 }
 # The rounds still to do: the default player, then Windows Media Foundation, which PLAY-13 names.
-$rounds = @(@{ Name = 'mpv'; Setting = 5; Process = 'mpv' }, @{ Name = 'wmf'; Setting = 0; Process = 'Lively.Player.Media' })
+$rounds = @(@{ Name = 'own'; Setting = 5; Process = 'Lively.Player.Media' }, @{ Name = 'wmf'; Setting = 0; Process = 'Lively.Player.Media' })
 
 function Start-Round {
     param([int]$Index)

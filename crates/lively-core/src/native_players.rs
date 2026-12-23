@@ -3,8 +3,9 @@
 //!
 //! Every actor ends with exactly one `{"id","closed":true}` once its process tree is gone. A
 //! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
-use crate::{child::Windowless, player_host::Job, session_end};
+use crate::{child::Windowless, mpv_download, player_host::Job, session_end};
 use lively_models::{IpcMessage, LivelyCloseCmd};
+use lively_player_media::launch::HDR_BY_MPV;
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
 use lively_sysinfo::mixer::ProgramVolume;
 use serde_json::{Value, json};
@@ -63,8 +64,10 @@ pub struct ProcessLaunch {
 
 #[derive(Clone, Debug)]
 pub struct NativePolicy {
+    /// mpv for this wallpaper, which may have to be fetched first.
     pub(crate) fallback: Option<Box<MpvOptions>>,
     pub(crate) scaler: lively_models::WallpaperScaler,
+    /// What only mpv can do for this wallpaper.
     pub(crate) skipped: Vec<String>,
 }
 
@@ -106,6 +109,8 @@ enum End {
     Crashed(String),
     /// It reported that it cannot show this wallpaper.
     LoadFailed(String),
+    /// mpv has been fetched and takes over.
+    MpvArrived,
 }
 
 fn message(emit: &Emit, id: &str, value: Value) {
@@ -292,21 +297,52 @@ async fn run(
     emit: &Emit,
     session: &session_end::Watch,
 ) -> Option<String> {
+    let mut arrival = None;
     if let Launch::Process(options) = &launch
         && let Some(native) = &options.native
         && !native.skipped.is_empty()
     {
-        tracing::warn!(
+        tracing::info!(
             wallpaper = id,
-            "mpv is unavailable. The native player cannot apply {}.",
+            "Only mpv can apply {}.",
             native.skipped.join(", ")
         );
+        arrival = native
+            .fallback
+            .as_ref()
+            .map(|mpv| mpv_download::fetch(mpv.executable.clone(), mpv_download::PATIENT));
     }
     let mut restarts = 0;
     loop {
+        // Nothing else can show this one.
+        if let Launch::Mpv(options, _) = &launch
+            && !options.executable.is_file()
+        {
+            let fetched = mpv_download::fetch(options.executable.clone(), &[]);
+            tokio::pin!(fetched);
+            loop {
+                tokio::select! {
+                    result = &mut fetched => match result {
+                        Ok(()) => break,
+                        Err(failure) => {
+                            error(emit, id, format!("PluginNotFound: mpv: {failure:#}"));
+                            (emit)(json!({"id":id,"gave_up":true}));
+                            return None;
+                        }
+                    },
+                    input = inbox.recv() => match input {
+                        None => return None,
+                        Some(input) if is_close(&input) => return None,
+                        Some(input) => refuse(emit, id, &input, "player is starting"),
+                    },
+                }
+            }
+        }
         let started = Instant::now();
         let end = match &launch {
-            Launch::Process(options) => process(id, options, &mut inbox, emit, session).await,
+            Launch::Process(options) => {
+                process(id, options, &mut inbox, emit, session, &mut arrival).await
+            }
             Launch::Mpv(options, scaler) => mpv(id, options, *scaler, &mut inbox, emit).await,
         };
         // Errors from the helpers come after their process and job guards have been dropped.
@@ -320,17 +356,42 @@ async fn run(
         if let End::LoadFailed(reason) = &end
             && let Launch::Process(options) = &mut launch
             && let Some(native) = &mut options.native
-            && let Some(fallback) = native.fallback.take()
+            && let Some(fallback) = &native.fallback
         {
+            // A video in HDR is left to mpv. Until mpv is here, it is shown without HDR.
+            if !fallback.executable.is_file()
+                && let Some(at) = options.args.iter().position(|arg| arg == HDR_BY_MPV)
+            {
+                options.args.remove(at);
+                arrival = Some(mpv_download::fetch(
+                    fallback.executable.clone(),
+                    mpv_download::PATIENT,
+                ));
+                continue;
+            }
             tracing::info!(
                 wallpaper = id,
                 "Starting mpv after the native player could not load the wallpaper. {reason}"
             );
-            launch = Launch::Mpv(*fallback, native.scaler);
+            launch = Launch::Mpv(*fallback.clone(), native.scaler);
+            arrival = None;
+            continue;
+        }
+        if matches!(end, End::MpvArrived)
+            && let Launch::Process(options) = &launch
+            && let Some(native) = &options.native
+            && let Some(mpv) = &native.fallback
+        {
+            if close_requested(&mut inbox, emit, id) {
+                return None;
+            }
+            // Volume and pause are applied again when mpv has loaded.
+            (emit)(json!({"id":id,"instance_exit":true}));
+            launch = Launch::Mpv(*mpv.clone(), native.scaler);
             continue;
         }
         let reason = match end {
-            End::Closed => return None,
+            End::Closed | End::MpvArrived => return None,
             End::Faulted(fault) => {
                 error(emit, id, &fault);
                 return Some(fault);
@@ -471,6 +532,7 @@ async fn process(
     inbox: &mut mpsc::UnboundedReceiver<Input>,
     emit: &Emit,
     session: &session_end::Watch,
+    arrival: &mut Option<mpv_download::Arrival>,
 ) -> anyhow::Result<End> {
     anyhow::ensure!(
         options.executable.is_file(),
@@ -575,6 +637,19 @@ async fn process(
             }
             Some(()) = sessions.recv() => {
                 let _ = mixer.apply();
+            }
+            result = async {
+                match arrival.as_mut() {
+                    Some(arrival) => arrival.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                *arrival = None;
+                match result {
+                    Ok(()) => break End::MpvArrived,
+                    // The next start of the wallpaper tries again.
+                    Err(failure) => tracing::warn!(wallpaper = id, "mpv: {failure:#}"),
+                }
             }
             line = async {
                 match output.as_mut() {

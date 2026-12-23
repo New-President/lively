@@ -351,13 +351,13 @@ fn table() -> Vec<Spec> {
                 ("TextKeyboard.Content", json!(2)),
             ],
         ),
-        // Index 1, 3 and 4 are hidden upstream; the values are the enum's.
+        // Index 1, 3 and 4 are hidden upstream; the values are the enum's. Upstream's 5 is mpv.
         (
             "VideoPlayer",
             vec![
+                ("Lively", json!(5)),
                 ("wmf", json!(0)),
                 ("libVlc", json!(2)),
-                ("mpv", json!(5)),
                 ("vlc", json!(6)),
             ],
         ),

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 /// Which player programs this installation has.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Installed {
+    /// Lively's own player or mpv: either plays what the settings call mpv.
     pub mpv: bool,
     /// The native media player, which plays both WMF and LibVLC wallpapers.
     pub media: bool,
@@ -28,12 +29,13 @@ impl Installed {
                 .map_or_else(|| directory.join(relative), PathBuf::from)
                 .is_file()
         };
+        let media = found(
+            "LIVELY_MEDIA_PLAYER",
+            lively_player_media::launch::PLAYER_EXE,
+        );
         Self {
-            mpv: found("LIVELY_MPV", "plugins/mpv/mpv.exe"),
-            media: found(
-                "LIVELY_MEDIA_PLAYER",
-                lively_player_media::launch::PLAYER_EXE,
-            ),
+            mpv: media || crate::mpv_download::available(),
+            media,
             libvlc: crate::native_factory::libvlc_dir().is_some(),
             vlc: found("LIVELY_VLC", constants::player_paths::VLC),
         }

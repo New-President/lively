@@ -14,7 +14,7 @@ Lively Wallpaper (`lively-rs`) is a Windows x64 Rust rewrite of Lively Wallpaper
 
 ## Features
 
-- **Wallpaper types:** Video, GIF, pictures (Media Foundation, mpv, Windows desktop picture API, optional VLC/libVLC), HTML/WebGL/WebAudio pages, URLs, YouTube and Shadertoy embeds, and apps or games (Unity, Godot, BizHawk).
+- **Wallpaper types:** Video, GIF, pictures (Lively's own player, Media Foundation, the Windows desktop picture API, mpv downloaded when a wallpaper needs it, optional VLC/libVLC), HTML/WebGL/WebAudio pages, URLs, YouTube and Shadertoy embeds, and apps or games (Unity, Godot, BizHawk).
 - **Playback and displays:** Multi-monitor Per Display, Span, and Duplicate layouts; pause rules for fullscreen apps, per-app rules, battery, power saver, and Remote Desktop; screensaver stub; CPU depth-map wallpapers; animated WebP to H.264 `.mp4` conversion; hardware, audio, and now-playing feeds when a wallpaper subscribes.
 - **Built-in wallpapers and gallery:** Three small wallpapers ship in the installer (`0.zip`) and the rest download on first start. Upstream's gallery server no longer resolves, so the gallery is empty in both builds.
 - **Upstream compatibility:** Reads and writes upstream config files, layouts, and `.zip` packages while preserving unknown JSON fields, and supports upstream `Livelycu.exe` commands and wallpaper JavaScript callbacks.

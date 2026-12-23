@@ -1,4 +1,6 @@
 //! Player selection follows WallpaperPluginFactory; no deprecated player silently falls back.
+//! Where upstream's settings say mpv, Lively's own player starts; `native_factory` hands the few
+//! files that need mpv on to it.
 use lively_models::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -29,7 +31,7 @@ pub fn select(
         WallpaperType::video => match settings.video_player {
             LivelyMediaPlayer::wmf => Backend::Wmf,
             LivelyMediaPlayer::libvlcExt => Backend::LibVlc,
-            LivelyMediaPlayer::mpv => Backend::Mpv,
+            LivelyMediaPlayer::mpv => Backend::Native,
             LivelyMediaPlayer::vlc => Backend::Vlc,
             LivelyMediaPlayer::libmpv
             | LivelyMediaPlayer::libmpvExt
@@ -39,7 +41,7 @@ pub fn select(
             _ => anyhow::bail!("PluginNotFound: unsupported video player"),
         },
         WallpaperType::gif => match settings.gif_player {
-            LivelyGifPlayer::mpv => Backend::Mpv,
+            LivelyGifPlayer::mpv => Backend::Native,
             LivelyGifPlayer::libvlcExt => Backend::LibVlc,
             LivelyGifPlayer::libmpvExt => {
                 anyhow::bail!("DeprecatedPlayer: selected GIF player is deprecated")
@@ -47,7 +49,7 @@ pub fn select(
             _ => anyhow::bail!("PluginNotFound: selected GIF player is unavailable"),
         },
         WallpaperType::picture => match settings.picture_player {
-            LivelyPicturePlayer::mpv => Backend::Mpv,
+            LivelyPicturePlayer::mpv => Backend::Native,
             LivelyPicturePlayer::wmf => Backend::Wmf,
             LivelyPicturePlayer::winApi => {
                 if no_desktop {
@@ -135,7 +137,7 @@ mod tests {
         for (player, backend) in [
             (LivelyMediaPlayer::wmf, Backend::Wmf),
             (LivelyMediaPlayer::libvlcExt, Backend::LibVlc),
-            (LivelyMediaPlayer::mpv, Backend::Mpv),
+            (LivelyMediaPlayer::mpv, Backend::Native),
             (LivelyMediaPlayer::vlc, Backend::Vlc),
         ] {
             assert_eq!(video(player), Ok(backend), "{player:?}");
@@ -155,7 +157,7 @@ mod tests {
                 true,
             )
         };
-        assert_eq!(gif(LivelyGifPlayer::mpv), Ok(Backend::Mpv));
+        assert_eq!(gif(LivelyGifPlayer::mpv), Ok(Backend::Native));
         assert_eq!(gif(LivelyGifPlayer::libvlcExt), Ok(Backend::LibVlc));
         assert!(
             gif(LivelyGifPlayer::libmpvExt)
@@ -174,7 +176,7 @@ mod tests {
                 no_desktop,
             )
         };
-        assert_eq!(picture(LivelyPicturePlayer::mpv, false), Ok(Backend::Mpv));
+        assert_eq!(picture(LivelyPicturePlayer::mpv, false), Ok(Backend::Native));
         assert_eq!(picture(LivelyPicturePlayer::wmf, false), Ok(Backend::Wmf));
         assert_eq!(
             picture(LivelyPicturePlayer::winApi, false),
@@ -203,7 +205,10 @@ mod tests {
             WallpaperType::gif,
             WallpaperType::picture,
         ] {
-            assert_eq!(select(kind, &settings, false, true).unwrap(), Backend::Mpv);
+            assert_eq!(
+                select(kind, &settings, false, true).unwrap(),
+                Backend::Native
+            );
         }
         for kind in [
             WallpaperType::app,
