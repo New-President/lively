@@ -33,11 +33,11 @@ interface ISessions { int Count(out int n); int Get(int i, [MarshalAs(UnmanagedT
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")]
 interface IControl { int State(out int s); int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int Pid(out uint p); }
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8")]
-interface IVolume { int Set(float v, ref Guid c); int Get(out float v); int SetMute(bool m, ref Guid c); int GetMute(out bool m); }
+interface IVolume { int Set(float v, ref Guid c); int Get(out float v); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid c); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")]
 interface IMeter { int Peak(out float p); }
 [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
-interface IEndpoint { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int SetMute(bool m, ref Guid c); }
+interface IEndpoint { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid c); }
 public class Session { public uint Pid; public float Volume, Peak; public bool Mute; public int State; }
 public static class Audio {
     static object Open(string id) {
