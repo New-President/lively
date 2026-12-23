@@ -5,7 +5,8 @@ Runs one check script inside the disposable test VM and brings its results back.
 Reverts the VM to its snapshot, starts it, copies the input files, runs the script in the guest's
 desktop session, copies the results out and stops the VM. The host's desktop and apps are not used.
 While the script runs, it can ask the host for what no program in the guest can do: unlock the
-session, sign in, or take a picture of the lock screen (Request-Host in guest-common.ps1).
+session, sign in, resume after a guest reboot, or take a picture of the lock screen
+(Request-Host in guest-common.ps1).
 .EXAMPLE
 pwsh -File scripts/vm/run-guest.ps1 -Vmx D:\vm\win10\win10.vmx -Script verify-win10.ps1 -Files lively_installer.exe,sandbox_rpc.exe,sample.mp4 -OutputDirectory .runs/win10
 #>
@@ -51,6 +52,18 @@ function Send-SignIn {
 }
 $tool = 'C:\Program Files\VMware\VMware Tools\rpctool.exe'
 $powershell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+function Start-GuestScript {
+    $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-noWait', '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1'
+}
+function Wait-GuestDesktop {
+    param([string]$Failure)
+    $desktopDeadline = [DateTime]::UtcNow.AddMinutes(6)
+    while (-not ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe')) {
+        if ([DateTime]::UtcNow -gt $desktopDeadline) { throw $Failure }
+        Start-Sleep -Seconds 5
+    }
+    Start-Sleep -Seconds 15
+}
 try {
     if (-not $Reuse) {
         $null = Invoke-Vmrun revertToSnapshot, $Vmx, $Snapshot
@@ -66,12 +79,7 @@ try {
         $config + 'sata0:2.present = "TRUE"', 'sata0:2.deviceType = "cdrom-image"', "sata0:2.fileName = `"$OutputDirectory\inputs.iso`"" | Set-Content -LiteralPath $Vmx -Encoding utf8NoBOM
         $null = Invoke-Vmrun start, $Vmx, nogui
         # Interactive programs need the desktop session, which exists once Explorer runs.
-        $deadline = [DateTime]::UtcNow.AddMinutes(6)
-        while (-not ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe')) {
-            if ([DateTime]::UtcNow -gt $deadline) { throw 'The guest did not reach its desktop' }
-            Start-Sleep -Seconds 5
-        }
-        Start-Sleep -Seconds 15
+        Wait-GuestDesktop 'The guest did not reach its desktop'
         foreach ($directory in 'C:\in', 'C:\out') { $null = Invoke-Vmrun createDirectoryInGuest, $Vmx, $directory -AllowFailure }
     } else {
         foreach ($name in $Script, 'guest-common.ps1') { $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, (Join-Path $PSScriptRoot $name), "C:\in\$name" }
@@ -84,11 +92,12 @@ try {
     $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, $launcher.FullName, 'C:\in\run.ps1'
     Remove-Item -LiteralPath $launcher
     foreach ($name in 'lively.request', 'lively.reply') { $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, $name, '-' }
-    $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-noWait', '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1'
+    Start-GuestScript
     # The guest writes "<number> <what> [<detail>]" and waits until the number comes back.
     $deadline = [DateTime]::UtcNow.AddMinutes($Minutes)
     $answered = '-'
-    while ($true) {
+    $rebooted = $false
+    :guestRequests while ($true) {
         $request = "$(Invoke-Vmrun readVariable, $Vmx, guestVar, lively.request)".Trim()
         if ($request -eq '0 done') { break }
         if ($request -and $request -ne $answered) {
@@ -106,6 +115,23 @@ try {
                     }
                     Start-Sleep -Seconds 10
                     Send-SignIn
+                }
+                'reboot' {
+                    if ($rebooted) { throw 'The guest requested a second reboot' }
+                    $rebooted = $true
+                    # The guest schedules shutdown after the reply and leaves resume.txt with its boot time.
+                    $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.reply, $number
+                    $gone = [DateTime]::UtcNow.AddMinutes(2)
+                    while ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe') {
+                        if ("$(Invoke-Vmrun readVariable, $Vmx, guestVar, lively.request -AllowFailure)".Trim() -eq '0 done') { break guestRequests }
+                        if ([DateTime]::UtcNow -gt $gone) { throw 'The guest did not leave its desktop for reboot' }
+                        Start-Sleep -Seconds 2
+                    }
+                    Wait-GuestDesktop 'The guest did not return to its desktop after reboot'
+                    $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.request, '-'
+                    Start-GuestScript
+                    $answered = $request
+                    continue guestRequests
                 }
                 'picture' { $null = Invoke-Vmrun captureScreen, $Vmx, (Join-Path $OutputDirectory "$detail.png") -AllowFailure }
                 default { throw "The guest asks for '$request'" }

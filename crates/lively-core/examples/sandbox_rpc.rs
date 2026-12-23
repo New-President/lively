@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         anyhow::bail!(
-            "usage: sandbox_rpc <get-settings|set-tray|set-language|set-theme|preview|set-wallpaper> [arg]"
+            "usage: sandbox_rpc <get-settings|set-tray|set-language|set-theme|set-visualizer-device|preview|set-wallpaper> [arg]"
         );
     }
     let pipe = lively_ipc::default_pipe_name()?;
@@ -41,6 +41,12 @@ fn main() -> anyhow::Result<()> {
                 let mut client = lively_ipc::UserSettingsClient::new(ch);
                 let mut s = client.get_settings(()).await?.into_inner();
                 s.language = val;
+                client.set_settings(s).await?;
+            }
+            "set-visualizer-device" => {
+                let mut client = lively_ipc::UserSettingsClient::new(ch);
+                let mut s = client.get_settings(()).await?.into_inner();
+                s.visualizer_audio_device_id = args.get(1).cloned().unwrap_or_default();
                 client.set_settings(s).await?;
             }
             "set-number" => {
