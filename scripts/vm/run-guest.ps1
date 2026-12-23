@@ -130,7 +130,7 @@ try {
                     Wait-GuestDesktop 'The guest did not return to its desktop after reboot'
                     $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.request, '-'
                     Start-GuestScript
-                    $answered = $request
+                    $answered = '-'
                     continue guestRequests
                 }
                 'picture' { $null = Invoke-Vmrun captureScreen, $Vmx, (Join-Path $OutputDirectory "$detail.png") -AllowFailure }
