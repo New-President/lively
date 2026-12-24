@@ -199,7 +199,10 @@ struct Frames {
 
 impl Pictures for Frames {
     fn next(&mut self) -> Result<Option<Picture>> {
-        let mut found = self.reader.next()?;
+        let mut found = match self.reader.next() {
+            Err(error) if self.path.is_none() => return Err(error),
+            found => found.unwrap_or(None),
+        };
         let mut texture = found.and_then(|_| self.reader.texture());
         if let Some(path) = self.path.take()
             && texture.is_none()
@@ -304,8 +307,6 @@ fn stream(info: &Info) -> Stream {
 /// A file FFmpeg reads and decodes.
 pub struct Foreign {
     path: CString,
-    /// The graphics card may decode the pictures.
-    hardware: bool,
     device: Mutex<Option<ID3D11Device>>,
     kind: Stream,
     /// What was opened to look at the file. It becomes the first reader.
@@ -313,14 +314,12 @@ pub struct Foreign {
 }
 
 impl Foreign {
-    pub fn open(path: &str, device: &ID3D11Device, hardware: bool) -> Result<Self> {
+    pub fn open(path: &str, device: Option<&ID3D11Device>) -> Result<Self> {
         let path = CString::new(path).map_err(|_| E_INVALIDARG)?;
-        let device = hardware.then(|| device.clone());
-        let first = Reader::open(&path, false, device.as_ref())?;
+        let first = Reader::open(&path, false, device)?;
         Ok(Self {
             path,
-            hardware,
-            device: Mutex::new(device),
+            device: Mutex::new(device.cloned()),
             kind: stream(&first.info),
             first: Mutex::new(Some(first)),
         })
@@ -356,7 +355,7 @@ impl Media for Foreign {
     }
 
     fn device(&self, device: Option<&ID3D11Device>) -> Result<()> {
-        *self.device.lock().unwrap() = device.filter(|_| self.hardware).cloned();
+        *self.device.lock().unwrap() = device.cloned();
         Ok(())
     }
 }

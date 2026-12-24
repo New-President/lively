@@ -17,8 +17,6 @@ use windows::core::{GUID, HSTRING, Interface, Result};
 pub struct Native {
     path: HSTRING,
     kind: Stream,
-    /// The graphics card may decode the pictures.
-    hardware: bool,
     manager: Mutex<Option<IMFDXGIDeviceManager>>,
 }
 // SAFETY: the manager is made for use from any thread.
@@ -84,11 +82,11 @@ fn stream(kind: &IMFMediaType, format: Format) -> Stream {
 }
 
 impl Native {
-    pub fn open(path: &str, device: &ID3D11Device, hardware: bool) -> Result<Self> {
+    pub fn open(path: &str, device: Option<&ID3D11Device>) -> Result<Self> {
         start()?;
-        let manager = hardware.then(|| share(device)).transpose()?;
+        let manager = device.and_then(|device| share(device).ok());
         let path = HSTRING::from(path);
-        let track = Track::new(&path, true, manager.as_ref())?;
+        let track = Track::for_pictures(&path, manager.as_ref())?;
         // SAFETY: queries on a live reader.
         let (kind, duration) = unsafe {
             let kind = track.reader.GetNativeMediaType(track.number, 0)?;
@@ -101,7 +99,6 @@ impl Native {
         Ok(Self {
             path,
             kind: Stream { duration, ..kind },
-            hardware,
             manager: Mutex::new(manager),
         })
     }
@@ -126,15 +123,14 @@ impl Media for Native {
     fn pictures(&self) -> Result<Box<dyn Pictures>> {
         start()?;
         let manager = self.manager.lock().unwrap().clone();
-        Ok(Box::new(Track::new(&self.path, true, manager.as_ref())?))
+        Ok(Box::new(Track::for_pictures(&self.path, manager.as_ref())?))
     }
     fn sound(&self) -> Result<Box<dyn Samples>> {
         start()?;
         Ok(Box::new(Track::new(&self.path, false, None)?))
     }
     fn device(&self, device: Option<&ID3D11Device>) -> Result<()> {
-        let device = device.filter(|_| self.hardware);
-        *self.manager.lock().unwrap() = device.map(share).transpose()?;
+        *self.manager.lock().unwrap() = device.and_then(|device| share(device).ok());
         Ok(())
     }
 }
@@ -150,12 +146,19 @@ struct Track {
     rate: (u32, usize),
     /// A WebM file without an index cannot, and its source never returns from a try.
     can_seek: bool,
+    /// The decoder has given something.
+    works: bool,
     memory: Vec<u8>,
 }
 // SAFETY: the reader is made for use from any thread.
 unsafe impl Send for Track {}
 
-fn reader(path: &HSTRING, manager: Option<&IMFDXGIDeviceManager>) -> Result<IMFSourceReader> {
+/// `converts` lets it change colours, which costs time but is needed for uncompressed ones.
+fn reader(
+    path: &HSTRING,
+    manager: Option<&IMFDXGIDeviceManager>,
+    converts: bool,
+) -> Result<IMFSourceReader> {
     // SAFETY: plain object creation. A byte stream keeps '#' and '%' in file names as they are.
     unsafe {
         let stream = MFCreateFile(
@@ -169,18 +172,43 @@ fn reader(path: &HSTRING, manager: Option<&IMFDXGIDeviceManager>) -> Result<IMFS
             attributes.SetString(&MF_BYTESTREAM_ORIGIN_NAME, path)?;
         }
         let mut attributes = None;
-        MFCreateAttributes(&mut attributes, 1)?;
+        MFCreateAttributes(&mut attributes, 2)?;
         let attributes = attributes.ok_or(E_POINTER)?;
         if let Some(manager) = manager {
             attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, manager)?;
+        }
+        if converts {
+            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         }
         MFCreateSourceReaderFromByteStream(&stream, &attributes)
     }
 }
 
 impl Track {
+    /// In memory if the reader does not take the graphics card.
+    fn for_pictures(path: &HSTRING, manager: Option<&IMFDXGIDeviceManager>) -> Result<Self> {
+        let error = match Self::new(path, true, manager) {
+            Ok(track) => return Ok(track),
+            Err(error) => error,
+        };
+        let without = manager.map(|_| Self::new(path, true, None));
+        without
+            .and_then(Result::ok)
+            .or_else(|| Self::with(path, true, None, true).ok())
+            .ok_or(error)
+    }
+
     fn new(path: &HSTRING, picture: bool, manager: Option<&IMFDXGIDeviceManager>) -> Result<Self> {
-        let reader = reader(path, manager)?;
+        Self::with(path, picture, manager, false)
+    }
+
+    fn with(
+        path: &HSTRING,
+        picture: bool,
+        manager: Option<&IMFDXGIDeviceManager>,
+        converts: bool,
+    ) -> Result<Self> {
+        let reader = reader(path, manager, converts)?;
         let wanted = if picture {
             MFMediaType_Video
         } else {
@@ -207,7 +235,10 @@ impl Track {
             };
             let mut format = Format::Nv12;
             let mut rate = (0, 0);
-            if picture {
+            if converts {
+                decode(&MFVideoFormat_RGB32)?;
+                format = Format::Bgra;
+            } else if picture {
                 // A decoder offers the first only for more than 8 bits.
                 if decode(&MFVideoFormat_P010).is_ok() {
                     format = Format::P010;
@@ -238,6 +269,7 @@ impl Track {
                 format,
                 rate,
                 can_seek,
+                works: false,
                 memory: Vec::new(),
             })
         }
@@ -272,7 +304,8 @@ impl Track {
             };
         }
         // Whoever asked leaves out what comes before.
-        *self = Self::new(&self.path, self.picture, self.manager.as_ref())?;
+        let converts = self.format == Format::Bgra;
+        *self = Self::with(&self.path, self.picture, self.manager.as_ref(), converts)?;
         Ok(())
     }
 
@@ -291,7 +324,16 @@ impl Track {
 
 impl Pictures for Track {
     fn next(&mut self) -> Result<Option<Picture>> {
-        let Some(sample) = self.sample()? else {
+        let sample = match self.sample() {
+            // Some decoders refuse the graphics card only now.
+            Err(_) if !self.works && self.manager.is_some() => {
+                *self = Self::new(&self.path, true, None)?;
+                self.sample()?
+            }
+            sample => sample?,
+        };
+        self.works = true;
+        let Some(sample) = sample else {
             return Ok(None);
         };
         // SAFETY: queries on live objects; the texture comes with a reference of its own.
@@ -310,13 +352,21 @@ impl Pictures for Track {
                 // Only the decoded pictures tell the real size of their memory.
                 let kind = self.reader.GetCurrentMediaType(self.number)?;
                 let (width, _) = numbers(kind.GetUINT64(&MF_MT_FRAME_SIZE));
-                let bytes = if self.format == Format::P010 { 2 } else { 1 };
+                let bytes = match self.format {
+                    Format::Nv12 => 1,
+                    Format::P010 => 2,
+                    Format::Bgra => 4,
+                };
                 let stride = kind
                     .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                     .unwrap_or((width * bytes) as u32) as usize;
+                let rows = self.memory.len() / stride.max(1);
                 Pixels::Memory {
                     stride,
-                    rows: self.memory.len() * 2 / 3 / stride.max(1),
+                    rows: match self.format {
+                        Format::Bgra => rows,
+                        _ => rows * 2 / 3,
+                    },
                 }
             };
             Ok(Some(Picture {

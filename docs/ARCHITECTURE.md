@@ -187,7 +187,10 @@ Lively's own player (`src/native/`):
 
 - **Reading:** `lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) reads
   the file and decodes on the graphics card if that knows the format. Without the DLL, Windows'
-  own decoders do it.
+  own decoders do it. If the card has no decoders at all, as in a virtual machine, or a decoder
+  refuses the card, pictures are decoded in memory and drawn by the shader. With
+  `LIVELY_PLAYER_GRAPHICS=software` the player leaves the graphics card alone; the tests use that
+  as such a card.
 - **Picture:** one thread decodes a picture, sleeps until it is due and copies it into a swap
   chain of the same YUV format. The desktop compositor converts and scales it. Only what the
   compositor cannot do is drawn first, by one shader (`filter.hlsl`): the colour properties, HDR,

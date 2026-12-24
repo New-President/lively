@@ -60,13 +60,19 @@ const SCREENSHOT_WIDTH: i32 = 1920;
 fn device(video: bool) -> Result<ID3D11Device> {
     // Without helper threads of the driver, which only take part in drawing with many calls.
     let quiet = D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
-    let hardware = (
-        D3D_DRIVER_TYPE_HARDWARE,
-        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | quiet,
-    );
-    let software = (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0));
+    let ways = [
+        (
+            D3D_DRIVER_TYPE_HARDWARE,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | quiet,
+        ),
+        // Some cards draw but cannot decode, as those of virtual machines.
+        (D3D_DRIVER_TYPE_HARDWARE, quiet),
+        (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0)),
+    ];
+    // To test and to rule out a graphics driver.
+    let video = video && std::env::var_os("LIVELY_PLAYER_GRAPHICS").is_none_or(|v| v != "software");
     let mut last = Error::empty();
-    for (driver, flags) in [hardware, software] {
+    for (driver, flags) in ways {
         if !video && driver == D3D_DRIVER_TYPE_HARDWARE {
             continue;
         }
@@ -728,4 +734,16 @@ pub fn run(options: NativeArgs) -> ! {
     }
     lively_common::platform::orphan::finish();
     leave(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::windows::Win32::Graphics::Direct3D11::ID3D11VideoDevice;
+
+    /// So the tests with `LIVELY_PLAYER_GRAPHICS=software` stand for a card that cannot decode.
+    #[test]
+    fn the_software_device_has_no_decoders() {
+        assert!(device(false).unwrap().cast::<ID3D11VideoDevice>().is_err());
+    }
 }

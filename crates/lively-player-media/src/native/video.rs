@@ -96,15 +96,13 @@ impl Video {
             look,
             card: None,
             reader: None,
+            hardware,
             base: 0,
         };
         std::thread::Builder::new()
             .name("video".into())
             .spawn(move || {
-                if let Err(error) = player
-                    .open(&path, hardware)
-                    .and_then(|file| player.run(&file))
-                {
+                if let Err(error) = player.open(&path).and_then(|file| player.run(&file)) {
                     events.push(Event::Video(VideoEvent::Failed(error.code().0)));
                 }
             })
@@ -202,6 +200,8 @@ struct Player {
     /// Missing while the video rests, as is the reader.
     card: Option<Card>,
     reader: Option<Reader>,
+    /// The graphics card may decode.
+    hardware: bool,
     /// Where the current round starts on the endless line.
     base: i64,
 }
@@ -219,17 +219,18 @@ impl Player {
     }
 
     /// FFmpeg reads the file, or Windows where its library is missing.
-    fn open(&mut self, path: &str, hardware: bool) -> Result<Arc<Timeline>> {
+    fn open(&mut self, path: &str) -> Result<Arc<Timeline>> {
         let card = Card::new()?;
+        let decoder = card.decoder().filter(|_| self.hardware);
         let open = |media: Box<dyn Media>| {
             let timeline = Timeline::new(media);
             let reader = timeline.pictures()?;
             Ok((timeline, reader))
         };
-        let (timeline, reader) = Foreign::open(path, &card.device, hardware)
+        let (timeline, reader) = Foreign::open(path, decoder)
             .and_then(|media| open(Box::new(media)))
             .or_else(|error| {
-                Native::open(path, &card.device, hardware)
+                Native::open(path, decoder)
                     .and_then(|media| open(Box::new(media)))
                     // The first error tells more, unless it is about the library.
                     .map_err(|other| if Foreign::is_there() { error } else { other })
@@ -362,7 +363,7 @@ impl Player {
         let first = self.shown.lock().unwrap().is_none();
         if self.card.is_none() {
             let card = Card::new()?;
-            timeline.device(Some(&card.device))?;
+            timeline.device(card.decoder().filter(|_| self.hardware))?;
             self.card = Some(card);
             self.still.lock().unwrap().take();
         }
@@ -452,6 +453,12 @@ impl Card {
             chain: None,
             draws: false,
         })
+    }
+
+    /// For decoders, if the card has any. Without them the pictures come in memory.
+    fn decoder(&self) -> Option<&ID3D11Device> {
+        let has_any = self.device.cast::<ID3D11VideoDevice>().is_ok();
+        has_any.then_some(&self.device)
     }
 
     /// The picture on the screen as a normal screen shows it.

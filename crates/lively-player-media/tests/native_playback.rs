@@ -577,6 +577,83 @@ fn a_long_pause_gives_the_decoder_back() {
     player.close();
 }
 
+/// Plays, pauses until the video is closed, writes a screenshot and goes on, on a device without
+/// decoders. `is_right` tells whether the middle of a picture has the colours of the file.
+fn without_decoders(media: &Media, path: &Path, is_right: impl Fn([u8; 3]) -> bool) {
+    use lively_models::WallpaperScaler;
+    use lively_player_media::picture;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+    let software = [("LIVELY_PLAYER_GRAPHICS", "software")];
+    let mut player = Player::spawn_with(path, &["--stretch", "1"], &software);
+    assert!(player.process.loaded(), "{:?}", player.process.seen);
+    let middle = |player: &Player| player.pixel(320, 180);
+    player.until(320, 180, &is_right);
+    let mut seen = Vec::new();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        let pixel = middle(&player);
+        assert!(is_right(pixel), "{pixel:?}");
+        if !seen.contains(&pixel) {
+            seen.push(pixel);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(seen.len() > 3, "{seen:?}");
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(300));
+    let paused = middle(&player);
+    let shot = |player: &mut Player| {
+        let target = media.path("shot.jpg");
+        assert!(player.screenshot(&target));
+        // SAFETY: for the decoder of pictures; it stays for the rest of this thread.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let shot = picture::render(&target, WallpaperScaler::fill, (3, 3), [0; 3]).unwrap();
+        let at = 4 * 4;
+        let pixel = [shot.pixels[at + 2], shot.pixels[at + 1], shot.pixels[at]];
+        assert!(near(pixel, paused, 5), "{pixel:?}, not {paused:?}");
+    };
+    shot(&mut player);
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(near(middle(&player), paused, 1), "{paused:?} did not stay");
+    shot(&mut player);
+    player.send(suspend(false));
+    let next = player.until(320, 180, |p| !near(p, paused, 3));
+    assert!(is_right(next) && !near(next, paused, 3), "{next:?}");
+    player.close();
+}
+
+#[test]
+fn a_card_without_decoders_plays_h264() {
+    let media = Media::new();
+    let path = media.video(60, Pattern::Ring);
+    let grey = |p: [u8; 3]| p[0] > 24 && near(p, [p[0]; 3], 3);
+    without_decoders(&media, &path, grey);
+}
+
+/// The clip of `New-Clip` in `scripts/vm/guest-common.ps1`, only with its colours changing faster.
+#[test]
+fn a_card_without_decoders_plays_plain_colours() {
+    let media = Media::new();
+    let path = media.path("clip.avi");
+    let green = |step: u32| (40 + step * 37 % 200) as u8;
+    // The last quarter is at the top: such a file begins with the lowest row.
+    write_avi(&path, b"DIB ", (64, 36), 24, 60, |frame| {
+        let mut picture = [200, green(frame / 10), 60].repeat(64 * 27);
+        picture.extend([20, 20, 120].repeat(64 * 9));
+        picture
+    });
+    let player = Player::start(&path, &["--stretch", "1"]);
+    let top = player.until(320, 30, |p| near(p, [120, 20, 20], 4));
+    assert!(near(top, [120, 20, 20], 4), "{top:?}");
+    player.close();
+    without_decoders(&media, &path, |p| {
+        (0..6).any(|step| near(p, [60, green(step), 200], 4))
+    });
+}
+
 #[test]
 fn the_native_player_has_a_caption_only_in_windowed_mode() {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, WS_CAPTION};
