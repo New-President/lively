@@ -150,11 +150,11 @@ class SandboxResultsTests(unittest.TestCase):
 
     def test_results_page_before_and_after_the_comparison(self):
         runs = [(sample_run(i), self.directory) for i in range(1, 7)]
-        page = results_page([runs[0][0], runs[1][0]], (2**20, 2**21))
+        page = results_page([runs[0][0], runs[1][0]], (9, 2**21))
         self.assertIn("| CPU, % of the PC: idle | not measured yet | not measured yet | — | not measured yet | not measured yet |", page)
-        self.assertIn("| Installer and the wallpapers fetched at the first start, MiB | 1.0 | 2.0 | -100.0 | — | — |", page)
+        self.assertIn("offers the other 9:\neach is downloaded when it is asked for, 2.0 MiB if all", page)
         self.assertIn("| Installed files, MiB | 1.0 | 1.0 | 0.0 | 0.8 | 0.2 |", page)
-        self.assertIn("first start, with those wallpapers, MiB | 1.0 | 3.0 | -200.0 |", page)
+        self.assertIn("| App data after the first start, MiB | 1.0 | 1.0 | 0.0 |", page)
         for run, _ in runs:
             if run["app"] == "rewrite":
                 run["states"]["video"]["processes"][-1]["privateMiB"] = 0.25

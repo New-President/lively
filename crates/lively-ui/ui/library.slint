@@ -13,6 +13,8 @@ export struct TileRow {
     ids: [string],
     images: [image],
     customisable: [bool],
+    // Not downloaded yet.
+    offered: [bool],
     subscribed: [bool],
     // "12/40 MB" while a gallery download holds the place of the item, else empty.
     progress: [string],
@@ -50,6 +52,7 @@ component Tile inherits Rectangle {
     in property <string> kind;
     in property <image> picture;
     in property <bool> customisable;
+    in property <bool> offered;
     in property <bool> subscribed;
     in property <string> progress;
     in property <bool> active;
@@ -72,12 +75,12 @@ component Tile inherits Rectangle {
         enabled: root.ready && root.enabled;
         Menu {
             MenuItem { title: root.text.set; icon: @image-url("icons/check.svg"); activated => { root.action("set"); } }
-            MenuItem { title: root.text.preview; icon: @image-url("icons/eye.svg"); enabled: !root.picking; activated => { root.action("Preview"); } }
+            MenuItem { title: root.text.preview; icon: @image-url("icons/eye.svg"); enabled: !root.picking && !root.offered; activated => { root.action("Preview"); } }
             MenuItem { title: root.text.customise; icon: @image-url("icons/sliders.svg"); enabled: !root.picking && root.customisable; activated => { root.action("Customise"); } }
             MenuSeparator { }
-            MenuItem { title: root.text.edit-metadata; icon: @image-url("icons/pen.svg"); enabled: !root.picking; activated => { root.action("Edit"); } }
-            MenuItem { title: root.text.show-on-disk; icon: @image-url("icons/folder.svg"); enabled: !root.picking; activated => { root.action("Show"); } }
-            MenuItem { title: root.text.share; icon: @image-url("icons/share.svg"); enabled: !root.picking; activated => { root.action("Share"); } }
+            MenuItem { title: root.text.edit-metadata; icon: @image-url("icons/pen.svg"); enabled: !root.picking && !root.offered; activated => { root.action("Edit"); } }
+            MenuItem { title: root.text.show-on-disk; icon: @image-url("icons/folder.svg"); enabled: !root.picking && !root.offered; activated => { root.action("Show"); } }
+            MenuItem { title: root.text.share; icon: @image-url("icons/share.svg"); enabled: !root.picking && !root.offered; activated => { root.action("Share"); } }
             MenuItem { title: root.text.about-wallpaper; icon: @image-url("icons/info.svg"); enabled: !root.picking; activated => { root.action("Details"); } }
             MenuSeparator { }
             MenuItem { title: root.text.delete; icon: @image-url("icons/bin.svg"); enabled: !root.picking; activated => { root.action("Delete"); } }
@@ -165,6 +168,10 @@ component Tile inherits Rectangle {
                 if root.ready && !root.picking && root.customisable: VerticalLayout {
                     alignment: center;
                     IconButton { glyph: "\u{E9E9}"; size: 32px; label: root.text.customise + ": " + root.title; tip: root.text.customise; enabled: root.enabled; clicked => { root.action("Customise"); } }
+                }
+                if root.ready && root.offered: VerticalLayout {
+                    alignment: center;
+                    IconButton { glyph: "\u{E896}"; size: 32px; label: root.text.download + ": " + root.title; tip: root.text.download; enabled: root.enabled; clicked => { root.action("download"); } }
                 }
                 if root.ready && !root.picking: VerticalLayout {
                     alignment: center;
@@ -309,6 +316,7 @@ export component LibraryPage inherits Rectangle {
                         kind: row.kinds[index];
                         picture: row.images[index];
                         customisable: row.customisable[index];
+                        offered: row.offered[index];
                         subscribed: row.subscribed[index];
                         progress: row.progress[index];
                         active: row.active[index];

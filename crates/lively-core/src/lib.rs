@@ -25,7 +25,6 @@ pub mod native_factory;
 #[cfg(windows)]
 pub mod native_players;
 #[cfg(windows)]
-pub mod packs;
 #[cfg(windows)]
 pub mod playback;
 #[cfg(windows)]

@@ -29,6 +29,7 @@ tokio-util = { version = "0.7", default-features = false }
 tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time"] }
 tonic = { workspace = true, features = ["transport"] }
+serde.workspace = true
 serde_json.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 tempfile.workspace = true

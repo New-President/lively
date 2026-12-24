@@ -46,6 +46,7 @@ pub fn entry(paths: &CommonPaths, folder: &Path, culture: &str) -> Result<Librar
         customisable: model.lively_property_path.is_some(),
         external: info.is_absolute_path,
         gallery_id: info.id.unwrap_or_default(),
+        offer: None,
     })
 }
 

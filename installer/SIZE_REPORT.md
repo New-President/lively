@@ -6,7 +6,6 @@ The installed files are the package plus the 4,425,410 bytes that setup adds, wh
 | | Original | Rewrite | % better |
 |---|---:|---:|---:|
 | Installer | 218,063,717 | 14,557,237 | 93.3 |
-| Installer and the wallpapers fetched at the first start | 218,063,717 | 46,253,589 | 78.8 |
 | Installed files | 415,600,140 | 40,849,129 | 90.1 |
 
 The goal is 90 %: at most 21,806,371 for the installer and 41,560,014 for the installed files. Both are met, the
