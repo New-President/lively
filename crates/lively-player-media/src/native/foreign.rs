@@ -20,9 +20,9 @@ use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 const VERSION: i32 = 5;
 /// What bridge.c says when the graphics card has no room for one more picture, `AVERROR(ENOMEM)`.
 const FULL: i32 = -12;
-/// Pictures on the graphics card besides those the level of a file allows: the one being decoded,
-/// the one on its way out, and the one the player still reads.
-const ROOM: i32 = 3;
+/// Pictures on the graphics card besides those the level of a file allows: only the one being
+/// decoded. The player copies a picture before it asks for the next one.
+const ROOM: i32 = 1;
 /// For the processor. Enough for 4K; more only cost more memory.
 const THREADS: i32 = 4;
 
