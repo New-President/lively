@@ -11,6 +11,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
   `LOOK-14`, each with a test that uses the window.
 - Every row of PARITY.md is verified, except `DESK-06` (Windows 7), which was dropped. The checks
   in virtual machines need no person: [RUST_BUILD.md](RUST_BUILD.md) lists them.
+- Three official wallpapers are installed. The library offers the other nine, each with a
+  download button.
 - Videos play in a player of our own. mpv is fetched only for wallpapers that need it.
 - Files, commands, messages and the JavaScript API of upstream work unchanged.
 - `scripts/package.ps1` stages the app and `installer/` builds the Setup program from it. The
@@ -28,7 +30,7 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
   - Close: the interface with a filled library (89 %), importing a picture (89 %).
   - Not met: a playing video (40 to 80 %), switching to a video (60 %), a playing web wallpaper
     and showing it (WebView2 does nearly all of that work, for both apps), counts of threads,
-    handles and processes, and the wallpapers fetched at the first start.
+    handles and processes.
 - A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Known limits
