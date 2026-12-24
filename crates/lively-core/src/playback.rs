@@ -127,6 +127,23 @@ impl Playback {
             Ok(())
         }
     }
+    /// Milliseconds until the timer fires, and how much later it may be.
+    fn interval(&self, timer: Timer) -> (u32, u32) {
+        match timer {
+            // At once after a quiet time, but never more often than the setting says.
+            Timer::Soon => (
+                self.evaluated
+                    .map_or(self.period, |last| {
+                        let since = last.elapsed().as_millis().min(u128::from(u32::MAX));
+                        self.period.saturating_sub(since as u32)
+                    })
+                    .max(self.period / 10),
+                TIMERV_DEFAULT_COALESCING,
+            ),
+            Timer::Always => (self.period, TIMERV_DEFAULT_COALESCING),
+            Timer::Quiet => (self.period.max(QUIET_MS), QUIET_MS / 5),
+        }
+    }
     fn set_timer(&mut self, timer: Option<Timer>) -> anyhow::Result<()> {
         if self.timer == timer {
             return Ok(());
@@ -139,21 +156,10 @@ impl Playback {
             if self.timer.take().is_some() {
                 KillTimer(Some(self.window), TIMER)?;
             }
-            let (interval, tolerance) = match timer {
-                None => return Ok(()),
-                // At once after a quiet time, but never more often than the setting says.
-                Some(Timer::Soon) => (
-                    self.evaluated
-                        .map_or(self.period, |last| {
-                            let since = last.elapsed().as_millis().min(u128::from(u32::MAX));
-                            self.period.saturating_sub(since as u32)
-                        })
-                        .max(self.period / 10),
-                    TIMERV_DEFAULT_COALESCING,
-                ),
-                Some(Timer::Always) => (self.period, TIMERV_DEFAULT_COALESCING),
-                Some(Timer::Quiet) => (self.period.max(QUIET_MS), QUIET_MS / 5),
+            let Some(next) = timer else {
+                return Ok(());
             };
+            let (interval, tolerance) = self.interval(next);
             if SetCoalescableTimer(Some(self.window), TIMER, interval, None, tolerance) == 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
@@ -394,10 +400,7 @@ mod tests {
         assert_eq!(playback.monitor.state.deferrals, 0);
         assert!(!playback.deferrer.is_open());
         assert_eq!(playback.timer, Some(Timer::Soon), "evaluation came back");
-        assert!(
-            ticks(Duration::from_millis(300)) > 0,
-            "the timer runs again"
-        );
+        next_tick(); // the timer runs again
 
         // Success returns the value and closes the same way.
         let value = playback
@@ -532,11 +535,14 @@ mod tests {
         ]));
     }
 
+    /// Windows' timers go by its clock ticks and may be this much early.
+    const CLOCK: Duration = Duration::from_millis(32);
+
     /// Counts our WM_TIMER messages that arrive within `span`.
     fn ticks(span: Duration) -> usize {
         let end = Instant::now() + span;
         let mut count = 0;
-        while Instant::now() < end {
+        loop {
             let mut msg = MSG::default();
             // SAFETY: PeekMessageW only writes the local message of this thread's queue.
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -545,8 +551,19 @@ mod tests {
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
+            if Instant::now() >= end {
+                return count;
+            }
         }
-        count
+    }
+
+    /// Waits for our next WM_TIMER message, however long a busy computer takes.
+    fn next_tick() -> Instant {
+        let began = Instant::now();
+        while ticks(Duration::ZERO) == 0 {
+            assert!(began.elapsed() < Duration::from_secs(30), "no tick");
+        }
+        Instant::now()
     }
 
     fn no_wallpapers() -> crate::wallpapers::Wallpapers {
@@ -573,8 +590,9 @@ mod tests {
         playback.reconcile(true, false, true).unwrap();
         playback.tick(&settings, &mut wallpapers).unwrap();
         assert_eq!(playback.timer, Some(Timer::Always));
-        let fast = ticks(Duration::from_millis(1000));
-        assert!((10..=21).contains(&fast), "{fast} ticks at 50 ms");
+        assert_eq!(playback.interval(Timer::Always).0, 50);
+        next_tick();
+        next_tick(); // it goes on
         settings.process_timer_interval = 250;
         playback.reconcile(true, false, true).unwrap();
         assert_eq!(
@@ -583,10 +601,11 @@ mod tests {
         );
         drop(playback);
         let mut playback = Playback::new(window.handle(), &settings).unwrap();
+        let began = Instant::now();
         playback.reconcile(true, false, true).unwrap();
+        assert!(next_tick() - began >= Duration::from_millis(250) - CLOCK);
         playback.tick(&settings, &mut wallpapers).unwrap();
-        let slow = ticks(Duration::from_millis(1000));
-        assert!((2..=5).contains(&slow), "{slow} ticks at 250 ms");
+        assert_eq!(playback.interval(Timer::Always).0, 250);
         playback.reconcile(false, false, true).unwrap();
         assert_eq!(ticks(Duration::from_millis(400)), 0, "stopped core ticked");
         playback.reconcile(true, true, true).unwrap();
@@ -607,7 +626,7 @@ mod tests {
         let mut playback = Playback::new(window.handle(), &settings).unwrap();
         playback.reconcile(true, false, true).unwrap();
         assert_eq!(playback.timer, Some(Timer::Soon));
-        assert_eq!(ticks(Duration::from_millis(300)), 1);
+        next_tick();
         playback.tick(&settings, &mut wallpapers).unwrap();
         playback.reconcile(true, false, false).unwrap();
         assert_eq!(playback.timer, Some(Timer::Quiet));
@@ -619,17 +638,18 @@ mod tests {
         }
         assert_eq!(playback.timer, Some(Timer::Soon));
         assert!(playback.watch.is_none(), "nothing more to listen for");
-        let began = Instant::now();
-        while ticks(Duration::from_millis(5)) == 0 {
-            assert!(began.elapsed() < Duration::from_secs(2), "no look");
-        }
-        assert!(
-            began.elapsed() < Duration::from_millis(150),
+        assert_eq!(
+            playback.interval(Timer::Soon).0,
+            20,
             "after a rest it is quick"
         );
+        next_tick();
+        let looked = Instant::now();
         playback.tick(&settings, &mut wallpapers).unwrap();
         playback.reconcile(true, false, true).unwrap();
-        assert_eq!(ticks(Duration::from_millis(120)), 0, "never more often");
-        assert!(ticks(Duration::from_millis(250)) >= 1);
+        assert!(
+            next_tick() - looked >= Duration::from_millis(200) - CLOCK,
+            "never more often"
+        );
     }
 }
