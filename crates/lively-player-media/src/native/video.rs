@@ -32,6 +32,41 @@ const DRAWN: Duration = Duration::from_secs(1);
 /// The video has subtitles, which are left to mpv.
 pub const SUBTITLES: HRESULT = HRESULT(0xA004_0001_u32 as i32);
 
+/// What can load while the window is made.
+pub struct Early {
+    /// The file, opened by FFmpeg for its first picture.
+    file: Receiver<Result<Foreign>>,
+    /// The software device, then the graphics card.
+    devices: Receiver<Result<ID3D11Device>>,
+    /// Set after each of them.
+    wake: Arc<Handle>,
+}
+
+impl Early {
+    pub fn load(path: &str) -> Result<Self> {
+        let path = path.to_owned();
+        let (opened, file) = channel();
+        std::thread::spawn(move || {
+            let _ = opened.send(Foreign::open(&path, None));
+        });
+        let (sender, devices) = channel();
+        let wake = Arc::new(Handle::event()?);
+        let set = wake.clone();
+        std::thread::spawn(move || {
+            // One after the other, because the second would keep the first waiting.
+            for video in [false, true] {
+                let _ = sender.send(device(video));
+                set.set();
+            }
+        });
+        Ok(Self {
+            file,
+            devices,
+            wake,
+        })
+    }
+}
+
 /// What to open, and how.
 pub struct Source<'a> {
     pub path: &'a str,
@@ -91,9 +126,18 @@ impl Drop for Video {
 
 impl Video {
     /// Open a file or an address. `Event::Video` tells when its first picture is there.
-    pub fn new(queue: Queue, source: &Source<'_>, look: Look) -> Result<Self> {
+    /// An address is not opened twice, so that waits for the card and takes nothing early.
+    pub fn new(
+        queue: Queue,
+        source: &Source<'_>,
+        look: Look,
+        early: Option<Early>,
+    ) -> Result<Self> {
         let (commands, receiver) = channel();
-        let wake = Arc::new(Handle::event()?);
+        let (wake, coming, file) = match early {
+            Some(early) => (early.wake, Some(early.devices), Some(early.file)),
+            None => (Arc::new(Handle::event()?), None, None),
+        };
         let shown = Arc::new(Mutex::new(None));
         let still = Arc::new(Mutex::new(None));
         let counts = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
@@ -111,7 +155,7 @@ impl Video {
             counts: counts.clone(),
             look,
             card: None,
-            coming: None,
+            coming,
             reader: None,
             first: None,
             hardware: source.hardware,
@@ -123,7 +167,7 @@ impl Video {
             .name("video".into())
             .spawn(move || {
                 clock::hurry();
-                if let Err(error) = player.open(&path).and_then(|file| player.run(&file)) {
+                if let Err(error) = player.open(&path, file).and_then(|file| player.run(&file)) {
                     events.push(Event::Video(VideoEvent::Failed(error.code().0)));
                 }
             })
@@ -245,21 +289,13 @@ impl Player {
     }
 
     /// FFmpeg reads the file, or Windows where its library is missing.
-    fn open(&mut self, path: &str) -> Result<Arc<Timeline>> {
-        // An address is not opened twice, so that waits for the card.
-        if path.contains("://") {
+    fn open(
+        &mut self,
+        path: &str,
+        early: Option<Receiver<Result<Foreign>>>,
+    ) -> Result<Arc<Timeline>> {
+        if self.coming.is_none() {
             self.card = Some(Card::new(device(true)?)?);
-        } else {
-            let (sender, coming) = channel();
-            let wake = self.wake.clone();
-            std::thread::spawn(move || {
-                // One after the other, because the second would keep the first waiting.
-                for video in [false, true] {
-                    let _ = sender.send(device(video));
-                    wake.set();
-                }
-            });
-            self.coming = Some(coming);
         }
         let decoder = self.card.as_ref().and_then(Card::decoder);
         let decoder = decoder.filter(|_| self.hardware);
@@ -268,7 +304,9 @@ impl Player {
             let reader = timeline.pictures()?;
             Ok((timeline, reader))
         };
-        let (timeline, reader) = Foreign::open(path, decoder)
+        let (timeline, reader) = early
+            .and_then(|file| file.recv().ok())
+            .unwrap_or_else(|| Foreign::open(path, decoder))
             .and_then(|media| open(Box::new(media)))
             .or_else(|error| {
                 Native::open(path, decoder)
@@ -286,23 +324,25 @@ impl Player {
     /// Show the first picture without the card, and let it stand until the card has come.
     /// Returns where to go on then.
     fn preview(&mut self, timeline: &Arc<Timeline>, mut target: i64) -> Result<Next> {
-        let coming = self.coming.as_ref().ok_or(E_POINTER)?;
-        let simple = coming.recv().map_err(|_| E_ABORT)?;
-        if self.take_card(timeline)? {
-            return Ok(Next::Seek(target));
-        }
         // What goes wrong here goes wrong with the card as well, or does not matter.
-        if let (Ok(device), Ok(picture)) = (simple, self.decode(timeline))
+        let mut still = None;
+        if let Ok(picture) = self.decode(timeline)
             && let Pixels::Memory { stride, rows } = picture.pixels
         {
             self.first = Some((stride, rows));
             let window = (self.look.window.0.max(1), self.look.window.1.max(1));
             let stream = timeline.kind();
             let placed = self.look.view.place(stream.size, stream.shape(), window);
-            if let Some(picture) = placed.and_then(|at| self.calculate(stream, &at, window)) {
-                *self.still.lock().unwrap() = Some((picture, device));
-                self.queue.push(Event::Video(VideoEvent::First));
-            }
+            still = placed.and_then(|at| self.calculate(stream, &at, window));
+        }
+        let coming = self.coming.as_ref().ok_or(E_POINTER)?;
+        let simple = coming.recv().map_err(|_| E_ABORT)?;
+        if self.take_card(timeline)? {
+            return Ok(Next::Seek(target));
+        }
+        if let (Some(picture), Ok(device)) = (still, simple) {
+            *self.still.lock().unwrap() = Some((picture, device));
+            self.queue.push(Event::Video(VideoEvent::First));
         }
         while !self.take_card(timeline)? {
             wait(&[&self.wake], None);
@@ -312,7 +352,6 @@ impl Player {
                 Next::Nothing => {}
             }
         }
-        self.first = None;
         Ok(Next::Seek(target))
     }
 
@@ -337,7 +376,7 @@ impl Player {
         else {
             return Ok(false);
         };
-        self.coming = None;
+        (self.coming, self.first) = (None, None);
         let card = Card::new(device?)?;
         timeline.device(card.decoder().filter(|_| self.hardware))?;
         (self.card, self.reader) = (Some(card), Some(timeline.pictures()?));

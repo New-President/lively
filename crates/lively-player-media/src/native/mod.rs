@@ -50,7 +50,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 use surface::Surface;
-use video::{Look, Source, Video};
+use video::{Early, Look, Source, Video};
 use view::View;
 
 /// mpv fills what the picture leaves free with black.
@@ -197,7 +197,7 @@ struct Player<'a> {
 }
 
 impl<'a> Player<'a> {
-    fn new(host: &'a HostWindow, options: &'a NativeArgs) -> Result<Self> {
+    fn new(host: &'a HostWindow, options: &'a NativeArgs, early: Option<Early>) -> Result<Self> {
         let path = Path::new(&options.path);
         let look = Look {
             colour: Colour::default(),
@@ -221,7 +221,7 @@ impl<'a> Player<'a> {
                     hardware: options.hardware_decoding,
                     subtitles_by_mpv: options.subtitles_by_mpv,
                 };
-                let video = Video::new(host.queue(), &source, look)?;
+                let video = Video::new(host.queue(), &source, look, early)?;
                 let surface = Surface::new(host.hwnd())?;
                 (Content::Video { video, sound: None }, Some(surface))
             }
@@ -666,6 +666,11 @@ fn leave(code: i32) -> ! {
 /// Run the player until the core closes it, and end the process.
 pub fn run(options: NativeArgs) -> ! {
     window::set_dpi_aware();
+    let early = match kind(&options) {
+        WallpaperType::picture | WallpaperType::gif => None,
+        _ if options.path.contains("://") => None,
+        _ => Early::load(&options.path).ok(),
+    };
     // SAFETY: initialises COM for this thread, which lives as long as the process.
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
@@ -694,7 +699,7 @@ pub fn run(options: NativeArgs) -> ! {
     let path = Path::new(&options.path);
     let mut code = 0;
     let mut announced = false;
-    let mut player = Player::new(&host, &options)
+    let mut player = Player::new(&host, &options, early)
         .inspect_err(|error| report_load_error(path, &error.to_string()))
         .ok();
     if let Some(player) = &player
