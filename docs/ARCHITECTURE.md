@@ -131,17 +131,11 @@ and pipe. `--no-desktop` alone still uses the default data folder, so always add
 
 Where the settings say mpv (their default, shown as "Lively"), Lively's own player shows videos,
 GIFs and pictures. `native_factory.rs` gives a wallpaper to mpv only when it has mpv arguments, a
-`portable_config`, a property that the player lacks or a source colour-space hint, when the
-player cannot load the file, for HDR while a screen is in HDR mode, and for online videos if the
-settings send them to a video player.
+`portable_config` or a property that the player lacks, when the player cannot load the file, and
+for online videos if the settings send them to a video player.
 mpv is not in the package. `mpv_download.rs` fetches mpv's own release once, checks it against
 the size and SHA-256 value in `plugins/mpv/download.json` and keeps it in the profile under
 `plugins/`. Until then Lively's player shows the wallpaper, and mpv takes over when it is there.
-The player decodes on the graphics card through Windows, and through
-`lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) for
-formats Windows lacks, for HDR, and for videos larger than Full HD, where that
-needs a third to half of the processor time. Without the DLL, Windows decodes
-what it can.
 
 ### lively-desktop
 
@@ -186,6 +180,35 @@ Video through Media Foundation or libVLC, and pictures through WIC.
 - Input that ends before any picture appears is reported as a failure.
 - The hardware decoding setting also reaches libVLC, unlike upstream.
 - Exit codes: 87 bad arguments or libVLC failure, 126 plugin missing, 1 other errors.
+
+Lively's own player (`src/native/`):
+
+- **Reading:** `lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) reads
+  the file and decodes on the graphics card if that knows the format. Without the DLL, Windows'
+  own decoders do it.
+- **Picture:** one thread decodes a picture, sleeps until it is due and copies it into a swap
+  chain of the same YUV format. The desktop compositor converts and scales it. Only what the
+  compositor cannot do is drawn first, by one shader (`filter.hlsl`): the colour properties, HDR,
+  `deband` and `sharpen`. A test keeps the compiled shader up to date.
+- **Sound:** a thread and an audio stream exist only while sound can be heard. Windows gets two
+  seconds in advance, so the thread wakes about once a second.
+- **Pause:** nothing runs. After ten seconds the player gives back the graphics card and the
+  decoder. The compositor keeps the last picture; playing again takes a few tenths of a second.
+- **GIF:** each frame is decoded when it is due and drawn without the graphics card's driver.
+- **Pictures:** the window draws the file once and keeps nothing.
+- **HDR:** a compute shader measures how bright each picture is, and `hdr.rs` fits that to the
+  screen with the formulas of the mpv that `download.json` names. On a normal screen the colours
+  of BT.2020 are brought closer together in the same way. A screen in HDR mode gets PQ values,
+  fitted to its brightness (`target`) or unchanged (`source`, `source-dynamic`).
+- **Properties:** sliders and checkboxes of `LivelyProperties.json` with mpv's names and ranges:
+  volume, speed, colour, the place of the picture (`panscan`, `video-zoom`, `video-pan-x` ...,
+  `video-rotate` in quarter turns), `deband...`, `sharpen` and `audio-delay`. `sharpen` works as
+  in mpv's older output `gpu`; its present one takes the property and ignores it.
+- **Start and end:** the system libraries for video, sound and drawing are loaded when they are
+  first needed (`build.rs`). At the end the process ends itself at once, because the graphics
+  driver can take seconds to be closed properly.
+- `tests/native_compare.rs` measures both players side by side: cost, start, colours, sharpness,
+  loops, HDR and the options. It needs an `mpv.exe`, so it only runs when it is asked for.
 
 ### lively-player-web
 
@@ -257,6 +280,7 @@ repeat them, except to give a missing reason.
 |---|---|
 | Most built-in wallpapers are downloaded at the first start. Three come with the installer. | The installer is about 32 MB smaller, and an update never carries wallpapers again that the user has. |
 | Lively's own player shows videos, GIFs and pictures. mpv is downloaded when a wallpaper needs it. | It starts faster and needs less memory and processor time, and the installer is about 18 MB smaller. |
+| A video that has been paused for ten seconds is closed and opened again later. | A covered wallpaper then needs neither the graphics card nor its memory. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
 | The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-14` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
