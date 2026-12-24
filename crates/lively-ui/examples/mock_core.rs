@@ -320,14 +320,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     println!("LIVELY_UI_TEST_LIBRARY={}", root.display());
-    let listener = PipeListener::bind(&pipe)?;
     let defaults = lively_models::SettingsModel::default();
     *SETTINGS.lock().unwrap() = Some(lively_ui::worker::settings_wire::to_wire(
         &defaults,
         &settings::SettingsDataModel::default(),
     ));
     println!("Mock core on {pipe}; no desktop effects");
-    runtime()?.block_on(
+    runtime()?.block_on(async {
+        // The pipe needs the running runtime.
+        let listener = PipeListener::bind(&pipe)?;
         ServerBuilder {
             commands: Mock,
             display: Mock,
@@ -335,7 +336,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             update: Mock,
             desktop: Mock,
         }
-        .serve(listener, std::future::pending()),
-    )?;
-    Ok(())
+        .serve(listener, std::future::pending())
+        .await?;
+        Ok(())
+    })
 }
