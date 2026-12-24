@@ -185,6 +185,15 @@ impl Player {
         self.send(json!({"id":id,"state":true}));
         self.until(|v| v["id"] == id && v["msg"]["state"].is_object())["msg"]["state"].clone()
     }
+    /// The browser reports a change of the sound a little later. After two quick changes the
+    /// report of the first can come after the second was asked for.
+    fn wait_muted(&mut self, id: &str, muted: bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.state(id)["muted"] != muted {
+            assert!(Instant::now() < deadline, "muted is not {muted}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     fn descendants(&self) -> Vec<(u32, String)> {
         descendants(self.child.id())
     }
@@ -1339,15 +1348,15 @@ fn volume_mutes_and_browser_ui_is_disabled() {
     assert_eq!(state["contextMenus"], false);
     assert_eq!(state["acceleratorKeys"], false);
     player.message("a", json!({"Type":9,"Volume":50}));
-    assert_eq!(player.state("a")["muted"], false);
+    player.wait_muted("a", false);
     player.message("a", json!({"Type":9,"Volume":0}));
-    assert_eq!(player.state("a")["muted"], true);
+    player.wait_muted("a", true);
     // A volume change while paused applies on resume, not before.
     player.message("a", json!({"Type":7}));
     player.message("a", json!({"Type":9,"Volume":50}));
-    assert_eq!(player.state("a")["muted"], true);
+    player.wait_muted("a", true);
     player.message("a", json!({"Type":8}));
-    assert_eq!(player.state("a")["muted"], false);
+    player.wait_muted("a", false);
 }
 
 /// WEB-06: the launched WebView2 browser receives the hardware-media-key disable flag.
