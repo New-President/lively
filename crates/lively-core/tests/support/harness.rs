@@ -469,3 +469,17 @@ impl Core {
         }
     }
 }
+
+/// The window of this stand-in for the UI. Tests that run at the same time have one each.
+pub fn ui_window(process: u32) -> Option<HWND> {
+    let mut window = None;
+    loop {
+        let class = windows::core::w!("LivelyRust.Test.Ui");
+        // SAFETY: looks windows up by their class name; nothing is changed.
+        let next = unsafe { FindWindowExW(None, window, class, None) }.ok()?;
+        if lively_common::platform::window_pid(next) == process {
+            return Some(next);
+        }
+        window = Some(next);
+    }
+}

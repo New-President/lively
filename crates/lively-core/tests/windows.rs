@@ -7,7 +7,7 @@ use lively_ipc::{CommandsClient, desktop::PreviewWallpaperRequest};
 use std::time::{Duration, Instant};
 use support::{
     Pinned,
-    harness::{Core, Data, example},
+    harness::{Core, Data, example, ui_window},
 };
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
@@ -320,18 +320,12 @@ fn wallpaper_preview_centers_on_ui_or_work_area() {
         // 2. UI visible: launch test UI window, then preview spawns centred on UI HWND.
         let mut commands = CommandsClient::new(core.channel());
         commands.show_ui(()).await.unwrap();
-        let ui_hwnd = {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                // SAFETY: class name is a static null-terminated UTF-16 literal.
-                let h = unsafe { FindWindowW(windows::core::w!("LivelyRust.Test.Ui"), None) };
-                if let Ok(hwnd) = h {
-                    break hwnd;
-                }
-                assert!(Instant::now() < deadline, "test UI window did not open");
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-        };
+        let ui_process = core.wait_players("preview_ui.exe", 1).await.remove(0);
+        until("the test UI window", || {
+            ui_window(ui_process.pid()).is_some()
+        })
+        .await;
+        let ui_hwnd = ui_window(ui_process.pid()).unwrap();
         // SAFETY: move only the test-owned UI window, without activating it or changing Z order.
         unsafe {
             SetWindowPos(

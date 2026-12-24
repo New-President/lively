@@ -847,31 +847,35 @@ mod tests {
     #[test]
     fn tray_report_bug_opens_one_diagnostic_window() {
         use windows::{
-            Win32::UI::WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GetWindowThreadProcessId,
-            },
-            core::{PCWSTR, w},
+            Win32::{Foundation::HWND, UI::WindowsAndMessaging::FindWindowExW},
+            core::w,
         };
 
         let root = tempfile::tempdir().unwrap();
         let mut state = State::open(root.path(), true).unwrap();
-        let class = w!("LivelyRust.Diagnostics");
+        // Another Lively on this PC can have such a window too.
+        let own_windows = || {
+            let mut found: Vec<HWND> = Vec::new();
+            let mut last = None;
+            loop {
+                let class = w!("LivelyRust.Diagnostics");
+                // SAFETY: looks top-level windows up by their class name; nothing is changed.
+                let Ok(window) = (unsafe { FindWindowExW(None, last, class, None) }) else {
+                    break;
+                };
+                if lively_common::platform::window_pid(window) == std::process::id() {
+                    found.push(window);
+                }
+                last = Some(window);
+            }
+            found
+        };
         let mut quit = false;
         menu(Action::ReportBug, &mut state, &mut quit).unwrap();
-        // SAFETY: these read window handles and the owning process id for the diagnostic class.
-        let first = unsafe {
-            let window = FindWindowW(class, PCWSTR::null()).unwrap();
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, Some(&mut pid));
-            assert_eq!(pid, std::process::id());
-            window
-        };
+        let first = own_windows();
+        assert_eq!(first.len(), 1);
         menu(Action::ReportBug, &mut state, &mut quit).unwrap();
-        // SAFETY: both queries inspect top-level windows without modifying them.
-        unsafe {
-            assert_eq!(FindWindowW(class, PCWSTR::null()).unwrap(), first);
-            assert!(FindWindowExW(None, Some(first), class, PCWSTR::null()).is_err());
-        }
+        assert_eq!(own_windows(), first);
         assert!(!quit);
     }
 

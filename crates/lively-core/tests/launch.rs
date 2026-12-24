@@ -9,7 +9,7 @@ use std::{
 };
 use support::{
     Pinned,
-    harness::{Core, Data, example},
+    harness::{Core, Data, example, ui_window},
 };
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
@@ -568,13 +568,11 @@ fn ui_window_position_is_remembered() {
     let mut environment = ui.environment().to_vec();
     let window_marker = Path::new("1");
     environment.push(("LIVELY_UI_WINDOW", window_marker));
-    let find = || {
-        // SAFETY: looks a window up by its class name; nothing is changed.
-        unsafe { FindWindowW(windows::core::w!("LivelyRust.Test.Ui"), None).ok() }
-    };
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(&data, "Remember", &environment).await;
         core.command(&["app", "--showApp", "true"]).await.unwrap();
+        let process = core.wait_players(UI, 1).await.remove(0);
+        let find = || ui_window(process.pid());
         until("the UI window", || find().is_some()).await;
         let window = find().unwrap();
         // The user moves and resizes it.
@@ -602,6 +600,44 @@ fn ui_window_position_is_remembered() {
                 .any(|line| line == "WM RECT 300 200 500 400")
         })
         .await;
+        core.shut_down().await;
+    });
+}
+
+#[test]
+#[ignore = "starts processes; build the examples and lively-watchdog first"]
+// RUN-01: a UI whose window was just closed still runs and reads for a moment. A request to open it
+// must not end there.
+fn ui_opens_again_right_after_it_was_closed() {
+    let data = Data::new(1, |_| {});
+    let ui = Ui::new(&data);
+    let mut environment = ui.environment().to_vec();
+    environment.push(("LIVELY_UI_WINDOW", Path::new("1")));
+    environment.push(("LIVELY_UI_LINGERS", Path::new("700")));
+    lively_ipc::runtime().unwrap().block_on(async {
+        let mut core = Core::start(&data, "Reopen", &environment).await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        let process = core.wait_players(UI, 1).await.remove(0);
+        until("the UI window", || ui_window(process.pid()).is_some()).await;
+        // Closed by the core.
+        core.command(&["app", "--showApp", "false"]).await.unwrap();
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        until("a second UI", || ui.starts() == 2).await;
+        let process = core.wait_players(UI, 1).await.remove(0);
+        until("its window", || ui_window(process.pid()).is_some()).await;
+        // Closed by the user, some time after the start.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let window = ui_window(process.pid()).unwrap();
+        // SAFETY: posts a message to the test's own stand-in window.
+        unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+        until("its end", || ui_window(process.pid()).is_none()).await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        until("a third UI", || ui.starts() == 3).await;
+        // A UI that runs is not started again.
+        let process = core.wait_players(UI, 1).await.remove(0);
+        until("the last window", || ui_window(process.pid()).is_some()).await;
+        core.command(&["app", "--showApp", "true"]).await.unwrap();
+        assert_eq!(ui.starts(), 3);
         core.shut_down().await;
     });
 }
@@ -658,11 +694,6 @@ fn closing_ui_leaves_running_wallpapers_alive() {
     let (folder, file) = data.wallpaper("stay-alive", VIDEO, "clean.mp4");
     std::fs::write(file, "stand-in").unwrap();
 
-    let find_ui_window = || {
-        // SAFETY: read-only window lookup for the test fixture's own class name.
-        unsafe { FindWindowW(windows::core::w!("LivelyRust.Test.Ui"), None).ok() }
-    };
-
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(&data, "UiCloseKeepsPlayers", &environment).await;
         core.set(&folder, 1).await.unwrap();
@@ -680,8 +711,10 @@ fn closing_ui_leaves_running_wallpapers_alive() {
             .collect();
 
         core.command(&["app", "--showApp", "true"]).await.unwrap();
-        until("the UI window opened", || find_ui_window().is_some()).await;
         let ui_procs = core.wait_players(UI, 1).await;
+        let ui_pid = ui_procs[0].pid();
+        let find_ui_window = || ui_window(ui_pid);
+        until("the UI window opened", || find_ui_window().is_some()).await;
 
         // Close the UI window directly (as clicking X does).
         let ui_hwnd = find_ui_window().unwrap();

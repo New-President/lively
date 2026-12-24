@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -15,6 +16,8 @@ use windows::Win32::{
 /// How long a UI asked to close may take before it is ended.
 const CLOSE_LIMIT_MS: u32 = 3500;
 const RESTART_LIMIT_MS: u32 = 500;
+/// A UI younger than this may not have made its window yet.
+const START_TIME: Duration = Duration::from_secs(1);
 
 /// A remembered window that no display shows any more moves to the primary display.
 pub fn on_screen(rectangle: Rectangle, displays: &[DisplayMonitor]) -> Rectangle {
@@ -98,6 +101,10 @@ pub fn ui_executable(core: &Path, packaged: bool) -> PathBuf {
 }
 pub struct Runner {
     child: Option<Child>,
+    /// When `child` was started.
+    started: Instant,
+    /// `child` was asked to close, or ends for that reason.
+    closing: bool,
     job: Option<Job>,
     pipe: String,
     /// Handed to the UI when the profile is not the identity's default one, which the UI
@@ -115,6 +122,8 @@ impl Runner {
     pub fn new(pipe: String, data: Option<PathBuf>) -> Self {
         Self {
             child: None,
+            started: Instant::now(),
+            closing: false,
             job: None,
             pipe,
             data,
@@ -201,6 +210,8 @@ impl Runner {
             return Err(error);
         }
         self.child = Some(child);
+        self.started = Instant::now();
+        self.closing = false;
         self.job = Some(job);
         if let Some(rectangle) = self.rectangle.map(|r| on_screen(r, &self.displays)) {
             self.send(&format!(
@@ -227,14 +238,22 @@ impl Runner {
             .is_some_and(|pid| matches!(lively_common::platform::process_window(pid), Ok(Some(_))))
     }
     /// Give a running UI this line. False: none runs, so a new one can start. A window that was
-    /// closed a moment ago leaves a process that no longer listens; its end is waited for.
+    /// closed a moment ago leaves a process that finishes its work. It may still take the line,
+    /// but no longer obeys it, so its end is waited for.
     fn tell(&mut self, line: &str) -> anyhow::Result<bool> {
         self.reap()?;
         let Some(pid) = self.pid() else {
             return Ok(false);
         };
-        if self.send(line).is_ok() {
-            return Ok(self.child.is_some());
+        if !self.closing && self.send(line).is_ok() {
+            let limit = Instant::now() + Duration::from_millis(CLOSE_LIMIT_MS.into());
+            while self.alive()? {
+                if self.visible() || self.started.elapsed() < START_TIME || Instant::now() > limit {
+                    return Ok(true);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Ok(false);
         }
         let _ = end_after(pid, CLOSE_LIMIT_MS)?.join();
         self.stop();
@@ -273,6 +292,7 @@ impl Runner {
         let Some(pid) = self.pid() else {
             return Ok(None);
         };
+        self.closing = true;
         if let Some(window) = lively_common::platform::process_window(pid)? {
             // SAFETY: this HWND belongs to the owned UI PID, discovered on the main thread.
             unsafe {

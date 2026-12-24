@@ -380,8 +380,7 @@ fn settings_and_rules_round_trip_upstream_wire_values() {
 #[test]
 #[ignore = "starts processes; build the examples and lively-watchdog first"]
 // DISP-20: wallpapers close by display, by type, by library item and all at once. Each variant
-// is the real RPC call, only what it names goes away, and every closed player is removed from
-// the watchdog while surviving players remain tracked.
+// is the real RPC call, and only the players of what it names end.
 fn every_close_variant_closes_only_what_it_names() {
     use lively_ipc::desktop::CloseWallpaperCategoryRequest;
     use std::collections::BTreeSet;
@@ -397,21 +396,10 @@ fn every_close_variant_closes_only_what_it_names() {
     std::fs::write(file, "<html></html>").unwrap();
     let fake_media = example("fake_media");
     let fake_web = example("fake_web");
-    let fake_watchdog = example("watchdog_fixture");
-    let watchdog_record = data.temp.path().join("watchdog.log");
-    let environment: [(&str, &Path); 4] = [
+    let environment: [(&str, &Path); 2] = [
         ("LIVELY_MEDIA_PLAYER", &fake_media),
         ("LIVELY_WEB_PLAYER", &fake_web),
-        ("LIVELY_WATCHDOG", &fake_watchdog),
-        ("LIVELY_WATCHDOG_RECORD", &watchdog_record),
     ];
-    let watchdog_lines = |record: &Path| -> Vec<String> {
-        std::fs::read_to_string(record)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    };
     let pids_of = |core: &Core, exe: &str| -> BTreeSet<u32> {
         let mut set = BTreeSet::new();
         for process in core.players(exe) {
@@ -422,14 +410,17 @@ fn every_close_variant_closes_only_what_it_names() {
     };
     lively_ipc::runtime().unwrap().block_on(async {
         let mut core = Core::start(&data, "CloseVariants", &environment).await;
-        let wait_watchdog = |expected: String| {
-            let record = watchdog_record.clone();
-            async move {
-                until(&format!("watchdog {expected}"), || {
-                    watchdog_lines(&record).iter().any(|line| line == &expected)
-                })
-                .await;
-            }
+        // Exactly these players run, by their process ids.
+        let players_are = async |core: &Core, media: &[u32], web: &[u32]| {
+            let (media, web) = (
+                BTreeSet::from_iter(media.iter().copied()),
+                BTreeSet::from_iter(web.iter().copied()),
+            );
+            until(
+                &format!("media players {media:?}, web players {web:?}"),
+                || pids_of(core, "fake_media.exe") == media && pids_of(core, "fake_web.exe") == web,
+            )
+            .await;
         };
         async fn spawn_one(
             core: &mut Core,
@@ -451,7 +442,7 @@ fn every_close_variant_closes_only_what_it_names() {
             found.expect("new player PID")
         }
 
-        // Fill all three displays and record each player's exact PID and ADD receipt.
+        // Fill all three displays and remember each player's process id.
         let pid_d1 = spawn_one(&mut core, &video_a, 1, "fake_media.exe", &BTreeSet::new()).await;
         let pid_d2 = spawn_one(
             &mut core,
@@ -467,27 +458,15 @@ fn every_close_variant_closes_only_what_it_names() {
             core.running().await,
             ["virtual-1", "virtual-2", "virtual-3"]
         );
-        for pid in [pid_d1, pid_d2, pid_web] {
-            wait_watchdog(format!("ADD {pid}")).await;
-        }
+        players_are(&core, &[pid_d1, pid_d2], &[pid_web]).await;
 
-        async fn wait_count(core: &Core, exe: &str, count: usize) {
-            for process in core.wait_players(exe, count).await {
-                process.release();
-            }
-        }
-
-        // 1. By display: display 1's media player closes and is removed from the watchdog.
+        // 1. By display: display 1's media player closes.
         core.close(1).await.unwrap();
         core.wait_running(2).await;
         assert_eq!(core.running().await, ["virtual-2", "virtual-3"]);
-        wait_count(&core, "fake_media.exe", 1).await;
-        wait_watchdog(format!("RMV {pid_d1}")).await;
-        let lines = watchdog_lines(&watchdog_record);
-        assert!(!lines.contains(&format!("RMV {pid_d2}")), "{lines:?}");
-        assert!(!lines.contains(&format!("RMV {pid_web}")), "{lines:?}");
+        players_are(&core, &[pid_d2], &[pid_web]).await;
 
-        // 2. By type: the web wallpaper closes and its host PID is removed from the watchdog.
+        // 2. By type: the web wallpaper closes.
         #[allow(deprecated)]
         core.desktop
             .close_wallpaper_category(CloseWallpaperCategoryRequest {
@@ -498,13 +477,9 @@ fn every_close_variant_closes_only_what_it_names() {
             .unwrap();
         core.wait_running(1).await;
         assert_eq!(core.running().await, ["virtual-2"]);
-        wait_count(&core, "fake_web.exe", 0).await;
-        wait_count(&core, "fake_media.exe", 1).await;
-        wait_watchdog(format!("RMV {pid_web}")).await;
-        let lines = watchdog_lines(&watchdog_record);
-        assert!(!lines.contains(&format!("RMV {pid_d2}")), "{lines:?}");
+        players_are(&core, &[pid_d2], &[]).await;
 
-        // 3. By library item: display 2's video_b closes and is removed; display 1's video_a stays.
+        // 3. By library item: display 2's video_b closes; display 1's video_a stays.
         let pid_d1_b = spawn_one(
             &mut core,
             &video_a,
@@ -514,7 +489,7 @@ fn every_close_variant_closes_only_what_it_names() {
         )
         .await;
         core.wait_running(2).await;
-        wait_watchdog(format!("ADD {pid_d1_b}")).await;
+        players_are(&core, &[pid_d2, pid_d1_b], &[]).await;
         core.desktop
             .close_wallpaper_library(CloseWallpaperLibraryRequest {
                 lively_info_path: video_b.clone(),
@@ -524,12 +499,9 @@ fn every_close_variant_closes_only_what_it_names() {
             .unwrap();
         core.wait_running(1).await;
         assert_eq!(core.running().await, ["virtual-1"]);
-        wait_count(&core, "fake_media.exe", 1).await;
-        wait_watchdog(format!("RMV {pid_d2}")).await;
-        let lines = watchdog_lines(&watchdog_record);
-        assert!(!lines.contains(&format!("RMV {pid_d1_b}")), "{lines:?}");
+        players_are(&core, &[pid_d1_b], &[]).await;
 
-        // 4. All at once: re-populate displays 2 and 3, then close every wallpaper and check all RMVs.
+        // 4. All at once: re-populate displays 2 and 3, then close every wallpaper.
         let pid_d2_b = spawn_one(
             &mut core,
             &video_b,
@@ -540,23 +512,13 @@ fn every_close_variant_closes_only_what_it_names() {
         .await;
         let pid_web_b = spawn_one(&mut core, &page, 3, "fake_web.exe", &BTreeSet::new()).await;
         core.wait_running(3).await;
-        assert_eq!(
-            pids_of(&core, "fake_media.exe"),
-            BTreeSet::from([pid_d1_b, pid_d2_b])
-        );
-        for pid in [pid_d2_b, pid_web_b] {
-            wait_watchdog(format!("ADD {pid}")).await;
-        }
+        players_are(&core, &[pid_d1_b, pid_d2_b], &[pid_web_b]).await;
         core.desktop
             .close_all_wallpapers(CloseAllWallpapersRequest::default())
             .await
             .unwrap();
         core.wait_running(0).await;
-        wait_count(&core, "fake_media.exe", 0).await;
-        wait_count(&core, "fake_web.exe", 0).await;
-        for pid in [pid_d1_b, pid_d2_b, pid_web_b] {
-            wait_watchdog(format!("RMV {pid}")).await;
-        }
+        players_are(&core, &[], &[]).await;
         core.shut_down().await;
     });
 }

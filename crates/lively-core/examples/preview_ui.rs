@@ -1,6 +1,6 @@
 //! Dialog transport observer. Tests supply decisions through the public RPC themselves.
 //! With `LIVELY_UI_WINDOW` set it also has an ordinary window, which follows `WM RECT` and
-//! ends the process when closed.
+//! ends the process when closed, `LIVELY_UI_LINGERS` milliseconds later if that is set.
 use std::io::{BufRead, Write};
 
 /// Record every line the core writes to this process, and obey `rectangle` for `WM RECT`.
@@ -105,6 +105,13 @@ fn window(path: std::path::PathBuf) -> anyhow::Result<()> {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+    // Stands in for a UI that finishes its work after its window is gone, and still reads.
+    if let Some(time) = std::env::var("LIVELY_UI_LINGERS")
+        .ok()
+        .and_then(|time| time.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(time));
     }
     Ok(())
 }
