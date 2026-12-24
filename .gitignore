@@ -341,7 +341,6 @@ ASALocalRun/
 /.runs/
 /bench/results/*
 !/bench/results/*.md
-/bench/QUIET
 /crates/lively-ui/screenshots*/
 /crates/lively-sysinfo/*.json
 /installer/test-results.txt

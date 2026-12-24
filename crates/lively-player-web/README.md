@@ -109,18 +109,6 @@ All picture-changing options default off:
   separate renderers and preserving independent pause, resume, and screenshot behavior.
   Quoted user values are retained, duplicate `--process-per-site` tokens are removed,
   and `--disable-features` and `--enable-features` lists are merged.
-* `{"id":"right","mirror":"left"}`: creates a second ordinary nonactivating window displaying
-  a live DWM thumbnail of left. It has no renderer or independent input/state.
-  When `show` is enabled (inherited from source by default or explicitly passed),
-  it discovers connected monitors and DPI via `EnumDisplayMonitors`/`GetMonitorInfoW`
-  and places the target on a secondary monitor, or accepts explicit validated
-  `display`, `x`, `y`, `width`, `height`, `show` fields (rejecting single-monitor
-  auto-placement or off-monitor visible geometry). `WM_SIZE` and `WM_DPICHANGED`
-  update the thumbnail destination rect, `visible` toggles window/thumbnail
-  visibility, and closing a source cleans up any remaining mirrors referencing it.
-  Close mirrors before their source. Mirroring deliberately changes independent
-  wallpaper state into one shared picture; intended for identical monitors only,
-  and DWM composition runs outside the player tree.
 * `{"id":"left","visible":false}` hides just this controller, without suspension;
   `true` shows it. Core coverage policy is responsible for calling this only when
   an opaque window fully covers the monitor.
@@ -157,15 +145,6 @@ profiles and ordinary windows that do not take the focus.
 
 * `costs.py`: what a page costs in each process, for several players or switches in turn. Needs
   no other program and shows built-in pages and unpacked wallpaper packs.
-* `benchmark.py`: compares player variants with synthetic hardware and audio data. It
-  measures the player and its browser processes, not the whole app. `--plan` prints
-  the runs without starting them. `--smoke --seconds 3 --repeats 1` is a quick check,
-  not a measurement. `--include-mirror` adds the mirror variants; their drawing
-  happens in `dwm.exe`, outside the measured processes. Create `bench/STOP-WEB` to stop.
-* `measure.ps1`: runs `bench/measure.ps1` for one player process.
-* `player_client.py`: JSON line client for `--multi`.
-* `pixels.py`: compares pictures (`uv run --with pillow python pixels.py ...`). `LIVELY_LIBRARY`
-  names a folder of unpacked wallpapers to use instead of the installed Lively's.
 
 Whole-app results are in [bench/RESULTS.md](../../bench/RESULTS.md). Design decisions
 are in [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#lively-player-web).

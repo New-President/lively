@@ -319,8 +319,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         )?;
     }
-    println!("LIVELY_UI_TEST_LIBRARY={}", root.display());
-    let defaults = lively_models::SettingsModel::default();
+    let defaults = lively_models::SettingsModel {
+        wallpaper_dir: Some(root.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     *SETTINGS.lock().unwrap() = Some(lively_ui::worker::settings_wire::to_wire(
         &defaults,
         &settings::SettingsDataModel::default(),

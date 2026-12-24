@@ -49,7 +49,6 @@ function New-RunProcess([string]$Executable, [string[]]$Arguments) {
     $start.Environment['LIVELY_DATA_DIR'] = $DataDirectory
     $start.Environment['LIVELY_WEB_PLAYER'] = Join-Path $PackageDirectory 'Lively.Player.Web.exe'
     $start.Environment['LIVELY_UI_TEST_PIPE'] = $pipe
-    $start.Environment['LIVELY_UI_TEST_LIBRARY'] = $library
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     if (-not $process.Start()) { throw "Could not start $Executable" }

@@ -2,13 +2,15 @@ import copy
 import json
 import pathlib
 import shutil
+import struct
 import tempfile
 import unittest
+import zlib
 
-from isolated import write_solid_png
 from whole_app import (
     Invalid, SANDBOX_METRICS, SANDBOX_ORDER, SANDBOX_SIZES, SANDBOX_STATES, SANDBOX_TIMES,
-    add_host_values, host_window, machines_compare, report_metric, report_row, results_page, sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
+    add_host_values, better_percent, classify, host_window, machines_compare, report_metric, report_row, results_page,
+    sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
 )
 
 
@@ -44,6 +46,19 @@ def sample_run(index=1):
                            pausedVideo=dict(frozen=True), libraryCards=["Bench A Animation", "Bench B Video"],
                            video=["1" * 96, "2" * 96], import1="one", import2="two", import3="three"),
                 states=states)
+
+
+def write_solid_png(path: pathlib.Path, width: int, height: int, rgb=(32, 160, 96)):
+    """Write a minimal valid RGB PNG without external image libraries."""
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        body = kind + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    row = b"\x00" + bytes(rgb) * width
+    raw = zlib.compress(row * height, level=1)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
 
 
 class SandboxResultsTests(unittest.TestCase):
@@ -199,6 +214,26 @@ class SandboxResultsTests(unittest.TestCase):
         self.assertIn("| +50.0% |", sandbox_row("Metric", [10, 20, 99], [5, 10, 100]))
         self.assertIn("| -100.0% |", sandbox_row("Metric", [10], [20]))
         self.assertIn("| not measured |", sandbox_row("Metric", [None], [20]))
+
+    def test_names_fall_into_ours_helper_and_parts_we_do_not_control(self):
+        expected = {"Lively.exe": "ours", "Lively.Player.Web.exe": "ours", "lively-ui.exe": "ours", "powershell.exe": "helper",
+                    "Lively.Player.Media.exe": "ours", "Lively_Player_Media.exe": "ours",
+                    "msedgewebview2.exe": "webview2", "MPV.exe": "mpv", "vlc.exe": "vlc", "libvlc_helper.exe": "vlc",
+                    "foo.exe": "unknown"}
+        for name, group in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(classify(name), group)
+
+    def test_percent_better(self):
+        self.assertEqual(better_percent(10, 1), 90)
+        self.assertEqual(better_percent(10, 0), 100)
+        self.assertEqual(better_percent(10, 10), 0)
+        self.assertEqual(better_percent(10, 15), -50)
+
+    def test_undefined_is_none_not_a_made_up_number(self):
+        for original, rewrite in ((0, 1), (None, 1), (10, None), (-1, 1), (10, -1), ("a", 1)):
+            with self.subTest(original=original, rewrite=rewrite):
+                self.assertIsNone(better_percent(original, rewrite))
 
 
 if __name__ == "__main__":

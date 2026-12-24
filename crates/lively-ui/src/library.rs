@@ -63,9 +63,9 @@ pub fn sources(base: &Path) -> Vec<PathBuf> {
 
 /// The folder of the library, or `None` while the settings name none.
 pub fn root(settings: &lively_models::SettingsModel) -> Option<String> {
-    std::env::var("LIVELY_UI_TEST_LIBRARY")
-        .ok()
-        .or_else(|| settings.wallpaper_dir.clone())
+    settings
+        .wallpaper_dir
+        .clone()
         .filter(|root| !root.is_empty())
 }
 

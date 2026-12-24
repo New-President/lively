@@ -40,7 +40,7 @@ player running its own hardware sampler, which rebuilds every GPU counter each s
 5. Anything that changes the picture, such as a frame cap, is off by default and
    is measured separately.
 
-Measure with `bench/measure.ps1`. Do not quote a number that is not in `bench/results/`.
+Measure as [WHOLE_APP.md](../bench/WHOLE_APP.md) says.
 
 ## Compatibility
 
@@ -253,8 +253,6 @@ describes the protocol.
 - Never give WebView2 a `\\?\` path. The page loads, but its other files fail silently.
 - Only `http`, `https` and `mailto` links open outside the wallpaper. Upstream
   could start a local program through a `file:` link.
-- DWM thumbnails do not work with child windows, and desktop wallpapers are child
-  windows. The `mirror` operation is therefore only for ordinary test windows.
 
 ### lively-screensaver
 

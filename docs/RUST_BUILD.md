@@ -131,7 +131,6 @@ To reopen only the UI against that running isolated core from a second PowerShel
 ```powershell
 $env:LIVELY_DATA_DIR = '<printed-profile-dir>'
 $env:LIVELY_UI_TEST_PIPE = '<printed-pipe-name>'
-$env:LIVELY_UI_TEST_LIBRARY = Join-Path $env:LIVELY_DATA_DIR 'Library/wallpapers'
 & (Join-Path '<staged-dir>' 'Lively.UI.exe')
 ```
 
@@ -234,7 +233,7 @@ What only a person can judge is in [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Benchmarks
 
-The runtime performance comparison against upstream Lively 2.2.1.0 is not measured yet. See [bench/RESULTS.md](../bench/RESULTS.md) for current status and [bench/WHOLE_APP.md](../bench/WHOLE_APP.md) for the measurement workflow.
+[bench/RESULTS.md](../bench/RESULTS.md) compares the rewrite with upstream Lively 2.2.1.0. [bench/WHOLE_APP.md](../bench/WHOLE_APP.md) says how it is measured.
 
 ## Contributing
 

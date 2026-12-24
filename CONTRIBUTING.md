@@ -19,7 +19,7 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RUST_BUILD.md](docs/
 
 - Tests must never touch an installed Lively, `%LOCALAPPDATA%\Lively Wallpaper`, the Windows Run keys, or the live desktop wallpaper. Use temporary directories and private named pipes.
 - Mark tests that spawn external processes, require extra runtimes/hardware, or modify the real desktop with `#[ignore = "<reason>"]`.
-- Do not build or run tests while `bench/QUIET` exists: a benchmark measurement is running. A `bench/QUIET` file older than 25 minutes is stale (the collector lease is 20 minutes) and can be ignored.
+- Do not build or run tests while a benchmark is running on the same PC.
 
 ## Before opening a pull request
 

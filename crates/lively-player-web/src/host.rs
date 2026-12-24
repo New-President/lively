@@ -59,7 +59,6 @@ fn serve_test_document(web: &ICoreWebView2, id: Option<String>, file: &Path) -> 
 
 thread_local! {
     static CONTROLLERS: std::cell::RefCell<HashMap<isize, ICoreWebView2Controller>> = Default::default();
-    static MIRRORS: std::cell::RefCell<HashMap<isize, isize>> = Default::default();
     /// The last frame of each paused page, by window.
     static STILLS: std::cell::RefCell<HashMap<isize, crate::still::Still>> = Default::default();
 }
@@ -210,10 +209,7 @@ impl Drop for Player {
     }
 }
 
-fn close_on_input_end(
-    players: &mut HashMap<String, Player>,
-    mirrors: &mut HashMap<String, Mirror>,
-) {
+fn close_on_input_end(players: &mut HashMap<String, Player>) {
     #[cfg(debug_assertions)]
     if std::env::var_os("LIVELY_WEB_TEST_SHUTDOWN").is_some() {
         log(&None, "Closing input");
@@ -263,7 +259,6 @@ fn close_on_input_end(
                 }
             }
         }
-        mirrors.clear();
         players.clear();
         let mut handles: Vec<_> = exits
             .values()
@@ -311,36 +306,18 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     if m == WM_SIZE {
         let controller = CONTROLLERS.with(|map| map.borrow().get(&(h.0 as isize)).cloned());
-        let mirror_thumb = MIRRORS.with(|map| map.borrow().get(&(h.0 as isize)).copied());
-        if controller.is_some() || mirror_thumb.is_some() {
-            // SAFETY: callbacks, controllers, and thumbnails live on this same UI thread; rect is writable.
+        if let Some(controller) = controller {
+            // SAFETY: callbacks and controllers live on this same UI thread; rect is writable.
             unsafe {
                 let mut rect = RECT::default();
                 if GetClientRect(h, &mut rect).is_ok() {
-                    if let Some(c) = controller {
-                        let _ = c.SetBounds(rect);
-                    }
-                    if let Some(thumb) = mirror_thumb
-                        && rect.right > rect.left
-                        && rect.bottom > rect.top
-                    {
-                        use windows::Win32::Graphics::Dwm::*;
-                        let _ = DwmUpdateThumbnailProperties(
-                            thumb,
-                            &DWM_THUMBNAIL_PROPERTIES {
-                                dwFlags: DWM_TNP_RECTDESTINATION,
-                                rcDestination: rect,
-                                ..Default::default()
-                            },
-                        );
-                    }
+                    let _ = controller.SetBounds(rect);
                 }
             }
         }
     }
     if m == WM_DPICHANGED && l.0 != 0 {
-        let tracked = CONTROLLERS.with(|map| map.borrow().contains_key(&(h.0 as isize)))
-            || MIRRORS.with(|map| map.borrow().contains_key(&(h.0 as isize)));
+        let tracked = CONTROLLERS.with(|map| map.borrow().contains_key(&(h.0 as isize)));
         if tracked {
             // SAFETY: Windows passes a valid system-suggested RECT* in lParam for WM_DPICHANGED.
             unsafe {
@@ -1314,11 +1291,9 @@ pub fn run(args: StartArgs) -> Result<()> {
     }
     let mut environments: HashMap<(Option<String>, String), ICoreWebView2Environment> =
         HashMap::new();
-    // Declare players before mirrors so mirrors always drop and unregister before source windows.
     let mut players = HashMap::new();
     let mut creating: HashMap<String, PendingCreate> = HashMap::new();
     let mut create_seq: u64 = 0;
-    let mut mirrors: HashMap<String, Mirror> = HashMap::new();
     type CreatedController = (String, u64, windows::core::Result<ICoreWebView2Controller>);
     let created_controllers: std::rc::Rc<std::cell::RefCell<Vec<CreatedController>>> =
         Default::default();
@@ -1454,7 +1429,7 @@ pub fn run(args: StartArgs) -> Result<()> {
                         lively_common::platform::orphan::input_ended();
                     }
                     creating.clear();
-                    close_on_input_end(&mut players, &mut mirrors);
+                    close_on_input_end(&mut players);
                     return Ok(());
                 };
                 let line = match line {
@@ -1500,10 +1475,6 @@ pub fn run(args: StartArgs) -> Result<()> {
                             devtools: method,
                             params,
                         } => {
-                            anyhow::ensure!(
-                                !mirrors.contains_key(&e.id),
-                                "mirror instance does not support devtools"
-                            );
                             let p = players.get(&e.id).context("unknown instance")?;
                             let report = id.clone();
                             let completed_method = method.clone();
@@ -1535,45 +1506,6 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 )?;
                             }
                         }
-                        Request::Mirror {
-                            mirror,
-                            display,
-                            x,
-                            y,
-                            width,
-                            height,
-                            show,
-                        } => {
-                            anyhow::ensure!(
-                                !players.contains_key(&e.id) && !mirrors.contains_key(&e.id),
-                                "duplicate id"
-                            );
-                            anyhow::ensure!(
-                                !mirrors.contains_key(&mirror),
-                                "cannot mirror another mirror"
-                            );
-                            let source = players.get(&mirror).context("unknown mirror source")?;
-                            let spec = MirrorSpec {
-                                display,
-                                x,
-                                y,
-                                width,
-                                height,
-                                show,
-                            };
-                            let m = Mirror::new(mirror, source, &spec)?;
-                            let (bounds, dpi) = window_bounds_and_dpi(m.window.0);
-                            emit(
-                                &id,
-                                json!({
-                                    "Type": 0,
-                                    "Hwnd": m.window.0.0 as i64,
-                                    "Bounds": bounds,
-                                    "Dpi": dpi,
-                                }),
-                            );
-                            mirrors.insert(e.id.clone(), m);
-                        }
                         Request::Visible { visible } => {
                             if players.contains_key(&e.id) {
                                 players
@@ -1582,8 +1514,6 @@ pub fn run(args: StartArgs) -> Result<()> {
                                     .set_visible(visible)?;
                             } else if let Some(pending) = creating.get_mut(&e.id) {
                                 pending.pending_visible = Some(visible);
-                            } else if let Some(m) = mirrors.get_mut(&e.id) {
-                                m.set_visible(visible)?;
                             } else {
                                 return Err(anyhow!("unknown instance"));
                             }
@@ -1676,19 +1606,6 @@ pub fn run(args: StartArgs) -> Result<()> {
                             msg: IpcMessage::LivelyCloseCmd(_),
                         } => {
                             if players.contains_key(&e.id) {
-                                // Unregister and close dependent mirrors before destroying the source HWND.
-                                let dependents: Vec<String> = mirrors
-                                    .iter()
-                                    .filter(|(_, m)| m.source_id == e.id)
-                                    .map(|(mid, _)| mid.clone())
-                                    .collect();
-                                for mid in dependents {
-                                    mirrors.get_mut(&mid).context("missing mirror")?.close()?;
-                                    mirrors.remove(&mid);
-                                    if args.multi {
-                                        emit_closed(&mid, false);
-                                    }
-                                }
                                 players.get_mut(&e.id).context("missing player")?.close()?;
                                 players.remove(&e.id);
                                 if args.multi {
@@ -1699,21 +1616,11 @@ pub fn run(args: StartArgs) -> Result<()> {
                                 // Repeated closes share the same completion.
                                 pending.cancelled = true;
                                 pending.pending_messages.clear();
-                            } else if let Some(mirror) = mirrors.get_mut(&e.id) {
-                                mirror.close()?;
-                                mirrors.remove(&e.id);
-                                if args.multi {
-                                    emit_closed(&e.id, false);
-                                }
                             } else if args.multi {
                                 emit_closed(&e.id, true);
                             }
                         }
                         Request::Message { msg } => {
-                            anyhow::ensure!(
-                                !mirrors.contains_key(&e.id),
-                                "mirror instance does not support player messages"
-                            );
                             if let Some(pending) = creating.get_mut(&e.id) {
                                 if !pending.cancelled {
                                     pending.pending_messages.push(msg);
@@ -1726,10 +1633,6 @@ pub fn run(args: StartArgs) -> Result<()> {
                             }
                         }
                         Request::Audio { audio } => {
-                            anyhow::ensure!(
-                                !mirrors.contains_key(&e.id),
-                                "mirror instance does not support audio"
-                            );
                             if creating.contains_key(&e.id) {
                                 return Ok(());
                             }
@@ -1768,284 +1671,6 @@ fn enable_dpi_awareness() {
             let func: unsafe extern "system" fn(isize) -> windows::core::BOOL =
                 std::mem::transmute(proc);
             let _ = func(-4isize);
-        }
-    }
-}
-fn monitor_dpi(hmonitor: windows::Win32::Graphics::Gdi::HMONITOR) -> (u32, u32) {
-    use windows::Win32::Graphics::Gdi::HMONITOR;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    // SAFETY: shcore.dll provides GetDpiForMonitor(HMONITOR, MDT_EFFECTIVE_DPI=0, *mut u32, *mut u32) on Windows 8.1+.
-    unsafe {
-        if let Ok(module) = LoadLibraryW(w!("shcore.dll"))
-            && let Some(proc) = GetProcAddress(module, windows::core::s!("GetDpiForMonitor"))
-        {
-            let func: unsafe extern "system" fn(
-                HMONITOR,
-                i32,
-                *mut u32,
-                *mut u32,
-            ) -> windows::core::HRESULT = std::mem::transmute(proc);
-            let (mut dx, mut dy) = (0u32, 0u32);
-            if func(hmonitor, 0, &mut dx, &mut dy).is_ok() && dx > 0 && dy > 0 {
-                return (dx, dy);
-            }
-        }
-    }
-    (96, 96)
-}
-fn window_dpi(hwnd: HWND) -> (u32, u32) {
-    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    // SAFETY: user32.dll GetDpiForWindow(HWND) -> u32 returns effective window DPI on Windows 10 1607+.
-    unsafe {
-        if let Ok(module) = GetModuleHandleW(w!("user32.dll"))
-            && let Some(proc) = GetProcAddress(module, windows::core::s!("GetDpiForWindow"))
-        {
-            let func: unsafe extern "system" fn(HWND) -> u32 = std::mem::transmute(proc);
-            let dpi = func(hwnd);
-            if dpi > 0 {
-                return (dpi, dpi);
-            }
-        }
-        let hmonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        monitor_dpi(hmonitor)
-    }
-}
-fn window_bounds_and_dpi(hwnd: HWND) -> (Value, (u32, u32)) {
-    let mut rect = RECT::default();
-    // SAFETY: read-only rect query on an owned live HWND.
-    let ok = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
-    let bounds = if ok {
-        json!({
-            "X": rect.left,
-            "Y": rect.top,
-            "Width": rect.right - rect.left,
-            "Height": rect.bottom - rect.top,
-        })
-    } else {
-        Value::Null
-    };
-    (bounds, window_dpi(hwnd))
-}
-unsafe extern "system" fn collect_monitor(
-    handle: windows::Win32::Graphics::Gdi::HMONITOR,
-    _: windows::Win32::Graphics::Gdi::HDC,
-    _: *mut RECT,
-    data: LPARAM,
-) -> windows::core::BOOL {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
-    // SAFETY: discover_monitors passes an exclusive live Vec<MonitorInfo> for synchronous enumeration.
-    let monitors = unsafe { &mut *(data.0 as *mut Vec<MonitorInfo>) };
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: info begins with MONITORINFO and cbSize matches MONITORINFOEXW.
-    if !unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) }.as_bool() {
-        return windows::core::BOOL(1);
-    }
-    let len = info
-        .szDevice
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(info.szDevice.len());
-    let device_name = String::from_utf16_lossy(&info.szDevice[..len]);
-    let rc = info.monitorInfo.rcMonitor;
-    let width = rc.right - rc.left;
-    let height = rc.bottom - rc.top;
-    if width > 0 && height > 0 {
-        monitors.push(MonitorInfo {
-            hmonitor: handle.0 as isize,
-            device_name,
-            left: rc.left,
-            top: rc.top,
-            width,
-            height,
-            dpi: monitor_dpi(handle),
-            is_primary: (info.monitorInfo.dwFlags & 1) != 0,
-        });
-    }
-    windows::core::BOOL(1)
-}
-pub fn discover_monitors() -> Result<Vec<MonitorInfo>> {
-    use windows::Win32::Graphics::Gdi::EnumDisplayMonitors;
-    let mut monitors = Vec::new();
-    // SAFETY: monitors lives for the duration of the synchronous EnumDisplayMonitors call.
-    unsafe {
-        EnumDisplayMonitors(
-            None,
-            None,
-            Some(collect_monitor),
-            LPARAM(&mut monitors as *mut _ as isize),
-        )
-        .ok()?;
-    }
-    Ok(monitors)
-}
-struct Mirror {
-    source_id: String,
-    thumbnail: isize,
-    window: Window,
-    visible: bool,
-}
-impl Mirror {
-    fn new(source_id: String, source: &Player, spec: &MirrorSpec) -> Result<Self> {
-        use windows::Win32::Graphics::{
-            Dwm::*,
-            Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
-        };
-        // SAFETY: DwmIsCompositionEnabled is a read-only system query.
-        let dwm_enabled = unsafe { DwmIsCompositionEnabled() }?.as_bool();
-        anyhow::ensure!(dwm_enabled, "DWM composition is disabled");
-        let mut src_rect = RECT::default();
-        // SAFETY: asks the source's controller on its own thread; src_rect is writable.
-        let src_size = if unsafe { source.controller.Bounds(&mut src_rect) }.is_ok()
-            && src_rect.right > src_rect.left
-            && src_rect.bottom > src_rect.top
-        {
-            (
-                src_rect.right - src_rect.left,
-                src_rect.bottom - src_rect.top,
-            )
-        } else {
-            source.args.size()?
-        };
-        // SAFETY: MonitorFromWindow queries the monitor nearest the owned source HWND.
-        let src_monitor = unsafe { MonitorFromWindow(source.window.0, MONITOR_DEFAULTTONEAREST) };
-        let monitors = discover_monitors()?;
-        let placement = resolve_mirror_placement(
-            spec,
-            &monitors,
-            (!src_monitor.is_invalid()).then_some(src_monitor.0 as isize),
-            src_size,
-            source.args.show,
-        )?;
-        // SAFETY: creates a normal, nonactivating top-level destination; source is another owned top-level window.
-        unsafe {
-            let window = Window(CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                w!("LivelyRustWeb"),
-                w!("Lively Mirror"),
-                WS_POPUP,
-                placement.x,
-                placement.y,
-                placement.width,
-                placement.height,
-                None,
-                None,
-                None,
-                None,
-            )?);
-            let bg = GetWindowLongPtrW(source.window.0, GWLP_USERDATA);
-            SetWindowLongPtrW(window.0, GWLP_USERDATA, bg);
-            let thumbnail = DwmRegisterThumbnail(window.0, source.window.0)?;
-            let mirror = Self {
-                source_id,
-                thumbnail,
-                window,
-                visible: placement.show,
-            };
-            let mut client = RECT::default();
-            let rc_dest = if GetClientRect(mirror.window.0, &mut client).is_ok()
-                && client.right > client.left
-                && client.bottom > client.top
-            {
-                client
-            } else {
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: placement.width,
-                    bottom: placement.height,
-                }
-            };
-            DwmUpdateThumbnailProperties(
-                thumbnail,
-                &DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_RECTDESTINATION
-                        | DWM_TNP_VISIBLE
-                        | DWM_TNP_OPACITY
-                        | DWM_TNP_SOURCECLIENTAREAONLY,
-                    rcDestination: rc_dest,
-                    fVisible: placement.show.into(),
-                    opacity: 255,
-                    fSourceClientAreaOnly: true.into(),
-                    ..Default::default()
-                },
-            )?;
-            MIRRORS.with(|map| {
-                map.borrow_mut()
-                    .insert(mirror.window.0.0 as isize, thumbnail);
-            });
-            if placement.show {
-                SetWindowPos(
-                    mirror.window.0,
-                    Some(HWND_BOTTOM),
-                    placement.x,
-                    placement.y,
-                    placement.width,
-                    placement.height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )?;
-                let _ = DwmFlush();
-            }
-            Ok(mirror)
-        }
-    }
-    fn set_visible(&mut self, visible: bool) -> Result<()> {
-        use windows::Win32::Graphics::Dwm::*;
-        // SAFETY: updates only this owned DWM thumbnail and nonactivating window on the UI thread.
-        unsafe {
-            DwmUpdateThumbnailProperties(
-                self.thumbnail,
-                &DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_VISIBLE,
-                    fVisible: visible.into(),
-                    ..Default::default()
-                },
-            )?;
-            let flag = if visible {
-                SWP_SHOWWINDOW
-            } else {
-                SWP_HIDEWINDOW
-            };
-            SetWindowPos(
-                self.window.0,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | flag,
-            )?;
-        }
-        self.visible = visible;
-        Ok(())
-    }
-}
-impl Mirror {
-    fn close(&mut self) -> Result<()> {
-        MIRRORS.with(|map| {
-            map.borrow_mut().remove(&(self.window.0.0 as isize));
-        });
-        if self.thumbnail != 0 {
-            // SAFETY: unregister this owned thumbnail on the UI thread before destroying its window.
-            unsafe {
-                windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(self.thumbnail)?;
-            }
-            self.thumbnail = 0;
-        }
-        self.window.close()
-    }
-}
-impl Drop for Mirror {
-    fn drop(&mut self) {
-        MIRRORS.with(|map| {
-            map.borrow_mut().remove(&(self.window.0.0 as isize));
-        });
-        // SAFETY: unregisters the owned thumbnail before destroying its destination.
-        unsafe {
-            if self.thumbnail != 0 {
-                let _ = windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(self.thumbnail);
-            }
         }
     }
 }
