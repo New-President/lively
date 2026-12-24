@@ -290,6 +290,52 @@ begin
     Processes.ItemIndex(I).Terminate();
 end;
 
+// The players end by themselves, up to a few seconds after the app. Until then Windows does not
+// delete their files. EndThem also ends what does not stop.
+function InstalledProgramsRun(EndThem: Boolean): Boolean;
+var
+  Locator, Service, Processes, Found: Variant;
+  Folder, Path: String;
+  I: Integer;
+begin
+  Result := False;
+  Folder := AddBackslash(ExpandConstant('{app}'));
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\cimv2');
+    // This uninstaller has another name.
+    Processes := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name LIKE ''Lively%''');
+    for I := 0 to Processes.Count - 1 do
+    begin
+      Found := Processes.ItemIndex(I).ExecutablePath;
+      // Empty for the programs of other users.
+      if VarIsNull(Found) then
+        Continue;
+      Path := Found;
+      if CompareText(Copy(Path, 1, Length(Folder)), Folder) = 0 then
+      begin
+        Result := True;
+        if EndThem then
+          Processes.ItemIndex(I).Terminate();
+      end;
+    end;
+  except
+    Log('Could not list the running programs: ' + GetExceptionMessage);
+  end;
+end;
+
+procedure WaitForInstalledPrograms();
+var
+  Tries: Integer;
+begin
+  Tries := 20;
+  while InstalledProgramsRun(Tries = 1) and (Tries > 0) do
+  begin
+    Sleep(500);
+    Tries := Tries - 1;
+  end;
+end;
+
 // Upstream offers to close a running app and then ends its process.
 function InitializeUninstall(): Boolean;
 begin
@@ -304,7 +350,9 @@ begin
       end;
     end;
   Result := WaitUntilClosed(20);
-  if not Result then
+  if Result then
+    WaitForInstalledPrograms()
+  else
     SuppressibleMsgBox(ExpandConstant('Please close {#MyAppName} before uninstalling.'),
       mbError, MB_OK, IDOK);
 end;
