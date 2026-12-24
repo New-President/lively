@@ -1,12 +1,32 @@
 //! Loads the active-language table with English fallback. Missing keys remain visible as keys.
-use std::{collections::BTreeMap, path::Path};
+use anyhow::Context as _;
+use std::{collections::BTreeMap, io::Read as _, path::Path};
 
 pub struct Resources {
     english: BTreeMap<String, String>,
     strings: BTreeMap<String, String>,
 }
 
-include!("resources_generated.rs");
+/// The built-in texts of a language: of its own file, else of the first file of its neutral
+/// language, else English.
+fn built_in(language: &str) -> anyhow::Result<BTreeMap<String, String>> {
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/languages"));
+    let mut files = String::new();
+    flate2::read::DeflateDecoder::new(packed.as_slice()).read_to_string(&mut files)?;
+    // `build.rs` writes the name and the texts of every file in turn.
+    let files: Vec<&str> = files.split('\0').collect();
+    let (files, _) = files.as_chunks::<2>();
+    let find = |fits: &dyn Fn(&str) -> bool| {
+        let file = files.iter().find(|[culture, _]| fits(culture));
+        file.map(|[_, texts]| *texts)
+    };
+    let neutral = |culture: &str| culture.split('-').next().map(str::to_owned);
+    let texts = find(&|culture| culture == language)
+        .or_else(|| find(&|culture| neutral(culture) == neutral(language)))
+        .or_else(|| find(&|culture| culture == "en-US"))
+        .context("the texts are missing")?;
+    Ok(serde_json::from_str(texts)?)
+}
 
 pub fn is_valid_culture_tag(language: &str) -> bool {
     !language.is_empty()
@@ -41,14 +61,10 @@ impl Resources {
 
     pub fn active_with_preferred(language: &str, preferred: &[String]) -> anyhow::Result<Self> {
         let resolved = resolve_language(language, preferred);
-        let english: BTreeMap<String, String> = serde_json::from_slice(embedded("en-US"))?;
-        let data = embedded(resolved);
-        let strings = if std::ptr::eq(data, embedded("en-US")) {
-            BTreeMap::new()
-        } else {
-            serde_json::from_slice(data)?
-        };
-        Ok(Self { english, strings })
+        Ok(Self {
+            english: built_in("en-US")?,
+            strings: built_in(resolved)?,
+        })
     }
 
     /// Update the active culture (`ResourceService.SetCulture`). Invalid culture tags such as
@@ -200,7 +216,7 @@ mod tests {
         }
         let upstream = crates.join("../src/Lively/Lively/Properties/Resources.resx");
         let upstream = std::fs::read_to_string(upstream).unwrap();
-        let built_in: BTreeMap<String, String> = serde_json::from_slice(embedded("en-US")).unwrap();
+        let built_in = built_in("en-US").unwrap();
         for key in upstream.split("<data name=\"").skip(1) {
             let key = key.split('"').next().unwrap();
             assert!(
@@ -209,6 +225,40 @@ mod tests {
             );
         }
         assert!(built_in.contains_key("TextExit"));
+    }
+
+    #[test]
+    fn every_language_has_the_texts_of_its_file() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let file = |culture: &str| -> BTreeMap<String, String> {
+            let path = folder.join(format!("{culture}.json"));
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let mut count = 0;
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().unwrap() != "json" {
+                continue;
+            }
+            let culture = path.file_stem().unwrap().to_str().unwrap();
+            assert_eq!(built_in(culture).unwrap(), file(culture), "{culture}");
+            count += 1;
+        }
+        assert_eq!(count, 47);
+        for (language, culture) in [
+            ("en-GB", "en-US"),
+            ("es", "es-ES"),
+            ("es-AR", "es-ES"),
+            ("fi", "fi-FI"),
+            ("fil", "fil-PH"),
+            ("pt", "pt-BR"),
+            ("sr-Latn-RS", "sr-Cyrl"),
+            ("zh-TW", "zh-CN"),
+            ("zh-Hant", "zh-Hant"),
+            ("xx-XX", "en-US"),
+        ] {
+            assert_eq!(built_in(language).unwrap(), file(culture), "{language}");
+        }
     }
 
     #[test]
