@@ -15,6 +15,8 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+mod job;
+
 /// Bound concurrent WebView2 browser trees during parallel `cargo test` runs so
 /// 12-way Chromium startup/crashpad/teardown contention never starves deadlines.
 const MAX_CONCURRENT_PLAYERS: usize = 3;
@@ -23,6 +25,7 @@ static ACTIVE_PLAYERS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new())
 struct PlayerPermit;
 impl PlayerPermit {
     fn acquire() -> Self {
+        job::end_children_with_the_tests();
         let (lock, cvar) = &ACTIVE_PLAYERS;
         let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
         while *active >= MAX_CONCURRENT_PLAYERS {

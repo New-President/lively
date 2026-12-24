@@ -19,8 +19,6 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- `PLAY-04`, `PAUSE-04`, `DESK-15` and the video part of `WDOG-06` were verified with mpv. In a
-  virtual machine they have to pass again with the app's own video player.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
   proven. The comparison in Windows Sandbox is ready and has not been run in full. See
   [RESULTS.md](../bench/RESULTS.md).

@@ -4,6 +4,9 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+mod job;
+
 #[test]
 fn real_webview_property_system_audio_pause_screenshot() {
     let dir = tempfile::tempdir().unwrap();
@@ -26,6 +29,7 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
         format!("{before}<script src=\"events.js\"></script>{after}"),
     )
     .unwrap();
+    job::end_children_with_the_tests();
     let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
         .arg("--multi")
         .stdin(Stdio::piped())
@@ -186,6 +190,7 @@ fn virtual_origin_storage_survives_restart() {
         lively_common::links::stable_host_name(&html)
     );
     for round in 0..2 {
+        job::end_children_with_the_tests();
         let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
             .arg("--multi")
             .stdin(Stdio::piped())
@@ -346,6 +351,7 @@ function livelyPropertyListener(n,v){
 </script>"#,
     )
     .unwrap();
+    job::end_children_with_the_tests();
     let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
         .arg("--multi")
         .stdin(Stdio::piped())
@@ -624,6 +630,7 @@ async function runSchedulerTest(){
 </script>"#;
     let path = dir.path().join("index.html");
     std::fs::write(&path, html).unwrap();
+    job::end_children_with_the_tests();
     let mut child = Command::new(env!("CARGO_BIN_EXE_lively-player-web"))
         .arg("--multi")
         .stdin(Stdio::piped())

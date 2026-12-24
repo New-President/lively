@@ -352,7 +352,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | NP-02 | `sysinfo/src/now_playing.rs`: `untitled_and_unchanged_tracks_are_not_reported` | |
 | NP-03 | `scripts/sandbox-verify-gsmtc.ps1`: `NP-03` | |
 | NP-04 | `sysinfo/src/now_playing.rs`: `windows_10_artwork_with_a_transparent_corner_is_cropped` | |
-| PAUSE-01 | `core/src/playback.rs`: `timer_period_follows_the_settings_and_only_runs_while_needed`, `the_rules_rest_until_something_happens`; `desktop/src/events.rs`: `the_first_change_of_a_window_is_told_once`, `the_hooks_cover_the_windows_that_matter` | Difference: the rules are looked at when a window changed, at most once per interval, and every ten seconds without a change. |
+| PAUSE-01 | `scripts/vm/verify-session.ps1`: `PAUSE-01`; `core/src/playback.rs`: `timer_period_follows_the_settings_and_only_runs_while_needed`, `the_rules_rest_until_something_happens`, `a_reported_window_is_waited_for_until_it_is_in_front`; `desktop/src/events.rs`: `the_first_change_of_a_window_is_told_once`, `the_hooks_cover_the_windows_that_matter` | Difference: the rules are looked at when a window changed, at most once per interval, and every ten seconds without a change. |
 | PAUSE-02 | `desktop/src/tests.rs`: `screensaver_and_deferral` | |
 | PAUSE-03 | `desktop/src/tests.rs`: `system_rules_table` | |
 | PAUSE-04 | `scripts/vm/verify-session.ps1`: `PAUSE-04` | |
