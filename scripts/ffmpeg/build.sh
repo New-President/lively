@@ -14,6 +14,8 @@ FFMPEG=n8.0
 DAV1D=1.5.1
 ZLIB=v1.3.1
 jobs=${JOBS:-4}
+# Tables for exceptions and stack traces, which C code does not need: 0.3 MB.
+no_unwind='-fno-asynchronous-unwind-tables -fno-unwind-tables'
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 build_dir=$(realpath -m "${1:-$script_dir/../../target/ffmpeg}")
 out=$build_dir/out
@@ -41,11 +43,12 @@ fi
 meson setup "${reconfigure[@]}" dav1d/build dav1d \
   --cross-file "$PWD/dav1d/package/crossfiles/x86_64-w64-mingw32.meson" \
   --prefix "$out" --libdir lib --buildtype release --default-library static \
-  -Denable_tools=false -Denable_tests=false -Db_lto=false
+  -Denable_tools=false -Denable_tests=false -Db_lto=false \
+  -Doptimization="${DAV1D_OPTIMIZATION:-3}" "-Dc_args=$no_unwind"
 ninja -C dav1d/build -j "$jobs" install
 
 checkout https://github.com/madler/zlib.git "$ZLIB" zlib
-make -s -C zlib -j "$jobs" -f win32/Makefile.gcc PREFIX=x86_64-w64-mingw32- libz.a
+make -s -C zlib -j "$jobs" -f win32/Makefile.gcc PREFIX=x86_64-w64-mingw32- LOC="$no_unwind" libz.a
 cp zlib/libz.a "$out/lib/"
 cp zlib/zlib.h zlib/zconf.h "$out/include/"
 
@@ -53,16 +56,18 @@ checkout https://github.com/FFmpeg/FFmpeg.git "$FFMPEG" ffmpeg
 cd ffmpeg
 video=h264,hevc,libdav1d,av1,vp8,vp9,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,mpeg1video,mpeg2video,wmv1,wmv2,wmv3,vc1,theora,mjpeg,prores,dnxhd,flv,cinepak,rawvideo
 picture=gif,png,apng,webp,bmp,tiff
+# bridge.c leaves out the transforms of aac_fixed and ac3_fixed.
 audio=aac,aac_latm,mp3float,mp2float,opus,vorbis,flac,alac,ac3,eac3,dca,wmav1,wmav2,wmapro,wmalossless,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,adpcm_ms,adpcm_ima_wav,amrnb,amrwb
-demuxers=mov,matroska,avi,asf,flv,mpegts,mpegps,mpegvideo,m4v,h264,hevc,ivf,obu,ogg,gif,apng,image2,webp_pipe,png_pipe,jpeg_pipe,bmp_pipe,tiff_pipe,hls,dash,wav,mp3,flac,aac
+demuxers=mov,matroska,avi,asf,flv,mpegts,mpegps,mpegvideo,m4v,h264,hevc,ivf,obu,ogg,gif,apng,image2,hls,wav,mp3,flac,aac
 parsers=h264,hevc,av1,vp8,vp9,mpeg4video,mpegvideo,vc1,h263,mjpeg,png,gif,webp,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis
 ./configure --prefix="$out" --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
   --pkg-config=pkg-config --pkg-config-flags=--static \
-  --extra-cflags="-I$out/include -ffunction-sections" --extra-ldflags="-L$out/lib -static" \
+  --extra-cflags="-I$out/include -ffunction-sections $no_unwind" --extra-ldflags="-L$out/lib -static" \
   --disable-everything --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
   --disable-autodetect --disable-debug --enable-small \
   --enable-static --disable-shared --disable-gpl --disable-version3 --disable-nonfree \
   --enable-zlib --enable-libdav1d --enable-schannel --enable-network \
+  --disable-fma4 --disable-xop \
   --enable-d3d11va \
   --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2,mpeg2_d3d11va,mpeg2_d3d11va2,vc1_d3d11va,vc1_d3d11va2,wmv3_d3d11va,wmv3_d3d11va2 \
   --enable-protocol=file,http,https,tls,tcp,hls,crypto,data \
@@ -70,7 +75,7 @@ parsers=h264,hevc,av1,vp8,vp9,mpeg4video,mpegvideo,vc1,h263,mjpeg,png,gif,webp,a
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,av1_frame_split,extract_extradata,aac_adtstoasc
 make -s -j "$jobs"
 make -s install
-cp ffbuild/config.log config.h "$out/"
+cp ffbuild/config.log config.h config_components.h "$out/"
 cp COPYING.LGPLv2.1 "$out/licenses/ffmpeg-COPYING.LGPLv2.1"
 cp ../dav1d/COPYING "$out/licenses/dav1d-COPYING"
 cp ../zlib/LICENSE "$out/licenses/zlib-LICENSE"
@@ -80,8 +85,8 @@ dll=$out/lively-ffmpeg.dll
 # tables that are filled at run time into .data, which writes 18 MB of zeros into the file.
 link_flags=$(pkg-config --static --libs-only-l --libs-only-other libavformat libavcodec libswscale libswresample libavutil)
 read -r -a libraries <<< "$link_flags"
-x86_64-w64-mingw32-gcc -fuse-ld=bfd -O2 -shared -static -s -ffunction-sections \
-  -Wl,--gc-sections,--no-insert-timestamp -I"$out/include" "$script_dir/bridge.c" \
+x86_64-w64-mingw32-gcc -fuse-ld=bfd -O2 -shared -static -s -ffunction-sections $no_unwind \
+  -Wl,--gc-sections,--no-insert-timestamp,-Map="$out/lively-ffmpeg.map" -I"$out/include" "$script_dir/bridge.c" \
   -o "$dll" -L"$out/lib" "${libraries[@]}"
 xz --force --keep --threads=1 -9e "$dll"
 wc -c "$dll" "$dll.xz"

@@ -17,6 +17,11 @@
 
 static const AVRational TICKS = {1, 10000000};
 
+// Empty lists instead of FFmpeg's transforms with whole numbers and doubles, which none of the decoders
+// in build.sh use. The linker then leaves their code out.
+const void *const ff_tx_codelet_list_int32_c[] = {NULL};
+const void *const ff_tx_codelet_list_double_c[] = {NULL};
+
 enum { NV12, P010, BGRX }; // The last with an opaque alpha, which the compositor would use.
 
 typedef struct {
