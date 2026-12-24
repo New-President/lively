@@ -2,10 +2,6 @@ name: FFmpeg for the video player
 
 on:
   workflow_dispatch:
-    inputs:
-      dav1d_optimization:
-        description: Optimisation of dav1d's C code
-        default: '3'
   push:
     branches: [lively-rs, video-player]
     paths: ['scripts/ffmpeg/**', '.github/workflows/ffmpeg.yml']
@@ -21,8 +17,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -qy gcc-mingw-w64-x86-64 nasm meson ninja-build pkg-config
       - run: bash scripts/ffmpeg/build.sh
-        env:
-          DAV1D_OPTIMIZATION: ${{ inputs.dav1d_optimization || '3' }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

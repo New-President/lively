@@ -40,11 +40,12 @@ reconfigure=()
 if [[ -f dav1d/build/meson-private/coredata.dat ]]; then
   reconfigure+=(--reconfigure)
 fi
+# The work is done in assembly. Level 3 makes the library 0.3 MB larger and decodes no faster.
 meson setup "${reconfigure[@]}" dav1d/build dav1d \
   --cross-file "$PWD/dav1d/package/crossfiles/x86_64-w64-mingw32.meson" \
   --prefix "$out" --libdir lib --buildtype release --default-library static \
   -Denable_tools=false -Denable_tests=false -Db_lto=false \
-  -Doptimization="${DAV1D_OPTIMIZATION:-3}" "-Dc_args=$no_unwind"
+  -Doptimization=2 "-Dc_args=$no_unwind"
 ninja -C dav1d/build -j "$jobs" install
 
 checkout https://github.com/madler/zlib.git "$ZLIB" zlib
