@@ -230,8 +230,6 @@ Lively's own player (`src/native/`):
   volume, speed, colour, the place of the picture (`panscan`, `video-zoom`, `video-pan-x` ...,
   `video-rotate` in quarter turns), `deband...`, `sharpen` and `audio-delay`. `sharpen` works as
   in mpv's older output `gpu`; its present one takes the property and ignores it.
-- **Window:** it is one point higher than the screen until the core attaches it. On the desktop of
-  Windows 11 24H2 and later, a window whose size never changed costs the compositor more.
 - **Start and end:** the system libraries for video, sound and drawing are loaded when they are
   first needed (`build.rs`). At the end the process ends itself at once, because the graphics
   driver can take seconds to be closed properly.

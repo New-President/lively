@@ -614,38 +614,6 @@ fn a_running_video_keeps_only_the_memory_it_still_uses() {
     player.close();
 }
 
-/// So attaching it to the desktop changes its size, which the compositor needs to work cheaply.
-#[test]
-fn the_window_of_a_video_is_not_as_high_as_the_screen() {
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, GetWindowRect, SM_CYSCREEN};
-    let media = Media::new();
-    let picture = media.path("picture.bmp");
-    write_bmp(&picture, 8, 8, [10, 20, 30]);
-    for (path, spare) in [(media.video(30, Pattern::Ring), 1), (picture, 0)] {
-        dpi_aware();
-        let args = [
-            "--player",
-            "native",
-            "--volume",
-            "0",
-            "--path",
-            path.to_str().unwrap(),
-        ];
-        let binary = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
-        let mut process = PlayerProcess::start(binary, &args.map(String::from), None);
-        let window = process.window();
-        let mut rect = windows::Win32::Foundation::RECT::default();
-        // SAFETY: queries on a window of the process started here, with a writable output.
-        let screen = unsafe {
-            GetWindowRect(window, &mut rect).unwrap();
-            GetSystemMetrics(SM_CYSCREEN)
-        };
-        assert_eq!(rect.bottom - rect.top, screen + spare, "{}", path.display());
-        process.send(&IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
-        assert_eq!(process.exit_code(Duration::from_secs(20)), Some(0));
-    }
-}
-
 #[test]
 fn a_long_pause_gives_the_decoder_back() {
     let media = Media::new();
