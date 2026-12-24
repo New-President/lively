@@ -20,12 +20,23 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::core::{Interface, Owned, Result};
+use windows::core::{HRESULT, Interface, Owned, Result};
 
 /// A picture this late means that the PC slept or stood still, so the clock starts again.
 const LOST: i64 = SECOND / 2;
 /// After a pause of this length the graphics card and everything on it are given back.
 const REST: Duration = Duration::from_secs(10);
+/// The video has subtitles, which are left to mpv.
+pub const SUBTITLES: HRESULT = HRESULT(0xA004_0001_u32 as i32);
+
+/// What to open, and how.
+pub struct Source<'a> {
+    pub path: &'a str,
+    /// The graphics card may decode.
+    pub hardware: bool,
+    /// Refuse a video with subtitles.
+    pub subtitles_by_mpv: bool,
+}
 
 /// What the pictures look like, apart from their place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,14 +86,14 @@ impl Drop for Video {
 
 impl Video {
     /// Open a file or an address. `Event::Video` tells when its first picture is there.
-    pub fn new(queue: Queue, path: &str, hardware: bool, look: Look) -> Result<Self> {
+    pub fn new(queue: Queue, source: &Source<'_>, look: Look) -> Result<Self> {
         let (commands, receiver) = channel();
         let wake = Arc::new(Handle::event()?);
         let shown = Arc::new(Mutex::new(None));
         let still = Arc::new(Mutex::new(None));
         let counts = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
         let clock = SharedClock::new();
-        let path = path.to_owned();
+        let path = source.path.to_owned();
         let events = queue.clone();
         let mut player = Player {
             queue,
@@ -96,7 +107,8 @@ impl Video {
             look,
             card: None,
             reader: None,
-            hardware,
+            hardware: source.hardware,
+            subtitles_by_mpv: source.subtitles_by_mpv,
             base: 0,
             last: 0,
         };
@@ -204,6 +216,7 @@ struct Player {
     reader: Option<Reader>,
     /// The graphics card may decode.
     hardware: bool,
+    subtitles_by_mpv: bool,
     /// Where the current round starts on the endless line.
     base: i64,
     /// The time of the picture on the screen. The clock can be past the next one already.
@@ -239,6 +252,9 @@ impl Player {
                     // The first error tells more, unless it is about the library.
                     .map_err(|other| if Foreign::is_there() { error } else { other })
             })?;
+        if self.subtitles_by_mpv && timeline.kind().subtitles {
+            return Err(SUBTITLES.into());
+        }
         (self.card, self.reader) = (Some(card), Some(reader));
         Ok(timeline)
     }

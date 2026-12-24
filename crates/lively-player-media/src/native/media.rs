@@ -36,6 +36,8 @@ pub struct Stream {
     /// The colours are those of BT.2020.
     pub wide: bool,
     pub hdr: Option<Hdr>,
+    /// It has subtitles that are meant to be shown at once. Only FFmpeg tells.
+    pub subtitles: bool,
     /// Length of the longest stream, or 0 if unknown.
     pub duration: i64,
 }
@@ -50,6 +52,7 @@ impl Default for Stream {
             luma: BT709,
             wide: false,
             hdr: None,
+            subtitles: false,
             duration: 0,
         }
     }

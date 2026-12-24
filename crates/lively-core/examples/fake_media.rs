@@ -42,6 +42,8 @@ fn main() -> anyhow::Result<()> {
         )?
     };
     let handle = window.0 as i64;
+    let refuses = mode == "load-fail"
+        || (mode == "subtitles" && args.iter().any(|arg| arg == "--subtitles-by-mpv"));
     // A program wallpaper is found by its visible window; "visible" plays that program.
     if mode == "visible" {
         // SAFETY: shows this thread's own window without taking the focus.
@@ -107,7 +109,7 @@ fn main() -> anyhow::Result<()> {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        say(json!({"Type":2,"Success":mode != "load-fail"}));
+        say(json!({"Type":2,"Success":!refuses}));
         if mode == "crash-loop" {
             std::thread::sleep(Duration::from_millis(200));
             std::process::exit(3);

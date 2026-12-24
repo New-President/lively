@@ -208,7 +208,10 @@ fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
     use sha2::Digest;
     let data = Data::new(1, |_| {});
     let (custom, file) = data.wallpaper("custom", VIDEO, "custom.mp4");
-    std::fs::write(&file, "stand-in").unwrap();
+    let (subtitled, subtitled_file) = data.wallpaper("subtitled", VIDEO, "subtitles.mp4");
+    for file in [&file, &subtitled_file] {
+        std::fs::write(file, "stand-in").unwrap();
+    }
     std::fs::write(
         file.with_file_name("LivelyProperties.json"),
         r#"{"deband":{"type":"checkbox","value":true}}"#,
@@ -257,25 +260,29 @@ fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
         core.close(1).await.unwrap();
 
         core.shut_down().await;
-        let mut core = start(offer_mpv(&offer, &zip, &sum, true)).await;
-        core.set(&custom, 1).await.unwrap();
-        core.wait_players(PLAYER, 1)
-            .await
-            .into_iter()
-            .for_each(Pinned::release);
-        let mpv = core.wait_players("mpv.exe", 1).await;
         let home = plugins.join(format!("mpv-{}", &sum[..8]));
-        assert!(home.join("runtime.dll").is_file());
-        assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 1);
-        core.wait_players(PLAYER, 0).await;
-        core.close(1).await.unwrap();
-        for process in mpv {
-            assert!(process.exited(0));
-            process.release();
+        // The player itself finds the subtitles of the first.
+        for wallpaper in [&subtitled, &custom] {
+            let _ = std::fs::remove_dir_all(&home);
+            let mut core = start(offer_mpv(&offer, &zip, &sum, true)).await;
+            core.set(wallpaper, 1).await.unwrap();
+            core.wait_players(PLAYER, 1)
+                .await
+                .into_iter()
+                .for_each(Pinned::release);
+            let mpv = core.wait_players("mpv.exe", 1).await;
+            assert!(home.join("runtime.dll").is_file());
+            assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 1);
+            core.wait_players(PLAYER, 0).await;
+            core.close(1).await.unwrap();
+            for process in mpv {
+                assert!(process.exited(0));
+                process.release();
+            }
+            core.shut_down().await;
         }
 
         // From now on mpv is there at once, and nobody answers a second request.
-        core.shut_down().await;
         let mut core = start(offer_mpv(&offer, &zip, &sum, false)).await;
         core.set(&custom, 1).await.unwrap();
         assert!(core.players(PLAYER).is_empty());

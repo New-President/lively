@@ -16,7 +16,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// For the processor. Enough for 4K; more only cost more memory.
 const THREADS: i32 = 4;
 
@@ -38,6 +38,7 @@ struct Info {
     sample_rate: i32,
     channels: i32,
     peak: i32,
+    subtitles: i32,
     duration: i64,
 }
 
@@ -300,6 +301,7 @@ fn stream(info: &Info) -> Stream {
             encoding,
             peak: (info.peak > 0).then_some(f64::from(info.peak)),
         }),
+        subtitles: info.subtitles != 0,
         duration: info.duration,
     }
 }

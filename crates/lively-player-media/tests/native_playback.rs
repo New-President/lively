@@ -1033,6 +1033,88 @@ fn a_format_windows_does_not_know_plays_and_loops() {
     player.close();
 }
 
+/// A Matroska video of raw pictures with a track of subtitles.
+fn write_subtitled(path: &Path, shown_at_once: bool) {
+    fn element(id: &[u8], data: &[u8]) -> Vec<u8> {
+        let size = (data.len() as u64 | 1 << 56).to_be_bytes();
+        [id, size.as_slice(), data].concat()
+    }
+    fn number(id: &[u8], value: u32) -> Vec<u8> {
+        element(id, &value.to_be_bytes())
+    }
+    const TRACK: &[u8] = &[0xAE];
+    const NUMBER: &[u8] = &[0xD7];
+    const KIND: &[u8] = &[0x83];
+    const CODEC: &[u8] = &[0x86];
+    let (width, height) = (64u32, 48u32);
+    let size = [number(&[0xB0], width), number(&[0xBA], height)].concat();
+    let picture = [size, element(&[0x2E, 0xB5, 0x24], b"Y42B")].concat();
+    let video = [
+        number(NUMBER, 1),
+        number(&[0x73, 0xC5], 1),
+        number(KIND, 1),
+        element(CODEC, b"V_UNCOMPRESSED"),
+        number(&[0x23, 0xE3, 0x83], 33_333_333),
+        element(&[0xE0], &picture),
+    ];
+    let text = [
+        number(NUMBER, 2),
+        number(&[0x73, 0xC5], 2),
+        number(KIND, 17),
+        number(&[0x88], shown_at_once.into()),
+        element(CODEC, b"S_TEXT/UTF8"),
+    ];
+    let tracks = [
+        element(TRACK, &video.concat()),
+        element(TRACK, &text.concat()),
+    ];
+    let mut cluster = number(&[0xE7], 0);
+    for index in 0..30u16 {
+        let [high, low] = (index * 33).to_be_bytes();
+        let mut block = vec![0x81, high, low, 0x80];
+        block.resize(4 + (width * height) as usize, level(index.into()));
+        block.resize(4 + (width * height * 2) as usize, 128);
+        cluster.extend(element(&[0xA3], &block));
+    }
+    let info = number(&[0x2A, 0xD7, 0xB1], 1_000_000);
+    let file = [
+        element(
+            &[0x1A, 0x45, 0xDF, 0xA3],
+            &element(&[0x42, 0x82], b"matroska"),
+        ),
+        element(
+            &[0x18, 0x53, 0x80, 0x67],
+            &[
+                element(&[0x15, 0x49, 0xA9, 0x66], &info),
+                element(&[0x16, 0x54, 0xAE, 0x6B], &tracks.concat()),
+                element(&[0x1F, 0x43, 0xB6, 0x75], &cluster),
+            ]
+            .concat(),
+        ),
+    ];
+    std::fs::write(path, file.concat()).unwrap();
+}
+
+#[test]
+#[ignore = "needs LIVELY_FFMPEG, the path of lively-ffmpeg.dll"]
+fn a_video_with_subtitles_is_left_to_mpv_if_there_is_one() {
+    let media = Media::new();
+    let (shown, hidden) = (media.path("shown.mkv"), media.path("hidden.mkv"));
+    write_subtitled(&shown, true);
+    write_subtitled(&hidden, false);
+    Player::start(&shown, &[]).close();
+    Player::start(&hidden, &["--subtitles-by-mpv"]).close();
+    let mut player = Player::spawn(&shown, &["--subtitles-by-mpv"]);
+    assert!(!player.process.loaded());
+    let errors = player.process.errors();
+    assert!(
+        errors.iter().any(|e| e.contains("left to mpv")),
+        "{errors:?}"
+    );
+    player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+    assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
+}
+
 /// Real files, which the repository does not hold.
 #[test]
 #[ignore = "needs LIVELY_TEST_MEDIA, files with moving pictures separated by `;`"]

@@ -11,6 +11,7 @@ use crate::{
 };
 use lively_common::platform::orphan;
 use lively_models::{IpcMessage, LivelyCloseCmd};
+use lively_player_media::launch::SUBTITLES_BY_MPV;
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
 use lively_sysinfo::mixer::ProgramVolume;
 use serde_json::{Value, json};
@@ -359,10 +360,21 @@ async fn run(
             }
         });
         if let End::LoadFailed(reason) = &end
-            && let Launch::Process(options) = &launch
+            && let Launch::Process(options) = &mut launch
             && let Some(native) = &options.native
             && let Some(fallback) = &native.fallback
         {
+            // Until mpv is here, a video with subtitles is shown without them.
+            if !fallback.executable.is_file()
+                && let Some(at) = options.args.iter().position(|arg| arg == SUBTITLES_BY_MPV)
+            {
+                options.args.remove(at);
+                arrival = Some(mpv_download::fetch(
+                    fallback.executable.clone(),
+                    mpv_download::PATIENT,
+                ));
+                continue;
+            }
             tracing::info!(
                 wallpaper = id,
                 "Starting mpv after the native player could not load the wallpaper. {reason}"

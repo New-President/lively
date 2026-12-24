@@ -7,6 +7,9 @@ use std::path::Path;
 
 /// File name of the player executable once packaged.
 pub const PLAYER_EXE: &str = "Lively.Player.Media.exe";
+/// Makes the app's own player refuse a video with subtitles, which it does not show. For when
+/// there is an mpv to take over.
+pub const SUBTITLES_BY_MPV: &str = "--subtitles-by-mpv";
 
 /// The command line was not understood (Windows `ERROR_INVALID_PARAMETER`,
 /// which upstream's core reports as a player error).

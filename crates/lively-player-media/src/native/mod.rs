@@ -45,7 +45,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 use surface::{Filter, Surface};
-use video::{Look, Video};
+use video::{Look, Source, Video};
 use view::View;
 
 /// mpv fills what the picture leaves free with black.
@@ -197,8 +197,12 @@ impl<'a> Player<'a> {
                 (Content::Animation(Box::new(gif)), Some(surface))
             }
             _ => {
-                let hardware = options.hardware_decoding;
-                let video = Video::new(host.queue(), &options.path, hardware, look)?;
+                let source = Source {
+                    path: &options.path,
+                    hardware: options.hardware_decoding,
+                    subtitles_by_mpv: options.subtitles_by_mpv,
+                };
+                let video = Video::new(host.queue(), &source, look)?;
                 let surface = Surface::new(host.hwnd())?;
                 (Content::Video { video, sound: None }, Some(surface))
             }
@@ -677,7 +681,12 @@ pub fn run(options: NativeArgs) -> ! {
             return common(&event);
         };
         if let Event::Video(VideoEvent::Failed(code_of_error)) = &event {
-            let detail = Error::from_hresult(::windows::core::HRESULT(*code_of_error)).to_string();
+            let result = ::windows::core::HRESULT(*code_of_error);
+            let detail = if result == video::SUBTITLES {
+                "It has subtitles, which are left to mpv.".into()
+            } else {
+                Error::from_hresult(result).to_string()
+            };
             if announced {
                 // It has played before, so a new start can help. The core sees to that.
                 console(

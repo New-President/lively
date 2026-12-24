@@ -44,6 +44,8 @@ pub struct NativeArgs {
     pub hardware_decoding: bool,
     /// `--colour-space`: a `TargetColorspaceHintMode` number, for a screen in HDR mode.
     pub colour_space: TargetColorspaceHintMode,
+    /// `--subtitles-by-mpv`: refuse a video with subtitles, which this player does not show.
+    pub subtitles_by_mpv: bool,
     /// Whether to use a bordered preview window.
     pub windowed: bool,
     /// `--property`: the wallpaper's `LivelyProperties.json` copy.
@@ -200,6 +202,7 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
         volume: 100,
         hardware_decoding: true,
         colour_space: TargetColorspaceHintMode::target,
+        subtitles_by_mpv: false,
         windowed: false,
         property: None,
         verbose_log: false,
@@ -215,6 +218,7 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
                 let mode = number(&name, options.value(&name, attached)?)?;
                 result.colour_space = TargetColorspaceHintMode(mode);
             }
+            "subtitles-by-mpv" => result.subtitles_by_mpv = options.flag(&name, attached)?,
             "property" => result.property = non_empty(options.value(&name, attached)?),
             "verbose-log" => result.verbose_log = options.flag(&name, attached)?,
             _ => return Err(ArgError::Unknown(format!("--{name}"))),
