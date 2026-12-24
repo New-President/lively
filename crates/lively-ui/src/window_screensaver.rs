@@ -105,7 +105,7 @@ fn display_tiles(
             has_picture: picture.is_some(),
             picture: picture
                 .as_ref()
-                .map_or_else(slint::Image::default, ui_model::image),
+                .map_or_else(slint::Image::default, |picture| picture.image()),
             selected: saver::is_selected(arrangement, index, chosen),
             ..display_tile(display, place)
         })

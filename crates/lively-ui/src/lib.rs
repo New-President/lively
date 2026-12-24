@@ -927,9 +927,7 @@ fn folder_entry_preview(
     if let Some(dest) = cache_path
         && let Some(parent) = dest.parent()
         && std::fs::create_dir_all(parent).is_ok()
-        && let Some(img) =
-            image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.rgba.to_vec())
-        && img.save(&dest).is_ok()
+        && thumb.to_rgba().save(&dest).is_ok()
         && let Some(sig) = source_sig
     {
         let _ = std::fs::write(folder_dropdown_sig_path(&dest), sig);

@@ -57,7 +57,9 @@ struct State {
     thumbnails: std::collections::BTreeMap<String, lively_ui::thumbnails::Thumbnail>,
     /// The pictures of the themes on the General page, by folder; `None` while it is read.
     theme_pictures: std::collections::BTreeMap<String, Option<lively_ui::thumbnails::Thumbnail>>,
-    thumbnail_generation: u64,
+    /// Positions of the tiles in view, and the wallpapers there.
+    tiles_in_view: std::ops::Range<usize>,
+    in_view: std::collections::HashSet<String>,
     hover: Option<String>,
     animation: Option<Animation>,
     /// Wallpaper waiting for the user to choose a display.
@@ -438,7 +440,7 @@ fn connect(window: &MainWindow, app: &App) {
         handle.state().columns = columns.max(1) as usize;
         if let Some(ui) = handle.window.upgrade() {
             refresh_library(&ui, &handle.state());
-            ui.invoke_thumbnail_range(0, columns.max(1) * 4);
+            reload_thumbnails(&handle, &ui);
         }
     });
     let handle = app.clone();
@@ -476,7 +478,7 @@ fn connect(window: &MainWindow, app: &App) {
             stop_animation(&handle, &ui);
             handle.state().library.query = query.into();
             refresh_library(&ui, &handle.state());
-            ui.invoke_thumbnail_range(0, 18);
+            reload_thumbnails(&handle, &ui);
         }
     });
     let handle = app.clone();
@@ -490,7 +492,7 @@ fn connect(window: &MainWindow, app: &App) {
                 .and_then(|index| state.library.categories().into_keys().nth(index));
             refresh_library(&ui, &state);
             drop(state);
-            ui.invoke_thumbnail_range(0, 18);
+            reload_thumbnails(&handle, &ui);
         }
     });
     let handle = app.clone();
@@ -506,7 +508,7 @@ fn connect(window: &MainWindow, app: &App) {
             ui.set_sort(index);
             refresh_library(&ui, &state);
             drop(state);
-            ui.invoke_thumbnail_range(0, 18);
+            reload_thumbnails(&handle, &ui);
         }
     });
     let handle = app.clone();
@@ -536,7 +538,13 @@ fn connect(window: &MainWindow, app: &App) {
             .set_icon_font("Segoe MDL2 Assets".into());
     }
     let handle = app.clone();
-    window.on_thumbnail_range(move |start, count| load_thumbnails(&handle, start, count));
+    window.on_thumbnail_range(move |start, count| {
+        if let Some(ui) = handle.window.upgrade() {
+            let start = start.max(0) as usize;
+            handle.state().tiles_in_view = start..start + count.max(0) as usize;
+            load_thumbnails(&handle, &ui, false);
+        }
+    });
     let handle = app.clone();
     window.on_tile_hover(move |id, hovered| {
         if let Some(ui) = handle.window.upgrade() {
@@ -631,7 +639,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             window_gallery::library_changed(ui, &state);
             record_library_ready(state.library.entries.len(), warnings.len());
             drop(state);
-            ui.invoke_thumbnail_range(0, 18);
+            reload_thumbnails(app, ui);
             for warning in warnings {
                 eprintln!("Library scan: {warning}");
             }
@@ -735,9 +743,7 @@ fn apply_reply(app: &App, ui: &MainWindow, reply: Reply) {
             ui.set_page("Customise".into());
         }
         Reply::Thumbnails { images, warnings } => {
-            let mut state = app.state();
-            state.thumbnails.extend(images);
-            refresh_thumbnail_images(ui, &state);
+            show_thumbnails(ui, &mut app.state(), images);
             if !warnings.is_empty() {
                 ui.set_notification(warnings.join("\n").into());
             }
@@ -843,7 +849,7 @@ fn show_saved(app: &App, ui: &MainWindow, entry: lively_ui::LibraryEntry) {
     drop(state);
     ui.set_page("Library".into());
     ui.set_settings(ModelRc::default());
-    ui.invoke_thumbnail_range(0, 18);
+    reload_thumbnails(app, ui);
     ui.set_notification(format!("{done} {title}").into());
 }
 
@@ -883,7 +889,7 @@ fn apply_bundle(app: &App, ui: &MainWindow, bundle: SettingsBundle) {
         bundle
             .background
             .as_ref()
-            .map_or_else(slint::Image::default, ui_model::image),
+            .map_or_else(slint::Image::default, |picture| picture.image()),
     );
     ui.set_update_banner(state.settings.is_updated_notify);
     ui.global::<Look>().set_motion(
@@ -1117,7 +1123,7 @@ fn refresh_settings(ui: &MainWindow, state: &State, page: &str) {
                             .theme_pictures
                             .get(folder)
                             .and_then(Option::as_ref)
-                            .map_or_else(slint::Image::default, ui_model::image)
+                            .map_or_else(slint::Image::default, |picture| picture.image())
                     },
                 )
             }),
@@ -1176,7 +1182,7 @@ fn refresh_apps(ui: &MainWindow, state: &State) {
                 icon: app
                     .icon
                     .as_ref()
-                    .map_or_else(slint::Image::default, ui_model::image),
+                    .map_or_else(slint::Image::default, |picture| picture.image()),
             })
             .collect::<Vec<_>>(),
     )));
@@ -2142,48 +2148,38 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
     slint::CloseRequestResponse::HideWindow
 }
 
-fn load_thumbnails(app: &App, start: i32, count: i32) {
-    let (paths, generation) = {
+/// The most pictures held at once; a 4K window shows about a hundred tiles.
+const MOST_THUMBNAILS: usize = 160;
+
+/// Read the pictures of the tiles in view again: the library or its order changed.
+fn reload_thumbnails(app: &App, ui: &MainWindow) {
+    load_thumbnails(app, ui, true);
+}
+
+/// Read the pictures of the tiles in view that are not there yet, or of `all` of them.
+fn load_thumbnails(app: &App, ui: &MainWindow, all: bool) {
+    let paths = {
         let mut state = app.state();
-        let paths = state
+        let view = state.tiles_in_view.clone();
+        state.in_view = ui
+            .get_tiles()
+            .iter()
+            .flat_map(|row| row.ids.iter().collect::<Vec<_>>())
+            .skip(view.start)
+            .take(view.len().min(MOST_THUMBNAILS))
+            .map(String::from)
+            .collect();
+        state
             .library
-            .filtered()
-            .into_iter()
-            .skip(start.max(0) as usize)
-            .take(count.clamp(0, 24) as usize)
-            .filter_map(|entry| {
-                entry
-                    .thumbnail
-                    .as_ref()
-                    .map(|path| (entry.id.clone(), path.clone()))
-            })
-            .collect::<Vec<_>>();
-        if paths.is_empty() {
-            return;
-        }
-        state.thumbnail_generation += 1;
-        (paths, state.thumbnail_generation)
+            .entries
+            .iter()
+            .filter(|entry| state.in_view.contains(&entry.id))
+            .filter(|entry| all || !state.thumbnails.contains_key(&entry.id))
+            .filter_map(|entry| Some((entry.id.clone(), entry.thumbnail.clone()?)))
+            .collect::<Vec<_>>()
     };
-    let handle = app.clone();
-    let sent = app.queue.send(Command::Thumbnails(paths), move |result| {
-        let window = handle.window.clone();
-        let _ = window.upgrade_in_event_loop(move |ui| {
-            if let Ok(Reply::Thumbnails { images, warnings }) = result {
-                let mut state = handle.state();
-                // A newer scroll position replaced this request.
-                if state.thumbnail_generation != generation {
-                    return;
-                }
-                state.thumbnails = images.into_iter().collect();
-                refresh_thumbnail_images(&ui, &state);
-                if !warnings.is_empty() {
-                    ui.set_notification(warnings.join("\n").into());
-                }
-            }
-        });
-    });
-    if let (Err(error), Some(ui)) = (sent, app.window.upgrade()) {
-        ui.set_notification(error.0.into());
+    if !paths.is_empty() {
+        app.send(Command::Thumbnails(paths));
     }
 }
 
@@ -2238,7 +2234,7 @@ fn animate(app: App) {
     let frame = animation.frames[animation.next].clone();
     animation.next = (animation.next + 1) % animation.frames.len();
     let more = animation.frames.len() > 1;
-    set_tile_image(&ui, &animation.id, ui_model::image(&frame.image));
+    set_tile_image(&ui, &animation.id, frame.image.image());
     drop(state);
     if more {
         ANIMATOR.with(|timer| {
@@ -2257,7 +2253,7 @@ fn stop_animation(app: &App, ui: &MainWindow) {
         let still = state
             .thumbnails
             .get(&animation.id)
-            .map_or_else(slint::Image::default, ui_model::image);
+            .map_or_else(slint::Image::default, |picture| picture.image());
         set_tile_image(ui, &animation.id, still);
     }
 }
@@ -2845,7 +2841,7 @@ fn refresh_library(ui: &MainWindow, state: &State) {
                         .iter()
                         .map(|entry| {
                             window_gallery::tile_image(state, &entry.id)
-                                .map_or_else(slint::Image::default, ui_model::image)
+                                .map_or_else(slint::Image::default, |picture| picture.image())
                         })
                         .collect::<Vec<_>>(),
                 )),
@@ -2913,16 +2909,31 @@ fn refresh_filters(ui: &MainWindow, state: &State) {
     }
 }
 
-fn refresh_thumbnail_images(ui: &MainWindow, state: &State) {
+/// Put new pictures on their tiles and drop those that scrolled away. A tile whose picture stays
+/// is not touched: setting it would draw it again.
+fn show_thumbnails(
+    ui: &MainWindow,
+    state: &mut State,
+    images: Vec<(String, lively_ui::thumbnails::Thumbnail)>,
+) {
+    let mut thumbnails = state.thumbnails.clone();
+    thumbnails.extend(images);
+    thumbnails.retain(|id, _| state.in_view.contains(id));
     for row in ui.get_tiles().iter() {
         for (index, id) in row.ids.iter().enumerate() {
-            let image = state
-                .thumbnails
-                .get(id.as_str())
-                .map_or_else(slint::Image::default, ui_model::image);
-            row.images.set_row_data(index, image);
+            let before = state.thumbnails.get(id.as_str());
+            let now = thumbnails.get(id.as_str());
+            let unchanged = match (before, now) {
+                (Some(before), Some(now)) => before.is_same(now),
+                (before, now) => before.is_none() && now.is_none(),
+            };
+            if !unchanged {
+                let image = now.map_or_else(slint::Image::default, |picture| picture.image());
+                row.images.set_row_data(index, image);
+            }
         }
     }
+    state.thumbnails = thumbnails;
 }
 
 /// `#RRGGBB`, or `#AARRGGBB` with the alpha ignored; pink when unreadable.
@@ -2982,7 +2993,7 @@ fn refresh_controls(ui: &MainWindow, vm: &lively_ui::CustomiseViewModel) {
                 preview: vm
                     .folder_previews
                     .get(name)
-                    .map_or_else(slint::Image::default, ui_model::image),
+                    .map_or_else(slint::Image::default, |picture| picture.image()),
                 checked: v["value"].as_bool().unwrap_or(false),
                 number: v["value"].as_f64().unwrap_or_default() as f32,
                 minimum: v["min"].as_f64().unwrap_or_default() as f32,
@@ -8386,8 +8397,14 @@ mod command_integration {
             .unwrap();
         vm_a.refresh_previews_in(Some(&temp_dir));
         vm_b.refresh_previews_in(Some(&temp_dir));
-        assert_eq!(&vm_a.folder_previews["asset"].rgba[0..3], &[255, 0, 0]);
-        assert_eq!(&vm_b.folder_previews["asset"].rgba[0..3], &[0, 0, 255]);
+        assert_eq!(
+            &vm_a.folder_previews["asset"].to_rgba()[(0, 0)].0[..3],
+            &[255, 0, 0]
+        );
+        assert_eq!(
+            &vm_b.folder_previews["asset"].to_rgba()[(0, 0)].0[..3],
+            &[0, 0, 255]
+        );
 
         // PROP-31: removing and re-adding a video at the exact same path invalidates the
         // stale cached thumbnail and loads the replacement preview.
@@ -8399,7 +8416,7 @@ mod command_integration {
             .get("asset")
             .expect("replacement video preview loaded");
         assert_ne!(
-            &replaced.rgba[0..3],
+            &replaced.to_rgba()[(0, 0)].0[..3],
             &[255, 0, 0],
             "stale cached sentinel thumbnail must be invalidated when source changes"
         );
