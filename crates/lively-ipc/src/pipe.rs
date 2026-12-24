@@ -178,12 +178,14 @@ pub async fn become_or_forward(
                 args = vec!["--showApp".into(), "true".into()];
             }
             let channel = connect(name, timeout).await?;
-            tokio::time::timeout(
+            // As upstream, what becomes of the command is the running core's business: it can
+            // fail, or take longer than this process waits.
+            let _ = tokio::time::timeout(
                 timeout,
                 crate::CommandsClient::new(channel)
                     .automation_command(crate::commands::AutomationCommandRequest { args }),
             )
-            .await??;
+            .await;
             Ok(Instance::Forwarded)
         }
         Err(e) => Err(e.into()),

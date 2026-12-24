@@ -41,8 +41,13 @@ impl commands::commands_service_server::CommandsService for Mock {
         &self,
         request: Request<commands::AutomationCommandRequest>,
     ) -> Result<Response<()>, Status> {
-        ARGS.with(|args| *args.borrow_mut() = request.into_inner().args);
-        Ok(Response::new(()))
+        let args = request.into_inner().args;
+        ARGS.with(|last| last.borrow_mut().clone_from(&args));
+        match args.first().map(String::as_str) {
+            Some("fail") => Err(Status::cancelled("wallpaper was closed while loading")),
+            Some("hang") => std::future::pending().await,
+            _ => Ok(Response::new(())),
+        }
     }
     async fn save_rect_ui(&self, _: Request<()>) -> Result<Response<()>, Status> {
         Ok(Response::new(()))
@@ -694,5 +699,22 @@ async fn forwarding_and_empty_launch_arguments() {
         )
     });
     stop.send(()).unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_command_that_fails_or_takes_long_is_forwarded() {
+    let name = name();
+    let (stop, task) = start(&name);
+    for word in ["fail", "hang"] {
+        assert!(matches!(
+            become_or_forward(name.clone(), vec![word.into()], Duration::from_millis(500))
+                .await
+                .unwrap(),
+            Instance::Forwarded
+        ));
+        ARGS.with(|args| assert_eq!(*args.borrow(), [word]));
+    }
+    let _ = stop.send(());
     task.await.unwrap();
 }

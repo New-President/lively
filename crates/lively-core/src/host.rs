@@ -11,7 +11,10 @@ use lively_shell::{logging, native::system, startup};
 use prost::Message;
 use std::{path::PathBuf, sync::mpsc};
 use tonic::Status;
-use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*};
+use windows::{
+    Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*},
+    core::{PCWSTR, w},
+};
 const DESKTOP_RESET_TIMER: usize = 0x4452;
 const DESKTOP_UNLOCK_TIMER: usize = 0x4453;
 
@@ -272,8 +275,8 @@ pub fn run() -> anyhow::Result<()> {
     let result = (|| -> anyhow::Result<()> {
         if !no_desktop {
             anyhow::ensure!(
-                !upstream_running()?,
-                "upstream Lively is running; use --no-desktop and an isolated --data-dir"
+                !is_held(UPSTREAM_INSTANCE),
+                "The original Lively Wallpaper is running. Close it, then start this one."
             );
         }
         let mut state = State::open_profile(profile.clone(), no_desktop)?;
@@ -2046,8 +2049,10 @@ fn handle_with(
         }
         "commands.automation_command" => {
             let request: commands::AutomationCommandRequest = decode(&call.payload)?;
-            *quit |= crate::commandline::execute(state, &request.args)
-                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            *quit |= crate::commandline::execute(state, &request.args).map_err(|e| {
+                tracing::warn!(error = %e, args = ?request.args, "command failed");
+                Status::invalid_argument(e.to_string())
+            })?;
             Ok(vec![])
         }
         "settings.get_settings" => Ok(settings_to_wire(&state.settings).encode_to_vec()),
@@ -2424,49 +2429,42 @@ fn display_to_wire(display: &lively_models::DisplayMonitor) -> lively_ipc::displ
     }
 }
 
-fn upstream_running() -> anyhow::Result<bool> {
-    use windows::Win32::System::Diagnostics::ToolHelp::*;
-    struct Snapshot(HANDLE);
-    impl Drop for Snapshot {
-        fn drop(&mut self) {
-            // SAFETY: this guard owns the snapshot handle.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-    // SAFETY: snapshot is owned and closed; PROCESSENTRY32W is initialized with required size.
+/// Upstream's core holds this mutex as long as it runs.
+const UPSTREAM_INSTANCE: PCWSTR = w!("LIVELY:DESKTOPWALLPAPERSYSTEM");
+
+fn is_held(mutex: PCWSTR) -> bool {
+    // SAFETY: the name is a constant string; the handle is closed at once.
     unsafe {
-        let snapshot = Snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snapshot.0, &mut entry).is_err() {
-            return Ok(false);
-        }
-        loop {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|v| *v == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if name.eq_ignore_ascii_case("Lively.exe") && entry.th32ProcessID != std::process::id()
-            {
-                return Ok(true);
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, mutex) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                true
             }
-            if Process32NextW(snapshot.0, &mut entry).is_err() {
-                break;
-            }
+            // An elevated upstream refuses the handle, and is there nevertheless.
+            Err(error) => error.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
         }
     }
-    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_original_is_known_by_its_mutex() {
+        let name: Vec<u16> = format!("LIVELY-TEST:{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        let name = PCWSTR(name.as_ptr());
+        assert!(!is_held(name));
+        // SAFETY: the name lives until the end of the test; the handle is closed once.
+        unsafe {
+            let mutex = CreateMutexW(None, true, name).unwrap();
+            assert!(is_held(name));
+            CloseHandle(mutex).unwrap();
+        }
+        assert!(!is_held(name));
+    }
 
     #[test]
     // SET-40: the launch preparation preserves a configured root, and persists

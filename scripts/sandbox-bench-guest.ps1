@@ -31,6 +31,7 @@ $report = [ordered]@{
 }
 # mpv, or the rewrite's own player once it plays the video.
 $videoPlayers = 'mpv','Lively.PlayerMpv','Lively.Player.Media'
+$interfaces = 'Lively.UI','Lively.UI.WinUI','Lively.UI.Wpf'
 $core = $null
 $job = $null
 
@@ -139,16 +140,8 @@ function App-Data {
     if ($webDir) { $total -= $fixtureBytes }
     $total
 }
-function Video-Frame {
-    if (!(Get-Process -Name $videoPlayers -ErrorAction SilentlyContinue) -or (Web-Frame)) { return }
-    $signature = [BenchScreen]::Signature($screen.Width, $screen.Height)
-    # The sample contains a moving multicolour test pattern. Discard a solid
-    # swap-chain clear between window creation and the first decoded picture.
-    $colors = @([regex]::Matches($signature, '...') | ForEach-Object Value | Sort-Object -Unique)
-    if ($colors.Count -ge 5 -and $signature -ne $idlePixels -and $signature -ne $webPixels) { return $signature }
-}
 function UI-Window {
-    foreach ($proc in @(Get-Process -Name 'Lively.UI','Lively.UI.WinUI','Lively.UI.Wpf' -ErrorAction SilentlyContinue)) {
+    foreach ($proc in @(Get-Process -Name $interfaces -ErrorAction SilentlyContinue)) {
         $window = [BenchScreen]::VisibleWindow([uint32]$proc.Id)
         if ($window -ne [IntPtr]::Zero) { return $window }
     }
@@ -185,9 +178,14 @@ try {
     Add-Type -AssemblyName System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes
     Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 
 public static class BenchScreen {
     private delegate bool EnumProc(IntPtr window, IntPtr state);
@@ -268,6 +266,107 @@ public static class BenchScreen {
             image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
             return signature;
         }
+    }
+    // The waits below return the time at which the clock's owner could first see the result. They
+    // look every few milliseconds: a check in PowerShell takes many times longer than that.
+    [DllImport("winmm")] private static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm")] private static extern uint timeEndPeriod(uint period);
+    private static double Until(Stopwatch clock, double seconds, string what, Func<bool> done) {
+        double limit = clock.Elapsed.TotalSeconds + seconds;
+        timeBeginPeriod(1);
+        try {
+            while (true) {
+                if (done()) return clock.Elapsed.TotalSeconds;
+                if (clock.Elapsed.TotalSeconds > limit) throw new TimeoutException("Timed out waiting for " + what);
+                Thread.Sleep(2);
+            }
+        } finally { timeEndPeriod(1); }
+    }
+    public static double WaitWeb(Stopwatch clock, double seconds, int width, int height) {
+        return Until(clock, seconds, "first web frame on desktop", delegate { return Counters(width, height) != null; });
+    }
+    // The sample contains a moving multicolour test pattern. Discard a solid
+    // swap-chain clear between window creation and the first decoded picture.
+    public static double WaitVideo(Stopwatch clock, double seconds, int width, int height, string[] players, string idle, string web) {
+        return Until(clock, seconds, "first visible video frame", delegate {
+            if (Counters(width, height) != null) return false;
+            string signature = Signature(width, height);
+            if (signature == idle || signature == web) return false;
+            HashSet<string> colours = new HashSet<string>();
+            for (int i = 0; i < signature.Length; i += 3) colours.Add(signature.Substring(i, 3));
+            if (colours.Count < 5) return false;
+            foreach (string name in players) if (Process.GetProcessesByName(name).Length > 0) return true;
+            return false;
+        });
+    }
+    public static IntPtr Found;
+    public static double WaitWindow(Stopwatch clock, double seconds, string[] programs) {
+        Dictionary<uint, bool> known = new Dictionary<uint, bool>();
+        return Until(clock, seconds, "visible interface window", delegate {
+            Found = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr window, IntPtr state) {
+                uint owner; bool wanted;
+                if (!IsWindowVisible(window)) return true;
+                GetWindowThreadProcessId(window, out owner);
+                if (!known.TryGetValue(owner, out wanted)) {
+                    try {
+                        using (Process process = Process.GetProcessById((int)owner))
+                            wanted = Array.IndexOf(programs, process.ProcessName) >= 0;
+                    } catch (ArgumentException) { return true; }
+                    known[owner] = wanted;
+                }
+                if (wanted) Found = VisibleWindow(owner);
+                return Found == IntPtr.Zero;
+            }, IntPtr.Zero);
+            return Found != IntPtr.Zero;
+        });
+    }
+    // Both cards have a picture of one colour, which no other part of either interface has.
+    public static double WaitCards(Stopwatch clock, double seconds, IntPtr window, int width, int height, Color card) {
+        return Until(clock, seconds, "both benchmark cards visible in the library", delegate {
+            Rect rect;
+            if (!GetWindowRect(window, out rect)) return false;
+            int left = Math.Max(0, rect.Left), top = Math.Max(0, rect.Top);
+            int right = Math.Min(width, rect.Right), bottom = Math.Min(height, rect.Bottom);
+            if (right <= left || bottom <= top) return false;
+            using (Bitmap image = Capture(left, top, right - left, bottom - top)) return Cards(image, card) >= 2;
+        });
+    }
+    // The most separate stretches of the colour, each at least 100 pixels wide, in one row.
+    public static int Cards(Bitmap image, Color card) {
+        int most = 0;
+        for (int y = 0; y < image.Height; y += 12) {
+            int found = 0, length = 0;
+            for (int x = 0; x < image.Width; x += 4) {
+                Color pixel = image.GetPixel(x, y);
+                if (Math.Abs(pixel.R - card.R) + Math.Abs(pixel.G - card.G) + Math.Abs(pixel.B - card.B) > 24) length = 0;
+                else if (++length == 25) found++;
+            }
+            most = Math.Max(most, found);
+        }
+        return most;
+    }
+    private static string Text(string json, string name) {
+        Match match = Regex.Match(json, "\"" + name + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        return match.Success ? Regex.Unescape(match.Groups[1].Value) : null;
+    }
+    // A package for the file: its description, its thumbnail and the whole copy of the file.
+    public static double WaitImport(Stopwatch clock, double seconds, string folder, string source) {
+        string name = Path.GetFileName(source);
+        long size = new FileInfo(source).Length;
+        return Until(clock, seconds, "import metadata and thumbnail", delegate {
+            if (!Directory.Exists(folder)) return false;
+            try {
+                foreach (string file in Directory.GetFiles(folder, "LivelyInfo.json", SearchOption.AllDirectories)) {
+                    string json = File.ReadAllText(file), found = Text(json, "FileName"), thumbnail = Text(json, "Thumbnail");
+                    if (found == null || thumbnail == null || Path.GetFileName(found) != name) continue;
+                    string package = Path.GetDirectoryName(file);
+                    FileInfo copy = new FileInfo(Path.Combine(package, name));
+                    if (File.Exists(Path.Combine(package, thumbnail)) && copy.Exists && copy.Length == size) return true;
+                }
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            return false;
+        });
     }
     private static string Sample(Bitmap image, int left, int top, int width, int height) {
         StringBuilder sample = new StringBuilder();
@@ -367,10 +466,11 @@ public static class BenchScreen {
 
     $wallpapers = "$library\wallpapers"
     $null = New-Item -ItemType Directory -Path $wallpapers
+    $cardColor = [Drawing.Color]::FromArgb(29,115,147)
     $thumb = [Drawing.Bitmap]::new(160,90)
     $drawing = [Drawing.Graphics]::FromImage($thumb)
     try {
-        $drawing.Clear([Drawing.Color]::FromArgb(29,115,147))
+        $drawing.Clear($cardColor)
         $thumb.Save("$work\thumbnail.png",[Drawing.Imaging.ImageFormat]::Png)
     } finally { $drawing.Dispose(); $thumb.Dispose() }
     $webDir = "$wallpapers\animation"
@@ -379,9 +479,8 @@ public static class BenchScreen {
     New-Wallpaper $videoDir 'Bench B Video' $video 7 ''
     $fixtureBytes = Folder-Bytes $wallpapers
 
-    $n = if ($Smoke) { 1 } else { $Repeats }
-    for ($r = 1; $r -le $n; $r++) {
-        Write-Host "Scenario $r/$n"
+    for ($r = 1; $r -le $Repeats; $r++) {
+        Write-Host "Scenario $r/$Repeats"
         $report.times.ready += Start-Core
         $null = Wait-Value 'desktop without a wallpaper' { !(Web-Frame) -and !(Get-Process -Name $videoPlayers -ErrorAction SilentlyContinue) }
         $cards = @(Get-ChildItem -LiteralPath $wallpapers -Filter LivelyInfo.json -Recurse -File)
@@ -397,8 +496,7 @@ public static class BenchScreen {
 
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli ('setwp --file "{0}"' -f $webDir)
-        $null = Wait-Value 'first web frame on desktop' { Web-Frame } -Timeout 120 -Interval 20
-        $report.times.set += $clock.Elapsed.TotalSeconds - $start
+        $report.times.set += [BenchScreen]::WaitWeb($clock, 120, $screen.Width, $screen.Height) - $start
         $initial = Wait-Value 'visible web counters with system-information callbacks' {
             $sample = Web-Report
             if ($sample -and $sample.systemUpdates -gt 0) { $sample }
@@ -441,10 +539,11 @@ public static class BenchScreen {
         Write-Host 'Opening interface over playing wallpaper'
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli 'app --showApp true'
-        $ui = Wait-Value 'visible interface window' { UI-Window } -Timeout 50 -Interval 20
-        $report.times.visible += $clock.Elapsed.TotalSeconds - $start
-        $null = Wait-Value 'both benchmark cards visible in the library' { Library-Visible $ui } -Timeout 30 -Interval 50
-        $report.times.library += $clock.Elapsed.TotalSeconds - $start
+        $report.times.visible += [BenchScreen]::WaitWindow($clock, 50, $interfaces) - $start
+        $ui = [BenchScreen]::Found
+        $report.times.library += [BenchScreen]::WaitCards($clock, 30, $ui, $screen.Width, $screen.Height, $cardColor) - $start
+        # The coloured pictures are the cards of the benchmark: read their titles.
+        $null = Wait-Value 'titles of both benchmark cards' { Library-Visible $ui } -Timeout 30 -Interval 50
         if ($r -eq 1) {
             Screen-Shot 'library.png'
             $uiBefore = Wait-Value 'web counters beside the interface' { Web-Report }
@@ -458,8 +557,8 @@ public static class BenchScreen {
         $webPixels = [BenchScreen]::Signature($screen.Width,$screen.Height)
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli ('setwp --file "{0}"' -f $videoDir)
-        $null = Wait-Value 'first visible video frame' { Video-Frame } -Timeout 60 -Interval 20
-        $report.times.switch += $clock.Elapsed.TotalSeconds - $start
+        $report.times.switch += [BenchScreen]::WaitVideo($clock, 60, $screen.Width, $screen.Height,
+            $videoPlayers, $idlePixels, $webPixels) - $start
         if ($r -eq 1) {
             Start-Sleep -Milliseconds 500
             $first = [BenchScreen]::SaveVideoEvidence($screen.Width,$screen.Height,"$out\video-a.png",'')
@@ -490,8 +589,8 @@ public static class BenchScreen {
         Copy-Item -LiteralPath "$work\thumbnail.png" -Destination $source
         $start = $clock.Elapsed.TotalSeconds
         $command = Launch-Cli ('setwp --file "{0}"' -f $source)
-        $imported = Wait-Value 'import metadata and thumbnail' { Import-Visible $source } -Interval 20
-        $report.times.import += $clock.Elapsed.TotalSeconds - $start
+        $report.times.import += [BenchScreen]::WaitImport($clock, 30, "$library\SaveData\wptmp", $source) - $start
+        $imported = Wait-Value 'valid import' { Import-Visible $source }
         $report.proof["import$r"] = $imported
         Invoke-Cli 'closewp --monitor -1'
         Stop-Core

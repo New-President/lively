@@ -17,7 +17,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $wsb = (Get-Command wsb.exe).Source
 # A smoke run takes the same path as a full one, with short windows. Its figures are no results.
 $window = if ($Smoke) { 5 } else { $Seconds }
-$rounds = if ($Smoke) { 1 } else { $Repeats }
+# Two, because a second start meets what the first one left behind.
+$rounds = if ($Smoke) { 2 } else { $Repeats }
 $settle = if ($Smoke) { 2 } else { 10 }
 function SandboxIds {
     # The Sandbox service can refuse for a moment while a Sandbox starts or stops.

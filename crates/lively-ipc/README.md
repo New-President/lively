@@ -13,8 +13,9 @@ or pass a unique full pipe path to isolate tests.
 `become_or_forward(name, args, timeout)` returns `Instance::Primary(listener)`
 to exactly one contender. Pass that listener to `ServerBuilder::serve`; retaining
 it across startup closes the election/startup race. Other contenders await the
-core for the bounded timeout and send AutomationCommand. Empty arguments become
-`--showApp true`, matching App.xaml.cs. Command line clients that must never start
+core for the bounded timeout and send AutomationCommand. Only a core that cannot be
+reached is an error; a command that fails or is not answered in time is not, as in
+upstream. Empty arguments become `--showApp true`, matching App.xaml.cs. Command line clients that must never start
 the core use `connect` and `CommandsClient::automation_command` directly.
 
 Construct `ServerBuilder { commands, display, settings, update, desktop }` with
