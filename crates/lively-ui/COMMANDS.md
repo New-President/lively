@@ -33,8 +33,8 @@ upstream's early listener exit and unsafe two-token indexing.
 
 The protobuf request channel remains separate: the default Rust pipe comes from
 `lively_ipc::default_pipe_name()`. `LIVELY_UI_TEST_PIPE` overrides it and is
-inherited from the core environment. Runtime `resources/*.json` must be beside
-`Lively.UI.exe`. This protocol does not require stdout redirection.
+inherited from the core environment. The program contains all languages; no files
+are needed beside it. This protocol does not require stdout redirection.
 
 The runner should also set `LIVELY_DATA_DIR` to its active data root, including
 when selected by `--data-dir`. Media property defaults are resolved below that

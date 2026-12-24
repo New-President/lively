@@ -14,7 +14,9 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - Videos play in a player of our own. mpv is fetched only for wallpapers that need it.
 - Files, commands, messages and the JavaScript API of upstream work unchanged.
 - `scripts/package.ps1` stages the app and `installer/` builds the Setup program from it. The
-  Microsoft C++ runtime is in the package, so Setup does not install it.
+  programs need no Microsoft C++ runtime. mpv does; it is fetched together with it.
+- The installer is 93 % and the installed files are 90 % smaller than upstream's:
+  [SIZE_REPORT.md](../installer/SIZE_REPORT.md).
 - `scripts/package-msix.ps1` builds an MSIX package.
 
 ## Open

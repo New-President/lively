@@ -461,7 +461,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | RPC-20 | `core/src/host.rs`: `update_rpc_routes_stable_and_beta_with_a_fake_feed`; `ipc/tests/wire_format.rs`: `rpc20_update_messages_and_enums_wire_format` | |
 | RPC-21 | `core/tests/rpc.rs`: `change_streams_deliver_and_release_disconnected_subscribers`\* | |
 | RPC-22 | `core/tests/preview.rs`: `successful_edit_publishes_title_and_brackets_busy_commands`\*, `create_accept_cancel_and_edit_are_pending_until_final_publication`\* | |
-| RUN-01 | `core/tests/launch.rs`: `second_launch_and_ui`\* | |
+| RUN-01 | `core/tests/launch.rs`: `second_launch_and_ui`\*, `ui_opens_again_right_after_it_was_closed`\* | |
 | RUN-02 | `core/tests/launch.rs`: `second_launch_and_ui`\* | |
 | RUN-03 | `core/tests/launch.rs`: `ui_window_position_is_remembered`\* | |
 | RUN-04 | `core/src/runner.rs`: `lost_window_returns_to_the_primary_display` | |
