@@ -38,7 +38,8 @@ fn main() {
         // Only loaded once something needs them: counters for wallpapers, dialogs and updates.
         println!("cargo:rustc-link-arg-bin=Lively=delayimp.lib");
         for dll in [
-            "comdlg32", "crypt32", "iphlpapi", "pdh", "propsys", "secur32", "setupapi",
+            "bcrypt", "cfgmgr32", "comdlg32", "crypt32", "iphlpapi", "pdh", "propsys", "secur32",
+            "ws2_32",
         ] {
             println!("cargo:rustc-link-arg-bin=Lively=/DELAYLOAD:{dll}.dll");
         }

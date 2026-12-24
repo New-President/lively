@@ -283,76 +283,47 @@ fn operating_system() -> String {
     format!("Microsoft {name} {major}.{minor}.{build}")
 }
 
-struct Devices(HDEVINFO);
-
-impl Drop for Devices {
-    fn drop(&mut self) {
-        // SAFETY: owned device information set.
-        unsafe {
-            let _ = SetupDiDestroyDeviceInfoList(self.0);
-        }
-    }
+fn device_text(device: u32, property: u32) -> Option<String> {
+    let mut text = [0u16; 256];
+    let mut length = size_of_val(&text) as u32;
+    // SAFETY: the buffer is as long as is said, in bytes.
+    let result = unsafe {
+        let text = Some(text.as_mut_ptr().cast());
+        CM_Get_DevNode_Registry_PropertyW(device, property, None, text, &mut length, 0)
+    };
+    (result == CR_SUCCESS).then(|| from_wide(&text))
 }
 
-fn device_text(
-    devices: &Devices,
-    device: &SP_DEVINFO_DATA,
-    property: SETUP_DI_REGISTRY_PROPERTY,
-) -> Option<String> {
-    let mut bytes = [0u8; 512];
-    // SAFETY: the set and element are live; the buffer length is passed along.
-    unsafe {
-        SetupDiGetDeviceRegistryPropertyW(
-            devices.0,
-            device,
-            property,
-            None,
-            Some(&mut bytes),
-            None,
-        )
-        .ok()?;
-    }
-    let text: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&pair| u16::from_le_bytes(pair))
-        .collect();
-    Some(from_wide(&text))
-}
-
-/// Names of the present display adapters, as `Win32_VideoController` lists them.
+/// Names of the present display adapters, as `Win32_VideoController` lists them. The larger
+/// interface for this, `setupapi.dll`, would stay loaded with all it needs.
 fn graphics_adapters() -> Vec<String> {
-    let mut names = Vec::new();
-    // SAFETY: a static class GUID; the returned set is owned by `Devices`.
-    let devices = unsafe {
-        SetupDiGetClassDevsW(
-            Some(&GUID_DEVCLASS_DISPLAY),
-            PCWSTR::null(),
-            None,
-            DIGCF_PRESENT,
-        )
-    };
-    let devices = match devices {
-        Ok(handle) => Devices(handle),
-        Err(error) => return vec![error.to_string()],
-    };
-    for index in 0.. {
-        let mut device = SP_DEVINFO_DATA {
-            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: writable element with its size set.
-        if unsafe { SetupDiEnumDeviceInfo(devices.0, index, &mut device) }.is_err() {
-            break;
-        }
-        if let Some(name) = device_text(&devices, &device, SPDRP_FRIENDLYNAME)
-            .or_else(|| device_text(&devices, &device, SPDRP_DEVICEDESC))
-        {
-            names.push(name);
-        }
+    let class = windows::core::w!("{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let which = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    let mut length = 0;
+    // SAFETY: a static string and a writable output.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut length, class, which) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    let mut names = vec![0u16; length as usize];
+    // SAFETY: as above, and the list has the length it was given.
+    if unsafe { CM_Get_Device_ID_ListW(class, &mut names, which) } != CR_SUCCESS {
+        return Vec::new();
     }
     names
+        .split_inclusive(|unit| *unit == 0)
+        .filter(|name| name.len() > 1)
+        .filter_map(|name| {
+            let mut device = 0;
+            let name = PCWSTR(name.as_ptr());
+            // SAFETY: the name ends in a zero, and the output is writable.
+            let found = unsafe { CM_Locate_DevNodeW(&mut device, name, CM_LOCATE_DEVNODE_NORMAL) };
+            if found != CR_SUCCESS {
+                return None;
+            }
+            device_text(device, CM_DRP_FRIENDLYNAME)
+                .or_else(|| device_text(device, CM_DRP_DEVICEDESC))
+        })
+        .collect()
 }
 
 /// Everything upstream writes first into each log. `version` is the app's.
