@@ -3,9 +3,12 @@
 use super::media::SECOND;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
+};
 use windows::core::{PCWSTR, Result};
 
 /// Now, in 100 ns as Windows' sound streams report it.
@@ -128,6 +131,15 @@ impl Handle {
             Ok(Self(
                 create(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION).or_else(|_| create(0))?,
             ))
+        }
+    }
+
+    /// Sleep until this is set or the thread's window has a message. Returns true if it was set.
+    pub fn wait_or_message(&self) -> bool {
+        // SAFETY: a live handle.
+        unsafe {
+            MsgWaitForMultipleObjectsEx(Some(&[self.0]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                == WAIT_OBJECT_0
         }
     }
 

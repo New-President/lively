@@ -3,8 +3,10 @@
 //! `GetMessageW` until one arrives, so an idle player uses no CPU.
 
 use crate::ipc;
-use std::cell::RefCell;
+use crate::native::clock::Handle;
+use std::cell::{OnceCell, RefCell};
 use std::sync::mpsc;
+use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GdiFlush, HBRUSH, HDC,
@@ -50,8 +52,8 @@ pub enum Event {
     MfPlay { event: i32, result: i32 },
     /// From the thread of a video.
     Video(VideoEvent),
-    /// The time asked for has come, with the number of the request.
-    Tick(u64),
+    /// The time given to [`HostWindow::tick_at`] has come.
+    Tick,
     /// libVLC started playing.
     VlcPlaying,
     /// libVLC created a video output that can accept filters and snapshots.
@@ -151,6 +153,8 @@ pub struct HostWindow {
     state: Box<State>,
     receiver: mpsc::Receiver<Event>,
     queue: Queue,
+    /// Made when a time is asked for the first time.
+    timer: OnceCell<Handle>,
 }
 
 impl HostWindow {
@@ -267,6 +271,7 @@ impl HostWindow {
             state,
             receiver,
             queue,
+            timer: OnceCell::new(),
         })
     }
 
@@ -315,6 +320,18 @@ impl HostWindow {
         }
     }
 
+    /// Handle [`Event::Tick`] at this time, and no longer at the last one that was asked for.
+    pub fn tick_at(&self, due: Instant) -> windows::core::Result<()> {
+        if self.timer.get().is_none() {
+            let _ = self.timer.set(Handle::timer()?);
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        if let Some(timer) = self.timer.get() {
+            timer.after((left.as_nanos() / 100) as i64);
+        }
+        Ok(())
+    }
+
     /// Handle messages and events until `handle` returns false.
     pub fn run(&self, mut handle: impl FnMut(Event) -> bool) {
         let mut message = MSG::default();
@@ -326,7 +343,19 @@ impl HostWindow {
             }
             // SAFETY: `message` is a writable MSG; this thread owns the queue.
             unsafe {
-                if GetMessageW(&mut message, None, 0, 0).0 <= 0 {
+                // Looking first and fetching later would miss the timer: a request to paint can
+                // be gone by then, and the fetch would wait for something else.
+                if let Some(timer) = self.timer.get() {
+                    if !PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        if timer.wait_or_message() && !handle(Event::Tick) {
+                            return;
+                        }
+                        continue;
+                    }
+                    if message.message == WM_QUIT {
+                        return;
+                    }
+                } else if GetMessageW(&mut message, None, 0, 0).0 <= 0 {
                     return;
                 }
                 let _ = TranslateMessage(&message);

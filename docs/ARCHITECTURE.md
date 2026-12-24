@@ -199,7 +199,9 @@ Lively's own player (`src/native/`):
   seconds in advance, so the thread wakes about once a second.
 - **Pause:** nothing runs. After ten seconds the player gives back the graphics card and the
   decoder. The compositor keeps the last picture; playing again takes a few tenths of a second.
-- **GIF:** each frame is decoded when it is due and drawn without the graphics card's driver.
+- **GIF:** each frame is decoded when it is due, by a small decoder of its own that shows the same
+  as Windows' in half the time. The compositor gets the part that changed, without the graphics
+  card's driver. The window's own thread waits for the next frame.
 - **Pictures:** the window draws the file once and keeps nothing.
 - **HDR:** a compute shader measures how bright each picture is, and `hdr.rs` fits that to the
   screen with the formulas of the mpv that `download.json` names. On a normal screen the colours

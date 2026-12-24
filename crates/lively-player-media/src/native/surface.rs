@@ -2,7 +2,7 @@
 
 use super::view::Placed;
 use crate::picture::Bitmap;
-use windows::Win32::Foundation::{E_POINTER, HWND, POINT};
+use windows::Win32::Foundation::{E_POINTER, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::*;
@@ -79,10 +79,10 @@ impl Surface {
         }
     }
 
-    /// Show a picture, replacing the last one.
-    pub fn draw(&mut self, bitmap: &Bitmap) -> Result<()> {
+    /// Show a picture, replacing the last one. With `changed` it differs only there.
+    pub fn draw(&mut self, bitmap: &Bitmap, changed: Option<RECT>) -> Result<()> {
         let old = self.picture.as_ref().map(|(surface, _)| surface.clone());
-        let surface = self.fill(bitmap)?;
+        let surface = self.fill(bitmap, changed)?;
         // SAFETY: live objects.
         unsafe {
             if old.is_none_or(|old| old != surface) {
@@ -110,11 +110,14 @@ impl Surface {
                 return Ok(());
             };
             let picture = self.picture.take();
-            let content = self.fill(&Bitmap {
-                width: 1,
-                height: 1,
-                pixels: vec![0, 0, 0, 255],
-            })?;
+            let content = self.fill(
+                &Bitmap {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![0, 0, 0, 255],
+                },
+                None,
+            )?;
             self.picture = picture;
             self.black.SetContent(&content)?;
             let transform = self.device.CreateScaleTransform()?;
@@ -127,12 +130,25 @@ impl Surface {
     }
 
     /// Copy a picture to the compositor, into the last surface if the size is the same.
-    fn fill(&mut self, bitmap: &Bitmap) -> Result<IDCompositionSurface> {
+    fn fill(&mut self, bitmap: &Bitmap, changed: Option<RECT>) -> Result<IDCompositionSurface> {
         let size = (bitmap.width, bitmap.height);
+        let mut area = RECT {
+            left: 0,
+            top: 0,
+            right: size.0,
+            bottom: size.1,
+        };
         // SAFETY: the pixels cover the whole surface, and drawing ends before the commit.
         unsafe {
             let surface = match self.picture.take() {
-                Some((surface, old)) if old == size => surface,
+                Some((surface, old)) if old == size => {
+                    area = changed.unwrap_or(area);
+                    if area.right <= area.left || area.bottom <= area.top {
+                        self.picture = Some((surface.clone(), size));
+                        return Ok(surface);
+                    }
+                    surface
+                }
                 _ => self.factory.as_ref().ok_or(E_POINTER)?.CreateSurface(
                     size.0 as u32,
                     size.1 as u32,
@@ -141,8 +157,8 @@ impl Surface {
                 )?,
             };
             let mut offset = POINT::default();
-            let texture: ID3D11Texture2D = surface.BeginDraw(None, &mut offset)?;
-            let copied = copy(&texture, offset, bitmap);
+            let texture: ID3D11Texture2D = surface.BeginDraw(Some(&area), &mut offset)?;
+            let copied = copy(&texture, offset, bitmap, area);
             surface.EndDraw()?;
             copied?;
             self.picture = Some((surface.clone(), size));
@@ -207,11 +223,18 @@ fn elements(matrix: [[f32; 2]; 3]) -> impl Iterator<Item = (i32, i32, f32)> {
     (0..6).map(move |i| (i / 2, i % 2, matrix[i as usize / 2][i as usize % 2]))
 }
 
-/// Copy a whole picture into a texture at `offset`.
-unsafe fn copy(texture: &ID3D11Texture2D, offset: POINT, bitmap: &Bitmap) -> Result<()> {
+/// Copy a part of a picture into a texture at `offset`.
+unsafe fn copy(
+    texture: &ID3D11Texture2D,
+    offset: POINT,
+    bitmap: &Bitmap,
+    area: RECT,
+) -> Result<()> {
     use windows::Win32::Graphics::Direct3D11::D3D11_BOX;
-    // SAFETY: the caller owns the texture for drawing; the box has the bitmap's size.
+    // SAFETY: the caller owns the texture for drawing; the box has the size of
+    // the part, which lies in the bitmap.
     unsafe {
+        let first = (area.top * bitmap.width + area.left) as usize * 4;
         let context = texture.GetDevice()?.GetImmediateContext()?;
         context.UpdateSubresource(
             texture,
@@ -220,11 +243,11 @@ unsafe fn copy(texture: &ID3D11Texture2D, offset: POINT, bitmap: &Bitmap) -> Res
                 left: offset.x as u32,
                 top: offset.y as u32,
                 front: 0,
-                right: (offset.x + bitmap.width) as u32,
-                bottom: (offset.y + bitmap.height) as u32,
+                right: (offset.x + area.right - area.left) as u32,
+                bottom: (offset.y + area.bottom - area.top) as u32,
                 back: 1,
             }),
-            bitmap.pixels.as_ptr().cast(),
+            bitmap.pixels[first..].as_ptr().cast(),
             bitmap.width as u32 * 4,
             0,
         );

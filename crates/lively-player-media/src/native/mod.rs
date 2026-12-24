@@ -2,7 +2,7 @@
 //! shows what it makes; between two frames of an animation, and while a picture is shown,
 //! nothing runs.
 
-mod clock;
+pub(crate) mod clock;
 mod colour;
 mod filter;
 mod foreign;
@@ -12,7 +12,6 @@ mod media;
 mod sound;
 mod stretch;
 mod surface;
-mod ticker;
 mod video;
 mod view;
 mod windows;
@@ -46,7 +45,6 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 use surface::{Filter, Surface};
-use ticker::Ticker;
 use video::{Look, Video};
 use view::View;
 
@@ -155,7 +153,7 @@ fn kind(options: &NativeArgs) -> WallpaperType {
 
 enum Content {
     Video { video: Video, sound: Option<Sound> },
-    Animation(Gif),
+    Animation(Box<Gif>),
     Picture,
 }
 
@@ -166,7 +164,6 @@ struct Player<'a> {
     /// Not for a picture, which the window itself draws.
     surface: Option<Surface>,
     content: Content,
-    ticker: Option<Ticker>,
     view: View,
     look: Look,
     speed: f64,
@@ -196,7 +193,7 @@ impl<'a> Player<'a> {
                 let gif = Gif::open(path)?;
                 let mut surface = Surface::new(host.hwnd())?;
                 surface.draw_with(&device(false)?)?;
-                (Content::Animation(gif), Some(surface))
+                (Content::Animation(Box::new(gif)), Some(surface))
             }
             _ => {
                 let hardware = options.hardware_decoding;
@@ -211,7 +208,6 @@ impl<'a> Player<'a> {
             path,
             surface,
             content,
-            ticker: None,
             view: View::new(scaler_of(options.stretch)),
             look,
             speed: 1.0,
@@ -263,7 +259,7 @@ impl<'a> Player<'a> {
                 video.look(self.look);
                 Ok(())
             }
-            Content::Animation(_) => self.draw_frame(),
+            Content::Animation(_) => self.draw_frame(false),
             Content::Picture => self.place(),
         }
     }
@@ -319,7 +315,7 @@ impl<'a> Player<'a> {
         };
         let delay = gif.advance()?;
         let animated = gif.is_animated();
-        self.draw_frame()?;
+        self.draw_frame(true)?;
         if !self.shown {
             self.shown = true;
             self.place()?;
@@ -327,30 +323,25 @@ impl<'a> Player<'a> {
         if animated && !self.paused {
             // After a stop the clock starts again instead of catching up.
             self.due = (self.due + delay.div_f64(self.speed)).max(Instant::now());
-            self.tick();
+            self.host.tick_at(self.due)?;
         }
         Ok(())
     }
 
-    fn tick(&mut self) {
-        let queue = self.host.queue();
-        self.ticker
-            .get_or_insert_with(|| Ticker::new(queue))
-            .at(self.due);
-    }
-
     /// Hand the canvas of an animation to the compositor.
-    fn draw_frame(&mut self) -> Result<()> {
-        let Content::Animation(gif) = &self.content else {
+    /// `follows`: it differs from what the compositor has only where the last frames changed it.
+    fn draw_frame(&mut self, follows: bool) -> Result<()> {
+        let Content::Animation(gif) = &mut self.content else {
             return Ok(());
         };
+        let changed = follows.then_some(gif.take_changed());
         let surface = self.surface.as_mut().ok_or(E_POINTER)?;
         if self.look.colour.is_default() {
-            return surface.draw(gif.canvas());
+            return surface.draw(gif.canvas(), changed);
         }
         let mut canvas = gif.canvas().clone();
         self.look.colour.apply(BT709, &mut canvas.pixels);
-        surface.draw(&canvas)
+        surface.draw(&canvas, changed)
     }
 
     fn pause(&mut self, paused: bool) -> Result<()> {
@@ -367,13 +358,9 @@ impl<'a> Player<'a> {
                 self.apply_sound()
             }
             Content::Animation(gif) => {
-                if paused {
-                    if let Some(ticker) = &mut self.ticker {
-                        ticker.cancel();
-                    }
-                } else if gif.is_animated() {
+                if !paused && gif.is_animated() {
                     self.due = Instant::now();
-                    self.tick();
+                    self.host.tick_at(self.due)?;
                 }
                 Ok(())
             }
@@ -395,10 +382,10 @@ impl<'a> Player<'a> {
                 let from = if relative { gif.position() } else { 0.0 };
                 let delay = gif.seek(from + share)?;
                 let animated = gif.is_animated();
-                self.draw_frame()?;
+                self.draw_frame(true)?;
                 if animated && !self.paused {
                     self.due = Instant::now() + delay.div_f64(self.speed);
-                    self.tick();
+                    self.host.tick_at(self.due)?;
                 }
                 Ok(())
             }
@@ -562,7 +549,11 @@ impl<'a> Player<'a> {
                 self.check_screen()?;
                 self.place()
             }
-            Event::Tick(number) if self.ticker.as_ref().is_some_and(|t| t.is_current(*number)) => {
+            // One from before a pause or a seek does not count.
+            Event::Tick if !self.paused => {
+                if Instant::now() < self.due {
+                    return self.host.tick_at(self.due);
+                }
                 self.next_frame()
             }
             Event::Video(event) => match event {
@@ -584,7 +575,7 @@ impl<'a> Player<'a> {
                     if let Some(picture) = video.still() {
                         let surface = self.surface.as_mut().ok_or(E_POINTER)?;
                         surface.draw_with(&device(false)?)?;
-                        surface.draw(&picture)?;
+                        surface.draw(&picture, None)?;
                     }
                     window::give_back_memory();
                     Ok(())
