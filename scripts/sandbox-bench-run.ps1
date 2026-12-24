@@ -1,10 +1,10 @@
 [CmdletBinding()]
 param(
-    [string]$UpstreamInstaller = 'target-vm-verify-ba2b47af/upgrade-input/upstream.exe',
-    [string]$RewriteInstaller = 'target-parity-bcd6e0ba/cand-inst/lively_installer.exe',
-    [string]$WebViewInstaller = 'target-vm-verify-ba2b47af/upgrade-input/webview-offline.exe',
-    [string]$RewritePackage = 'target-parity-bcd6e0ba/cand-pkg',
-    [string]$Video = 'target-parity-bcd6e0ba/cand-tools/sample_lib29.mp4',
+    [Parameter(Mandatory)][string]$UpstreamInstaller,
+    [Parameter(Mandatory)][string]$RewriteInstaller,
+    [Parameter(Mandatory)][string]$WebViewInstaller,
+    [Parameter(Mandatory)][string]$RewritePackage,
+    [Parameter(Mandatory)][string]$Video,
     [ValidateRange(10,120)][int]$Seconds = 15,
     [ValidateRange(3,9)][int]$Repeats = 3,
     [ValidateRange(60,14400)][int]$WaitForSandboxSeconds = 1200,
@@ -116,6 +116,8 @@ $installers = @{ upstream = (Resolve-Input $UpstreamInstaller); rewrite = (Resol
 $webView = Resolve-Input $WebViewInstaller
 $package = Resolve-Input $RewritePackage
 $videoFile = Resolve-Input $Video
+# A clip of a few pictures measures the jump back to its start, not a video wallpaper.
+if ((Get-Item -LiteralPath $videoFile).Length -lt 5MB) { throw "$videoFile is not the test video that bench/WHOLE_APP.md describes." }
 $suite = Join-Path $repo ('bench/results/sandbox-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 $inputs = (New-Item -ItemType Directory (Join-Path $suite 'inputs')).FullName
 Copy-Item -LiteralPath $videoFile -Destination (Join-Path $inputs 'loop.mp4')

@@ -24,7 +24,7 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 | CPU | Processor cycles of every process in the app's job object. Processes that came and went between two samples are added from the job's own total. |
 | Memory, processes, threads, handles | Windows' performance counters of each process in the job, once a second. Memory is the private working set. |
 | Power, GPU, video memory | Recorded on the PC, because the Sandbox cannot see them: the energy meter for the whole PC, the GPU counters for the Sandbox's virtual machine. The empty desktop of the same Sandbox is taken off. |
-| Test video | Ten seconds of ffmpeg's `testsrc2`, 1920×1080, 30 frames per second, H.264 at 6 Mbit/s: `ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30:duration=10 -c:v libx264 -pix_fmt yuv420p -b:v 6M -g 60 bench.mp4`. |
+| Test video | Ten seconds of ffmpeg's `testsrc2`, 1920×1080, 30 frames per second, H.264 at 6 Mbit/s: `mpv --no-config av://lavfi:testsrc2=size=1920x1080:rate=30:duration=10 --no-audio --ovc=h264_mf --ovcopts=b=6000000,g=60 --vf=format=nv12 -o bench.mp4`. |
 | Wake-ups | Thread switches per second, the closest value Windows counts per process. |
 | Disk | Physical transfers from a kernel trace, and all file and pipe traffic of the processes. Windows writes much of the data later in its own name, so the trace alone would miss it. |
 | Times | From starting the command until the result is seen on the screen, or in the library folder for an import. The time of a command that does nothing is taken off, because people click. |
