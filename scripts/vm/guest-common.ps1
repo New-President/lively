@@ -235,8 +235,12 @@ function Install-WebViewOffline {
     $file = Join-Path $InputDirectory 'webview-offline.exe'
     $places = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe", "$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe"
     if (-not (Test-Path -LiteralPath $file) -or (Test-Path -Path $places) -contains $true) { return }
-    Stop-EdgeUpdate
-    $setup = Start-Process -FilePath $file -ArgumentList '/silent /install' -PassThru -Wait
+    # Microsoft's setup sometimes gives up (0x80040902) and works at once when it is started again.
+    foreach ($try in 1..3) {
+        Stop-EdgeUpdate
+        $setup = Start-Process -FilePath $file -ArgumentList '/silent /install' -PassThru -Wait
+        if ($setup.ExitCode -eq 0) { break }
+    }
     $null = Wait-Cond "the WebView2 runtime (its setup ended with $($setup.ExitCode))" { (Test-Path -Path $places) -contains $true } -Seconds 240 -PollMs 1000
 }
 # Install the candidate if it is not there yet, and find its programs.
@@ -359,7 +363,8 @@ function New-Clip {
     [IO.File]::WriteAllBytes($Path, $m.ToArray())
 }
 function Stop-Lively {
-    Get-Process -Name 'Lively', 'Lively.UI', 'Lively.Watchdog', 'Lively.Player.*', 'mpv' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # The original's programs have other names, such as Lively.UI.WinUI, and would keep their files busy.
+    Get-Process -Name 'Lively', 'Lively.*', 'mpv' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     [Guest]::RefreshDesktop() # a killed app cannot clear its last picture
     Start-Sleep -Milliseconds 800
 }
