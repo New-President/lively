@@ -3,7 +3,7 @@
 
 use super::colour::{BT601, BT709, BT2020};
 use super::hdr::{Encoding, Hdr};
-use super::media::{Format, Media, Picture, Pictures, Pixels, Samples, Stream};
+use super::media::{Format, Media, Picture, Pictures, Pixels, SECOND, Samples, Stream};
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -222,8 +222,9 @@ struct Frames {
     device: Option<ID3D11Device>,
     /// The first picture has shown whether the card decodes the file.
     sure: bool,
-    /// The time of the last picture, or where to start, and whether the picture was given out.
-    place: Option<(i64, bool)>,
+    /// Where to start, if not at the start of the file, and the last picture given out since.
+    from: Option<i64>,
+    last: Option<i64>,
 }
 
 type Piece = Option<(i64, i64, usize)>;
@@ -232,13 +233,16 @@ impl Frames {
     /// Go on with more room. Few files keep more pictures than their level allows.
     fn enlarge(&mut self) -> Result<Piece> {
         self.reader = Reader::open_with(&self.path, false, self.device.as_ref(), 0)?;
-        let Some((time, given)) = self.place else {
-            return self.reader.next();
-        };
-        self.reader.seek(time)?;
+        // Some formats find another place for another time, so it takes the same way again. That is
+        // short: a file that needs more room does so in its first pictures.
+        let far = |last: &i64| last - self.from.unwrap_or(0) > 10 * SECOND;
+        if let Some(time) = self.last.filter(far).or(self.from) {
+            self.reader.seek(time)?;
+        }
         loop {
             let found = self.reader.next()?;
-            if !given || found.is_none_or(|(start, ..)| start > time) {
+            let is_new = |(start, ..): (i64, _, _)| self.last.is_none_or(|last| start > last);
+            if found.is_none_or(is_new) {
                 return Ok(found);
             }
         }
@@ -260,7 +264,7 @@ impl Pictures for Frames {
                 // The card does not decode it, so the processor does.
                 self.device = None;
                 self.reader = Reader::open(&self.path, false, None)?;
-                if let Some((time, _)) = self.place {
+                if let Some(time) = self.from {
                     self.reader.seek(time)?;
                 }
                 found = self.reader.next();
@@ -281,7 +285,7 @@ impl Pictures for Frames {
                 rows: info.height as usize,
             }
         };
-        self.place = Some((start, true));
+        self.last = Some(start);
         Ok(Some(Picture {
             pixels,
             start,
@@ -294,7 +298,7 @@ impl Pictures for Frames {
     }
 
     fn seek(&mut self, time: i64) -> Result<()> {
-        self.place = Some((time, false));
+        (self.from, self.last) = (Some(time), None);
         self.reader.seek(time)
     }
 }
@@ -408,7 +412,8 @@ impl Media for Foreign {
             path: self.path.clone(),
             device,
             sure: false,
-            place: None,
+            from: None,
+            last: None,
         }))
     }
 
@@ -476,7 +481,7 @@ mod tests {
                 let count = expected.len();
                 assert!(count > 10, "{}", path.display());
                 // With too little room it finds out on the way and goes on.
-                for room in [ROOM, 1, 0] {
+                for room in [ROOM, -1, 0] {
                     let (found, on_card) = times(Some(&device), room, from);
                     println!("{}, {room}: {on_card} of {count}", path.display());
                     assert_eq!(found, expected, "{}, {room}", path.display());
