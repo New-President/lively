@@ -691,12 +691,15 @@ pub fn run(options: NativeArgs) -> ! {
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .and_then(|()| {
-            let create = if kind(&options) == WallpaperType::picture {
-                HostWindow::painted
+            let (width, height) = window::screen_size();
+            if kind(&options) == WallpaperType::picture {
+                HostWindow::painted("MediaPlayer", (width, height), options.windowed)
             } else {
-                HostWindow::composed
-            };
-            create("MediaPlayer", window::screen_size(), options.windowed)
+                // On the desktop of Windows 11 24H2 and later the compositor needs half as much
+                // again for each picture if the size of the window never changed. The core gives
+                // it its size.
+                HostWindow::composed("MediaPlayer", (width, height + 1), options.windowed)
+            }
         });
     let host = match started {
         Ok(host) => host,
