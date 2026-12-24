@@ -54,6 +54,9 @@ public static class Wizard {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct FileInfo { public IntPtr Icon; public int Index; public uint Attributes; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string Type; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfoW(string p, uint a, ref FileInfo i, int n, uint f);
     public static IntPtr IconOf(string path) { var i = new FileInfo(); SHGetFileInfoW(path, 0, ref i, Marshal.SizeOf(typeof(FileInfo)), 0x100); return i.Icon; }
+    /// Windows' own reader: .NET draws the PNG pictures of an icon file differently.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImageW(IntPtr module, string name, uint type, int width, int height, uint flags);
+    public static IntPtr IconIn(string file) { return LoadImageW(IntPtr.Zero, file, 1, 32, 32, 0x10); }
     /// The button that Enter presses in a message box (DM_GETDEFID).
     public static int DefaultButton(IntPtr h) { return (int)Send(h, 0x400, IntPtr.Zero, IntPtr.Zero) & 0xffff; }
 }
@@ -203,7 +206,9 @@ try {
             $g.DrawIcon($Icon, [Drawing.Rectangle]::new(0, 0, 32, 32)); $g.Dispose(); return $b
         }
         function Get-FileLook { param([string]$Path) $h = [Wizard]::IconOf($Path); if ($h -eq [IntPtr]::Zero) { throw "Windows has no icon for $Path" }; return Get-Look ([Drawing.Icon]::FromHandle($h)) }
-        $want = Get-Look ([Drawing.Icon]::new((Join-Path $InputDirectory 'appicon.ico'), 32, 32))
+        $file = [Wizard]::IconIn((Join-Path $InputDirectory 'appicon.ico'))
+        if ($file -eq [IntPtr]::Zero) { throw 'Windows cannot read appicon.ico' }
+        $want = Get-Look ([Drawing.Icon]::FromHandle($file))
         # A program without an icon shows what Windows puts in its place.
         $bare = Join-Path $env:TEMP 'bare.exe'; Add-Type -OutputAssembly $bare -OutputType ConsoleApplication -TypeDefinition 'static class Bare { static void Main() { } }'
         $none = Get-Difference (Get-FileLook $bare) $want 0 0 32 32

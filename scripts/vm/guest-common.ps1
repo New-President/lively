@@ -379,10 +379,16 @@ function Get-Frame {
     } finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
 }
 function Test-Playing {
+    # Clips that change once a second and ones that change ten times a second: many pictures over
+    # more than a second, at uneven distances so that none keeps step with a short clip.
     $first = Get-Frame
-    # The clip changes its colour once a second.
-    Start-Sleep -Milliseconds 1100
-    return $first -ne (Get-Frame)
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $same = 0
+    while ($same -lt 10 -or $clock.ElapsedMilliseconds -lt 1300) {
+        Start-Sleep -Milliseconds (Get-Random -Minimum 20 -Maximum 180)
+        if ($first -ne (Get-Frame)) { return $true }
+        $same++
+    }
+    return $false
 }
 function Set-Number {
     param([string]$Name, [int]$Value)
