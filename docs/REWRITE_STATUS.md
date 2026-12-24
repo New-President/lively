@@ -19,12 +19,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- The app's own video player does not start on a graphics card without video decoding, such as the
-  one of a virtual machine; mpv is fetched instead. `PLAY-04`, `PAUSE-04` and `DESK-15` were
-  verified before that player became the default, and their checks fail with it there, as does the
-  video part of `WDOG-06`. A version of the player that needs no such card is being tested.
-- The test `native_playback` of that player crashed once on GitHub, whose computers have no
-  graphics card (exit code 0xC0000005). `.github/workflows/repeat.yml` repeats it there.
+- `PLAY-04`, `PAUSE-04`, `DESK-15` and the video part of `WDOG-06` were verified with mpv. In a
+  virtual machine they have to pass again with the app's own video player.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
   proven. The comparison in Windows Sandbox is ready and has not been run in full. See
   [RESULTS.md](../bench/RESULTS.md).
