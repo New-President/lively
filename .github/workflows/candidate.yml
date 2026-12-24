@@ -1,0 +1,47 @@
+# Builds the programs of a release on several computers at once and keeps them for two weeks.
+# scripts/package.ps1 makes a package of them, for the checks in scripts/vm and the benchmark.
+name: Candidate
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - name: interface
+            programs: lively-ui
+          - name: core
+            programs: lively-core,lively-cli,lively-watchdog,lively-screensaver
+          - name: players
+            programs: lively-player-web,lively-player-media
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - name: Build
+        shell: pwsh
+        env:
+          LIVELY_UPDATE_REPO: ${{ github.repository }}
+          LIVELY_UPDATE_REPO_BETA: ${{ github.repository }}
+          PROGRAMS: ${{ matrix.programs }}
+        run: ./scripts/build-release.ps1 -Programs $env:PROGRAMS.Split(',')
+      - name: Build the helper of the checks
+        if: matrix.name == 'core'
+        run: cargo build --release --locked -p lively-core --example sandbox_rpc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ matrix.name }}
+          path: |
+            target/release/*.exe
+            target/release/examples/sandbox_rpc.exe
+          if-no-files-found: error
+          retention-days: 14

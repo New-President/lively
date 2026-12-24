@@ -17,6 +17,10 @@ on:
       together:
         description: How many at the same time
         default: "2"
+      ignored:
+        description: Also the tests that need the web player
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: never
@@ -35,15 +39,23 @@ jobs:
           TEST: ${{ inputs.test }}
           RUNS: ${{ inputs.runs }}
           TOGETHER: ${{ inputs.together }}
+          IGNORED: ${{ inputs.ignored }}
         run: |
           $target = if ($env:TEST) { '--test', $env:TEST } else { , '--lib' }
           $program = cargo test --locked -p $env:PACKAGE @target --no-run --message-format=json |
             ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ } | Select-Object -Last 1
           if (-not $program) { throw 'The test did not build' }
+          $arguments = @()
+          if ($env:IGNORED -eq 'true') {
+            cargo build --locked -p lively-player-web --bins
+            if ($LASTEXITCODE) { throw 'The web player did not build' }
+            $env:LIVELY_WEB_PLAYER = Join-Path $PWD 'target/debug/lively-player-web.exe'
+            $arguments = , '--include-ignored'
+          }
           $root = Join-Path $PWD "crates/$env:PACKAGE"
           $failed = 1..[int]$env:RUNS | ForEach-Object -ThrottleLimit ([int]$env:TOGETHER) -Parallel {
             Set-Location $using:root
-            $log = & $using:program 2>&1 | Out-String
+            $log = & $using:program @using:arguments 2>&1 | Out-String
             if ($LASTEXITCODE) { [pscustomobject]@{ Run = $_; Code = '0x{0:X8}' -f $LASTEXITCODE; Log = $log } }
           }
           foreach ($one in $failed) { "::group::Run $($one.Run): $($one.Code)"; $one.Log; '::endgroup::' }
