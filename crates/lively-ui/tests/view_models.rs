@@ -153,7 +153,7 @@ fn search_and_sort() {
 // L10N-03: unsupported culture falls back to English, missing key stays visible.
 fn all_cultures_load_and_fallback() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
-    let english = Resources::load(&path, "en-US").unwrap();
+    let english = Resources::load("en-US").unwrap();
     assert_eq!(english.get("Startup.Header"), "Start with Windows");
     assert_eq!(english.get("Language.Header"), "Language");
     let text = std::fs::read_to_string(path.join("en-US.json")).unwrap();
@@ -169,19 +169,23 @@ fn all_cultures_load_and_fallback() {
             .to_str()
             .unwrap()
             .to_owned();
-        let resource = Resources::load(&path, &code).unwrap();
-        for key in keys.keys() {
-            assert!(!resource.get(key).is_empty());
+        let resource = Resources::load(&code).unwrap();
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        let texts: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&text).unwrap();
+        for (key, english) in &keys {
+            let text = texts.get(key).filter(|text| !text.is_empty());
+            assert_eq!(resource.get(key), text.unwrap_or(english), "{code}");
         }
         count += 1;
     }
     assert_eq!(count, 47);
-    let missing = Resources::load(&path, "xx-XX").unwrap();
+    let missing = Resources::load("xx-XX").unwrap();
     for key in keys.keys() {
         assert_eq!(missing.get(key), english.get(key));
     }
     assert_eq!(missing.get("unknown-key"), "unknown-key");
-    assert!(Resources::load(&path, "../bad").is_err());
+    assert!(Resources::load("../bad").is_err());
 }
 #[test]
 fn start_arguments() {
@@ -331,14 +335,17 @@ fn screensaver_idle_wire_roundtrips_minutes() {
 #[test]
 // L10N-03 (missing-key fallback portion).
 fn active_language_uses_english_for_a_missing_key() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("en-US.json"),
-        r#"{"present":"English","missing":"Fallback"}"#,
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("ja-JP.json"), r#"{"present":"日本語"}"#).unwrap();
-    let resources = Resources::load(dir.path(), "ja-JP").unwrap();
+    let texts = |texts: &[(&str, &str)]| {
+        let owned = texts
+            .iter()
+            .map(|(key, text)| (key.to_string(), text.to_string()));
+        owned.collect()
+    };
+    let resources = Resources::new(
+        "ja-JP",
+        texts(&[("present", "English"), ("missing", "Fallback")]),
+        texts(&[("present", "日本語")]),
+    );
     assert_eq!(resources.get("present"), "日本語");
     assert_eq!(resources.get("missing"), "Fallback");
 }

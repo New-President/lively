@@ -112,7 +112,6 @@ jobs:
                 Copy-Item -LiteralPath $b.Src -Destination (Join-Path $pkgDir $b.Dst) -Force
               }
             }
-            Copy-Item -LiteralPath 'crates\lively-ui\resources' -Destination (Join-Path $pkgDir 'resources') -Recurse -Force
             Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $pkgDir 'LICENSE') -Force
             Copy-Item -LiteralPath 'docs\RUST_BUILD.md' -Destination (Join-Path $pkgDir 'RUST_BUILD.md') -Force
             Copy-Item -LiteralPath 'docs\REWRITE_STATUS.md' -Destination (Join-Path $pkgDir 'REWRITE_STATUS.md') -Force

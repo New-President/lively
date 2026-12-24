@@ -7,7 +7,7 @@ use lively_ui::settings_controls::{Context, Control, Kind, PAGES, controls, edit
 use lively_ui::{Resources, themes, thumbnails};
 
 fn resources(culture: &str) -> Resources {
-    Resources::load(&lively_ui::resource_directory().unwrap(), culture).unwrap()
+    Resources::load(culture).unwrap()
 }
 
 fn context() -> Context {
@@ -389,14 +389,13 @@ fn preview_clip_frames_are_small_and_timed() {
 // L10N-06: an invalid culture code is ignored by the culture setter.
 #[test]
 fn invalid_culture_code_is_ignored_by_setter() {
-    let dir = lively_ui::resource_directory().unwrap();
     let preferred = vec!["fr-FR".to_owned()];
-    let mut current = Resources::load(&dir, "ja-JP").unwrap();
+    let mut current = Resources::load("ja-JP").unwrap();
     let japanese_library = current.get("TitleLibrary").to_owned();
-    assert!(!set_culture_with_preferred(&mut current, &dir, "not a culture", &preferred).unwrap());
+    assert!(!set_culture_with_preferred(&mut current, "not a culture", &preferred).unwrap());
     assert_eq!(current.get("TitleLibrary"), japanese_library);
-    assert!(set_culture_with_preferred(&mut current, &dir, "", &preferred).unwrap());
-    let french = Resources::load(&dir, "fr-FR").unwrap();
+    assert!(set_culture_with_preferred(&mut current, "", &preferred).unwrap());
+    let french = Resources::load("fr-FR").unwrap();
     assert_eq!(current.get("TitleLibrary"), french.get("TitleLibrary"));
 }
 

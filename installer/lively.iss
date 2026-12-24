@@ -137,6 +137,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 ;[UninstallDelete]
 
+[InstallDelete]
+; The languages were files here before they became part of Lively.UI.exe.
+Type: filesandordirs; Name: "{app}\resources"
+
 [Files]
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

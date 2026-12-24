@@ -668,20 +668,11 @@ impl Session {
     /// falls back to English.
     fn localize(&mut self, language: &str) -> Result<crate::Resources, UiError> {
         let preferred = crate::localization::preferred_ui_languages()?;
-        let directory = crate::resource_directory()?;
         let mut resources = match &self.resources {
             Some(resources) => resources.clone(),
-            None => crate::Resources::load(
-                &directory,
-                &crate::localization::resolve_culture("", &preferred),
-            )?,
+            None => crate::Resources::load(&crate::localization::resolve_culture("", &preferred))?,
         };
-        crate::localization::set_culture_with_preferred(
-            &mut resources,
-            &directory,
-            language,
-            &preferred,
-        )?;
+        crate::localization::set_culture_with_preferred(&mut resources, language, &preferred)?;
         self.resources = Some(resources.clone());
         Ok(resources)
     }

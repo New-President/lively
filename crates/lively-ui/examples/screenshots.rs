@@ -198,9 +198,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args().nth(1).ok_or("pass screenshot directory")?;
     std::fs::create_dir_all(&output)?;
     let locale = std::env::args().nth(2).unwrap_or_else(|| "en-US".into());
-    let resources =
-        lively_ui::Resources::load(&lively_ui::resource_directory().map_err(|e| e.0)?, &locale)
-            .map_err(|e| e.0)?;
+    let resources = lively_ui::Resources::load(&locale).map_err(|e| e.0)?;
 
     let settings = lively_models::SettingsModel {
         wallpaper_dir: Some(r"C:\Users\Example\AppData\Local\Lively Wallpaper\Library".into()),

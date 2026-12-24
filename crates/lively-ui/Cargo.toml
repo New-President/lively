@@ -18,6 +18,7 @@ name = "lively-ui"
 path = "src/main.rs"
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 lively-models.workspace = true
 lively-ipc.workspace = true
 lively-common.workspace = true
@@ -34,6 +35,8 @@ tempfile.workspace = true
 slint = { version = "=1.19.1", default-features = false, features = ["std", "accessibility", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
 
 [build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+serde_json.workspace = true
 slint-build = "=1.19.1"
 winresource = { version = "0.1.34", default-features = false }
 

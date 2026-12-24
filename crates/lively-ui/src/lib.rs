@@ -639,33 +639,34 @@ pub struct Resources {
     active: BTreeMap<String, String>,
 }
 impl Resources {
-    pub fn load(directory: &Path, culture: &str) -> Result<Self, UiError> {
+    pub fn load(culture: &str) -> Result<Self, UiError> {
         if !culture
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
             return Err(UiError("Invalid culture".into()));
         }
-        let read = |path: &Path| -> Result<_, UiError> {
-            let bytes = std::fs::read(path).map_err(|e| UiError(e.to_string()))?;
-            Ok(serde_json::from_slice(&bytes)?)
+        let english = localization::texts("en-US")?.unwrap_or_default();
+        let active = match culture {
+            "en-US" => BTreeMap::new(),
+            _ => localization::texts(culture)?.unwrap_or_default(),
         };
-        let english = read(&directory.join("en-US.json"))?;
-        let path = directory.join(format!("{culture}.json"));
-        let active = if culture != "en-US" && path.exists() {
-            read(&path)?
-        } else {
-            BTreeMap::new()
-        };
+        Ok(Self::new(culture, english, active))
+    }
+    pub fn new(
+        culture: &str,
+        english: BTreeMap<String, String>,
+        active: BTreeMap<String, String>,
+    ) -> Self {
         let language = culture.split('-').next().unwrap_or_default();
-        Ok(Self {
+        Self {
             right_to_left: matches!(
                 language.to_ascii_lowercase().as_str(),
                 "ar" | "fa" | "he" | "ur"
             ),
             english,
             active,
-        })
+        }
     }
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         self.active
@@ -771,29 +772,6 @@ impl DisplayProperties {
             .entry(display.into())
             .or_insert_with(|| original.clone())
     }
-}
-
-/// Release resources sit beside the executable. Development may use the source tree.
-pub fn resource_directory() -> Result<std::path::PathBuf, UiError> {
-    let directory = std::env::current_exe()
-        .map_err(|e| UiError(e.to_string()))?
-        .parent()
-        .ok_or_else(|| UiError("Executable has no parent directory".into()))?
-        .join("resources");
-    if directory.is_dir() {
-        return Ok(directory);
-    }
-    #[cfg(debug_assertions)]
-    {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
-        if source.is_dir() {
-            return Ok(source);
-        }
-    }
-    Err(UiError(format!(
-        "Missing resource directory: {}",
-        directory.display()
-    )))
 }
 
 /// Compute a stable cache path under `temp\folderDropdown\` keyed by both the wallpaper path and

@@ -33,7 +33,7 @@ Optional build-time settings for release builds:
 
 ## Stage a package
 
-`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies UI locale files from `crates/lively-ui/resources` to `resources/` (which must stay beside `Lively.UI.exe`), copies `LICENSE`, `installer/THIRD_PARTY.md`, `docs/RUST_BUILD.md`, and `docs/REWRITE_STATUS.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
+`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies `LICENSE`, `installer/THIRD_PARTY.md`, `docs/RUST_BUILD.md`, and `docs/REWRITE_STATUS.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
 
 ### Runtime directory layout
 

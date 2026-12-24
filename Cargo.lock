@@ -3080,6 +3080,7 @@ name = "lively-ui"
 version = "3.0.0-alpha.1"
 dependencies = [
  "async-stream",
+ "flate2",
  "icu_segmenter",
  "image",
  "lively-common",

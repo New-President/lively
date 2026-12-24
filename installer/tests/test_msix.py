@@ -85,7 +85,7 @@ class Msix(unittest.TestCase):
             contents = (
                 "Lively.exe", "Lively.UI.exe", "Lively.Player.Web.exe", "Lively.Player.Media.exe",
                 "Lively.Watchdog.exe", "Livelycu.exe", "Lively.scr",
-                "resources/en-US.json", "bundle/wallpapers/0.zip",
+                "bundle/wallpapers/0.zip",
                 "bundle/themes/0.zip", "lively-ffmpeg.dll", "plugins/mpv/download.json", "plugins/vlc/vlc.exe",
                 "plugins/vlc/libvlc.dll", "plugins/mpv/vcruntime140.dll", "msvcp140.dll",
             )
@@ -131,7 +131,7 @@ class Msix(unittest.TestCase):
             self.assertTrue((unpacked / "AppxBlockMap.xml").is_file())
             self.assertFalse((unpacked / "Build/package.json").exists())
             root_files = {
-                "Lively.UI.exe", "Lively.scr", "resources/en-US.json", "msvcp140.dll",
+                "Lively.UI.exe", "Lively.scr", "msvcp140.dll",
             }
             for name in contents:
                 path = unpacked / (name if name in root_files else f"Build/{name}")
