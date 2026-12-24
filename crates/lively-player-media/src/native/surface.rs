@@ -3,15 +3,11 @@
 use super::view::Placed;
 use crate::picture::Bitmap;
 use windows::Win32::Foundation::{E_POINTER, HWND, POINT, RECT};
-use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISwapChain1};
 use windows::core::{IUnknown, Interface, Result};
-
-/// Of 1. This came closest to a drawing that was made in the larger size, and more is worse.
-const SHARPNESS: f32 = 0.05;
 
 pub struct Surface {
     device: IDCompositionDesktopDevice,
@@ -25,13 +21,6 @@ pub struct Surface {
     visual: IDCompositionVisual2,
     _target: IDCompositionTarget,
     picture: Option<(IDCompositionSurface, (i32, i32))>,
-}
-
-/// How pixels are made between those of the content.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Filter {
-    Nearest,
-    Cubic,
 }
 
 impl Surface {
@@ -166,8 +155,8 @@ impl Surface {
         }
     }
 
-    /// Turn, scale and move content of this size.
-    pub fn place(&mut self, placed: &Placed, size: (i32, i32), filter: Filter) -> Result<()> {
+    /// Turn, scale and move content of this size, whose pixels stay hard.
+    pub fn place(&mut self, placed: &Placed, size: (i32, i32)) -> Result<()> {
         // The scale of the content as it lies before it is turned.
         let (across, down) = if placed.turns % 2 == 1 {
             (placed.scale.1, placed.scale.0)
@@ -182,34 +171,16 @@ impl Surface {
             3 => [[0.0, -across], [down, 0.0], [0.0, width]],
             _ => [[across, 0.0], [0.0, down], [0.0, 0.0]],
         };
-        let same = (across - 1.0).abs() < 1e-4 && (down - 1.0).abs() < 1e-4;
         // SAFETY: live objects and scalar values.
         unsafe {
             let transform = self.device.CreateMatrixTransform()?;
-            // By itself the compositor only scales linearly.
-            if filter == Filter::Cubic && !same {
-                let device: IDCompositionDevice3 = self.device.cast()?;
-                let effect = device.CreateAffineTransform2DEffect()?;
-                effect.SetInterpolationMode(
-                    D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                )?;
-                effect.SetSharpness2(SHARPNESS)?;
-                effect.SetBorderMode(D2D1_BORDER_MODE_HARD)?;
-                for (row, column, value) in elements(matrix) {
-                    effect.SetTransformMatrixElement2(row, column, value)?;
-                }
-                self.visual.SetEffect(&effect)?;
-            } else {
-                for (row, column, value) in elements(matrix) {
-                    transform.SetMatrixElement2(row, column, value)?;
-                }
-                self.visual.SetEffect(None)?;
+            for (row, column, value) in elements(matrix) {
+                transform.SetMatrixElement2(row, column, value)?;
             }
             self.visual.SetTransform(&transform)?;
-            self.visual.SetBitmapInterpolationMode(match filter {
-                Filter::Nearest => DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                Filter::Cubic => DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
-            })?;
+            self.visual.SetBitmapInterpolationMode(
+                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            )?;
             self.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
             self.visual.SetOffsetX2(placed.offset.0)?;
             self.visual.SetOffsetY2(placed.offset.1)?;

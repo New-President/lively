@@ -1,17 +1,20 @@
-//! Draws a decoded picture where the compositor alone cannot show it: with changed colours, a high
-//! dynamic range, mpv's `deband` and `sharpen`, or from memory.
+//! Draws a decoded picture into the window, with changed colours, a high dynamic range, and mpv's
+//! `deband` and `sharpen`. The compositor would need more of the PC to scale it and to convert it.
 
 use super::colour::Colour;
 use super::hdr::{self, Hdr, Mapping, Range, Scene};
 use super::media::{Format, Pixels, Stream};
+use super::scale::{Line, Plan};
+use super::view::Placed;
 use crate::picture::Bitmap;
+use std::sync::Arc;
 use windows::Win32::Foundation::E_POINTER;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Result;
 
-/// The lengths of the first two shaders, and all three.
+/// The lengths of all shaders but the last, and all of them.
 const SHADERS: &[u8] = include_bytes!("filter.bin");
 /// Values in the rows of the table texture: light in the file, light on the screen, and hues.
 const STEPS: u32 = 1024;
@@ -63,10 +66,6 @@ impl Detail {
         }
         fits
     }
-
-    pub fn is_plain(&self) -> bool {
-        !self.deband && self.sharpen == 0.0
-    }
 }
 
 /// What the screen takes.
@@ -102,7 +101,11 @@ struct Settings {
     mode: u32,
     whole: u32,
     bright: f32,
+    counts: [u32; 2],
+    turned: u32,
+    fine: u32,
     unused: [u32; 2],
+    places: [f32; 4],
 }
 
 /// Rows give encoded red, green and blue from what the textures hold and one.
@@ -179,10 +182,31 @@ struct Meter {
     readable: ID3D11Buffer,
 }
 
+/// Where to draw, for a picture and a window of these sizes.
+type Place = (Placed, (i32, i32), (i32, i32));
+
+/// How it gets there.
+#[derive(Clone)]
+struct Way {
+    place: Place,
+    picture: Steps,
+    /// Of their own if they need as much care.
+    colours: Option<Steps>,
+}
+
+#[derive(Clone)]
+struct Steps {
+    plan: Arc<Plan>,
+    readings: ID3D11ShaderResourceView,
+    /// What the first step makes, if the picture gets another size.
+    between: Option<(ID3D11RenderTargetView, ID3D11ShaderResourceView)>,
+}
+
 pub struct Filter {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     vertex: ID3D11VertexShader,
+    gather: ID3D11PixelShader,
     pixel: ID3D11PixelShader,
     settings: ID3D11Buffer,
     sampler: ID3D11SamplerState,
@@ -191,6 +215,7 @@ pub struct Filter {
     meter: Option<Meter>,
     scene: Option<Scene>,
     held: Option<Held>,
+    way: Option<Way>,
     /// The held picture is not measured yet.
     is_new: bool,
     seed: f32,
@@ -221,12 +246,15 @@ fn half((width, height): (i32, i32)) -> (i32, i32) {
     (width / 2, height / 2)
 }
 
-/// Those for the corners, for each point, and to measure.
-fn shaders() -> [&'static [u8]; 3] {
-    let length = |at: usize| u32::from_le_bytes(SHADERS[at..at + 4].try_into().unwrap()) as usize;
-    let (first, rest) = SHADERS[8..].split_at(length(0));
-    let (second, third) = rest.split_at(length(4));
-    [first, second, third]
+/// Those for the corners, for the first step to another size, for each point, and to measure.
+fn shaders() -> [&'static [u8]; 4] {
+    let length = |i: usize| u32::from_le_bytes(SHADERS[i * 4..][..4].try_into().unwrap()) as usize;
+    let mut rest = &SHADERS[12..];
+    [length(0), length(1), length(2), usize::MAX].map(|length| {
+        let (shader, others) = rest.split_at(length.min(rest.len()));
+        rest = others;
+        shader
+    })
 }
 
 impl Meter {
@@ -241,7 +269,7 @@ impl Meter {
         let (mut shader, mut sums, mut view, mut readable) = Default::default();
         // SAFETY: plain object creation with descriptions that live through the calls.
         unsafe {
-            device.CreateComputeShader(shaders()[2], None, Some(&mut shader))?;
+            device.CreateComputeShader(shaders()[3], None, Some(&mut shader))?;
             device.CreateBuffer(&shape, None, Some(&mut sums))?;
             let sums = sums.ok_or(E_POINTER)?;
             let raw = D3D11_UNORDERED_ACCESS_VIEW_DESC {
@@ -313,11 +341,12 @@ impl Meter {
 
 impl Filter {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
-        let [vertex_code, pixel_code, _] = shaders();
+        let [vertex_code, gather_code, pixel_code, _] = shaders();
         // SAFETY: plain object creation with descriptions that live through the calls.
         unsafe {
-            let (mut vertex, mut pixel, mut settings, mut sampler) = Default::default();
+            let (mut vertex, mut gather, mut pixel, mut settings, mut sampler) = Default::default();
             device.CreateVertexShader(vertex_code, None, Some(&mut vertex))?;
+            device.CreatePixelShader(gather_code, None, Some(&mut gather))?;
             device.CreatePixelShader(pixel_code, None, Some(&mut pixel))?;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
@@ -345,6 +374,7 @@ impl Filter {
                 device: device.clone(),
                 context: device.GetImmediateContext()?,
                 vertex: vertex.ok_or(E_POINTER)?,
+                gather: gather.ok_or(E_POINTER)?,
                 pixel: pixel.ok_or(E_POINTER)?,
                 settings: settings.ok_or(E_POINTER)?,
                 sampler: sampler.ok_or(E_POINTER)?,
@@ -352,10 +382,22 @@ impl Filter {
                 meter: None,
                 scene: None,
                 held: None,
+                way: None,
                 is_new: false,
                 seed: 0.0,
             })
         }
+    }
+
+    /// To draw into a texture.
+    fn canvas(&self, texture: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView> {
+        let mut view = None;
+        // SAFETY: a live texture and a writable output.
+        unsafe {
+            self.device
+                .CreateRenderTargetView(texture, None, Some(&mut view))?;
+        }
+        view.ok_or(E_POINTER.into())
     }
 
     pub fn holds(&self) -> bool {
@@ -466,6 +508,66 @@ impl Filter {
         Ok(())
     }
 
+    /// Where to draw from now on.
+    pub fn place(&mut self, place: Place, stored: Format) -> Result<()> {
+        if self.way.as_ref().is_some_and(|way| way.place == place) {
+            return Ok(());
+        }
+        let (placed, size, window) = &place;
+        // The steps make values between those of the file.
+        let (plan, colours, format) = if stored == Format::Bgra {
+            let plan = Plan::new(placed, *size, *window);
+            (plan, None, DXGI_FORMAT_R16G16B16A16_FLOAT)
+        } else {
+            let (plan, colours) = Plan::with_colours(placed, *size, *window);
+            (plan, colours, DXGI_FORMAT_R16_FLOAT)
+        };
+        let colours = colours.map(|plan| self.steps(plan, DXGI_FORMAT_R16G16_FLOAT));
+        self.way = Some(Way {
+            place,
+            picture: self.steps(plan, format)?,
+            colours: colours.transpose()?,
+        });
+        Ok(())
+    }
+
+    fn steps(&self, plan: Plan, format: DXGI_FORMAT) -> Result<Steps> {
+        let (across, down) = (&plan.across, &plan.down);
+        let width = across.window.max(down.window) as usize;
+        let mut rows = Vec::new();
+        for pair in [across, down].iter().flat_map(|line| line.rows.chunks(2)) {
+            let reading = |row: usize, point: usize| {
+                let row = pair.get(row).and_then(|row| row.get(point));
+                row.copied().unwrap_or_default()
+            };
+            rows.extend((0..width).map(|point| [reading(0, point), reading(1, point)]));
+        }
+        // A picture outside the window needs none, but a texture has at least one row.
+        rows.resize(rows.len().max(width), Default::default());
+        let pairs = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        let size = (width as i32, (rows.len() / width) as i32);
+        let texture = self.texture(&describe(size, pairs, D3D11_BIND_SHADER_RESOURCE))?;
+        // SAFETY: the pairs fill every row of the texture.
+        unsafe {
+            let data = rows.as_ptr().cast();
+            self.context
+                .UpdateSubresource(&texture, 0, None, data, width as u32 * 16, 0);
+        }
+        let readings = self.view(&texture, pairs)?;
+        let between = if plan.is_whole() {
+            None
+        } else {
+            let bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            let texture = self.texture(&describe((across.window, plan.height), format, bind))?;
+            Some((self.canvas(&texture)?, self.view(&texture, format)?))
+        };
+        Ok(Steps {
+            plan: Arc::new(plan),
+            readings,
+            between,
+        })
+    }
+
     /// Set a row of the table texture.
     fn fill(&self, texture: &ID3D11Texture2D, row: u32, values: &[f32]) {
         let area = D3D11_BOX {
@@ -574,7 +676,7 @@ impl Filter {
         }
     }
 
-    /// Draw the held picture into a texture of the same size.
+    /// Draw the held picture into a texture, at the place it was given. The rest becomes black.
     pub fn draw(
         &mut self,
         target: &ID3D11Texture2D,
@@ -591,6 +693,12 @@ impl Filter {
                 .collect::<Vec<_>>(),
             None => return Err(E_POINTER.into()),
         };
+        let Way {
+            picture,
+            colours: fine,
+            ..
+        } = self.way.clone().ok_or(E_POINTER)?;
+        let (across, down) = (&picture.plan.across, &picture.plan.down);
         views.resize(2, None);
         views.push(if stream.hdr.is_some() || stream.wide {
             self.make_tables(stream.hdr, output)?;
@@ -598,6 +706,7 @@ impl Filter {
         } else {
             None
         });
+        views.push(Some(picture.readings.clone()));
         // Colours BT.2020 has, but not a normal brightness, always go to a normal range.
         let range = stream.hdr.map_or(Range::NORMAL, |_| output.range());
         let (bright, power) = stream.hdr.map_or((1.0, 0.0), |hdr| hdr.system(range));
@@ -643,44 +752,81 @@ impl Filter {
             },
             whole: u32::from(stream.format == Format::Bgra),
             bright: bright as f32,
+            counts: match picture.between {
+                Some(_) => [across, down].map(|line| line.rows.len().div_ceil(2) as u32),
+                None => [0; 2],
+            },
+            turned: picture.plan.turned.into(),
+            fine: fine.is_some().into(),
             unused: [0; 2],
+            places: [
+                across.places.0,
+                across.places.1,
+                down.places.0,
+                down.places.1,
+            ],
         };
         if let Some(hdr) = &stream.hdr {
             self.fit(&mut settings, &views, hdr, output, stream.size)?;
         }
         self.send(&settings);
+        let canvas = self.canvas(target)?;
+        let covers = |line: &Line| line.start == 0 && line.end == line.window;
         // SAFETY: live objects of one device.
         unsafe {
             let context = &self.context;
-            let mut view = None;
-            self.device
-                .CreateRenderTargetView(target, None, Some(&mut view))?;
+            if !(covers(across) && covers(down)) {
+                context.ClearRenderTargetView(&canvas, &[0.0, 0.0, 0.0, 1.0]);
+            }
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.VSSetShader(&self.vertex, None);
-            context.PSSetShader(&self.pixel, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.settings.clone())]));
             context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            let mut last = [None, None];
+            let paint = |shader, canvas, (top, bottom): (i32, i32)| {
+                if across.start >= across.end || top >= bottom {
+                    return;
+                }
+                context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    TopLeftX: across.start as f32,
+                    TopLeftY: top as f32,
+                    Width: (across.end - across.start) as f32,
+                    Height: (bottom - top) as f32,
+                    MaxDepth: 1.0,
+                    ..Default::default()
+                }]));
+                context.PSSetShader(shader, None);
+                context.OMSetRenderTargets(Some(&[Some(canvas)]), None);
+                context.Draw(3, 0);
+                // A view of a swap chain's buffer must not stay.
+                context.OMSetRenderTargets(None, None);
+            };
+            let gather = |steps: &Steps, from: &Option<ID3D11ShaderResourceView>| {
+                let (canvas, gathered) = steps.between.clone()?;
+                context.PSSetShaderResources(0, Some(std::slice::from_ref(from)));
+                context.PSSetShaderResources(3, Some(&[Some(steps.readings.clone())]));
+                paint(&self.gather, canvas, steps.plan.read());
+                Some(gathered)
+            };
+            if let Some(steps) = &fine {
+                let gathered = gather(steps, &views[1]);
+                last = [Some(steps.readings.clone()), gathered];
+            }
+            views.push(gather(&picture, &views[0]));
+            views.extend(last);
             context.PSSetShaderResources(0, Some(&views));
-            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                Width: width,
-                Height: height,
-                MaxDepth: 1.0,
-                ..Default::default()
-            }]));
-            context.OMSetRenderTargets(Some(&[view]), None);
-            context.Draw(3, 0);
-            // A view of a swap chain's buffer must not stay.
-            context.OMSetRenderTargets(None, None);
-            context.PSSetShaderResources(0, Some(&[None, None, None]));
+            paint(&self.pixel, canvas, (down.start, down.end));
+            context.PSSetShaderResources(0, Some(&[const { None }; 7]));
         }
         Ok(())
     }
 
-    /// The held picture as a normal screen shows it.
+    /// The held picture in its own size, as a normal screen shows it.
     pub fn bitmap(&mut self, stream: &Stream, colour: &Colour, detail: &Detail) -> Result<Bitmap> {
         let format = DXGI_FORMAT_B8G8R8A8_UNORM;
         let shape = describe(stream.size, format, D3D11_BIND_RENDER_TARGET);
         let target = self.texture(&shape)?;
+        self.place((Placed::WHOLE, stream.size, stream.size), stream.format)?;
         self.draw(&target, stream, colour, detail, Output::Normal)?;
         read(&self.context, &target, shape)
     }
@@ -802,13 +948,13 @@ mod tests {
             }
         };
         let vertex = compile(s!("corners"), s!("vs_4_0"));
+        let gather = compile(s!("gather"), s!("ps_4_0"));
         let pixel = compile(s!("paint"), s!("ps_4_0"));
         let mut all = Vec::new();
-        for shader in [&vertex, &pixel] {
+        for shader in [&vertex, &gather, &pixel] {
             all.extend((shader.len() as u32).to_le_bytes());
         }
-        all.extend(vertex);
-        all.extend(pixel);
+        all.extend([vertex, gather, pixel].concat());
         all.extend(compile(s!("measure"), s!("cs_5_0")));
         if std::env::var_os("LIVELY_WRITE_SHADERS").is_some() {
             std::fs::write("src/native/filter.bin", &all).unwrap();
@@ -870,7 +1016,7 @@ mod tests {
     #[test]
     fn properties_have_the_ranges_of_mpv() {
         let mut detail = Detail::default();
-        assert!(detail.is_plain());
+        let plain = detail;
         for (name, value, taken) in [
             ("deband-threshold", 5000.0, false),
             ("deband-range", 0.0, false),
@@ -880,8 +1026,7 @@ mod tests {
         ] {
             assert_eq!(detail.set(name, value), taken, "{name}");
         }
-        assert!(detail.is_plain());
-        assert!(detail.set("deband", 1.0));
-        assert!(!detail.is_plain());
+        assert_eq!(detail.sharpen, plain.sharpen);
+        assert!(!detail.deband && detail.set("deband", 1.0) && detail.deband);
     }
 }

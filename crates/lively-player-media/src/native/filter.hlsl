@@ -1,4 +1,4 @@
-// Turns a decoded picture into colours, with everything the compositor cannot do itself.
+// Turns a decoded picture into colours and draws it in the size and at the place of the window.
 // `filter.bin` holds the compiled shaders; the test `the_shaders_are_up_to_date` makes it.
 
 cbuffer Settings : register(b0)
@@ -18,17 +18,28 @@ cbuffer Settings : register(b0)
                         // 3: BT.2020 for a normal screen.
     uint whole;         // The first texture holds all colours.
     float bright;       // Light at the end of the file's scale.
+    uint2 counts;       // Pairs of readings for each point, across and down in the window. 0 if
+                        // each point shows one of the picture.
+    uint turned;        // Across in the window is down in the picture.
+    uint fine;          // The colours are read with the plan for them.
+    float4 places;      // Of the window's start in the picture and the way to the next point,
+                        // across and down.
 };
 
 Texture2D first : register(t0);
 Texture2D second : register(t1);
 Texture2D tables : register(t2); // Light in the file, light on the screen, and two about hues.
+Texture2D plan : register(t3);   // Rows of pairs of readings for each point across, then for each down
+                                 // in the window: a place in the picture and how much it counts.
+Texture2D gathered : register(t4); // The first texture in the width of the window.
+Texture2D colour_plan : register(t5);
+Texture2D gathered_colour : register(t6);
 SamplerState smooth : register(s0);
 
-void corners(uint id : SV_VertexID, out float4 position : SV_Position, out float2 at : TEXCOORD)
+float4 corners(uint id : SV_VertexID) : SV_Position
 {
-    at = float2(id & 1, id >> 1) * 2;
-    position = float4(at.x * 2 - 1, 1 - at.y * 2, 0, 1);
+    float2 at = float2(id & 1, id >> 1) * 2;
+    return float4(at.x * 2 - 1, 1 - at.y * 2, 0, 1);
 }
 
 float3 read(float2 at)
@@ -37,6 +48,55 @@ float3 read(float2 at)
     if (whole)
         return a.rgb;
     return float3(a.r, second.SampleLevel(smooth, float2(at.x + shift, at.y), 0).rg);
+}
+
+float2 in_picture(float across, float down)
+{
+    return turned ? float2(down, across) : float2(across, down);
+}
+
+// The first step to another size: across, for each row of the picture. Two steps need far fewer
+// readings than one. The colours come in a step of their own, as the first texture.
+float4 gather(float4 position : SV_Position) : SV_Target
+{
+    float2 size;
+    first.GetDimensions(size.x, size.y);
+    float down = position.y / (turned ? size.x : size.y);
+    float4 sum = 0;
+    [loop] for (uint i = 0; i < counts.x; i++)
+    {
+        float4 across = plan.Load(int3(position.x, i, 0));
+        sum += first.SampleLevel(smooth, in_picture(across.x, down), 0) * across.y;
+        sum += first.SampleLevel(smooth, in_picture(across.z, down), 0) * across.w;
+    }
+    return sum;
+}
+
+// The second step: down.
+float4 fetch(Texture2D from, Texture2D with, float2 here)
+{
+    float2 size;
+    from.GetDimensions(size.x, size.y);
+    float4 sum = 0;
+    [loop] for (uint i = 0; i < counts.y; i++)
+    {
+        float4 down = with.Load(int3(here.y, counts.x + i, 0));
+        sum += from.SampleLevel(smooth, float2(here.x / size.x, down.x), 0) * down.y;
+        sum += from.SampleLevel(smooth, float2(here.x / size.x, down.z), 0) * down.w;
+    }
+    return sum;
+}
+
+float3 scaled(float2 here, float2 at)
+{
+    if (counts.x == 0)
+        return read(at);
+    float4 value = fetch(gathered, plan, here);
+    if (whole)
+        return value.rgb;
+    if (fine)
+        return float3(value.r, fetch(gathered_colour, colour_plan, here).rg);
+    return float3(value.r, second.SampleLevel(smooth, float2(at.x + shift, at.y), 0).rg);
 }
 
 float random(float2 at)
@@ -135,9 +195,11 @@ float3 narrowed(float3 colour)
     return result;
 }
 
-float4 paint(float4 position : SV_Position, float2 at : TEXCOORD) : SV_Target
+float4 paint(float4 position : SV_Position) : SV_Target
 {
-    float3 value = read(at);
+    float2 middle = places.xz + places.yw * position.xy;
+    float2 at = in_picture(middle.x, middle.y);
+    float3 value = scaled(position.xy, at);
     float2 place = position.xy + seed;
     [loop] for (int i = 1; i <= (int)deband.w; i++)
     {

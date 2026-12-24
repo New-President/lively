@@ -49,7 +49,7 @@ typedef struct {
     int stream, format, ending;
     int width, height; // Of every picture given out, even if the file changes its size on the way.
     int64_t next; // Where the next sample should start if it does not say.
-    int large;    // The graphics card keeps as many pictures as FFmpeg asks for.
+    int room;     // Pictures on the graphics card besides those the level allows. 0: what FFmpeg asks for.
     int full;     // There was no room for one more.
 } Reader;
 
@@ -108,16 +108,15 @@ static int kept_pictures(const AVCodecContext *codec) {
 }
 
 // FFmpeg always asks for the 16 pictures a stream could need at most. Few are so small.
-static void take_fewer_pictures(AVCodecContext *codec) {
+static void take_fewer_pictures(AVCodecContext *codec, int room) {
     int kept = FFMAX3(kept_pictures(codec), codec->refs, codec->has_b_frames);
     AVBufferRef *reference = NULL;
     if (!kept_pictures(codec) ||
         avcodec_get_hw_frames_parameters(codec, codec->hw_device_ctx, AV_PIX_FMT_D3D11, &reference) < 0)
         return;
     AVHWFramesContext *frames = (AVHWFramesContext *)reference->data;
-    // The one being decoded, the one on its way out, and the one the player still reads.
-    if (frames->initial_pool_size > kept + 3) {
-        frames->initial_pool_size = kept + 3;
+    if (frames->initial_pool_size > kept + room) {
+        frames->initial_pool_size = kept + room;
         if (av_hwframe_ctx_init(reference) >= 0) {
             codec->hw_frames_ctx = reference;
             return;
@@ -132,7 +131,7 @@ static enum AVPixelFormat choose_format(AVCodecContext *codec, const enum AVPixe
     enum AVPixelFormat other = AV_PIX_FMT_NONE;
     for (; *formats != AV_PIX_FMT_NONE; formats++) {
         if (*formats == AV_PIX_FMT_D3D11) {
-            if (!r->large) take_fewer_pictures(codec);
+            if (r->room) take_fewer_pictures(codec, r->room);
             return *formats;
         }
         const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(*formats);
@@ -144,7 +143,7 @@ static enum AVPixelFormat choose_format(AVCodecContext *codec, const enum AVPixe
 static int get_picture(AVCodecContext *codec, AVFrame *frame, int flags) {
     Reader *r = codec->opaque;
     int error = avcodec_default_get_buffer2(codec, frame, flags);
-    if (error == AVERROR(ENOMEM) && codec->hw_frames_ctx && !r->large) r->full = 1;
+    if (error == AVERROR(ENOMEM) && codec->hw_frames_ctx && r->room) r->full = 1;
     return error;
 }
 
@@ -229,14 +228,15 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
     return 0;
 }
 
-// `path` is UTF-8. `device` can be NULL. `large` is for a stream that `bridge_next` gave up with -ENOMEM.
+// `path` is UTF-8. `device` can be NULL. `room` is how many pictures the graphics card can have besides those that
+// the level of the stream allows, or 0 for all it could need, once `bridge_next` has given up with -ENOMEM.
 // Returns NULL and the error if the stream cannot be decoded.
-EXPORT Reader *bridge_open(const char *path, int sound, int threads, ID3D11Device *device, int large, Info *info,
+EXPORT Reader *bridge_open(const char *path, int sound, int threads, ID3D11Device *device, int room, Info *info,
                            int *error) {
     memset(info, 0, sizeof *info);
     av_log_set_level(AV_LOG_QUIET);
     Reader *r = av_mallocz(sizeof *r);
-    if (r) r->large = large;
+    if (r) r->room = room;
     *error = r ? open_reader(r, path, sound, threads, device, info) : AVERROR(ENOMEM);
     if (*error < 0) {
         bridge_close(r);

@@ -20,6 +20,9 @@ use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 const VERSION: i32 = 5;
 /// What bridge.c says when the graphics card has no room for one more picture, `AVERROR(ENOMEM)`.
 const FULL: i32 = -12;
+/// Pictures on the graphics card besides those the level of a file allows: the one being decoded,
+/// the one on its way out, and the one the player still reads.
+const ROOM: i32 = 3;
 /// For the processor. Enough for 4K; more only cost more memory.
 const THREADS: i32 = 4;
 
@@ -139,15 +142,15 @@ impl Drop for Reader {
 
 impl Reader {
     fn open(path: &CString, sound: bool, device: Option<&ID3D11Device>) -> Result<Self> {
-        Self::open_with(path, sound, device, false)
+        Self::open_with(path, sound, device, ROOM)
     }
 
-    /// `large`: with room on the graphics card for as many pictures as any file can need.
+    /// `room`: as [`ROOM`], or 0 for as many pictures as any file can need.
     fn open_with(
         path: &CString,
         sound: bool,
         device: Option<&ID3D11Device>,
-        large: bool,
+        room: i32,
     ) -> Result<Self> {
         let bridge = Bridge::get()?;
         let (mut info, mut error) = (Info::default(), 0);
@@ -160,8 +163,8 @@ impl Reader {
         let device = device.map_or(std::ptr::null_mut(), |device| device.as_raw());
         // SAFETY: the path ends in a zero, the device is live or null, the outputs are writable.
         let handle = unsafe {
-            let (path, sound, large) = (path.as_ptr(), sound.into(), large.into());
-            (bridge.open)(path, sound, threads, device, large, &mut info, &mut error)
+            let (path, sound) = (path.as_ptr(), sound.into());
+            (bridge.open)(path, sound, threads, device, room, &mut info, &mut error)
         };
         if handle.is_null() {
             return Err(ERROR_UNSUPPORTED_TYPE.into());
@@ -228,7 +231,7 @@ type Piece = Option<(i64, i64, usize)>;
 impl Frames {
     /// Go on with more room. Few files keep more pictures than their level allows.
     fn enlarge(&mut self) -> Result<Piece> {
-        self.reader = Reader::open_with(&self.path, false, self.device.as_ref(), true)?;
+        self.reader = Reader::open_with(&self.path, false, self.device.as_ref(), 0)?;
         let Some((time, given)) = self.place else {
             return self.reader.next();
         };
@@ -444,5 +447,41 @@ mod tests {
         // The decoder can leave out a few frames at the start and at the change.
         let seen = samples.len() / (1152 * 2);
         assert!((100..=121).contains(&seen), "{seen} frames");
+    }
+
+    /// The graphics card keeps few pictures, and more if a file needs them.
+    #[test]
+    #[ignore = "needs LIVELY_FFMPEG and LIVELY_TEST_MEDIA, files separated by `;`"]
+    fn given_files_give_every_picture_with_and_without_the_card() {
+        let files = std::env::var_os("LIVELY_TEST_MEDIA").expect("LIVELY_TEST_MEDIA");
+        let device = super::super::device(true).unwrap();
+        for path in std::env::split_paths(&files) {
+            let times = |device: Option<&ID3D11Device>, room: i32, from: Option<i64>| {
+                let file = Foreign::open(path.to_str().unwrap(), device).unwrap();
+                let first = Reader::open_with(&file.path, false, device, room).unwrap();
+                *file.first.lock().unwrap() = Some(first);
+                let mut pictures = file.pictures().unwrap();
+                if let Some(time) = from {
+                    pictures.seek(time).unwrap();
+                }
+                let (mut times, mut on_card) = (Vec::new(), 0);
+                while let Some(picture) = pictures.next().unwrap() {
+                    times.push(picture.start);
+                    on_card += u32::from(matches!(picture.pixels, Pixels::Texture(..)));
+                }
+                (times, on_card)
+            };
+            for from in [None, Some(3 * 10_000_000)] {
+                let (expected, _) = times(None, ROOM, from);
+                let count = expected.len();
+                assert!(count > 10, "{}", path.display());
+                // With too little room it finds out on the way and goes on.
+                for room in [ROOM, 1, 0] {
+                    let (found, on_card) = times(Some(&device), room, from);
+                    println!("{}, {room}: {on_card} of {count}", path.display());
+                    assert_eq!(found, expected, "{}, {room}", path.display());
+                }
+            }
+        }
     }
 }

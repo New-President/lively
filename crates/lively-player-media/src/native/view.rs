@@ -4,7 +4,7 @@ use crate::geometry::{Area, Layout};
 use lively_models::WallpaperScaler;
 
 /// mpv's options for the place of a picture.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     /// Without it the picture is stretched to the window, and nothing else counts.
     keep_aspect: bool,
@@ -20,7 +20,7 @@ pub struct View {
     turns: usize,
 }
 
-/// How the compositor gets the picture from its own pixels to those of the window.
+/// How the picture gets from its own pixels to those of the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
     /// Window pixels for one of the picture, after it was turned.
@@ -30,6 +30,16 @@ pub struct Placed {
     pub turns: usize,
     /// It covers the whole window.
     pub covers: bool,
+}
+
+impl Placed {
+    /// A picture as it is, in a window of its size.
+    pub const WHOLE: Self = Self {
+        scale: (1.0, 1.0),
+        offset: (0.0, 0.0),
+        turns: 0,
+        covers: true,
+    };
 }
 
 impl View {
@@ -97,10 +107,7 @@ impl View {
 
     /// The visible part of a picture that is `size` large after it was turned.
     pub fn layout(&self, size: (i32, i32), window: (i32, i32)) -> Option<Layout> {
-        let upright = Self {
-            turns: 0,
-            ..self.clone()
-        };
+        let upright = Self { turns: 0, ..*self };
         let placed = upright.place(size, size, window)?;
         // Start and length in the picture and in the window, for one direction.
         let cut = |size: i32, window: i32, scale: f32, offset: f32| {

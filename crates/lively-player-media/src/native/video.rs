@@ -1,27 +1,26 @@
-//! Plays the picture of a video. One thread decodes a picture, sleeps until it is due and hands it
-//! to the desktop compositor as the graphics card decoded it, so between two pictures nothing runs.
-//! The compositor makes its colours and places it; only what it cannot do is drawn first.
+//! Plays the picture of a video. One thread decodes a picture, sleeps until it is due and draws it
+//! in the size of the window, so between two pictures nothing runs and the desktop compositor only
+//! has to copy it.
 
 use super::clock::{self, Handle, SharedClock, wait};
-use super::colour::{BT601, BT2020, Colour};
+use super::colour::Colour;
 use super::device;
-use super::filter::{Detail, Filter, Output, copy, describe, read, texture};
+use super::filter::{Detail, Filter, Output, describe, read};
 use super::foreign::Foreign;
-use super::media::{Format, Media, Picture, Pictures, Pixels, SECOND, Stream, Timeline};
+use super::media::{Media, Picture, Pictures, SECOND, Stream, Timeline};
+use super::view::{Placed, View};
 use super::windows::Native;
 use crate::picture::Bitmap;
 use crate::window::{Event, Queue, VideoEvent};
-use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{E_ABORT, E_POINTER};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::core::{HRESULT, Interface, Owned, Result};
+use windows::core::{HRESULT, Interface, Result};
 
 /// A picture this late means that the PC slept or stood still, so the clock starts again.
 const LOST: i64 = SECOND / 2;
@@ -39,12 +38,14 @@ pub struct Source<'a> {
     pub subtitles_by_mpv: bool,
 }
 
-/// What the pictures look like, apart from their place.
+/// What the pictures look like, and where they are in a window of this size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     pub colour: Colour,
     pub detail: Detail,
     pub output: Output,
+    pub view: View,
+    pub window: (i32, i32),
 }
 
 enum Command {
@@ -183,9 +184,8 @@ impl Video {
 /// What the compositor gets the pictures through.
 struct Chain {
     chain: IDXGISwapChain1,
-    /// It takes them as they were decoded.
-    decoded: bool,
     output: Output,
+    size: (i32, i32),
     /// The window's thread knows it.
     known: bool,
 }
@@ -196,8 +196,6 @@ struct Card {
     context: ID3D11DeviceContext,
     filter: Option<Filter>,
     chain: Option<Chain>,
-    /// The compositor or the graphics card cannot take pictures as they were decoded.
-    draws: bool,
 }
 
 type Reader = Box<dyn Pictures>;
@@ -262,7 +260,15 @@ impl Player {
 
     fn run(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
         let mut next: Option<Picture> = None;
+        // What was set while the file was opened belongs to the first picture as well.
+        let next_place = self.listen(timeline)?;
+        if matches!(next_place, Next::Close) {
+            return Ok(());
+        }
         self.go(timeline, 0)?;
+        if let Next::Seek(target) = next_place {
+            self.go(timeline, target)?;
+        }
         loop {
             match self.listen(timeline)? {
                 Next::Close => return Ok(()),
@@ -316,8 +322,18 @@ impl Player {
                 Err(TryRecvError::Disconnected) => return Ok(Next::Close),
             };
             let place = |clock: &SharedClock| timeline.local(clock.get().now());
-            if self.card.is_none() && matches!(command, Command::Look(_) | Command::Screenshot(_)) {
-                // These need the picture that was given back.
+            if let Command::Look(look) = command {
+                if look == self.look {
+                    continue;
+                }
+                self.look = look;
+                if self.shown.lock().unwrap().is_none() {
+                    continue;
+                }
+            }
+            let holds = self.card.as_ref().is_some_and(Card::holds);
+            if !holds && matches!(command, Command::Look(_) | Command::Screenshot(_)) {
+                // These need a picture, which may have been given back.
                 self.go(timeline, timeline.local(self.last))?;
             }
             let kind = timeline.kind();
@@ -334,10 +350,7 @@ impl Player {
                     let target = from + (share * length as f64).round() as i64;
                     seek = Some(target.clamp(0, length - 1));
                 }
-                Command::Look(look) if look == self.look => {}
                 Command::Look(look) => {
-                    self.card()?.hold(kind)?;
-                    self.look = look;
                     self.card()?.refresh(kind, &look)?;
                     self.tell(timeline)?;
                 }
@@ -420,8 +433,7 @@ impl Player {
         self.reader = None;
         // A copy would lose the brightness only a screen in HDR mode shows.
         if self.look.output == Output::Normal {
-            let look = self.look;
-            let picture = self.card()?.still(timeline.kind(), &look)?;
+            let picture = self.card()?.still()?;
             *self.still.lock().unwrap() = Some(picture);
             if let Some(shown) = self.shown.lock().unwrap().as_mut() {
                 shown.chain = None;
@@ -473,7 +485,6 @@ impl Card {
             device,
             filter: None,
             chain: None,
-            draws: false,
         })
     }
 
@@ -485,72 +496,20 @@ impl Card {
 
     /// The picture on the screen as a normal screen shows it.
     fn bitmap(&mut self, stream: &Stream, look: &Look) -> Result<Bitmap> {
-        self.hold(stream)?;
         self.filter()?.bitmap(stream, &look.colour, &look.detail)
     }
 
-    /// The picture on the screen, with exactly the colours the compositor gave it if the graphics
-    /// driver can make them.
-    fn still(&mut self, stream: &Stream, look: &Look) -> Result<Bitmap> {
-        let decoded = self.chain.as_ref().filter(|chain| chain.decoded);
-        if let Some(Ok(picture)) = decoded.map(|chain| self.converted(stream, chain)) {
-            return Ok(picture);
-        }
-        self.bitmap(stream, look)
+    /// What the window shows.
+    fn still(&self) -> Result<Bitmap> {
+        let chain = self.chain.as_ref().ok_or(E_POINTER)?;
+        // SAFETY: the last buffer is the one that is on the screen, and is only read.
+        let front: ID3D11Texture2D = unsafe { chain.chain.GetBuffer(1)? };
+        let shape = describe(chain.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0));
+        read(&self.context, &front, shape)
     }
 
-    /// The compositor lets the graphics driver make the colours of a decoded picture, so its hard
-    /// edges differ from those that are drawn.
-    fn converted(&self, stream: &Stream, chain: &Chain) -> Result<Bitmap> {
-        let (width, height) = (stream.size.0 as u32, stream.size.1 as u32);
-        let shape = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            InputWidth: width,
-            InputHeight: height,
-            OutputWidth: width,
-            OutputHeight: height,
-            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-            ..Default::default()
-        };
-        let input = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        let output = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        // SAFETY: live objects of one device and descriptions that live through the calls. The
-        // last buffer is the one on the screen, and is only read.
-        unsafe {
-            let device: ID3D11VideoDevice = self.device.cast()?;
-            let context: ID3D11VideoContext1 = self.context.cast()?;
-            let ways = device.CreateVideoProcessorEnumerator(&shape)?;
-            let processor = device.CreateVideoProcessor(&ways, 0)?;
-            let front: ID3D11Texture2D = chain.chain.GetBuffer(1)?;
-            let bind = D3D11_BIND_RENDER_TARGET;
-            let drawn = describe(stream.size, DXGI_FORMAT_B8G8R8A8_UNORM, bind);
-            let target = texture(&self.device, &drawn)?;
-            let (mut from, mut to) = (None, None);
-            device.CreateVideoProcessorInputView(&front, &ways, &input, Some(&mut from))?;
-            device.CreateVideoProcessorOutputView(&target, &ways, &output, Some(&mut to))?;
-            let to = to.ok_or(E_POINTER)?;
-            context.VideoProcessorSetStreamColorSpace1(&processor, 0, decoded_space(stream));
-            context.VideoProcessorSetOutputColorSpace1(
-                &processor,
-                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-            );
-            context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            let mut part = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(from),
-                ..Default::default()
-            };
-            let done = context.VideoProcessorBlt(&processor, &to, 0, std::slice::from_ref(&part));
-            ManuallyDrop::drop(&mut part.pInputSurface);
-            done?;
-            read(&self.context, &target, drawn)
-        }
+    fn holds(&self) -> bool {
+        self.filter.as_ref().is_some_and(Filter::holds)
     }
 
     fn filter(&mut self) -> Result<&mut Filter> {
@@ -560,15 +519,6 @@ impl Card {
         self.filter.as_mut().ok_or(E_POINTER.into())
     }
 
-    /// Whether the compositor can show a picture as it was decoded.
-    fn is_plain(&self, stream: &Stream, look: &Look) -> bool {
-        look.colour.is_default()
-            && look.detail.is_plain()
-            && stream.hdr.is_none()
-            && !stream.wide
-            && !self.draws
-    }
-
     fn show(
         &mut self,
         stream: &Stream,
@@ -576,56 +526,30 @@ impl Card {
         memory: &[u8],
         look: &Look,
     ) -> Result<()> {
-        if self.is_plain(stream, look)
-            && let Pixels::Texture(texture, index, _) = &picture.pixels
-        {
-            if let Ok(target) = self.target(stream, true, look.output) {
-                self.filter = None;
-                copy(&self.context, &target, texture, *index, stream.size);
-                return self.present();
-            }
-            self.draws = true;
-        }
         self.filter()?.hold(stream, &picture.pixels, memory)?;
         self.refresh(stream, look)
     }
 
     /// Draw the held picture.
     fn refresh(&mut self, stream: &Stream, look: &Look) -> Result<()> {
-        let target = self.target(stream, false, look.output)?;
-        self.filter()?
-            .draw(&target, stream, &look.colour, &look.detail, look.output)?;
+        let window = (look.window.0.max(1), look.window.1.max(1));
+        let placed = look.view.place(stream.size, stream.shape(), window);
+        let target = self.target(window, look.output)?;
+        let filter = self.filter()?;
+        let placed = placed.unwrap_or(Placed::WHOLE);
+        filter.place((placed, stream.size, window), stream.format)?;
+        filter.draw(&target, stream, &look.colour, &look.detail, look.output)?;
         self.present()
     }
 
-    /// Make sure that the picture on the screen is held.
-    fn hold(&mut self, stream: &Stream) -> Result<()> {
-        if self.filter.as_ref().is_some_and(Filter::holds) {
-            return Ok(());
-        }
-        let chain = &self.chain.as_ref().ok_or(E_POINTER)?.chain;
-        // SAFETY: the last buffer is the one that is on the screen, and is only read.
-        let front: ID3D11Texture2D = unsafe { chain.GetBuffer(1)? };
-        self.filter()?
-            .hold(stream, &Pixels::Texture(front, 0, None), &[])
-    }
-
-    /// The texture for the next picture, as it was decoded or drawn.
-    fn target(
-        &mut self,
-        stream: &Stream,
-        decoded: bool,
-        output: Output,
-    ) -> Result<ID3D11Texture2D> {
-        if !self
-            .chain
-            .as_ref()
-            .is_some_and(|chain| chain.decoded == decoded && chain.output == output)
-        {
+    /// The texture for the next picture.
+    fn target(&mut self, size: (i32, i32), output: Output) -> Result<ID3D11Texture2D> {
+        let fits = |chain: &Chain| (chain.size, chain.output) == (size, output);
+        if !self.chain.as_ref().is_some_and(fits) {
             self.chain = Some(Chain {
-                chain: swap_chain(&self.device, stream, decoded, output)?,
-                decoded,
+                chain: swap_chain(&self.device, size, output)?,
                 output,
+                size,
                 known: false,
             });
         }
@@ -641,41 +565,14 @@ impl Card {
     }
 }
 
-/// How to read the colours of a decoded picture.
-fn decoded_space(stream: &Stream) -> DXGI_COLOR_SPACE_TYPE {
-    match (stream.format, stream.luma, stream.full_range) {
-        (Format::Bgra, ..) => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-        (_, BT601, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
-        (_, BT601, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
-        (_, BT2020, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
-        (_, BT2020, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
-        (_, _, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
-        (_, _, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
-    }
-}
-
-/// A swap chain of the size of the picture. The compositor converts what was decoded.
-fn swap_chain(
-    device: &ID3D11Device,
-    stream: &Stream,
-    decoded: bool,
-    output: Output,
-) -> Result<IDXGISwapChain1> {
-    let format = match (decoded, stream.format, output) {
-        (true, Format::Nv12, _) => DXGI_FORMAT_NV12,
-        (true, Format::P010, _) => DXGI_FORMAT_P010,
-        (false, _, Output::High(_)) => DXGI_FORMAT_R10G10B10A2_UNORM,
-        _ => DXGI_FORMAT_B8G8R8A8_UNORM,
-    };
-    let space = match format {
-        _ if decoded => decoded_space(stream),
-        DXGI_FORMAT_R10G10B10A2_UNORM => DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
-        _ => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-    };
+fn swap_chain(device: &ID3D11Device, size: (i32, i32), output: Output) -> Result<IDXGISwapChain1> {
     let shape = DXGI_SWAP_CHAIN_DESC1 {
-        Width: stream.size.0 as u32,
-        Height: stream.size.1 as u32,
-        Format: format,
+        Width: size.0 as u32,
+        Height: size.1 as u32,
+        Format: match output {
+            Output::Normal => DXGI_FORMAT_B8G8R8A8_UNORM,
+            Output::High(_) => DXGI_FORMAT_R10G10B10A2_UNORM,
+        },
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -687,31 +584,15 @@ fn swap_chain(
         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
         ..Default::default()
     };
-    // SAFETY: plain object creation from a description that lives through the calls. The handle
-    // is owned and closed here; the swap chain keeps its own.
+    // SAFETY: plain object creation from a description that lives through the calls.
     unsafe {
         let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
-        let chain = if decoded && stream.format != Format::Bgra {
-            const ALL_ACCESS: u32 = 3; // COMPOSITIONOBJECT_ALL_ACCESS
-            let handle = Owned::new(DCompositionCreateSurfaceHandle(ALL_ACCESS, None)?);
-            adapter
-                .GetParent::<IDXGIFactoryMedia>()?
-                .CreateSwapChainForCompositionSurfaceHandle(
-                    device,
-                    Some(*handle),
-                    &DXGI_SWAP_CHAIN_DESC1 {
-                        Flags: DXGI_SWAP_CHAIN_FLAG_YUV_VIDEO.0 as u32,
-                        ..shape
-                    },
-                    None,
-                )?
-        } else {
-            adapter
-                .GetParent::<IDXGIFactory2>()?
-                .CreateSwapChainForComposition(device, &shape, None)?
-        };
-        if format != DXGI_FORMAT_B8G8R8A8_UNORM {
-            chain.cast::<IDXGISwapChain3>()?.SetColorSpace1(space)?;
+        let factory: IDXGIFactory2 = adapter.GetParent()?;
+        let chain = factory.CreateSwapChainForComposition(device, &shape, None)?;
+        if output != Output::Normal {
+            chain
+                .cast::<IDXGISwapChain3>()?
+                .SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)?;
         }
         Ok(chain)
     }

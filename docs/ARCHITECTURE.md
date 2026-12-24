@@ -192,14 +192,16 @@ Lively's own player (`src/native/`):
   level 10 is not used at all; Windows then draws on the processor. With
   `LIVELY_PLAYER_GRAPHICS=software` the player leaves the graphics card alone; the tests use that
   as such a card.
-- **Picture:** one thread decodes a picture, sleeps until it is due and copies it into a swap
-  chain of the same YUV format. The desktop compositor converts and scales it. Only what the
-  compositor cannot do is drawn first, by one shader (`filter.hlsl`): the colour properties, HDR,
-  `deband` and `sharpen`. A test keeps the compiled shader up to date.
+- **Picture:** one thread decodes a picture, sleeps until it is due and draws it into a swap
+  chain of the size of the window. One shader (`filter.hlsl`) does everything at once: the place
+  and the size (`scale.rs` tells it which points to read), colours, HDR, `deband` and `sharpen`.
+  The desktop compositor can scale and convert as well, but needs about twice the processor and
+  graphics card for it. A test keeps the compiled shader up to date.
 - **Sound:** a thread and an audio stream exist only while sound can be heard. Windows gets two
   seconds in advance, so the thread wakes about once a second.
 - **Pause:** nothing runs. After ten seconds the player gives back the graphics card and the
   decoder. The compositor keeps the last picture; playing again takes a few tenths of a second.
+  Another size of the window or another property needs the decoder again for ten seconds.
 - **GIF:** each frame is decoded when it is due, by a small decoder of its own that shows the same
   as Windows' in half the time. The compositor gets the part that changed, without the graphics
   card's driver. The window's own thread waits for the next frame.

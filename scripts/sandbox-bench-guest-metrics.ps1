@@ -219,7 +219,8 @@ function Measure-BenchState([string]$State) {
     $gpuCounts = @{}
     $gpuInvalid = @{}
     $ioLast = @{}
-    $dwm = @()
+    # Process times are counted in steps and miss work in time with the screen, which this is.
+    $dwm = Get-Process dwm
     $threadSamples = 0
     foreach ($metric in $counterPaths.Keys) { $gpuCounts[$metric] = 0 }
     $count = 0
@@ -238,6 +239,7 @@ function Measure-BenchState([string]$State) {
         }
         $begin = [DateTime]::UtcNow
         $window = [Diagnostics.Stopwatch]::StartNew()
+        $dwmStart = [BenchJob]::Cycles($dwm)
         $before = $script:job.Read()
         Get-Counter -Counter $paths -SampleInterval 1 -MaxSamples ($Seconds + 1) -ErrorAction SilentlyContinue -ErrorVariable logIssues | ForEach-Object {
             $ids = @($script:job.Members())
@@ -263,7 +265,6 @@ function Measure-BenchState([string]$State) {
             }
             foreach ($sample in (Get-BenchPerformance)) {
                 $id = [int]$sample.IDProcess
-                if ($sample.Name -eq 'dwm') { $dwm += [long]$sample.PercentProcessorTime }
                 if ($id -notin $ids -or !$rows.ContainsKey($id)) { continue }
                 $row = $rows[$id]
                 $row.processes++
@@ -325,6 +326,7 @@ function Measure-BenchState([string]$State) {
             $count++
         }
         $after = $script:job.Read()
+        $dwmCycles = [BenchJob]::Cycles($dwm) - $dwmStart
         $elapsed = $window.Elapsed.TotalSeconds
         $end = [DateTime]::UtcNow
         if ($count -lt 2 -or $elapsed -lt $Seconds * 0.9) { throw "Only $count measurement snapshots in $elapsed seconds" }
@@ -409,7 +411,7 @@ function Measure-BenchState([string]$State) {
         jobStartProcesses = $before.ActiveProcesses; jobEndProcesses = $after.ActiveProcesses
         gpuInvalidSamples = $gpuInvalidSamples
         # The compositor works for the wallpaper too, but it is not part of the process tree.
-        dwmCpuPercent = if ($dwm.Count -ge 2) { ($dwm[-1] - $dwm[0]) * $cpuScale } else { $null }
+        dwmCpuPercent = 100.0 * $dwmCycles / ($cyclesPerSecond * $elapsed * [Environment]::ProcessorCount)
         guestCpuPercent = if ($machine.Count) { ($machine | Measure-Object -Average).Average } else { $null }
         unavailable = $unavailable; processes = @($rows.Values | Sort-Object pid)
     }

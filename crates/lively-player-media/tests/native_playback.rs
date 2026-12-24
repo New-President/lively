@@ -528,6 +528,12 @@ fn options_of_mpv_place_the_picture() {
             0.25,
             &[(180, 180, &black), (210, 180, &ring), (630, 180, &inside)],
         ),
+        // Outside the window.
+        (
+            "video-pan-x",
+            5.0,
+            &[(320, 180, &black), (630, 180, &black)],
+        ),
         ("video-pan-x", 0.0, start),
         // Now 270x360 at 185.
         (
@@ -1131,12 +1137,13 @@ fn given_files_play() {
             "longest still: {normal} ms, {} ms at a seek",
             longest(&after)
         );
-        assert!(after.len() > 30, "{after:?}");
+        // The middle of the picture does not change with every picture.
+        assert!(after.len() > 5, "{after:?}");
         let shown = player.close_with_log("Frames shown: ").unwrap();
         println!("{}: {shown}", path.file_name().unwrap().to_string_lossy());
         let shown: u32 = shown.split(',').next().unwrap().parse().unwrap();
         // It counts from the seek.
-        assert!(shown > 20, "{}", path.display());
+        assert!(shown > 50, "{}", path.display());
     }
 }
 

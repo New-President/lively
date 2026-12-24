@@ -9,6 +9,7 @@ mod foreign;
 mod gif;
 mod hdr;
 mod media;
+mod scale;
 mod sound;
 mod stretch;
 mod surface;
@@ -47,7 +48,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
-use surface::{Filter, Surface};
+use surface::Surface;
 use video::{Look, Source, Video};
 use view::View;
 
@@ -173,7 +174,6 @@ struct Player<'a> {
     /// Not for a picture, which the window itself draws.
     surface: Option<Surface>,
     content: Content,
-    view: View,
     look: Look,
     speed: f64,
     volume: i32,
@@ -181,7 +181,6 @@ struct Player<'a> {
     /// How much later than the picture the sound comes, in 100 ns.
     sound_delay: i64,
     paused: bool,
-    size: (i32, i32),
     /// The first picture is there.
     shown: bool,
     /// When the next frame of an animation is due.
@@ -195,6 +194,8 @@ impl<'a> Player<'a> {
             colour: Colour::default(),
             detail: Detail::default(),
             output: Output::Normal,
+            view: View::new(scaler_of(options.stretch)),
+            window: host.size(),
         };
         let (content, surface) = match kind(options) {
             WallpaperType::picture => (Content::Picture, None),
@@ -222,14 +223,12 @@ impl<'a> Player<'a> {
             path,
             surface,
             content,
-            view: View::new(scaler_of(options.stretch)),
             look,
             speed: 1.0,
             volume: options.volume,
             mute: false,
             sound_delay: 0,
             paused: false,
-            size: host.size(),
             shown: false,
             due: Instant::now(),
         };
@@ -280,29 +279,25 @@ impl<'a> Player<'a> {
 
     /// Lay the picture out for the window as it is now.
     fn place(&mut self) -> Result<()> {
-        let (pixels, shape, filter) = match &self.content {
-            Content::Video { video, .. } => {
-                let Some(shown) = video.shown() else {
-                    return Ok(());
-                };
-                let stream = shown.timeline.kind();
-                (stream.size, stream.shape(), Filter::Cubic)
-            }
-            Content::Animation(gif) => (gif.size(), gif.size(), Filter::Nearest),
+        let size = match &self.content {
+            Content::Animation(gif) => gif.size(),
+            // It draws its pictures where they belong.
+            Content::Video { .. } => return self.apply_look(),
             Content::Picture => return self.paint(),
         };
-        let Some(placed) = self.view.place(pixels, shape, self.size) else {
+        let window = self.look.window;
+        let Some(placed) = self.look.view.place(size, size, window) else {
             return Ok(());
         };
         let surface = self.surface.as_mut().ok_or(E_POINTER)?;
-        surface.black((!placed.covers).then_some(self.size))?;
-        surface.place(&placed, pixels, filter)
+        surface.black((!placed.covers).then_some(window))?;
+        surface.place(&placed, size)
     }
 
     /// Draw a picture. Nothing of it is kept: Windows holds what the window shows, and it is read
     /// again when that is lost or the window gets another size.
     fn paint(&self) -> Result<()> {
-        let (path, view, colour) = (self.path.to_owned(), self.view.clone(), self.look.colour);
+        let (path, view, colour) = (self.path.to_owned(), self.look.view, self.look.colour);
         let failed = Rc::new(Cell::new(None));
         let error = failed.clone();
         self.host
@@ -408,7 +403,7 @@ impl<'a> Player<'a> {
     }
 
     fn set_scaler(&mut self, scaler: WallpaperScaler) -> Result<()> {
-        self.view.scaler(scaler);
+        self.look.view.scaler(scaler);
         self.place()
     }
 
@@ -447,7 +442,7 @@ impl<'a> Player<'a> {
             _ if self.look.colour.set(name, number) || self.look.detail.set(name, number) => {
                 self.apply_look()
             }
-            _ if self.view.set(name, number) => self.place(),
+            _ if self.look.view.set(name, number) => self.place(),
             _ => {
                 console(
                     ConsoleMessageType::error,
@@ -558,8 +553,8 @@ impl<'a> Player<'a> {
         match event {
             Event::Input(ipc::Input::Message(message)) => self.message(message),
             // A window that draws itself does so again.
-            Event::Resized if self.host.size() != self.size && self.surface.is_some() => {
-                self.size = self.host.size();
+            Event::Resized if self.host.size() != self.look.window && self.surface.is_some() => {
+                self.look.window = self.host.size();
                 self.check_screen()?;
                 self.place()
             }
@@ -573,7 +568,6 @@ impl<'a> Player<'a> {
             Event::Video(event) => match event {
                 VideoEvent::Started => {
                     self.shown = true;
-                    self.place()?;
                     self.show()?;
                     self.check_screen()?;
                     self.apply_sound()

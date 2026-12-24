@@ -420,19 +420,46 @@ fn write_drawing(path: &Path, size: (u32, u32), drawing: fn(f64, f64) -> f64) {
     write_avi(path, b"NV12", size, 12, 10, |_| frame.clone());
 }
 
+/// The same drawing in the colours only, over a grey of one brightness. Colour lies at the left
+/// of the two pixels it belongs to, and between their rows.
+fn write_colours(path: &Path, size: (u32, u32)) {
+    let (width, height) = size;
+    let mut frame = vec![126u8; (width * height) as usize];
+    for y in 0..height / 2 {
+        for x in 0..width / 2 {
+            let value = colour_drawing(
+                (f64::from(x) * 2.0 + 0.5) / f64::from(width),
+                (f64::from(y) * 2.0 + 1.0) / f64::from(height),
+            );
+            frame.extend([128, (128.0 + 224.0 * value).round() as u8]);
+        }
+    }
+    write_avi(path, b"NV12", size, 12, 10, |_| frame.clone());
+}
+
+/// The red difference, half as fine as the drawing.
+fn colour_drawing(x: f64, y: f64) -> f64 {
+    (drawing(x / 2.0 + 0.25, y / 2.0 + 0.25) - 0.5) * 0.8
+}
+
 /// Distance of a picture to the drawing in decibels; more is better.
-fn likeness(picture: &Capture) -> f64 {
+fn likeness(picture: &Capture, colours: Option<f64>) -> f64 {
     let (width, height) = (picture.width, picture.height);
     let mut sum = 0.0;
     let mut count = 0.0;
     // The outermost pixels depend on how a player treats the edge.
     for y in 8..height - 8 {
         for x in 8..width - 8 {
-            let value = drawing(
+            let at = (
                 (f64::from(x) + 0.5) / f64::from(width),
                 (f64::from(y) + 0.5) / f64::from(height),
             );
-            sum += (f64::from(picture.pixel(x, y)[1]) - 255.0 * value).powi(2);
+            // Red is the brightness and a multiple of its difference.
+            let (channel, value) = match colours {
+                Some(red) => (0, 110.0 / 219.0 + red * colour_drawing(at.0, at.1)),
+                None => (1, drawing(at.0, at.1)),
+            };
+            sum += (f64::from(picture.pixel(x, y)[channel]) - 255.0 * value).powi(2);
             count += 1.0;
         }
     }
@@ -444,23 +471,33 @@ fn likeness(picture: &Capture) -> f64 {
 #[ignore = "a measurement, which needs an mpv.exe"]
 fn quality() {
     let folder = tempfile::tempdir().unwrap();
-    println!("| video | window | own dB | mpv dB |");
-    println!("|---|---|---|---|");
+    println!("| video | window | own dB | mpv dB | own colour dB | mpv colour dB |");
+    println!("|---|---|---|---|---|---|");
     for (video, window) in [
         ((1280, 720), (1280, 720)),
         ((1280, 720), (1920, 1080)),
         ((640, 360), (1280, 720)),
         ((1920, 1080), (1280, 720)),
+        ((3840, 2160), (1280, 720)),
     ] {
-        let path = folder.path().join(format!("{}.avi", video.0));
-        write_drawing(&path, video, drawing);
-        let players = Pair::start(&path, WallpaperType::video, window);
-        let [own, theirs] = players.windows.map(|window| likeness(&capture(window)));
-        players.close();
-        println!(
-            "| {}x{} | {}x{} | {own:.1} | {theirs:.1} |",
-            video.0, video.1, window.0, window.1
-        );
+        print!("| {}x{} | {}x{} |", video.0, video.1, window.0, window.1);
+        // By the size, players take BT.601 or BT.709.
+        let red = if video.0 >= 1280 { 1.5748 } else { 1.402 };
+        for colours in [None, Some(red)] {
+            let path = folder
+                .path()
+                .join(format!("{}{}.avi", video.0, colours.is_some()));
+            match colours {
+                None => write_drawing(&path, video, drawing),
+                Some(_) => write_colours(&path, video),
+            }
+            let players = Pair::start(&path, WallpaperType::video, window);
+            let shots = players.windows.map(capture);
+            players.close();
+            let [own, theirs] = shots.map(|shot| likeness(&shot, colours));
+            print!(" {own:.1} | {theirs:.1} |");
+        }
+        println!();
     }
 }
 
