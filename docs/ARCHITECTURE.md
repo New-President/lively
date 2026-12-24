@@ -94,7 +94,8 @@ original words even if local parsing rejects them, as in upstream. Exit codes:
 The main thread owns all state and the Win32 message loop. One other thread runs
 Tokio for the pipe server, the players and the watchdog. `child.rs` gives Tokio the pipes of the
 players as named pipes, because its own types for them keep a thread for each. Five seconds after a
-command or a change of a player, `memory.rs` gives back what only that needed.
+command or a change of a player, `memory.rs` gives back what only that needed. The manifest
+(`build.rs`) asks for the newer heap, which lets go of memory that is no longer used.
 
 - Players run in jobs that end them with the core. The watchdog does not, because
   it must outlive a crash. Lively's own players share their job: when the core dies they
@@ -204,7 +205,8 @@ Lively's own player (`src/native/`):
   graphics card for it. A test keeps the compiled shader up to date.
 - **Start:** a graphics driver can need 0.3 seconds to load. `preview.rs` calculates
   the first picture without it, as the shader would draw it. A layered window that nobody sees
-  hands it to the compositor, which needs no graphics device. That picture stands until the card is
+  hands it to the compositor, which needs no graphics device. The compositor must have its picture
+  before the window of the player shows it, or one frame is black. That picture stands until the card is
   ready, and then the video starts. After 100 pictures the player gives back the memory that only
   the start needed. HDR, `deband`, `sharpen` and quarter turns wait for the card.
 - **Sound:** a thread and an audio stream exist only while sound can be heard. Windows gets two
@@ -228,6 +230,8 @@ Lively's own player (`src/native/`):
   volume, speed, colour, the place of the picture (`panscan`, `video-zoom`, `video-pan-x` ...,
   `video-rotate` in quarter turns), `deband...`, `sharpen` and `audio-delay`. `sharpen` works as
   in mpv's older output `gpu`; its present one takes the property and ignores it.
+- **Window:** it is one point higher than the screen until the core attaches it. On the desktop of
+  Windows 11 24H2 and later, a window whose size never changed costs the compositor more.
 - **Start and end:** the system libraries for video, sound and drawing are loaded when they are
   first needed (`build.rs`). At the end the process ends itself at once, because the graphics
   driver can take seconds to be closed properly.
