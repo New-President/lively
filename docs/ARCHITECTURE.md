@@ -276,7 +276,8 @@ events; nothing polls.
 - Moving the library to an overlapping folder is refused. A failed copy is undone.
 - Slint allows one platform per process, so window tests run in child processes.
 - Slint's text library comes from `third_party/icu_segmenter`: the same words for Thai, Chinese
-  and similar scripts in half the size. Its README says what differs and how to update it.
+  and similar scripts in half the size. `third_party/resvg`
+  draws the icons and nothing else of SVG. Their READMEs say what differs and how to update them.
 
 ### lively-watchdog
 
