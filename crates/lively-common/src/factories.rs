@@ -410,9 +410,10 @@ impl WallpaperLibraryFactory {
             arguments: Some(String::new()),
             ..Default::default()
         };
-        JsonStorage::store(destination.join("LivelyInfo.json"), &info)?;
         if copy_to_destination {
             self.convert_absolute_to_relative(&mut info, destination)?;
+        } else {
+            JsonStorage::store(destination.join("LivelyInfo.json"), &info)?;
         }
         Ok(info)
     }
