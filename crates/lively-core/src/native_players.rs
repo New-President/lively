@@ -5,7 +5,6 @@
 //! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
 use crate::{child::Windowless, mpv_download, player_host::Job, session_end};
 use lively_models::{IpcMessage, LivelyCloseCmd};
-use lively_player_media::launch::HDR_BY_MPV;
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
 use lively_sysinfo::mixer::ProgramVolume;
 use serde_json::{Value, json};
@@ -354,21 +353,10 @@ async fn run(
             }
         });
         if let End::LoadFailed(reason) = &end
-            && let Launch::Process(options) = &mut launch
-            && let Some(native) = &mut options.native
+            && let Launch::Process(options) = &launch
+            && let Some(native) = &options.native
             && let Some(fallback) = &native.fallback
         {
-            // A video in HDR is left to mpv. Until mpv is here, it is shown without HDR.
-            if !fallback.executable.is_file()
-                && let Some(at) = options.args.iter().position(|arg| arg == HDR_BY_MPV)
-            {
-                options.args.remove(at);
-                arrival = Some(mpv_download::fetch(
-                    fallback.executable.clone(),
-                    mpv_download::PATIENT,
-                ));
-                continue;
-            }
             tracing::info!(
                 wallpaper = id,
                 "Starting mpv after the native player could not load the wallpaper. {reason}"

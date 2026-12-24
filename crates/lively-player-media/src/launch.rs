@@ -2,13 +2,11 @@
 //! missing-codec contract. Arguments are returned unquoted, one per element,
 //! for `std::process::Command::args`.
 
-use lively_models::{AppTheme, WallpaperScaler};
+use lively_models::{AppTheme, TargetColorspaceHintMode, WallpaperScaler};
 use std::path::Path;
 
 /// File name of the player executable once packaged.
 pub const PLAYER_EXE: &str = "Lively.Player.Media.exe";
-/// Refuse a video in HDR while a screen is in HDR mode, so that mpv shows it.
-pub const HDR_BY_MPV: &str = "--hdr-by-mpv";
 
 /// The command line was not understood (Windows `ERROR_INVALID_PARAMETER`,
 /// which upstream's core reports as a player error).
@@ -46,11 +44,12 @@ pub fn wmf_player_args(path: &str, volume: i32, scaler: WallpaperScaler) -> Vec<
 /// Whether the native player can apply a LivelyProperties control that mpv applies.
 pub fn native_supports_control(name: &str, control: &lively_models::ControlModel) -> bool {
     match control {
-        lively_models::ControlModel::SliderModel(_) => matches!(
-            name,
-            "volume" | "speed" | "brightness" | "contrast" | "saturation" | "hue" | "gamma"
-        ),
-        lively_models::ControlModel::CheckboxModel(_) => matches!(name, "mute" | "pause"),
+        lively_models::ControlModel::SliderModel(slider) => {
+            crate::native::supports(name, slider.value)
+        }
+        lively_models::ControlModel::CheckboxModel(checkbox) => {
+            crate::native::supports(name, f64::from(u8::from(checkbox.value)))
+        }
         // The scaler is implemented. mpv does not act on other control types.
         _ => true,
     }
@@ -64,7 +63,7 @@ pub fn native_player_args(
     scaler: WallpaperScaler,
     hardware_decoding: bool,
     windowed: bool,
-    hdr_by_mpv: bool,
+    colour_space: TargetColorspaceHintMode,
 ) -> Vec<String> {
     let mut args = strings([
         "--player",
@@ -77,12 +76,11 @@ pub fn native_player_args(
         &scaler.0.to_string(),
         "--hardware-decoding",
         if hardware_decoding { "true" } else { "false" },
+        "--colour-space",
+        &colour_space.0.to_string(),
     ]);
     if windowed {
         args.push("--windowed".into());
-    }
-    if hdr_by_mpv {
-        args.push(HDR_BY_MPV.into());
     }
     if let Some(property) = property_path {
         args.push("--property".into());

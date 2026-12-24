@@ -467,26 +467,114 @@ fn a_file_without_a_codec_is_reported() {
 }
 
 #[test]
-// MPV-06: without FFmpeg only mpv maps the colours of HDR, so the core gets the video back.
-fn an_hdr_video_is_left_to_mpv_if_there_is_one() {
+// The Windows decoder is used where the FFmpeg library is missing.
+fn an_hdr_video_is_mapped_to_a_normal_screen() {
     let media = Media::new();
     let path = media.video(30, Pattern::Colour);
-    let normal = Player::start(&path, &["--hdr-by-mpv"]);
+    let normal = Player::start(&path, &["--stretch", "1"]);
+    let plain = normal.until(320, 180, |p| p[0] > 40);
     normal.close();
     mark_as_hdr(&path);
-    let alone = Player::start(&path, &[]);
-    alone.close();
-    // Without the FFmpeg library, whose decoder the player's own colour mapping needs.
-    let without = [("LIVELY_FFMPEG", ""), ("LIVELY_FFMPEG_ALWAYS", "")];
-    let mut player = Player::spawn_with(&path, &["--hdr-by-mpv"], &without);
-    assert!(!player.process.loaded());
-    let errors = player.process.errors();
-    assert!(
-        errors.iter().any(|e| e.contains("left to mpv")),
-        "{errors:?}"
-    );
-    player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
-    assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
+    let player = Player::start(&path, &["--stretch", "1"]);
+    // The same numbers mean other colours now.
+    let mapped = player.until(320, 180, |p| p[0] > 40);
+    println!("{plain:?} becomes {mapped:?}");
+    assert!(!near(plain, mapped, 10), "{plain:?} and {mapped:?}");
+    player.close();
+}
+
+#[test]
+fn options_of_mpv_place_the_picture() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(30, Pattern::Ring), &["--stretch", "2"]);
+    let black = |p: [u8; 3]| p[0] < 24;
+    let ring = |p: [u8; 3]| p[0] > 225;
+    let inside = |p: [u8; 3]| (24..=225).contains(&p[0]);
+    // 320x240 in 640x360 is 480x360 at 80, with a ring of a tenth.
+    let start: &[(i32, i32, Expected)] = &[(40, 180, &black), (100, 180, &ring)];
+    for (name, value, points) in [
+        (
+            "panscan",
+            1.0,
+            &[(10, 180, &ring as Expected), (320, 10, &inside)][..],
+        ),
+        ("panscan", 0.0, start),
+        (
+            "video-zoom",
+            -1.0,
+            &[(180, 180, &black), (210, 180, &ring), (320, 80, &black)],
+        ),
+        ("video-zoom", 0.0, start),
+        (
+            "video-pan-x",
+            0.25,
+            &[(180, 180, &black), (210, 180, &ring), (630, 180, &inside)],
+        ),
+        ("video-pan-x", 0.0, start),
+        // Now 270x360 at 185.
+        (
+            "video-rotate",
+            90.0,
+            &[(170, 180, &black), (195, 180, &ring), (320, 20, &ring)],
+        ),
+        ("video-rotate", 0.0, start),
+    ] {
+        player.slider(name, value, 0.01);
+        for (x, y, test) in points {
+            let pixel = player.until(*x, *y, test);
+            assert!(test(pixel), "{name} {value}: {pixel:?} at {x},{y}");
+        }
+    }
+    player.close();
+}
+
+#[test]
+fn details_follow_the_options_of_mpv() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(30, Pattern::Ring), &["--stretch", "0"]);
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(300));
+    // Just inside the bright ring, which begins at 160 and is 32 wide.
+    let edge =
+        |player: &Player, test: &dyn Fn(u8) -> bool| player.until(193, 180, |p| test(p[0]))[0];
+    let inside = |p: [u8; 3]| (24..=225).contains(&p[0]);
+    let centre = player.until(320, 180, inside)[0];
+    let plain = player.until(193, 180, inside)[0];
+    player.slider("sharpen", 1.0, 0.1);
+    let sharp = edge(&player, &|p| p.abs_diff(plain) > 4);
+    assert!(sharp.abs_diff(plain) > 4, "{plain} is {sharp} sharpened");
+    assert!(player.pixel(320, 180)[0].abs_diff(centre) <= 1);
+    player.slider("sharpen", 0.0, 0.1);
+    let again = edge(&player, &|p| p.abs_diff(plain) <= 1);
+    assert!(again.abs_diff(plain) <= 1, "{plain}, later {again}");
+    // An edge is no band, unless the threshold says so.
+    player.slider("deband", 1.0, 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    let edged = player.pixel(193, 180)[0];
+    assert!(edged.abs_diff(plain) <= 2, "{plain} is {edged} debanded");
+    player.slider("deband-range", 64.0, 1.0);
+    player.slider("deband-threshold", 4096.0, 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    let row: Vec<_> = (193..240).map(|x| player.pixel(x, 180)[0]).collect();
+    let mixed = row.iter().filter(|p| p.abs_diff(plain) > 4).count();
+    assert!(mixed > 3, "{row:?}");
+    player.close();
+}
+
+#[test]
+fn a_long_pause_gives_the_decoder_back() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(300, Pattern::Ring), &["--stretch", "3"]);
+    player.until(320, 180, |p| p[0] > 24);
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(300));
+    let picture = player.pixel(320, 180);
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(player.pixel(320, 180), picture);
+    player.send(suspend(false));
+    let pixel = player.until(320, 180, |p| p != picture);
+    assert_ne!(pixel, picture);
+    player.close();
 }
 
 #[test]
@@ -622,6 +710,25 @@ fn a_picture_is_shown_with_its_colours() {
 }
 
 /// Four 8x6 frames of 60 ms: red, then a green square on it, then blue, then the first again.
+#[test]
+fn a_picture_follows_the_sliders() {
+    let media = Media::new();
+    let path = media.path("picture.bmp");
+    write_bmp(&path, 64, 64, [100, 110, 120]);
+    let mut player = Player::start(&path, &["--stretch", "1"]);
+    for step in 1..=20 {
+        let value = f64::from(step % 5) * 10.0;
+        player.slider("brightness", value, 1.0);
+        let added = (value * 2.55).round() as u8;
+        let expected = [100 + added, 110 + added, 120 + added];
+        let started = Instant::now();
+        let pixel = player.until(320, 180, |p| near(p, expected, 1));
+        assert!(near(pixel, expected, 1), "{pixel:?}, not {expected:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "step {step}");
+    }
+    player.close();
+}
+
 fn write_gif(path: &Path) {
     let mut out = b"GIF89a\x08\0\x06\0\xf1\0\0".to_vec();
     out.extend([200, 0, 0, 0, 200, 0, 0, 0, 200, 0, 0, 0]);

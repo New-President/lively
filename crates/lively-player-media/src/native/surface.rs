@@ -1,85 +1,80 @@
-//! What the desktop compositor shows in the player's window. The compositor also applies the
-//! colour properties, so this process draws nothing for them.
+//! What the desktop compositor shows in the player's window.
 
-use super::colour::{Colour, Luma, Matrix};
-use super::hdr::{Hdr, TO_BT709};
+use super::view::Placed;
 use crate::picture::Bitmap;
-use windows::Win32::Foundation::{HANDLE, HWND, POINT};
+use windows::Win32::Foundation::{E_POINTER, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::core::{Interface, Result};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISwapChain1};
+use windows::core::{IUnknown, Interface, Result};
 
-/// Steps of the gamma curve. The compositor draws straight lines between them.
-const STEPS: usize = 256;
 /// Of 1. This came closest to a drawing that was made in the larger size, and more is worse.
 const SHARPNESS: f32 = 0.05;
 
 pub struct Surface {
     device: IDCompositionDesktopDevice,
+    /// Makes surfaces, with a graphics device that can become another one.
+    factory: Option<IDCompositionSurfaceFactory>,
     /// Holds a black area and the content above it.
     root: IDCompositionVisual2,
     black: IDCompositionVisual2,
+    /// The size of the black area, if it is needed.
+    uncovered: Option<(i32, i32)>,
     visual: IDCompositionVisual2,
     _target: IDCompositionTarget,
     picture: Option<(IDCompositionSurface, (i32, i32))>,
-    /// Matrix and exponent, if a colour property is not at its default.
-    colour: Option<(Matrix, f64)>,
-    hdr: Option<Hdr>,
-    /// How far an effect enlarges the content, as the compositor itself only does it linearly.
-    smooth: Option<(f32, f32)>,
 }
 
 /// How pixels are made between those of the content.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Filter {
     Nearest,
-    Linear,
     Cubic,
 }
 
 impl Surface {
-    pub fn new(device: &ID3D11Device, window: HWND) -> Result<Self> {
+    pub fn new(window: HWND) -> Result<Self> {
         // SAFETY: plain object creation for a window that outlives this value.
         unsafe {
-            let device: IDCompositionDesktopDevice =
-                DCompositionCreateDevice3(&device.cast::<IDXGIDevice>()?)?;
+            let device: IDCompositionDesktopDevice = DCompositionCreateDevice3(None::<&IUnknown>)?;
             let target = device.CreateTargetForHwnd(window, true)?;
             let root = device.CreateVisual()?;
             let black = device.CreateVisual()?;
             let visual = device.CreateVisual()?;
             target.SetRoot(&root)?;
             root.AddVisual(&visual, true, None)?;
-            let mut surface = Self {
+            Ok(Self {
                 device,
+                factory: None,
                 root,
                 black,
+                uncovered: None,
                 visual,
                 _target: target,
                 picture: None,
-                colour: None,
-                hdr: None,
-                smooth: None,
-            };
-            let content = surface.fill(&Bitmap {
-                width: 1,
-                height: 1,
-                pixels: vec![0, 0, 0, 255],
-            })?;
-            surface.black.SetContent(&content)?;
-            surface.picture = None;
-            Ok(surface)
+            })
         }
     }
 
-    /// Show a swap chain that another component fills.
-    pub fn show(&self, swap_chain: HANDLE) -> Result<()> {
-        // SAFETY: the handle is live; the surface holds what it needs of it.
+    /// Use this graphics device from now on, and nothing of the last one.
+    pub fn draw_with(&mut self, device: &ID3D11Device) -> Result<()> {
+        // SAFETY: live objects.
         unsafe {
-            let content = self.device.CreateSurfaceFromHandle(swap_chain)?;
-            self.visual.SetContent(&content)?;
+            let device: IDXGIDevice = device.cast()?;
+            self.factory = Some(self.device.CreateSurfaceFactory(&device)?);
+        }
+        self.picture = None;
+        self.lay_black()
+    }
+
+    /// Show a swap chain that another thread fills.
+    pub fn show(&mut self, chain: &IDXGISwapChain1) -> Result<()> {
+        // SAFETY: live objects.
+        unsafe {
+            self.draw_with(&chain.GetDevice()?)?;
+            self.visual.SetContent(chain)?;
             self.device.Commit()
         }
     }
@@ -98,26 +93,36 @@ impl Surface {
     }
 
     /// Black behind the content, for a window of this size that the content does not cover.
-    pub fn black(&self, size: Option<(i32, i32)>) -> Result<()> {
-        // SAFETY: live objects and scalar values.
-        unsafe {
-            self.root.RemoveVisual(&self.black).ok();
-            if let Some(size) = size {
-                self.scale(&self.black, (size.0 as f32, size.1 as f32))?;
-                self.root.AddVisual(&self.black, false, &self.visual)?;
-            }
-            Ok(())
+    pub fn black(&mut self, size: Option<(i32, i32)>) -> Result<()> {
+        if size == self.uncovered {
+            return Ok(());
         }
+        self.uncovered = size;
+        self.lay_black()
     }
 
-    unsafe fn scale(&self, visual: &IDCompositionVisual2, scale: (f32, f32)) -> Result<()> {
-        // SAFETY: live objects and scalar values.
+    fn lay_black(&mut self) -> Result<()> {
+        // SAFETY: live objects and scalar values. Removing fails if it is not there.
         unsafe {
+            let _ = self.root.RemoveVisual(&self.black);
+            // Without a device there is no content yet, and it comes here again.
+            let (Some((width, height)), Some(_)) = (self.uncovered, &self.factory) else {
+                return Ok(());
+            };
+            let picture = self.picture.take();
+            let content = self.fill(&Bitmap {
+                width: 1,
+                height: 1,
+                pixels: vec![0, 0, 0, 255],
+            })?;
+            self.picture = picture;
+            self.black.SetContent(&content)?;
             let transform = self.device.CreateScaleTransform()?;
-            transform.SetScaleX2(scale.0)?;
-            transform.SetScaleY2(scale.1)?;
-            visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
-            visual.SetTransform(&transform)
+            transform.SetScaleX2(width as f32)?;
+            transform.SetScaleY2(height as f32)?;
+            self.black.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+            self.black.SetTransform(&transform)?;
+            self.root.AddVisual(&self.black, false, &self.visual)
         }
     }
 
@@ -128,7 +133,7 @@ impl Surface {
         unsafe {
             let surface = match self.picture.take() {
                 Some((surface, old)) if old == size => surface,
-                _ => self.device.CreateSurface(
+                _ => self.factory.as_ref().ok_or(E_POINTER)?.CreateSurface(
                     size.0 as u32,
                     size.1 as u32,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -145,121 +150,61 @@ impl Surface {
         }
     }
 
-    /// Scale the content and move it.
-    pub fn place(&mut self, scale: (f32, f32), offset: (f32, f32), filter: Filter) -> Result<()> {
-        let smooth = (filter == Filter::Cubic).then_some(scale);
-        if smooth != self.smooth {
-            self.smooth = smooth;
-            self.apply_effects()?;
-        }
-        // SAFETY: live visual and scalar values.
+    /// Turn, scale and move content of this size.
+    pub fn place(&mut self, placed: &Placed, size: (i32, i32), filter: Filter) -> Result<()> {
+        // The scale of the content as it lies before it is turned.
+        let (across, down) = if placed.turns % 2 == 1 {
+            (placed.scale.1, placed.scale.0)
+        } else {
+            placed.scale
+        };
+        let (width, height) = (size.0 as f32 * across, size.1 as f32 * down);
+        // Where the axes of the content go, and its corner.
+        let matrix = match placed.turns {
+            1 => [[0.0, across], [-down, 0.0], [height, 0.0]],
+            2 => [[-across, 0.0], [0.0, -down], [width, height]],
+            3 => [[0.0, -across], [down, 0.0], [0.0, width]],
+            _ => [[across, 0.0], [0.0, down], [0.0, 0.0]],
+        };
+        let same = (across - 1.0).abs() < 1e-4 && (down - 1.0).abs() < 1e-4;
+        // SAFETY: live objects and scalar values.
         unsafe {
+            let transform = self.device.CreateMatrixTransform()?;
+            // By itself the compositor only scales linearly.
+            if filter == Filter::Cubic && !same {
+                let device: IDCompositionDevice3 = self.device.cast()?;
+                let effect = device.CreateAffineTransform2DEffect()?;
+                effect.SetInterpolationMode(
+                    D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                )?;
+                effect.SetSharpness2(SHARPNESS)?;
+                effect.SetBorderMode(D2D1_BORDER_MODE_HARD)?;
+                for (row, column, value) in elements(matrix) {
+                    effect.SetTransformMatrixElement2(row, column, value)?;
+                }
+                self.visual.SetEffect(&effect)?;
+            } else {
+                for (row, column, value) in elements(matrix) {
+                    transform.SetMatrixElement2(row, column, value)?;
+                }
+                self.visual.SetEffect(None)?;
+            }
+            self.visual.SetTransform(&transform)?;
             self.visual.SetBitmapInterpolationMode(match filter {
                 Filter::Nearest => DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                _ => DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
+                Filter::Cubic => DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
             })?;
-            let scale = if smooth.is_some() { (1.0, 1.0) } else { scale };
-            self.scale(&self.visual, scale)?;
-            self.visual.SetOffsetX2(offset.0)?;
-            self.visual.SetOffsetY2(offset.1)?;
+            self.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+            self.visual.SetOffsetX2(placed.offset.0)?;
+            self.visual.SetOffsetY2(placed.offset.1)?;
             self.device.Commit()
         }
     }
-
-    /// Apply the colour properties, or nothing at all while they have their defaults.
-    pub fn colour(&mut self, colour: &Colour, luma: Luma, hdr: Option<Hdr>) -> Result<()> {
-        self.hdr = hdr;
-        self.colour = (!colour.is_default()).then(|| (colour.matrix(luma), colour.exponent()));
-        self.apply_effects()?;
-        // SAFETY: live device.
-        unsafe { self.device.Commit() }
-    }
-
-    /// What the compositor does to the content before it places it.
-    fn apply_effects(&self) -> Result<()> {
-        // SAFETY: the effects keep copies of the values and references to each other.
-        unsafe {
-            let device: IDCompositionDevice3 = self.device.cast()?;
-            let mut last: Option<IDCompositionEffect> = None;
-            if let Some((colours, exponent)) = &self.colour {
-                last = Some(colour_matrix(&device, colours, None)?);
-                if *exponent != 1.0 {
-                    let curve: Vec<_> = (0..STEPS)
-                        .map(|i| (i as f64 / (STEPS - 1) as f64).powf(*exponent) as f32)
-                        .collect();
-                    last = Some(table(&device, &curve, last)?);
-                }
-            }
-            if let Some(hdr) = &self.hdr {
-                let light = table(&device, &hdr.table(), last)?;
-                let narrower = TO_BT709.map(|[red, green, blue]| [red, green, blue, 0.0]);
-                let narrower = colour_matrix(&device, &narrower, Some(light))?;
-                last = Some(table(&device, &Hdr::screen_table(), Some(narrower))?);
-            }
-            if let Some((across, down)) = self.smooth {
-                let enlarge = device.CreateAffineTransform2DEffect()?;
-                enlarge.SetInterpolationMode(
-                    D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                )?;
-                enlarge.SetSharpness2(SHARPNESS)?;
-                enlarge.SetBorderMode(D2D1_BORDER_MODE_HARD)?;
-                enlarge.SetTransformMatrixElement2(0, 0, across)?;
-                enlarge.SetTransformMatrixElement2(1, 1, down)?;
-                if let Some(before) = &last {
-                    enlarge.SetInput(0, before, 0)?;
-                }
-                last = Some(enlarge.cast()?);
-            }
-            self.visual.SetEffect(last.as_ref())
-        }
-    }
 }
 
-/// An effect that mixes the colours of its input.
-unsafe fn colour_matrix(
-    device: &IDCompositionDevice3,
-    colours: &Matrix,
-    input: Option<IDCompositionEffect>,
-) -> Result<IDCompositionEffect> {
-    // SAFETY: live objects; the effect copies the values.
-    unsafe {
-        let effect = device.CreateColorMatrixEffect()?;
-        let mut values = D2D_MATRIX_5X4_F::default();
-        // Columns of this matrix are the outputs, its rows the inputs.
-        for (output, row) in colours.iter().enumerate() {
-            for (input, value) in row.iter().enumerate() {
-                let input = if input == 3 { 4 } else { input };
-                values.Anonymous.m[input * 4 + output] = *value as f32;
-            }
-        }
-        values.Anonymous.m[3 * 4 + 3] = 1.0;
-        effect.SetMatrix(&values)?;
-        effect.SetClampOutput(true)?;
-        if let Some(input) = &input {
-            effect.SetInput(0, input, 0)?;
-        }
-        effect.cast()
-    }
-}
-
-/// An effect that looks each colour up in a table.
-unsafe fn table(
-    device: &IDCompositionDevice3,
-    curve: &[f32],
-    input: Option<IDCompositionEffect>,
-) -> Result<IDCompositionEffect> {
-    // SAFETY: live objects; the effect copies the values.
-    unsafe {
-        let effect = device.CreateTableTransferEffect()?;
-        effect.SetRedTable(curve)?;
-        effect.SetGreenTable(curve)?;
-        effect.SetBlueTable(curve)?;
-        effect.SetAlphaDisable(true)?;
-        if let Some(input) = &input {
-            effect.SetInput(0, input, 0)?;
-        }
-        effect.cast()
-    }
+/// The parts of a matrix with their places.
+fn elements(matrix: [[f32; 2]; 3]) -> impl Iterator<Item = (i32, i32, f32)> {
+    (0..6).map(move |i| (i / 2, i % 2, matrix[i as usize / 2][i as usize % 2]))
 }
 
 /// Copy a whole picture into a texture at `offset`.
