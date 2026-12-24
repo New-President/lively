@@ -5,12 +5,12 @@ The installed files are the package plus the 4,425,410 bytes that setup adds, wh
 
 | | Original | Rewrite | % better |
 |---|---:|---:|---:|
-| Installer | 218,063,717 | 14,639,212 | 93.3 |
-| Installer and the wallpapers fetched at the first start | 218,063,717 | 46,335,564 | 78.8 |
-| Installed files | 415,600,140 | 41,090,460 | 90.1 |
+| Installer | 218,063,717 | 14,557,237 | 93.3 |
+| Installer and the wallpapers fetched at the first start | 218,063,717 | 46,253,589 | 78.8 |
+| Installed files | 415,600,140 | 40,849,129 | 90.1 |
 
 The goal is 90 %: at most 21,806,371 for the installer and 41,560,014 for the installed files. Both are met, the
-installed files by 469,554 bytes.
+installed files by 710,885 bytes.
 
 ## What it consists of
 
@@ -20,12 +20,12 @@ installer compresses everything as one block, so the parts do not add up exactly
 | Part | Installed | In the installer |
 |---|---:|---:|
 | `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,210,880 | 6,079,367 |
-| `lively-ffmpeg.dll`, the video decoders | 8,340,992 | 2,636,996 |
-| `Lively.exe`, the core | 5,282,304 | 1,990,074 |
+| `lively-ffmpeg.dll`, the video decoders | 8,035,328 | 2,533,952 |
+| `Lively.exe`, the core | 5,285,376 | 1,993,440 |
 | WebView2 setup program, only run where WebView2 is missing | — | 1,872,508 |
 | `Lively.Player.Web.exe` | 1,535,488 | 635,246 |
 | Themes | 1,369,818 | 1,369,459 |
-| `Lively.Player.Media.exe` | 893,952 | 389,074 |
+| `Lively.Player.Media.exe` | 954,880 | 412,488 |
 | Three wallpapers and the download list of the others | 826,646 | 824,372 |
 | `Livelycu.exe`, the command line | 743,936 | 303,815 |
 | `Lively.Watchdog.exe` | 279,040 | 120,652 |
