@@ -19,7 +19,8 @@ def sample_run(index=1):
     states = {}
     for name in SANDBOX_STATES:
         absent = dict.fromkeys(("diskReadBytesPerSecond", "diskWriteBytesPerSecond", "networkBytes", "powerWatts"), "unavailable in fixture")
-        exe_names = ["Lively.exe", "Lively.Watchdog.exe"]
+        upstream = SANDBOX_ORDER[index - 1] == "upstream"
+        exe_names = ["Lively.exe", "Lively.Watchdog.exe" if upstream else "Lively.Player.Media.exe"]
         if name in ("web", "paused", "interface"):
             exe_names.append("msedgewebview2.exe")
         if name in ("video", "pausedVideo"):
@@ -119,6 +120,13 @@ class SandboxResultsTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "video kept moving"):
             validate_sandbox(run, self.directory)
         validate_sandbox(sample_run() | {"proof": sample_run()["proof"] | {"pausedVideo": {"frozen": False}}}, self.directory)
+
+    def test_only_upstream_has_a_watchdog(self):
+        for index, name, reason in ((1, "Lively.exe.old", "missing watchdog"), (2, "Lively.Watchdog.exe", "a watchdog runs")):
+            run = sample_run(index)
+            run["states"]["web"]["processes"][1]["name"] = name
+            with self.assertRaisesRegex(Invalid, reason):
+                validate_sandbox(run, self.directory)
 
     def test_results_page_before_and_after_the_comparison(self):
         runs = [(sample_run(i), self.directory) for i in range(1, 7)]

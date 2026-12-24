@@ -397,8 +397,12 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
         require(len({row["pid"] for row in rows}) == len(rows), f"{key}: duplicate PID")
         names = {row["name"].lower() for row in rows}
         require("lively.exe" in names, f"{key}: missing Lively core")
-        if key != "idle":
-            require(any("watchdog" in name for name in names), f"{key}: missing watchdog during playback")
+        # The players of the rewrite end by themselves when the core is gone. Upstream needs a watchdog.
+        watched = any("watchdog" in name for name in names)
+        if report["app"] == "upstream":
+            require(watched or key == "idle", f"{key}: missing watchdog during playback")
+        else:
+            require(not watched, f"{key}: a watchdog runs for a player of our own")
         if key in ("web", "interface", "paused"):
             require("msedgewebview2.exe" in names, f"{key}: missing browser runtime")
         if key in ("video", "pausedVideo"):

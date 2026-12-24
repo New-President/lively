@@ -6,6 +6,7 @@
 order original, rewrite, rewrite, original, original, rewrite. Each installs one app with its own Setup
 program and takes both through the same steps with the app's own commands. Nothing is installed on or
 started on the PC itself.
+A run that fails is repeated, at most twice in all, and its files are kept as `<run>-rejected-<n>`.
 
 ```powershell
 pwsh -NoProfile -File scripts/sandbox-bench-run.ps1 -Smoke `

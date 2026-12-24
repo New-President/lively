@@ -131,6 +131,7 @@ $profiles = @()
 $smokeErrors = @()
 $suiteSize = $null
 $sizeRetries = 0
+$rejected = 0
 Write-Host "Results directory $suite"
 
 for ($i = 0; $i -lt $sequence.Count; $i++) {
@@ -226,8 +227,12 @@ for ($i = 0; $i -lt $sequence.Count; $i++) {
     $options = @(if ($Smoke) { '--smoke' })
     & $python $summary sandbox-validate $profiles[-1] --app $app --index $index --seconds $window --repeats $rounds --installer $installer --runtime $webView --video $videoFile --web (Join-Path $inputs 'index.html') @options
     if ($LASTEXITCODE -ne 0) {
-        if (!$Smoke) { throw "Rejected guest result in $out." }
-        $smokeErrors += "Smoke failed in $out."
+        if ($Smoke) { $smokeErrors += "Smoke failed in $out."; continue }
+        if (++$rejected -gt 2) { throw "Rejected guest result in $out." }
+        # A run that failed has no figures to choose from. It is kept to see why it failed.
+        Write-Host "Rejected guest result in $out. Starting this run again."
+        Move-Item -LiteralPath $out -Destination "$out-rejected-$rejected"
+        $i--
     }
 }
 if ($smokeErrors.Count) { throw ($smokeErrors -join "`n") }
