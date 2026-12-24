@@ -8,7 +8,7 @@ Lively Wallpaper (`lively-rs`) is a Windows x64 Rust rewrite of Lively Wallpaper
 
 ## Status
 
-- **Parity:** all 802 rows that apply are verified.
+- **Parity:** all 802 rows that apply were verified. Four checks have to pass again after a change of the video player; see [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md).
 - **Performance:** The comparison against upstream Lively 2.2.1.0 is not measured yet; see [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
 - **Branches:** `lively-rs` is the active rewrite; `old-lively` preserves upstream C# 2.2.1.0 (`core-separation`). The C# source in `src/` stays as the reference until the remaining checks pass.
 
