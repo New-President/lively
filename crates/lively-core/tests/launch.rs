@@ -128,7 +128,7 @@ fn settings_and_files_that_need_mpv_get_it() {
     }
     std::fs::write(
         custom_file.with_file_name("LivelyProperties.json"),
-        r#"{"deband":{"type":"checkbox","value":true}}"#,
+        r#"{"dither":{"type":"slider","value":1}}"#,
     )
     .unwrap();
     let native = example("fake_media");
@@ -214,7 +214,7 @@ fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
     }
     std::fs::write(
         file.with_file_name("LivelyProperties.json"),
-        r#"{"deband":{"type":"checkbox","value":true}}"#,
+        r#"{"dither":{"type":"slider","value":1}}"#,
     )
     .unwrap();
     let release = data.temp.path().join("release");

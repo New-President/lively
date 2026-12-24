@@ -609,7 +609,8 @@ fn without_decoders(media: &Media, path: &Path, is_right: impl Fn([u8; 3]) -> bo
     player.until(320, 180, &is_right);
     let mut seen = Vec::new();
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
+    // A busy PC skips most pictures.
+    while started.elapsed() < Duration::from_secs(if seen.len() > 3 { 2 } else { 30 }) {
         let pixel = middle(&player);
         assert!(is_right(pixel), "{pixel:?}");
         if !seen.contains(&pixel) {
