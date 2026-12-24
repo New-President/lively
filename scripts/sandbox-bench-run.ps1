@@ -193,7 +193,11 @@ for ($i = 0; $i -lt $sequence.Count; $i++) {
         while (!(Test-Path -LiteralPath (Join-Path $out 'DONE.marker'))) {
             if ([DateTime]::UtcNow -ge $deadline) { throw "Guest timed out. See $out\guest.log" }
             if (!$size -and (Test-Path -LiteralPath $sizeFile)) {
-                $size = (Get-Content -LiteralPath $sizeFile -Raw).Trim()
+                # The guest may still be writing it.
+                $text = Get-Content -LiteralPath $sizeFile -Raw -ErrorAction SilentlyContinue
+                if ($text -match '^\d+x\d+') { $size = $Matches[0] }
+            }
+            if ($size) {
                 if (!$suiteSize) { $suiteSize = $size }
                 if ($size -ne $suiteSize) { $giveWay = $true; break }
             }
