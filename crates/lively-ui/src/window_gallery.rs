@@ -390,13 +390,13 @@ pub fn action(app: &App, action: &str, id: &str) -> bool {
         upload(app, id);
         return true;
     }
-    if action != "gallery-cancel" {
-        return false;
+    match id.strip_prefix("gallery:") {
+        Some(id) if action == "gallery-cancel" => {
+            send(&app.state(), g::Command::CancelDownload { id: id.into() });
+            true
+        }
+        _ => false,
     }
-    if let Some(id) = id.strip_prefix("gallery:") {
-        send(&app.state(), g::Command::CancelDownload { id: id.into() });
-    }
-    true
 }
 
 pub fn selected(state: &State, tile_id: &str) -> bool {

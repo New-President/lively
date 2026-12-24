@@ -18,7 +18,7 @@ The application is GPL-3.0-only (root LICENSE and Cargo.toml). Distribute the ex
 | libplacebo 7.387 | LGPL-2.1-or-later | Not distributed. `crates/lively-player-media/src/native/hdr.rs` and `filter.hlsl` compute HDR with its formulas; the app's own source is distributed under the GPL |
 | libmpv | Not used: Rust media uses mpv.exe JSON IPC, no libmpv import/link | Do not bundle an unused libmpv DLL |
 | Depth model weights | Separate model licences | Not automatically bundled; obtain and audit exact model licence before redistribution |
-| Wallpapers/themes | Release staging requires `bundle/wallpapers` and `bundle/themes` in the runtime payload. `scripts/build-wallpaper-packs.py` splits upstream's wallpapers into the shipped `0.zip` and the downloaded packs | Each wallpaper keeps its licence file. Matrix Rain has none in upstream either; its source is in its `LivelyInfo.json` |
+| Wallpapers/themes | Release staging requires `bundle/wallpapers` and `bundle/themes` in the runtime payload. `scripts/build-wallpaper-packs.py` splits upstream's wallpapers into the shipped `0.zip` and the files that the library offers for download | Each wallpaper keeps its licence file. Matrix Rain has none in upstream either; its source is in its `LivelyInfo.json` |
 
 Release staging requires THIRD_PARTY_NOTICES.txt in the caller-supplied runtime tree. Its existence is checked, its legal completeness is not. Native libraries are not downloaded by the packager.
 

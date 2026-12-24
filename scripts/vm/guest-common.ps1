@@ -406,7 +406,7 @@ function Start-Lively {
     $all = @{
         IsFirstRun = $false; WallpaperDir = $script:Library; SysTrayIcon = $true; Startup = $false
         AppFocusPause = 1; AppFullscreenPause = 1; RemoteDesktopPause = 1; DesktopAutoWallpaper = $false
-        # As if the other built-in wallpapers were there: no download in the middle of a check.
+        # As if every built-in wallpaper had been there: none is offered among the tiles.
         WallpaperBundleVersion = 1000
     }
     foreach ($k in $Settings.Keys) { $all[$k] = $Settings[$k] }

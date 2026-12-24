@@ -190,6 +190,9 @@ pub fn is_active(state: &State, id: &str) -> bool {
     if id.starts_with("gallery:") {
         return window_gallery::selected(state, id);
     }
+    if lively_ui::offers::folder_name(id).is_some() {
+        return window_offers::chosen(state, id);
+    }
     if !state.settings.remember_selected_screen {
         return false;
     }

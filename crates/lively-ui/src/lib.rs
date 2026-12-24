@@ -11,6 +11,7 @@ pub mod library;
 pub mod live_preview;
 pub mod localization;
 pub mod music_exclusion;
+pub mod offers;
 pub mod pickers;
 pub mod preview;
 pub mod property_target;
@@ -74,6 +75,8 @@ pub struct LibraryEntry {
     pub external: bool,
     /// The gallery `Id`; not empty marks a subscription.
     pub gallery_id: String,
+    /// A built-in wallpaper that has not been downloaded.
+    pub offer: Option<offers::Offer>,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
@@ -160,6 +163,8 @@ impl LibraryViewModel {
                 entries.sort_by_cached_key(|entry| (entry.author.to_lowercase(), entry.id.clone()));
             }
         }
+        // What is there comes first.
+        entries.sort_by_key(|entry| entry.offer.is_some());
         entries
     }
 }

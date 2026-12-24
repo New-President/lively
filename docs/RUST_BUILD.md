@@ -45,16 +45,16 @@ Release staging (`-Profile release`) requires `-RuntimeDirectory` containing onl
 - If `-IncludeMpv` is passed: `plugins/mpv/mpv.exe` from the release that `installer/mpv-download.json` names, for use offline. Without it, the app downloads mpv and the Microsoft DLLs that mpv imports when a wallpaper needs them. For another release of mpv, check with `dumpbin /dependents` that the list names all of them.
 - `THIRD_PARTY_NOTICES.txt`
 - `bundle/themes/` (upstream theme archives)
-- `bundle/wallpapers/` (`0.zip` and `download.json`)
+- `bundle/wallpapers/` (`0.zip`, `download.json` and the pictures of the wallpapers listed in it)
 - If `-IncludeVlc` is passed: `plugins/vlc/vlc.exe`, `libvlc/win-x64/libvlc.dll`, `libvlc/win-x64/libvlccore.dll`, and `libvlc/win-x64/plugins` from matching VLC and libVLC builds. Without `-IncludeVlc`, VLC is omitted (matching upstream releases); Settings offers the VLC players when VLC is placed in `<app>\plugins\vlc`.
 
-To generate `bundle/wallpapers` from upstream's wallpaper archives so only three small wallpapers ship in `0.zip` and the rest download on first start:
+To generate `bundle/wallpapers` from upstream's wallpaper archives so only three small wallpapers ship in `0.zip` and the library offers the others for download (needs `pip install pillow`):
 
 ```powershell
 python scripts/build-wallpaper-packs.py '<upstream-wallpapers-dir>' '<packs-output-dir>' '<download-base-url>'
 ```
 
-Copy `<packs-output-dir>\bundle\0.zip` and `download.json` into `<runtime-dir>\bundle\wallpapers\`, and host `<packs-output-dir>\packs\*.zip` at `<download-base-url>`.
+Copy the files of `<packs-output-dir>\bundle` into `<runtime-dir>\bundle\wallpapers\`, and host `<packs-output-dir>\packs\*.zip` at `<download-base-url>`.
 
 During release staging, `installer/AppLocalCrt.ps1` scans every `.exe`, `.dll`, and `.scr` in the package with `dumpbin.exe` and copies any required MSVC x64 CRT DLLs into the package app-locally. Lively's own programs need none; `mpv.exe` does.
 

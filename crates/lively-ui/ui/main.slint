@@ -130,8 +130,6 @@ export component MainWindow inherits Window {
     // Shown for a while, then empty again.
     in-out property <string> notification;
     in property <bool> core-busy: false;
-    // Per cent of the built-in wallpapers fetched, or -1.
-    in property <int> core-download: -1;
     in property <bool> release-switching: false;
     in property <int> wallpaper-count;
     // One more for every wallpaper that started: the control-panel button hops.
@@ -423,7 +421,7 @@ export component MainWindow inherits Window {
             }
             if !root.tray-widget: Rectangle { height: 1px; background: Look.stroke; }
             // Messages of every page.
-            if root.update-banner || root.error-message != "" || root.webview-missing || root.import-active || (root.screensaver-picking && root.page == "Library") || (root.page == "Library" && root.core-download >= 0): VerticalLayout {
+            if root.update-banner || root.error-message != "" || root.webview-missing || root.import-active || (root.screensaver-picking && root.page == "Library"): VerticalLayout {
                 padding-left: 20px;
                 padding-right: 20px;
                 padding-top: 12px;
@@ -460,10 +458,6 @@ export component MainWindow inherits Window {
                     cancel: root.text.cancel;
                     can-cancel: root.import-cancellable;
                     cancelled() => { root.import-cancel(); }
-                }
-                if root.page == "Library" && root.core-download >= 0: ImportBar {
-                    label: root.text.downloading;
-                    fraction: root.core-download / 100;
                 }
             }
             content := Rectangle {
