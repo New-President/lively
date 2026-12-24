@@ -269,11 +269,15 @@ mod tests {
     fn picks_the_closest_embedded_image() {
         for (file, size) in [(NORMAL, 16), (NORMAL, 20), (GREY, 32), (GREY, 512)] {
             let image = best_image(file, size).unwrap();
-            // A DIB header (40) or a PNG signature.
-            assert!(image.starts_with(&[40, 0, 0, 0]) || image.starts_with(b"\x89PNG"));
+            assert!(image.starts_with(b"\x89PNG"));
         }
-        let width =
-            |size| i32::from_le_bytes(best_image(NORMAL, size).unwrap()[4..8].try_into().unwrap());
+        let width = |size| {
+            u32::from_be_bytes(
+                best_image(NORMAL, size).unwrap()[16..20]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
         assert_eq!(width(16), 16);
         assert_eq!(width(20), 24);
         assert_eq!(width(33), 48);
