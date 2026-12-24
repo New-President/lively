@@ -23,6 +23,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
   one of a virtual machine; mpv is fetched instead. `PLAY-04`, `PAUSE-04` and `DESK-15` were
   verified before that player became the default, and their checks fail with it there, as does the
   video part of `WDOG-06`. A version of the player that needs no such card is being tested.
+- The test `native_playback` of that player crashed once on GitHub, whose computers have no
+  graphics card (exit code 0xC0000005). `.github/workflows/repeat.yml` repeats it there.
 - The performance goal, at least 90 % better than upstream in each measured value, is not
   proven. The comparison in Windows Sandbox is ready and has not been run in full. See
   [RESULTS.md](../bench/RESULTS.md).
