@@ -110,9 +110,13 @@ pub fn import_media(
         let thumbnail = lively_common::file_util::next_available_filename(
             &staging.path().join("thumbnail.jpg"),
         );
+        // `image.save` would bring the encoders of every format along.
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&thumbnail)?);
         image::DynamicImage::from(picture.to_rgba())
             .into_rgb8()
-            .save(&thumbnail)?;
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut file))?;
+        // Closed here: Windows moves no folder with an open file.
+        file.into_inner().map_err(|error| error.into_error())?;
         let text = |path: &std::ffi::OsStr| path.to_string_lossy().into_owned();
         let info = lively_models::LivelyInfoModel {
             title: source.file_stem().map(text),

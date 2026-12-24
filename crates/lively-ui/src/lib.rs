@@ -813,6 +813,13 @@ pub fn folder_dropdown_cache_path(
     )
 }
 
+/// `image.save` would bring the encoders of every format along.
+fn save_png(picture: &image::RgbaImage, path: &Path) -> image::ImageResult<()> {
+    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    picture.write_with_encoder(image::codecs::png::PngEncoder::new(&mut file))?;
+    Ok(std::io::Write::flush(&mut file)?)
+}
+
 fn folder_dropdown_sig_path(cache_path: &Path) -> std::path::PathBuf {
     let mut name = cache_path.as_os_str().to_os_string();
     name.push(".sig");
@@ -905,7 +912,7 @@ fn folder_entry_preview(
     if let Some(dest) = cache_path
         && let Some(parent) = dest.parent()
         && std::fs::create_dir_all(parent).is_ok()
-        && thumb.to_rgba().save(&dest).is_ok()
+        && save_png(&thumb.to_rgba(), &dest).is_ok()
         && let Some(sig) = source_sig
     {
         let _ = std::fs::write(folder_dropdown_sig_path(&dest), sig);

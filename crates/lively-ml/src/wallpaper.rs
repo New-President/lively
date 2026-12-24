@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
+use image::imageops::{self, FilterType};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Limits, RgbImage};
 use serde_json::Value;
@@ -135,9 +135,15 @@ fn write(
     save_jpeg(&media.join("depth.jpg"), depth)?;
 
     // Fill the thumbnail frame, then cut the overhang evenly.
-    let thumbnail = DynamicImage::ImageRgb8(image.clone())
-        .resize_to_fill(THUMBNAIL.0, THUMBNAIL.1, FilterType::Lanczos3)
-        .into_rgb8();
+    let fill = f64::max(
+        f64::from(THUMBNAIL.0) / f64::from(image.width()),
+        f64::from(THUMBNAIL.1) / f64::from(image.height()),
+    );
+    let side = |side: u32| ((f64::from(side) * fill).round() as u32).max(1);
+    let (width, height) = (side(image.width()), side(image.height()));
+    let filled = imageops::resize(image, width, height, FilterType::Lanczos3);
+    let (left, top) = ((width - THUMBNAIL.0) / 2, (height - THUMBNAIL.1) / 2);
+    let thumbnail = imageops::crop_imm(&filled, left, top, THUMBNAIL.0, THUMBNAIL.1).to_image();
     save_jpeg(&dir.join("thumbnail.jpg"), &thumbnail)?;
 
     let title = request

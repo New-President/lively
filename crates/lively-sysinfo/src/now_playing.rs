@@ -81,7 +81,7 @@ fn crop_artwork(bytes: Vec<u8>, windows_11: bool) -> Vec<u8> {
         }
     }
     let mut out = std::io::Cursor::new(Vec::new());
-    match cropped.write_to(&mut out, image::ImageFormat::Png) {
+    match cropped.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out)) {
         Ok(()) => out.into_inner(),
         Err(_) => bytes,
     }

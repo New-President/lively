@@ -39,8 +39,8 @@ impl Drop for Bitmap {
 fn bitmap(png: &[u8], size: u32) -> io::Result<Bitmap> {
     let image = image::load_from_memory(png)
         .map_err(io::Error::other)?
-        .resize_exact(size, size, image::imageops::FilterType::Triangle)
         .into_rgba8();
+    let image = image::imageops::resize(&image, size, size, image::imageops::FilterType::Triangle);
     let header = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,

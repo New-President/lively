@@ -283,12 +283,12 @@ fn spun_icon(angle: f32, size: i32) -> Vec<u8> {
         ))
         .ok()
         .map(|icon| {
-            icon.resize_exact(
+            image::imageops::resize(
+                &icon.into_rgba8(),
                 size as u32,
                 size as u32,
                 image::imageops::FilterType::Triangle,
             )
-            .to_rgba8()
         });
     }
     let Some(icon) = icon.as_ref() else {
