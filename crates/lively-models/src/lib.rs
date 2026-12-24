@@ -3,9 +3,18 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 pub type ExtraFields = Map<String, Value>;
-/// Read JSON, including files written with a UTF-8 BOM.
+mod relaxed;
+/// Read JSON, including files written with a UTF-8 BOM. People write wallpapers by hand, so what
+/// is not standard JSON is read a second time the way Newtonsoft.Json does, with comments,
+/// trailing commas, single quotes and names without quotes.
 pub fn from_slice<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    serde_json::from_slice(bytes).or_else(|error| {
+        if !error.is_syntax() {
+            return Err(error);
+        }
+        serde_json::from_str(&relaxed::to_json(bytes)).map_err(|_| error)
+    })
 }
 fn take_case(map: &mut ExtraFields, name: &str) -> Option<Value> {
     let keys: Vec<_> = map

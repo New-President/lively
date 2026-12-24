@@ -13,6 +13,14 @@ fn realistic_golden_files() {
     golden::<LivelyInfoModel>(include_bytes!("fixtures/info.json"));
     golden::<LivelyProperties>(include_bytes!("fixtures/properties.json"));
 }
+/// The settings of The Hill, a wallpaper that comes with Lively, begin with a comment.
+#[test]
+fn a_bundled_file_with_a_comment_is_read() {
+    let properties: LivelyProperties =
+        from_slice(include_bytes!("fixtures/the-hill-properties.json")).unwrap();
+    assert_eq!(properties.get_index(0).unwrap().0, "hillOpacityFac");
+    assert_eq!(properties.len(), 8);
+}
 #[test]
 // PARITY: SET-05 SET-06 SET-07 SET-17 SET-18 SET-19 SET-22 SET-25 SET-26 SET-29 SET-30 SET-37 SET-45 SET-48 SET-53 SET-54 SET-56 SET-60 SET-62 SET-63 SET-70 SET-74 (model/utility portion; consumers have separate integration tests).
 fn constructor_defaults_every_field() {

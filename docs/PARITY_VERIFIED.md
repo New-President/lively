@@ -402,7 +402,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PLAY-12 | `core/tests/playback.rs`: `program_arguments`\*, `web_arguments`\* | |
 | PLAY-13 | `scripts/vm/verify-signout.ps1`: `PLAY-13` | |
 | PLAY-14 | `core/tests/playback.rs`: `player_panics_reach_the_core_log`\* | |
-| PROP-01 | `models/tests/compatibility.rs`: `every_control_type_selects_its_control`, `property_order_defaults_and_case` | |
+| PROP-01 | `models/tests/compatibility.rs`: `every_control_type_selects_its_control`, `property_order_defaults_and_case`, `a_bundled_file_with_a_comment_is_read`; `models/src/relaxed.rs`: `hand_written_files_are_read_like_newtonsoft_does` | |
 | PROP-02 | `ui/src/main.rs`: `the_customise_panel_shows_each_control_error_and_empty_state` | |
 | PROP-03 | `models/tests/compatibility.rs`: `property_order_defaults_and_case` | |
 | PROP-04 | `models/tests/compatibility.rs`: `realistic_golden_files` | |
