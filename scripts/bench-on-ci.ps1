@@ -33,7 +33,10 @@ if ($LASTEXITCODE) { throw 'The screen could not be set' }
 
 $apps = if ($App -ne 'both') { , $App } elseif ($RewriteFirst) { 'rewrite', 'upstream' } else { 'upstream', 'rewrite' }
 $failed = @()
-foreach ($one in $apps) {
+$queue = [Collections.Generic.Queue[string]]::new([string[]]$apps)
+$again = $false
+while ($queue.Count) {
+    $one = $queue.Dequeue()
     $null = New-Item -ItemType Directory -Force "$work\inputs", "$work\out", "$work\installer"
     Copy-Item -LiteralPath $Video "$work\inputs\loop.mp4"
     Copy-Item "$repo\bench\fixtures\sandbox\index.html", "$PSScriptRoot\sandbox-bench-guest*.ps1", "$PSScriptRoot\sandbox-common.ps1" "$work\inputs"
@@ -45,7 +48,14 @@ foreach ($one in $apps) {
         -Installer $installer -WebViewInstaller "$work\inputs\index.html" -Seconds $Seconds -Repeats $Repeats -Smoke
     Copy-Item -LiteralPath "$work\out" (Join-Path $OutputDirectory $one) -Recurse
     $result = Get-Content -LiteralPath "$work\out\results.json" -Raw | ConvertFrom-Json
-    if ($result.error) { $failed += "$one`: $($result.error)" }
+    if ($result.error -and $one -eq 'upstream' -and !$again) {
+        # The original fails here now and then, which says nothing about the rewrite. It gets a second
+        # try, and what the first one left is kept. A failure of the rewrite always counts.
+        $again = $true
+        Write-Host "::warning::The original failed and is measured again: $($result.error)"
+        Move-Item -LiteralPath (Join-Path $OutputDirectory $one) (Join-Path $OutputDirectory "$one-failed")
+        $queue.Enqueue($one)
+    } elseif ($result.error) { $failed += "$one`: $($result.error)" }
 
     # Leave nothing behind for the other app.
     Get-Process -Name 'Lively*', mpv, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
