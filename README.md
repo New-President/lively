@@ -9,7 +9,7 @@ Lively Wallpaper (`lively-rs`) is a Windows x64 Rust rewrite of Lively Wallpaper
 ## Status
 
 - **Parity:** all 802 rows that apply were verified. What is open is in [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md).
-- **Performance:** The comparison against upstream Lively 2.2.1.0 is not measured yet; see [bench/RESULTS.md](bench/RESULTS.md) and [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md).
+- **Performance:** Against upstream Lively 2.2.1.0, the start takes 0.04 s instead of 2.50 s, an idle Lively holds 0.6 MiB instead of 26 MiB in RAM, and the installer has 14 MiB instead of 208 MiB. A paused wallpaper needs about 96 % less processor time. A playing web wallpaper gains little, because WebView2 does nearly all of its work in both apps. Every value, also the worse ones: [bench/RESULTS.md](bench/RESULTS.md).
 - **Branches:** `lively-rs` is the active rewrite; `old-lively` preserves upstream C# 2.2.1.0 (`core-separation`). The C# source in `src/` stays as the reference until the remaining checks pass.
 
 ## Features
@@ -65,7 +65,7 @@ python -m unittest discover -s installer/tests -p "test_*.py" -v
 - [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md): Done, open items, and known limits
 - [docs/PARITY.md](docs/PARITY.md) and [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md): Every behaviour of the original with its state, and the evidence
 - [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md): A short tour for what only a person can judge
-- [bench/RESULTS.md](bench/RESULTS.md): Size data and pending runtime comparison
+- [bench/RESULTS.md](bench/RESULTS.md) and [bench/WHOLE_APP.md](bench/WHOLE_APP.md): Every measured value against upstream, and how it is measured
 - [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) and [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md): Installer sizes and third-party notices
 - [CONTRIBUTING.md](CONTRIBUTING.md): Contribution rules and pre-PR checks
 
