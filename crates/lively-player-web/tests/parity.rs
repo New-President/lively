@@ -871,13 +871,10 @@ fn paused_page_leaves_its_last_picture_on_the_window() {
 }
 
 /// Attach the wallpaper as `lively-desktop` does on Windows 11 24H2 and later: as a layered child
-/// of a window without a picture of its own, here off-screen, and without a change of size.
+/// of a window without a picture of its own, here off-screen, at the size it was asked for.
 fn attach_to_raised_desktop(wallpaper: i64) {
     use lively_common::platform::{add_style, set_parent, set_transparency};
-    use windows::Win32::{
-        Foundation::{HWND, RECT},
-        UI::WindowsAndMessaging::*,
-    };
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
     let (tx, rx) = std::sync::mpsc::channel();
     // The desktop answers messages of its own while the test waits.
     std::thread::spawn(move || {
@@ -910,17 +907,15 @@ fn attach_to_raised_desktop(wallpaper: i64) {
     add_style(window, GWL_STYLE, WS_CHILD.0 as isize).unwrap();
     set_transparency(window, 255).unwrap();
     set_parent(window, Some(desktop)).unwrap();
-    let mut rect = RECT::default();
     // SAFETY: moves the test player's own window inside the test's own desktop window.
     unsafe {
-        GetClientRect(window, &mut rect).unwrap();
         SetWindowPos(
             window,
             None,
             0,
             0,
-            rect.right,
-            rect.bottom,
+            320,
+            240,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
         .unwrap();
@@ -947,6 +942,33 @@ fn paused_page_leaves_its_last_picture_on_the_raised_desktop() {
     );
     wait_for_colours(window, "resumed", [0x102030; 4]);
     assert_eq!(player.eval("a", "resizes"), json!(0));
+}
+
+/// DESK-05: on the raised desktop a window whose size never changed costs the compositor more, so
+/// attaching changes the window's size. The page has its final size from the start.
+#[test]
+fn attaching_changes_the_size_of_the_window_but_not_of_the_page() {
+    let mut player = Player::new();
+    let page = player.file(
+        "index.html",
+        "<!doctype html><script>window.sizes=[innerHeight*devicePixelRatio];onresize=()=>sizes.push(innerHeight*devicePixelRatio)</script>",
+    );
+    let window = player.create("a", &page, json!({"show":false}));
+    let height = || {
+        let mut rect = Default::default();
+        // SAFETY: a read-only query of a window of the player this test started.
+        unsafe { GetWindowRect(HWND(window as _), &mut rect).unwrap() };
+        rect.bottom - rect.top
+    };
+    assert_ne!(height(), 240);
+    attach_to_raised_desktop(window);
+    assert_eq!(height(), 240);
+    player.wait_page("a", "document.visibilityState==='visible'");
+    std::thread::sleep(Duration::from_millis(500));
+    let sizes = player.eval("a", "sizes");
+    let sizes = sizes.as_array().unwrap();
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    assert!((sizes[0].as_f64().unwrap() - 240.).abs() < 3., "{sizes:?}");
 }
 
 const MOTION: &str = r#"<!doctype html><audio id="sound" src="silent.wav" autoplay loop></audio><script>

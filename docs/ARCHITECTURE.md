@@ -148,6 +148,9 @@ it through `lively_desktop::contract`.
   desktop, wallpapers are children of a WorkerW. On the raised desktop (Windows 11
   24H2) they are layered children of Progman, below the icons. The style
   `WS_EX_NOREDIRECTIONBITMAP` on Progman tells the two apart.
+- On the raised desktop a player's window must change its size when it is attached. If it already
+  has the size of the display, the compositor needs about 1.5 times as much for each frame. The web
+  player's window is therefore one pixel taller than its page until then.
 - When WorkerW disappears, the raised desktop reattaches the windows. The classic
   one closes the wallpapers, rebuilds the layer and restores them. The event hook
   is installed again after each rebuild.

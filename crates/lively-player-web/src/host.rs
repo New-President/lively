@@ -543,6 +543,10 @@ impl Player {
     fn create_window(args: &StartArgs) -> Result<(Window, i32, i32)> {
         args.validate()?;
         let (w, h) = args.size()?;
+        // On the raised desktop of Windows 11 24H2 and later an attached window whose size never
+        // changed costs the compositor about half as much again for each frame. So this one is a
+        // little taller than its page until the core attaches it. The page does not hear of that.
+        let spare = i32::from(!args.show);
         // SAFETY: creates a nonactivating top-level window on the initialized UI thread.
         let window = Window(unsafe {
             CreateWindowExW(
@@ -553,7 +557,7 @@ impl Player {
                 -9999,
                 0,
                 w,
-                h,
+                h + spare,
                 None,
                 None,
                 None,
@@ -639,20 +643,17 @@ impl Player {
         let controller = rx.recv()??;
         Self::from_controller(args, window, w, h, controller, id)
     }
-    /// Wait until the browser has given the still empty page the size of the window. The size
+    /// Wait until the browser has given the still empty page the size it was asked for. The size
     /// arrives on its own time, and a local page can be faster on a busy computer. It would then
     /// start at the size of a browser window, and many wallpapers measure themselves only once.
     /// Scaled sizes are rounded more than once, so they may be a little off.
     fn wait_for_size(&self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut rect = RECT::default();
+        let (width, height) = self.args.size()?;
+        let sized = format!(
+            "Math.abs(innerWidth-{width}/devicePixelRatio)<3&&Math.abs(innerHeight-{height}/devicePixelRatio)<3"
+        );
         loop {
-            // SAFETY: this window lives on the current thread; rect is writable.
-            unsafe { GetClientRect(self.window.0, &mut rect)? };
-            let sized = format!(
-                "Math.abs(innerWidth-{}/devicePixelRatio)<3&&Math.abs(innerHeight-{}/devicePixelRatio)<3",
-                rect.right, rect.bottom
-            );
             if eval(&self.web, &sized)? == "true" || Instant::now() > deadline {
                 return Ok(());
             }
@@ -1895,8 +1896,8 @@ impl Mirror {
         let dwm_enabled = unsafe { DwmIsCompositionEnabled() }?.as_bool();
         anyhow::ensure!(dwm_enabled, "DWM composition is disabled");
         let mut src_rect = RECT::default();
-        // SAFETY: GetClientRect queries the owned source HWND on the UI thread.
-        let src_size = if unsafe { GetClientRect(source.window.0, &mut src_rect) }.is_ok()
+        // SAFETY: asks the source's controller on its own thread; src_rect is writable.
+        let src_size = if unsafe { source.controller.Bounds(&mut src_rect) }.is_ok()
             && src_rect.right > src_rect.left
             && src_rect.bottom > src_rect.top
         {
