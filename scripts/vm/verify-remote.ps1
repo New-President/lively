@@ -143,7 +143,8 @@ function Confirm-Playback {
         if ($Core.HasExited -or $Player.HasExited) { throw "$Phase lost the original Lively or player process" }
         $before = Test-SessionState (Get-SessionState) $Remote
         $frame = $null
-        try { $frame = Get-Frame; Start-Sleep -Milliseconds 500; $stands = $frame -eq (Get-Frame); $last = "stands still: $stands" } catch { $frame = $null; $last = $_.Exception.Message }
+        # The clip changes its colour once a second.
+        try { $frame = Get-Frame; Start-Sleep -Milliseconds 1100; $stands = $frame -eq (Get-Frame); $last = "stands still: $stands" } catch { $frame = $null; $last = $_.Exception.Message }
         $session = Get-SessionState
         $last = "$(Format-SessionState $session), $last"
         if ($before -and $frame -and (Test-SessionState $session $Remote) -and $stands -eq $Paused) {
