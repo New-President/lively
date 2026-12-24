@@ -259,10 +259,15 @@ try {
                 Stop-Lively
                 Set-Taskbar $edge[1]
                 $null = Start-Lively
+                # The icons move until Explorer has put all of them there.
+                $script:IconAt = ''
                 $icon = Wait-Cond "Lively's icon with the taskbar at the $($edge[0])" {
                     $bar = [Desk]::RectOf([Guest]::FindWindowW('Shell_TrayWnd', $null)); $r = [Desk]::IconRect((Get-Shell), 1)
-                    if ($r.Right -gt $r.Left -and $r.Left -ge $bar.Left -and $r.Right -le $bar.Right -and $r.Top -ge $bar.Top -and $r.Bottom -le $bar.Bottom) { $r }
-                } -Seconds 20 -PollMs 500
+                    if ($r.Right -gt $r.Left -and $r.Left -ge $bar.Left -and $r.Right -le $bar.Right -and $r.Top -ge $bar.Top -and $r.Bottom -le $bar.Bottom) {
+                        $last = $script:IconAt; $script:IconAt = "$r"
+                        if ($last -eq "$r") { $r }
+                    }
+                } -Seconds 30 -PollMs 1000
                 $x = [int](($icon.Left + $icon.Right) / 2); $y = [int](($icon.Top + $icon.Bottom) / 2)
                 [Guest]::RightClickAt($x, $y)
                 $null = Wait-Menu

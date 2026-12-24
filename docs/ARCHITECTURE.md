@@ -188,7 +188,8 @@ Lively's own player (`src/native/`):
 - **Reading:** `lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) reads
   the file and decodes on the graphics card if that knows the format. Without the DLL, Windows'
   own decoders do it. If the card has no decoders at all, as in a virtual machine, or a decoder
-  refuses the card, pictures are decoded in memory and drawn by the shader. With
+  refuses the card, pictures are decoded in memory and drawn by the shader. A card below DirectX
+  level 10 is not used at all; Windows then draws on the processor. With
   `LIVELY_PLAYER_GRAPHICS=software` the player leaves the graphics card alone; the tests use that
   as such a card.
 - **Picture:** one thread decodes a picture, sleeps until it is due and copies it into a swap

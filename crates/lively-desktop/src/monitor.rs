@@ -149,6 +149,15 @@ impl PlaybackMonitor {
             _ => None,
         }
     }
+    /// Whether `watched` still names the window in front. Windows reports a window that another
+    /// program brings to the front before that window's own program has made it active. Until
+    /// then there is none in front, and Windows does not report again when there is.
+    pub fn is_settled(settings: &SettingsModel, watched: Watched) -> bool {
+        settings.process_monitor_algorithm != ProcessMonitorAlgorithm::foreground
+            // SAFETY: Read-only query; no handle ownership is transferred.
+            || (!unsafe { GetForegroundWindow() }.is_invalid()
+                && Self::watched(settings) == Some(watched))
+    }
     pub fn tick(
         &mut self,
         settings: &SettingsModel,

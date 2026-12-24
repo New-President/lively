@@ -21,7 +21,10 @@ use crate::window::{Event, HostWindow, VideoEvent};
 use crate::wmf::{common, console, report_load_error, scaler_of};
 use crate::{ipc, launch, picture, window};
 use ::windows::Win32::Foundation::{E_POINTER, HMODULE, HWND};
-use ::windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use ::windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_11_0,
+};
 use ::windows::Win32::Graphics::Direct3D11::*;
 use ::windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 use ::windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
@@ -67,6 +70,12 @@ fn device(video: bool) -> Result<ID3D11Device> {
         (D3D_DRIVER_TYPE_HARDWARE, quiet),
         (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0)),
     ];
+    // What the shader for the pictures needs. VMware's card in Windows 10 has only 9.3.
+    let levels = [
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    ];
     // To test and to rule out a graphics driver.
     let video = video && std::env::var_os("LIVELY_PLAYER_GRAPHICS").is_none_or(|v| v != "software");
     let mut last = Error::empty();
@@ -82,7 +91,7 @@ fn device(video: bool) -> Result<ID3D11Device> {
                 driver,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags,
-                None,
+                Some(&levels),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
                 None,
@@ -746,5 +755,14 @@ mod tests {
     #[test]
     fn the_software_device_has_no_decoders() {
         assert!(device(false).unwrap().cast::<ID3D11VideoDevice>().is_err());
+    }
+
+    #[test]
+    fn every_device_can_run_the_shader() {
+        for video in [false, true] {
+            // SAFETY: a live device.
+            let level = unsafe { device(video).unwrap().GetFeatureLevel() };
+            assert!(level.0 >= D3D_FEATURE_LEVEL_10_0.0, "{level:?}");
+        }
     }
 }

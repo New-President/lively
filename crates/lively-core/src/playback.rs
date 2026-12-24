@@ -16,6 +16,8 @@ const WINDOW_CHANGED: u32 = WM_APP + 5;
 /// While nothing happens the rules are still looked at this often, in case Windows kept a
 /// change to itself.
 const QUIET_MS: u32 = 10_000;
+/// How often the rules are looked at soon again while no window is in front yet.
+const MOST_UNSETTLED: u32 = 10;
 
 /// What the evaluation timer is set to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +72,8 @@ pub struct Playback {
     timer: Option<Timer>,
     evaluated: Option<Instant>,
     watch: Option<WindowWatch>,
+    /// How often no window in front has been found since the last change.
+    unsettled: u32,
     deferrer: Deferrer,
     _session: SessionNotifications,
     _power: Option<PowerNotifications>,
@@ -97,6 +101,7 @@ impl Playback {
             timer: None,
             evaluated: None,
             watch: None,
+            unsettled: 0,
             deferrer: Deferrer::default(),
             _session: session,
             _power: power,
@@ -150,6 +155,9 @@ impl Playback {
         }
         if timer != Some(Timer::Quiet) {
             self.watch = None;
+        }
+        if timer == Some(Timer::Soon) {
+            self.unsettled = 0;
         }
         // SAFETY: timer is owned by this main-thread guard and targets the live message window.
         unsafe {
@@ -233,8 +241,9 @@ impl Playback {
     ) -> anyhow::Result<()> {
         // Listen first, so that nothing is missed while looking.
         self.watch = None;
+        let watched = PlaybackMonitor::watched(settings);
         if self.timer.is_some() {
-            self.watch = PlaybackMonitor::watched(settings).and_then(|watched| {
+            self.watch = watched.and_then(|watched| {
                 WindowWatch::register(self.window, WINDOW_CHANGED, watched)
                     .inspect_err(|error| tracing::debug!(%error, "cannot follow the windows"))
                     .ok()
@@ -267,7 +276,15 @@ impl Playback {
             };
             wallpapers.message(monitor, "", message)?;
         }
-        Ok(())
+        self.settle(watched.is_none_or(|watched| PlaybackMonitor::is_settled(settings, watched)))
+    }
+    /// Look again soon, for some time, if the window in front is not known yet.
+    fn settle(&mut self, settled: bool) -> anyhow::Result<()> {
+        if settled || self.timer != Some(Timer::Quiet) || self.unsettled == MOST_UNSETTLED {
+            return Ok(());
+        }
+        self.unsettled += 1;
+        self.set_timer(Some(Timer::Always))
     }
 }
 
@@ -627,7 +644,10 @@ mod tests {
         playback.reconcile(true, false, true).unwrap();
         assert_eq!(playback.timer, Some(Timer::Soon));
         next_tick();
-        playback.tick(&settings, &mut wallpapers).unwrap();
+        // A test computer can have no window in front.
+        for _ in 0..=MOST_UNSETTLED {
+            playback.tick(&settings, &mut wallpapers).unwrap();
+        }
         playback.reconcile(true, false, false).unwrap();
         assert_eq!(playback.timer, Some(Timer::Quiet));
         assert!(playback.watch.is_some());
@@ -651,5 +671,28 @@ mod tests {
             next_tick() - looked >= Duration::from_millis(200) - CLOCK,
             "never more often"
         );
+    }
+
+    // PAUSE-01: Windows tells of a new window before its program has made it active.
+    #[test]
+    fn a_window_that_is_not_active_yet_is_looked_for_again() {
+        let window = MessageWindow::create(false).unwrap();
+        let settings = SettingsModel::default();
+        let mut playback = Playback::new(window.handle(), &settings).unwrap();
+        for _ in 0..2 {
+            playback.set_timer(Some(Timer::Soon)).unwrap();
+            for _ in 0..MOST_UNSETTLED {
+                playback.set_timer(Some(Timer::Quiet)).unwrap();
+                playback.settle(false).unwrap();
+                assert_eq!(playback.timer, Some(Timer::Always));
+            }
+            playback.set_timer(Some(Timer::Quiet)).unwrap();
+            playback.settle(false).unwrap();
+            assert_eq!(playback.timer, Some(Timer::Quiet), "not for ever");
+        }
+        playback.set_timer(Some(Timer::Soon)).unwrap();
+        playback.set_timer(Some(Timer::Quiet)).unwrap();
+        playback.settle(true).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Quiet));
     }
 }
