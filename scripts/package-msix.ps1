@@ -49,7 +49,7 @@ if ($Plan) {
         Publisher = $identity.Publisher
         Version = $identity.Version
         Application = 'Build\Lively.exe'
-        PackageRootFiles = $rootFiles + @('resources\', 'Assets\')
+        PackageRootFiles = $rootFiles + @('Assets\')
         Pfx = $PfxPath
     }
     return
@@ -61,7 +61,7 @@ if ($stage.profile -ne 'release' -or $stage.identity -ne 'Upstream') {
     throw 'Stage a release with package.ps1 -Identity Upstream.'
 }
 $required = $rootFiles + @('Lively.exe', 'Lively.Player.Web.exe', 'Lively.Player.Media.exe', 'Lively.Watchdog.exe', 'Livelycu.exe',
-    'resources\en-US.json', 'lively-ffmpeg.dll')
+    'lively-ffmpeg.dll')
 foreach ($file in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDirectory $file) -PathType Leaf)) {
         throw "Staged file is missing: $file"
@@ -90,7 +90,7 @@ $files = @(foreach ($file in Get-ChildItem -LiteralPath $PackageDirectory -File 
     $relative = [IO.Path]::GetRelativePath($PackageDirectory, $file.FullName)
     # The flat stage inventory no longer describes the remapped MSIX. MakeAppx writes its block map.
     if ($relative -eq 'package.json') { continue }
-    $atRoot = $relative -in $rootFiles -or $relative.StartsWith('resources\', [StringComparison]::OrdinalIgnoreCase)
+    $atRoot = $relative -in $rootFiles
     if ($atRoot -or $relative -match "^$vcCrtPattern$") {
         [pscustomobject]@{ Source = $file.FullName; Destination = $relative }
     }

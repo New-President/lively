@@ -1,0 +1,20 @@
+# Stands in for resvg 0.49, which Slint always brings along; see README.md.
+[package]
+name = "resvg"
+version = "0.49.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Draws the simple SVG icons of Lively and Slint"
+publish = false
+
+[features]
+# Slint asks for these. Nothing here needs them.
+text = []
+raster-images = []
+svgz = []
+
+[dependencies]
+# Draws the glyphs already.
+zeno = { version = "0.3.3", default-features = false, features = ["eval", "std"] }
+
+[workspace]

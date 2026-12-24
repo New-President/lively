@@ -152,10 +152,9 @@ impl PlaybackMonitor {
     /// Whether the last pass saw the window in front as it will stay. A window can come to the
     /// front before its program has shown it or given it a title. Until then it does not count,
     /// and Windows does not report when it does.
-    pub fn is_settled(&self, settings: &SettingsModel, watched: Watched) -> bool {
-        settings.process_monitor_algorithm != ProcessMonitorAlgorithm::foreground
-            || ((self.state.foreground_valid || self.state.foreground_desktop)
-                && Self::watched(settings) == Some(watched))
+    pub fn is_ready(&self, settings: &SettingsModel, watched: Watched) -> bool {
+        (self.state.foreground_valid || self.state.foreground_desktop)
+            && Self::watched(settings) == Some(watched)
     }
     pub fn tick(
         &mut self,

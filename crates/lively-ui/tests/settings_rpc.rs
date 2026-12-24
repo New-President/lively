@@ -355,8 +355,7 @@ fn invalid_saved_language_keeps_the_texts_in_use() {
     assert_eq!(title(&rig.bundle(Command::SettingsUi)), "General");
     // Back to a supported language.
     rig.core().settings.language = "fr-FR".into();
-    let french =
-        lively_ui::Resources::load(&lively_ui::resource_directory().unwrap(), "fr-FR").unwrap();
+    let french = lively_ui::Resources::load("fr-FR").unwrap();
     assert_eq!(
         title(&rig.bundle(Command::SettingsUi)),
         french.get("TitleGeneral")
@@ -365,11 +364,9 @@ fn invalid_saved_language_keeps_the_texts_in_use() {
     // Before any language was applied, a malformed code leaves the system's language.
     let fresh = Rig::new(|settings| settings.language = Some("not a culture".into()));
     let preferred = lively_ui::localization::preferred_ui_languages().unwrap();
-    let system = lively_ui::Resources::load(
-        &lively_ui::resource_directory().unwrap(),
-        &lively_ui::localization::resolve_culture("", &preferred),
-    )
-    .unwrap();
+    let system =
+        lively_ui::Resources::load(&lively_ui::localization::resolve_culture("", &preferred))
+            .unwrap();
     assert_eq!(
         title(&fresh.bundle(Command::SettingsUi)),
         system.get("TitleGeneral")

@@ -33,8 +33,10 @@ class Packaging(unittest.TestCase):
   for path in ['plugins/mpv/mpv.exe','plugins/mpv/download.json']:
    self.assertIn(path,download);self.assertIn(path,script)
   self.assertIn('lively-ffmpeg.dll',(ROOT/'crates/lively-player-media/src/native/foreign.rs').read_text())
-  source=json.loads((ROOT/'installer/mpv-download.json').read_text())
-  self.assertTrue(source['url'].startswith('https://'));self.assertRegex(source['sha256'],'^[0-9a-f]{64}$');self.assertGreater(source['size'],0)
+  mpv=json.loads((ROOT/'installer/mpv-download.json').read_text())
+  for source in [mpv,mpv['runtime']]:
+   self.assertTrue(source['url'].startswith('https://'));self.assertRegex(source['sha256'],'^[0-9a-f]{64}$');self.assertGreater(source['size'],0)
+  self.assertEqual([Path(f).name for f in mpv['runtime']['files']],['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'])
   self.assertIn('shipped.join("libvlc.dll").is_file()',factory)
   self.assertIn('Lively.Player.Media.exe',(ROOT/'crates/lively-player-media/src/launch.rs').read_text())
   self.assertIn("Name = 'Lively.Player.Media.exe'",script)
@@ -57,7 +59,7 @@ class Packaging(unittest.TestCase):
    before=(out/'package.json').read_bytes();r=self.invoke(*args)
    self.assertNotEqual(r.returncode,0);self.assertIn('Output already exists',r.stderr);self.assertEqual(before,(out/'package.json').read_bytes())
    r=self.invoke('-TargetDirectory',target,'-OutputDirectory',t/'release')
-   self.assertNotEqual(r.returncode,0);self.assertIn('release',r.stderr);self.assertIn('plugins/mpv/mpv.exe',r.stderr);self.assertIn('lively-ffmpeg.dll',r.stderr);self.assertFalse((t/'release').exists())
+   self.assertNotEqual(r.returncode,0);self.assertIn('release',r.stderr);self.assertIn('lively-ffmpeg.dll',r.stderr);self.assertFalse((t/'release').exists())
  def test_identity_marker_in_packages(self):
   src=identity_source()
   self.assertIn('pub const MARKER_FILE: &str = "Lively.identity";',src)
@@ -106,15 +108,20 @@ class Packaging(unittest.TestCase):
     key=lambda p:tuple(map(int,p.parent.parent.name.split('.'))))
    # The 140_1 DLL imports msvcp140.dll, which in turn imports vcruntime140_1.dll.
    shutil.copyfile(redist/'msvcp140_1.dll',runtime/'plugins/mpv/mpv.exe')
+   # A plain Cargo build carries the paths of the downloaded crates.
+   with open(target/'release/Livelycu.exe','ab') as f:f.write(str(Path.home()/'.cargo').encode())
+   # The app fetches mpv, and what it needs from Microsoft.
    r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
+   warnings=[l for l in r.stdout.splitlines() if 'WARNING' in l];self.assertEqual(len(warnings),1,r.stdout);self.assertIn('Livelycu.exe',warnings[0])
+   self.assertEqual([p.name for p in (t/'out/plugins/mpv').iterdir()],['download.json'])
+   self.assertEqual((t/'out/plugins/mpv/download.json').read_bytes(),(ROOT/'installer/mpv-download.json').read_bytes())
+   args=['-IncludeMpv',*args[:-1],t/'offline'];r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
    for n in ['bundle/wallpapers/1.zip','bundle/themes/1.zip']:self.assertEqual((t/'out'/n).read_bytes(),b'z')
    for n in ['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll']:
-    self.assertEqual((t/'out/plugins/mpv'/n).read_bytes(),(redist/n).read_bytes())
-    self.assertFalse((t/'out'/n).exists())
-   self.assertFalse((t/'out/plugins/mpv/msvcp140_1.dll').exists())
-   # mpv itself is fetched by the app; what it needs from Microsoft is there.
-   self.assertFalse((t/'out/plugins/mpv/mpv.exe').exists())
-   self.assertEqual((t/'out/plugins/mpv/download.json').read_bytes(),(ROOT/'installer/mpv-download.json').read_bytes())
+    self.assertEqual((t/'offline/plugins/mpv'/n).read_bytes(),(redist/n).read_bytes())
+    self.assertFalse((t/'offline'/n).exists())
+   self.assertFalse((t/'offline/plugins/mpv/msvcp140_1.dll').exists())
+   self.assertTrue((t/'offline/plugins/mpv/mpv.exe').is_file())
    self.assertTrue((t/'out/lively-ffmpeg.dll').is_file())
    self.assertFalse((t/'out/plugins/vlc/vcruntime140.dll').exists())
    self.assertTrue(json.loads((t/'out/package.json').read_text(encoding='utf-8-sig'))['appLocalCrt'])
@@ -380,7 +387,9 @@ class Installer(unittest.TestCase):
   self.assertIn('Uninstall\\{appId}}}_is1',stub)
  def test_third_party_lists_every_locked_crate(self):
   lock=tomllib.loads((ROOT/'Cargo.lock').read_text(encoding='utf-8'))
-  locked={f"{p['name']} {p['version']}" for p in lock['package'] if p.get('source')}
+  # A changed copy in third_party still has its authors and their licence.
+  copied=lambda name:(ROOT/'third_party'/name/'LICENSE').is_file()
+  locked={f"{p['name']} {p['version']}" for p in lock['package'] if p.get('source') or copied(p['name'])}
   table=(ROOT/'installer/THIRD_PARTY.md').read_text(encoding='utf-8').split('## Locked Rust dependency candidates')[1]
   listed=set(re.findall(r'^\| ([A-Za-z0-9_-]+ [0-9][^ |]*) \|',table,re.M))
   self.assertEqual(sorted(locked-listed),[],'not listed');self.assertEqual(sorted(listed-locked),[],'no longer locked')

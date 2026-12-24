@@ -224,3 +224,50 @@ fn an_existing_folder_is_left_alone() {
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(out.join("keep.txt")).unwrap(), "mine");
 }
+
+/// A grey TIFF file with one JPEG strip, as scanners write them.
+fn tiff_with_jpeg(jpeg: &[u8], width: u32, height: u32) -> Vec<u8> {
+    const LONG: u16 = 4;
+    let entries = [
+        (256_u16, width),
+        (257, height),
+        (258, 8), // bits
+        (259, 7), // JPEG
+        (262, 1), // black is zero
+        (273, 8 + 2 + 9 * 12 + 4),
+        (277, 1),
+        (278, height),
+        (279, jpeg.len() as u32),
+    ];
+    let mut file = b"II*\0\x08\0\0\0".to_vec();
+    file.extend((entries.len() as u16).to_le_bytes());
+    for (tag, value) in entries {
+        file.extend(tag.to_le_bytes());
+        file.extend(LONG.to_le_bytes());
+        file.extend(1_u32.to_le_bytes());
+        file.extend(value.to_le_bytes());
+    }
+    file.extend([0; 4]);
+    file.extend(jpeg);
+    file
+}
+
+#[test]
+fn reads_jpeg_files_and_jpeg_inside_tiff_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (jpeg, tiff) = (dir.path().join("photo.jpg"), dir.path().join("photo.tif"));
+    let ramp = image::GrayImage::from_fn(48, 32, |x, y| image::Luma([(x * 4 + y) as u8]));
+    ramp.save(&jpeg).unwrap();
+    let data = fs::read(&jpeg).unwrap();
+    fs::write(&tiff, tiff_with_jpeg(&data, 48, 32)).unwrap();
+    let read = |path: &Path| {
+        let read = lively_ml::read_picture(path, image::Limits::no_limits());
+        read.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .0
+            .into_luma8()
+    };
+    let picture = read(&jpeg);
+    let close = |(a, b): (&u8, &u8)| a.abs_diff(*b) < 12;
+    assert!(picture.iter().zip(ramp.iter()).all(close));
+    assert_eq!(read(&tiff), picture);
+}

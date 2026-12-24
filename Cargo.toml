@@ -28,7 +28,8 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tracing = "0.1"
-clap = { version = "4", features = ["derive"] }
+# Without colours and "did you mean", which upstream's command line has not either.
+clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 tokio = { version = "1", default-features = false }
 tonic = { version = "0.14", default-features = false }
 prost = "0.14"
@@ -37,6 +38,14 @@ tempfile = "3"
 # It must match the version webview2-com uses. Crates add their own features.
 windows = "0.62"
 webview2-com = "0.39.1"
+
+[patch.crates-io]
+# Slint's text library, with the same word lists in half the size
+icu_segmenter = { path = "third_party/icu_segmenter" }
+# Draws the icons, without the rest of SVG that Slint would bring
+resvg = { path = "third_party/resvg" }
+# Shares the JPEG decoder with `image`
+tiff = { path = "third_party/tiff" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

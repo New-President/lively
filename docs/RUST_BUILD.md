@@ -26,6 +26,8 @@ cargo build --workspace --locked
 pwsh -File scripts/build-release.ps1
 ```
 
+The script also shortens the source paths in the programs. Plain Cargo works too, but then they contain the path of your user folder; `package.ps1` warns about it.
+
 Optional build-time settings for release builds:
 
 - Set `LIVELY_UPDATE_REPO` (and optionally `LIVELY_UPDATE_REPO_BETA`) to `owner/repo` before the release build if you want the updater to check a fork's GitHub Releases. Without these variables, the updater makes no network requests.
@@ -33,14 +35,14 @@ Optional build-time settings for release builds:
 
 ## Stage a package
 
-`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies UI locale files from `crates/lively-ui/resources` to `resources/` (which must stay beside `Lively.UI.exe`), copies `LICENSE`, `installer/THIRD_PARTY.md`, `docs/RUST_BUILD.md`, and `docs/REWRITE_STATUS.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
+`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies `LICENSE`, `installer/THIRD_PARTY.md`, `docs/RUST_BUILD.md`, and `docs/REWRITE_STATUS.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
 
 ### Runtime directory layout
 
 Release staging (`-Profile release`) requires `-RuntimeDirectory` containing only allowed top-level entries (`plugins`, `libvlc`, `THIRD_PARTY_NOTICES.txt`, `bundle`, `licenses`, `lively-ffmpeg.dll`):
 
 - `lively-ffmpeg.dll` and its `licenses`, from the workflow `FFmpeg for the video player` or `scripts/ffmpeg/build.sh`
-- `plugins/mpv/mpv.exe` from the release that `installer/mpv-download.json` names. It is not packaged: the app downloads it when a wallpaper needs it. Staging reads which Microsoft DLLs it imports. `-IncludeMpv` packages it for use offline.
+- If `-IncludeMpv` is passed: `plugins/mpv/mpv.exe` from the release that `installer/mpv-download.json` names, for use offline. Without it, the app downloads mpv and the Microsoft DLLs that mpv imports when a wallpaper needs them. For another release of mpv, check with `dumpbin /dependents` that the list names all of them.
 - `THIRD_PARTY_NOTICES.txt`
 - `bundle/themes/` (upstream theme archives)
 - `bundle/wallpapers/` (`0.zip` and `download.json`)
@@ -54,7 +56,7 @@ python scripts/build-wallpaper-packs.py '<upstream-wallpapers-dir>' '<packs-outp
 
 Copy `<packs-output-dir>\bundle\0.zip` and `download.json` into `<runtime-dir>\bundle\wallpapers\`, and host `<packs-output-dir>\packs\*.zip` at `<download-base-url>`.
 
-During release staging, `installer/AppLocalCrt.ps1` scans every `.exe`, `.dll`, and `.scr` in the package with `dumpbin.exe` and copies any required MSVC x64 CRT DLLs (for native payloads such as `mpv`) into the package app-locally.
+During release staging, `installer/AppLocalCrt.ps1` scans every `.exe`, `.dll`, and `.scr` in the package with `dumpbin.exe` and copies any required MSVC x64 CRT DLLs into the package app-locally. Lively's own programs need none; `mpv.exe` does.
 
 ### Staging commands
 

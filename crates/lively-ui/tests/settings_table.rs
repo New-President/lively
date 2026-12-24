@@ -12,7 +12,7 @@ use lively_ui::settings_controls::{
 use serde_json::{Value, json};
 
 fn english() -> Resources {
-    Resources::load(&lively_ui::resource_directory().unwrap(), "en-US").unwrap()
+    Resources::load("en-US").unwrap()
 }
 
 fn machine() -> Context {

@@ -286,7 +286,7 @@ impl Playback {
         });
         self.settle(watched.is_none_or(|watched| {
             settings.process_monitor_algorithm != ProcessMonitorAlgorithm::foreground
-                || (arrived && self.monitor.is_settled(settings, watched))
+                || (arrived && self.monitor.is_ready(settings, watched))
         }))
     }
     /// Whether the last window that was reported to come to the front is there.

@@ -1,6 +1,33 @@
 //! Resource loading is dispatched on the existing worker, including OS language lookup.
 use crate::{Resources, UiError};
 use lively_common::localization::LANGUAGES;
+use std::{collections::BTreeMap, io::Read};
+
+/// Every language of `resources`, as `build.rs` packed it.
+static PACKED: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/languages.rs"));
+
+/// The texts of a language by their upstream names.
+pub(crate) fn texts(culture: &str) -> Result<Option<BTreeMap<String, String>>, UiError> {
+    let unpack = |packed: &[u8]| {
+        let mut texts = String::new();
+        flate2::read::DeflateDecoder::new(packed)
+            .read_to_string(&mut texts)
+            .map_err(|e| UiError(e.to_string()))?;
+        Ok::<_, UiError>(texts)
+    };
+    let Some((_, packed)) = PACKED
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(culture))
+    else {
+        return Ok(None);
+    };
+    let keys = unpack(include_bytes!(concat!(env!("OUT_DIR"), "/keys")))?;
+    let texts = unpack(packed)?;
+    let texts = keys.split('\0').zip(texts.split('\0'));
+    Ok(Some(
+        texts.map(|(key, text)| (key.into(), text.into())).collect(),
+    ))
+}
 
 pub fn is_valid_culture_tag(language: &str) -> bool {
     !language.is_empty()
@@ -26,7 +53,6 @@ pub fn resolve_culture(language: &str, preferred: &[String]) -> String {
 /// Invalid culture tags such as `"not a culture"` are ignored (`L10N-06`).
 pub fn set_culture_with_preferred(
     resources: &mut Resources,
-    directory: &std::path::Path,
     language: &str,
     preferred: &[String],
 ) -> Result<bool, UiError> {
@@ -34,7 +60,7 @@ pub fn set_culture_with_preferred(
         return Ok(false);
     }
     let culture = resolve_culture(language, preferred);
-    *resources = Resources::load(directory, &culture)?;
+    *resources = Resources::load(&culture)?;
     Ok(true)
 }
 
@@ -71,7 +97,7 @@ pub fn metadata_culture(language: &str) -> String {
 
 pub fn load(language: &str) -> Result<Resources, UiError> {
     let culture = resolve_culture(language, &preferred_ui_languages()?);
-    Resources::load(&crate::resource_directory()?, &culture)
+    Resources::load(&culture)
 }
 
 #[cfg(windows)]

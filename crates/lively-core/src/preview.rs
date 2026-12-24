@@ -828,7 +828,11 @@ fn finalize(
     let thumb = package.folder.join(&thumb_name);
     // Decode first so an empty/truncated player receipt cannot be published as success.
     let image = captured(&package.stage.0.join("capture-0.jpg"))?;
-    image.save_with_format(&thumb, image::ImageFormat::Jpeg)?;
+    // `image.save` would bring the encoders of every format along.
+    let mut file = std::io::BufWriter::new(fs::File::create(&thumb)?);
+    image.write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut file))?;
+    // Closed here: Windows moves no folder with an open file.
+    file.into_inner().map_err(|error| error.into_error())?;
     package.info.thumbnail = Some(thumb_name);
     package.info.preview = None;
     if gif {
@@ -847,11 +851,13 @@ fn finalize(
             check(cancel)?;
             let frame = captured(&package.stage.0.join(format!("capture-{index}.jpg")))?;
             // Upstream records its own preview window, which is about this wide.
-            let rgba = if frame.width() > GIF_WIDTH {
-                frame.thumbnail(GIF_WIDTH, u32::MAX).to_rgba8()
-            } else {
-                frame.to_rgba8()
-            };
+            let mut rgba = frame.into_rgba8();
+            let (width, height) = rgba.dimensions();
+            if width > GIF_WIDTH {
+                let height = f64::from(height) * f64::from(GIF_WIDTH) / f64::from(width);
+                let height = height.round().max(1.0) as u32;
+                rgba = image::imageops::thumbnail(&rgba, GIF_WIDTH, height);
+            }
             encoder.encode_frame(image::Frame::from_parts(
                 rgba,
                 0,

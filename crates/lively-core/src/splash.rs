@@ -159,13 +159,13 @@ fn animate(
 
 /// Upstream's `splash.png` stretched over the window, with round corners.
 fn picture(size: usize, scale: f32) -> anyhow::Result<Vec<u32>> {
-    let picture = image::load_from_memory(include_bytes!("../resources/splash.jpg"))?
-        .resize_exact(
-            size as u32,
-            size as u32,
-            image::imageops::FilterType::Triangle,
-        )
-        .into_rgb8();
+    let picture = image::load_from_memory(include_bytes!("../resources/splash.jpg"))?.into_rgb8();
+    let picture = image::imageops::resize(
+        &picture,
+        size as u32,
+        size as u32,
+        image::imageops::FilterType::Triangle,
+    );
     let radius = RADIUS * scale;
     let edge = size as f32 / 2.0;
     Ok(picture

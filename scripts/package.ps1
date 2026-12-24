@@ -14,9 +14,9 @@ the app use upstream's data folder and Run value. Setup's /DRelease requires tha
 /DSideBySide refuses it. Nothing is migrated or written outside the package.
 VLC is left out by default, as in upstream's releases: the app offers its two VLC players once a
 VLC is in plugins/vlc. -IncludeVlc ships it, with VLC and libVLC sharing that one folder.
-mpv is left out too: the app plays with its own player and fetches mpv from the address in
-installer/mpv-download.json for the few wallpapers that need it. The Microsoft DLLs that mpv
-imports are staged, which is why mpv.exe is an input. -IncludeMpv ships mpv for use offline.
+mpv is left out too: the app plays with its own player and fetches mpv, and the Microsoft DLLs
+that mpv imports, from the addresses in installer/mpv-download.json for the few wallpapers that
+need it. -IncludeMpv ships both for use offline.
 Release staging uses Visual Studio's dumpbin and x64 redistributable files to
 ship app-local MSVC CRT dependencies for the supplied native payload.
 #>
@@ -45,10 +45,6 @@ if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $repo "dist/lively-rs-$Profile-$stamp"
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
-$resources = Join-Path $repo 'crates/lively-ui/resources'
-if ($OutputDirectory.StartsWith($resources + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'The package output cannot be inside the UI resources directory.'
-}
 $binaries = @(
     @{ Crate = 'lively-core'; Source = 'Lively.exe'; Name = 'Lively.exe' }
     @{ Crate = 'lively-ui'; Source = 'lively-ui.exe'; Name = 'Lively.UI.exe' }
@@ -71,8 +67,9 @@ if ($Plan) {
 }
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
-$required = @($files.Source) + @((Join-Path $resources 'en-US.json'), (Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
-$runtimeRequired = @('lively-ffmpeg.dll', 'plugins/mpv/mpv.exe')
+$required = @($files.Source) + @((Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
+$runtimeRequired = @('lively-ffmpeg.dll')
+if ($IncludeMpv) { $runtimeRequired += 'plugins/mpv/mpv.exe' }
 if ($IncludeVlc) { $runtimeRequired += @('plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'libvlc/win-x64/plugins') }
 # The core unpacks the bundled wallpapers and themes from these zip folders on first run.
 $bundleRequired = @('bundle/wallpapers', 'bundle/themes')
@@ -82,7 +79,7 @@ if ($RuntimeDirectory) {
     $required += @($runtimeRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ })
     $required += Join-Path $RuntimeDirectory 'THIRD_PARTY_NOTICES.txt'
     if ($Profile -eq 'release') { $required += @($bundleRequired | ForEach-Object { Join-Path $RuntimeDirectory $_ }) }
-    # Refuse collisions: optional payload may never replace app binaries/resources.
+    # Refuse collisions: optional payload may never replace app binaries.
     foreach ($entry in Get-ChildItem -LiteralPath $RuntimeDirectory -ErrorAction SilentlyContinue) {
         if ($entry.Name -notin @('plugins','libvlc','THIRD_PARTY_NOTICES.txt','bundle','licenses','lively-ffmpeg.dll')) { throw "Unexpected runtime payload entry: $($entry.Name)" }
     }
@@ -109,7 +106,14 @@ if ($IncludeVlc) {
 # Directory.CreateDirectory would silently accept an existing directory; New-Item refuses it.
 $null = New-Item -ItemType Directory -Path $OutputDirectory
 foreach ($file in $files) { Copy-Item -LiteralPath $file.Source -Destination $file.Destination }
-Copy-Item -LiteralPath $resources -Destination (Join-Path $OutputDirectory 'resources') -Recurse
+if ($Profile -eq 'release') {
+    # Rust puts source paths into the programs; those of plain Cargo builds name the user.
+    foreach ($file in $files) {
+        if ([IO.File]::ReadAllText($file.Destination, [Text.Encoding]::Latin1).Contains("$HOME\", 'OrdinalIgnoreCase')) {
+            Write-Warning "$($file.Source) contains the path of your user folder. Build it with scripts/build-release.ps1."
+        }
+    }
+}
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join-Path $OutputDirectory 'RUST_BUILD.md')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')
@@ -156,9 +160,6 @@ if ($Profile -eq 'release') {
             Destination = [IO.Path]::GetRelativePath($OutputDirectory, $_.FullName)
         }
     })
-    if (-not $IncludeMpv) {
-        $payload += [pscustomobject]@{ Source = Join-Path $RuntimeDirectory 'plugins/mpv/mpv.exe'; Destination = 'plugins\mpv\mpv.exe' }
-    }
     foreach ($file in Get-AppLocalCrtFiles $payload) {
         Copy-Item -LiteralPath $file.Source -Destination (Join-Path $OutputDirectory $file.Destination)
     }

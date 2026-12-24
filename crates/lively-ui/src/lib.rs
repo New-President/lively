@@ -639,33 +639,34 @@ pub struct Resources {
     active: BTreeMap<String, String>,
 }
 impl Resources {
-    pub fn load(directory: &Path, culture: &str) -> Result<Self, UiError> {
+    pub fn load(culture: &str) -> Result<Self, UiError> {
         if !culture
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
             return Err(UiError("Invalid culture".into()));
         }
-        let read = |path: &Path| -> Result<_, UiError> {
-            let bytes = std::fs::read(path).map_err(|e| UiError(e.to_string()))?;
-            Ok(serde_json::from_slice(&bytes)?)
+        let english = localization::texts("en-US")?.unwrap_or_default();
+        let active = match culture {
+            "en-US" => BTreeMap::new(),
+            _ => localization::texts(culture)?.unwrap_or_default(),
         };
-        let english = read(&directory.join("en-US.json"))?;
-        let path = directory.join(format!("{culture}.json"));
-        let active = if culture != "en-US" && path.exists() {
-            read(&path)?
-        } else {
-            BTreeMap::new()
-        };
+        Ok(Self::new(culture, english, active))
+    }
+    pub fn new(
+        culture: &str,
+        english: BTreeMap<String, String>,
+        active: BTreeMap<String, String>,
+    ) -> Self {
         let language = culture.split('-').next().unwrap_or_default();
-        Ok(Self {
+        Self {
             right_to_left: matches!(
                 language.to_ascii_lowercase().as_str(),
                 "ar" | "fa" | "he" | "ur"
             ),
             english,
             active,
-        })
+        }
     }
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         self.active
@@ -773,29 +774,6 @@ impl DisplayProperties {
     }
 }
 
-/// Release resources sit beside the executable. Development may use the source tree.
-pub fn resource_directory() -> Result<std::path::PathBuf, UiError> {
-    let directory = std::env::current_exe()
-        .map_err(|e| UiError(e.to_string()))?
-        .parent()
-        .ok_or_else(|| UiError("Executable has no parent directory".into()))?
-        .join("resources");
-    if directory.is_dir() {
-        return Ok(directory);
-    }
-    #[cfg(debug_assertions)]
-    {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
-        if source.is_dir() {
-            return Ok(source);
-        }
-    }
-    Err(UiError(format!(
-        "Missing resource directory: {}",
-        directory.display()
-    )))
-}
-
 /// Compute a stable cache path under `temp\folderDropdown\` keyed by both the wallpaper path and
 /// the source file path so per-display property copies (e.g. `...\1\LivelyProperties.json`) and
 /// identical filenames across wallpapers never collide (`PROP-31`).
@@ -833,6 +811,13 @@ pub fn folder_dropdown_cache_path(
             .join(format!("{wp_label}-{hash:016x}"))
             .join(format!("{name}.png")),
     )
+}
+
+/// `image.save` would bring the encoders of every format along.
+fn save_png(picture: &image::RgbaImage, path: &Path) -> image::ImageResult<()> {
+    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    picture.write_with_encoder(image::codecs::png::PngEncoder::new(&mut file))?;
+    Ok(std::io::Write::flush(&mut file)?)
 }
 
 fn folder_dropdown_sig_path(cache_path: &Path) -> std::path::PathBuf {
@@ -927,7 +912,7 @@ fn folder_entry_preview(
     if let Some(dest) = cache_path
         && let Some(parent) = dest.parent()
         && std::fs::create_dir_all(parent).is_ok()
-        && thumb.to_rgba().save(&dest).is_ok()
+        && save_png(&thumb.to_rgba(), &dest).is_ok()
         && let Some(sig) = source_sig
     {
         let _ = std::fs::write(folder_dropdown_sig_path(&dest), sig);

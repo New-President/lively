@@ -166,36 +166,65 @@ fn settings_and_files_that_need_mpv_get_it() {
     });
 }
 
-/// Offers this file as mpv's release: one answer, or none.
-fn offer_mpv(folder: &Path, zip: &[u8], sha256: &str, answer: bool) -> PathBuf {
+/// An archive and the SHA-256 value it is offered with.
+struct Offer {
+    bytes: Vec<u8>,
+    sha256: String,
+}
+
+impl Offer {
+    fn new(folder: &Path) -> Self {
+        use sha2::Digest;
+        let zip = folder.with_extension("zip");
+        lively_common::archive::create_from_folders(&zip, &[folder.to_owned()]).unwrap();
+        let bytes = std::fs::read(zip).unwrap();
+        let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+        Self { bytes, sha256 }
+    }
+
+    /// Something else than what the list promises.
+    fn wrong(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+            sha256: "0".repeat(64),
+        }
+    }
+}
+
+/// Offers these files as mpv's release and Microsoft's runtime: one answer each, or none.
+fn offer_mpv(folder: &Path, mpv: &Offer, runtime: &Offer, answer: bool) -> PathBuf {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/mpv.zip", listener.local_addr().unwrap());
+    let source = |name: &str, offer: &Offer| {
+        let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+        serde_json::json!({"url": url, "size": offer.bytes.len(), "sha256": offer.sha256})
+    };
+    let mut sources = source("mpv.zip", mpv);
+    sources["runtime"] = source("runtime.vsix", runtime);
+    sources["runtime"]["files"] = serde_json::json!(["x64/runtime.dll"]);
     let list = folder.join("download.json");
-    std::fs::write(
-        &list,
-        serde_json::json!({"url": url, "size": zip.len(), "sha256": sha256}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(&list, sources.to_string()).unwrap();
     if answer {
-        let zip = zip.to_vec();
+        let answers = [mpv.bytes.clone(), runtime.bytes.clone()];
         std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
+            for zip in answers {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    zip.len()
+                )
+                .unwrap();
+                // Late enough that the wallpaper is seen without mpv first.
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = socket.write_all(&zip);
             }
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                zip.len()
-            )
-            .unwrap();
-            // Late enough that the wallpaper is seen without mpv first.
-            std::thread::sleep(Duration::from_secs(3));
-            let _ = socket.write_all(&zip);
         });
     }
     list
@@ -205,7 +234,6 @@ fn offer_mpv(folder: &Path, zip: &[u8], sha256: &str, answer: bool) -> PathBuf {
 #[ignore = "requires the fake_media and fake_mpv examples in a private core"]
 // mpv is not in the package: Lively's player shows the wallpaper until mpv has been fetched, once.
 fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
-    use sha2::Digest;
     let data = Data::new(1, |_| {});
     let (custom, file) = data.wallpaper("custom", VIDEO, "custom.mp4");
     let (subtitled, subtitled_file) = data.wallpaper("subtitled", VIDEO, "subtitles.mp4");
@@ -220,14 +248,15 @@ fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
     let release = data.temp.path().join("release");
     std::fs::create_dir(&release).unwrap();
     std::fs::copy(example("fake_mpv"), release.join("mpv.exe")).unwrap();
+    // Only some files of Microsoft's archive are wanted.
+    let redistributable = data.temp.path().join("redistributable");
+    std::fs::create_dir_all(redistributable.join("x64")).unwrap();
+    for file in ["x64/runtime.dll", "x64/other.dll", "manifest.json"] {
+        std::fs::write(redistributable.join(file), "runtime").unwrap();
+    }
     let offer = data.temp.path().join("offer");
     std::fs::create_dir(&offer).unwrap();
-    // The runtime that the package keeps beside the list goes with it.
-    std::fs::write(offer.join("runtime.dll"), "runtime").unwrap();
-    let zip = data.temp.path().join("mpv.zip");
-    lively_common::archive::create_from_folders(&zip, &[release]).unwrap();
-    let zip = std::fs::read(zip).unwrap();
-    let sum = format!("{:x}", sha2::Sha256::digest(&zip));
+    let (mpv, runtime) = (Offer::new(&release), Offer::new(&redistributable));
     let native = example("fake_media");
     let plugins = data.temp.path().join("plugins");
 
@@ -248,34 +277,36 @@ fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
     };
     lively_ipc::runtime().unwrap().block_on(async {
         // Something else than what the list promises is never used.
-        let mut core = start(offer_mpv(&offer, &zip, &"0".repeat(64), true)).await;
-        core.set(&custom, 1).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        assert!(core.players("mpv.exe").is_empty());
-        core.wait_players(PLAYER, 1)
-            .await
-            .into_iter()
-            .for_each(Pinned::release);
-        assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 0);
-        core.close(1).await.unwrap();
-
-        core.shut_down().await;
-        let home = plugins.join(format!("mpv-{}", &sum[..8]));
+        for (mpv, runtime) in [(&mpv.wrong(), &runtime), (&mpv, &runtime.wrong())] {
+            let mut core = start(offer_mpv(&offer, mpv, runtime, true)).await;
+            core.set(&custom, 1).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            assert!(core.players("mpv.exe").is_empty());
+            core.wait_players(PLAYER, 1)
+                .await
+                .into_iter()
+                .for_each(Pinned::release);
+            assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 0);
+            core.close(1).await.unwrap();
+            core.shut_down().await;
+        }
+        let home = plugins.join(format!("mpv-{}", &mpv.sha256[..8]));
         // The player itself finds the subtitles of the first.
         for wallpaper in [&subtitled, &custom] {
             let _ = std::fs::remove_dir_all(&home);
-            let mut core = start(offer_mpv(&offer, &zip, &sum, true)).await;
+            let mut core = start(offer_mpv(&offer, &mpv, &runtime, true)).await;
             core.set(wallpaper, 1).await.unwrap();
             core.wait_players(PLAYER, 1)
                 .await
                 .into_iter()
                 .for_each(Pinned::release);
-            let mpv = core.wait_players("mpv.exe", 1).await;
+            let players = core.wait_players("mpv.exe", 1).await;
             assert!(home.join("runtime.dll").is_file());
+            assert!(!home.join("other.dll").exists());
             assert_eq!(std::fs::read_dir(&plugins).unwrap().count(), 1);
             core.wait_players(PLAYER, 0).await;
             core.close(1).await.unwrap();
-            for process in mpv {
+            for process in players {
                 assert!(process.exited(0));
                 process.release();
             }
@@ -283,7 +314,7 @@ fn a_wallpaper_that_needs_mpv_plays_until_mpv_has_been_fetched() {
         }
 
         // From now on mpv is there at once, and nobody answers a second request.
-        let mut core = start(offer_mpv(&offer, &zip, &sum, false)).await;
+        let mut core = start(offer_mpv(&offer, &mpv, &runtime, false)).await;
         core.set(&custom, 1).await.unwrap();
         assert!(core.players(PLAYER).is_empty());
         core.wait_players("mpv.exe", 1)

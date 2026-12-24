@@ -695,9 +695,7 @@ fn the_top_bar_fits_the_smallest_window() {
     assert_eq!(limits.iter().collect::<Vec<_>>(), [875, 875, 700, 700]);
     // German and Greek are among the longest texts.
     for language in ["de-DE", "el-GR", "ru-RU"] {
-        let resources =
-            lively_ui::Resources::load(&lively_ui::resource_directory().unwrap(), language)
-                .unwrap();
+        let resources = lively_ui::Resources::load(language).unwrap();
         h.window.set_text(ui_model::ui_text(&resources));
         h.window.set_nav_labels(ui_model::nav_labels(&resources));
         h.software.set_size(slint::PhysicalSize::new(700, 700));
