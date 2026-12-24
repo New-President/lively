@@ -207,6 +207,10 @@ Lively's own player (`src/native/`):
   screen with the formulas of the mpv that `download.json` names. On a normal screen the colours
   of BT.2020 are brought closer together in the same way. A screen in HDR mode gets PQ values,
   fitted to its brightness (`target`) or unchanged (`source`, `source-dynamic`).
+- **Subtitles:** the player shows none, but mpv, the original's player, does. With
+  `--subtitles-by-mpv` it refuses a video whose default or forced subtitles mpv would show, and
+  the core starts mpv. For a subtitle file with the video's name the core does so at once. Until
+  mpv has been fetched, the video plays without subtitles.
 - **Properties:** sliders and checkboxes of `LivelyProperties.json` with mpv's names and ranges:
   volume, speed, colour, the place of the picture (`panscan`, `video-zoom`, `video-pan-x` ...,
   `video-rotate` in quarter turns), `deband...`, `sharpen` and `audio-delay`. `sharpen` works as

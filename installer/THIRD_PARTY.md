@@ -15,6 +15,7 @@ The application is GPL-3.0-only (root LICENSE and Cargo.toml). Distribute the ex
 | FFmpeg n8.0 in lively-ffmpeg.dll | LGPL-2.1-or-later [FFmpeg licence](https://ffmpeg.org/doxygen/8.0/md_LICENSE.html). The bridge build disables GPL, version 3 and nonfree components. | Include the LGPL text, exact corresponding source and build configuration for this DLL, including the bridge. Keep the DLL replaceable beside the media player. |
 | dav1d 1.5.1 in lively-ffmpeg.dll | [BSD-2-Clause](https://github.com/videolan/dav1d/blob/1.5.1/COPYING) | Include the dav1d copyright notice, conditions and disclaimer. |
 | zlib 1.3.1 in lively-ffmpeg.dll | [Zlib](https://github.com/madler/zlib/blob/v1.3.1/LICENSE) | Preserve the zlib licence and copyright notice. |
+| libplacebo 7.387 | LGPL-2.1-or-later | Not distributed. `crates/lively-player-media/src/native/hdr.rs` and `filter.hlsl` compute HDR with its formulas; the app's own source is distributed under the GPL |
 | libmpv | Not used: Rust media uses mpv.exe JSON IPC, no libmpv import/link | Do not bundle an unused libmpv DLL |
 | Depth model weights | Separate model licences | Not automatically bundled; obtain and audit exact model licence before redistribution |
 | Wallpapers/themes | Release staging requires `bundle/wallpapers` and `bundle/themes` in the runtime payload. `scripts/build-wallpaper-packs.py` splits upstream's wallpapers into the shipped `0.zip` and the downloaded packs | Each wallpaper keeps its licence file. Matrix Rain has none in upstream either; its source is in its `LivelyInfo.json` |
