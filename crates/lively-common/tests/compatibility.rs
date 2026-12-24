@@ -1020,7 +1020,7 @@ fn export_packages_each_kind_of_item_and_imports_again() {
 // PARITY: LIB-32 LIB-34.
 #[cfg(windows)]
 #[test]
-fn media_package_has_a_shell_thumbnail_and_a_copy_of_the_file() {
+fn media_package_has_a_thumbnail_and_a_copy_of_the_file() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("photo.bmp");
     // A 32-bit bottom-up bitmap: file header, BITMAPINFOHEADER, pixels.
@@ -1043,15 +1043,8 @@ fn media_package_has_a_shell_thumbnail_and_a_copy_of_the_file() {
     bmp.extend([0; 16]);
     bmp.extend([10, 20, 200, 255].repeat((width * height) as usize));
     fs::write(&source, bmp).unwrap();
-    // Upstream uses default Shell flags. The installed provider can return a
-    // fitted thumbnail or a square fallback for the same bitmap.
-    let expected = lively_common::platform::thumbnail::get_thumbnail(
-        &source,
-        512,
-        512,
-        windows::Win32::UI::Shell::SIIGBF(0),
-    )
-    .unwrap();
+    let expected = lively_common::platform::thumbnail::picture_thumbnail(&source, 512).unwrap();
+    assert_eq!((expected.width, expected.height), (512, 384));
     let reference = tmp.path().join("reference.jpg");
     expected.save_jpeg(&reference).unwrap();
     let destination = tmp.path().join("item");
@@ -1072,7 +1065,7 @@ fn media_package_has_a_shell_thumbnail_and_a_copy_of_the_file() {
     assert_eq!(
         jpeg,
         fs::read(reference).unwrap(),
-        "saved thumbnail differs from Shell output"
+        "saved thumbnail differs from the picture"
     );
 }
 // PARITY: LIB-03 (an absolute-path item keeps its stored file path; preview and thumbnail are

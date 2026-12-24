@@ -384,12 +384,15 @@ impl WallpaperLibraryFactory {
             ));
         }
         std::fs::create_dir_all(destination)?;
-        let thumbnail = crate::platform::thumbnail::get_thumbnail(
-            source,
-            512,
-            512,
-            windows::Win32::UI::Shell::SIIGBF(0),
-        )?;
+        let by_shell = || {
+            let flags = windows::Win32::UI::Shell::SIIGBF(0);
+            crate::platform::thumbnail::get_thumbnail(source, 512, 512, flags)
+        };
+        let thumbnail = if kind == WallpaperType::picture {
+            crate::platform::thumbnail::picture_thumbnail(source, 512).or_else(|_| by_shell())?
+        } else {
+            by_shell()?
+        };
         let temporary = tempfile::Builder::new()
             .prefix("thumbnail-")
             .suffix(".jpg")

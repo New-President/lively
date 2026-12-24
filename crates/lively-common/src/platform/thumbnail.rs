@@ -3,11 +3,12 @@ use crate::{Error, Result};
 use std::path::Path;
 use windows::{
     Win32::{
-        Foundation::SIZE,
-        Graphics::Gdi::*,
+        Foundation::{GENERIC_READ, SIZE},
+        Graphics::{Gdi::*, Imaging::*},
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF},
     },
-    core::PCWSTR,
+    core::{PCWSTR, w},
 };
 struct OwnedBitmap(HBITMAP);
 impl Drop for OwnedBitmap {
@@ -44,6 +45,56 @@ fn shell_path(path: &Path) -> Result<Vec<u16>> {
         None => full.strip_prefix(r"\\?\").unwrap_or(&full).to_owned(),
     };
     Ok(full.encode_utf16().chain(Some(0)).collect())
+}
+/// A picture that fits into a square of `most` pixels. The shell gives the same, but needs more
+/// than a tenth of a second to load what it is made of. Turned photos are left to it.
+pub fn picture_thumbnail(path: &Path, most: u32) -> Result<Thumbnail> {
+    let _com = super::ComScope::enter()?;
+    let text = shell_path(path)?;
+    // SAFETY: the path ends with a zero, and all outputs live through the calls.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = factory.CreateDecoderFromFilename(
+            PCWSTR(text.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let turned = frame.GetMetadataQueryReader().is_ok_and(|reader| {
+            let mut value = Default::default();
+            let found = reader.GetMetadataByName(w!("System.Photo.Orientation"), &mut value);
+            found.is_ok() && u32::try_from(&value) != Ok(1)
+        });
+        if turned {
+            let most = most as i32;
+            return get_thumbnail(path, most, most, SIIGBF(0));
+        }
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height)?;
+        let scale = (f64::from(most) / f64::from(width.max(height))).min(1.0);
+        let [width, height] =
+            [width, height].map(|side| ((f64::from(side) * scale).round() as u32).max(1));
+        let colours = factory.CreateFormatConverter()?;
+        colours.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let scaler = factory.CreateBitmapScaler()?;
+        scaler.Initialize(&colours, width, height, WICBitmapInterpolationModeFant)?;
+        let mut bgra = vec![0; width as usize * height as usize * 4];
+        scaler.CopyPixels(std::ptr::null(), width * 4, &mut bgra)?;
+        Ok(Thumbnail {
+            width,
+            height,
+            bgra,
+        })
+    }
 }
 /// Retrieve a thumbnail using Shell's installed codecs; flags are SIIGBF options.
 pub fn get_thumbnail(path: &Path, width: i32, height: i32, flags: SIIGBF) -> Result<Thumbnail> {
@@ -152,5 +203,56 @@ impl Thumbnail {
             .encode(&rgb, width, height, jpeg_encoder::ColorType::Rgb)
             .map_err(|e| Error::WallpaperFile(format!("JPEG encoding failed: {e}")))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A photo with soft shapes, turned as the number says.
+    fn photo(path: &Path, (width, height): (u16, u16), orientation: u8) {
+        let mut rgb = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let wave = |length: f32, at: u16| ((f32::from(at) / length).sin() * 90.0) as i32;
+                rgb.push((128 + wave(70.0, x)) as u8);
+                rgb.push((128 + wave(50.0, y)) as u8);
+                rgb.push((128 + wave(90.0, x + y)) as u8);
+            }
+        }
+        let mut encoder = jpeg_encoder::Encoder::new_file(path, 95).unwrap();
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+        encoder.add_app_segment(1, &exif).unwrap();
+        encoder
+            .encode(&rgb, width, height, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_picture_looks_as_the_shell_shows_it() {
+        let folder = tempfile::tempdir().unwrap();
+        for (size, orientation) in [
+            ((1500, 900), 1),
+            ((300, 700), 1),
+            ((200, 100), 1),
+            ((1200, 800), 6),
+        ] {
+            let path = folder.path().join(format!("{}-{orientation}.jpg", size.0));
+            photo(&path, size, orientation);
+            let own = picture_thumbnail(&path, 512).unwrap();
+            let shell = get_thumbnail(&path, 512, 512, SIIGBF(0)).unwrap();
+            if shell.width == shell.height {
+                // A Windows without thumbnails shows the icon of the file type.
+                continue;
+            }
+            assert_eq!((own.width, own.height), (shell.width, shell.height));
+            let apart = own.bgra.iter().zip(&shell.bgra);
+            let apart: u64 = apart.map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+            let mean = apart as f64 / own.bgra.len() as f64;
+            assert!(mean < 1.5, "{size:?}: {mean}");
+        }
+        assert!(picture_thumbnail(&folder.path().join("none.png"), 512).is_err());
     }
 }
