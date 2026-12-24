@@ -236,23 +236,27 @@ public static class BenchScreen {
         return found;
     }
     public static void Minimize(IntPtr handle) { ShowWindow(handle, 6); }
+    // Any look at the screen takes one or two of its refreshes, whatever its size. So each check
+    // takes one picture of the whole screen.
     public static int[] Counters(int width, int height) {
-        return ReadCounters((int)(width * .60), (int)(height * .78), width, height) ??
-               ReadCounters(width - 100, (int)(height * .86), width, height);
+        using (Bitmap screen = Capture(0, 0, width, height)) return Counters(screen);
     }
-    private static int[] ReadCounters(int x, int y, int width, int height) {
-        using (Bitmap row = Capture(x - 12, y + 4, 92, 1)) {
-            Color mark = row.GetPixel(5, 0);
-            if (mark.R < 215 || mark.G > 55 || mark.B < 200) return null;
-            int[] counters = new int[5];
-            for (int i = 0; i < 10; i++) {
-                Color pixel = row.GetPixel(16 + i * 8, 0);
-                int word = ((pixel.R + 8) / 17) | (((pixel.G + 8) / 17) << 4) | (((pixel.B + 8) / 17) << 8);
-                counters[i / 2] |= word << ((i % 2) * 12);
-            }
-            if (counters[0] <= 0 || counters[2] != width || counters[3] != height) return null;
-            return counters;
+    private static int[] Counters(Bitmap screen) {
+        int width = screen.Width, height = screen.Height;
+        return ReadCounters(screen, (int)(width * .60), (int)(height * .78)) ??
+               ReadCounters(screen, width - 100, (int)(height * .86));
+    }
+    private static int[] ReadCounters(Bitmap screen, int x, int y) {
+        Color mark = screen.GetPixel(x - 7, y + 4);
+        if (mark.R < 215 || mark.G > 55 || mark.B < 200) return null;
+        int[] counters = new int[5];
+        for (int i = 0; i < 10; i++) {
+            Color pixel = screen.GetPixel(x + 4 + i * 8, y + 4);
+            int word = ((pixel.R + 8) / 17) | (((pixel.G + 8) / 17) << 4) | (((pixel.B + 8) / 17) << 8);
+            counters[i / 2] |= word << ((i % 2) * 12);
         }
+        if (counters[0] <= 0 || counters[2] != screen.Width || counters[3] != screen.Height) return null;
+        return counters;
     }
     public static string Signature(int width, int height) {
         using (Bitmap image = Capture(width / 4, height / 4, width / 2, height / 2)) {
@@ -268,7 +272,7 @@ public static class BenchScreen {
         }
     }
     // The waits below return the time at which the clock's owner could first see the result. They
-    // look every few milliseconds: a check in PowerShell takes many times longer than that.
+    // look again at once: a check in PowerShell takes many times longer than a look.
     [DllImport("winmm")] private static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm")] private static extern uint timeEndPeriod(uint period);
     private static double Until(Stopwatch clock, double seconds, string what, Func<bool> done) {
@@ -289,8 +293,11 @@ public static class BenchScreen {
     // swap-chain clear between window creation and the first decoded picture.
     public static double WaitVideo(Stopwatch clock, double seconds, int width, int height, string[] players, string idle, string web) {
         return Until(clock, seconds, "first visible video frame", delegate {
-            if (Counters(width, height) != null) return false;
-            string signature = Signature(width, height);
+            string signature;
+            using (Bitmap screen = Capture(0, 0, width, height)) {
+                if (Counters(screen) != null) return false;
+                signature = Sample(screen, width / 4, height / 4, width / 2, height / 2);
+            }
             if (signature == idle || signature == web) return false;
             HashSet<string> colours = new HashSet<string>();
             for (int i = 0; i < signature.Length; i += 3) colours.Add(signature.Substring(i, 3));
