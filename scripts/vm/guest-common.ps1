@@ -380,7 +380,8 @@ function Get-Frame {
 }
 function Test-Playing {
     $first = Get-Frame
-    Start-Sleep -Milliseconds 700
+    # The clip changes its colour once a second.
+    Start-Sleep -Milliseconds 1100
     return $first -ne (Get-Frame)
 }
 function Set-Number {
