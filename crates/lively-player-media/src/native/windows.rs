@@ -77,6 +77,7 @@ fn stream(kind: &IMFMediaType, format: Format) -> Stream {
             encoding,
             peak: (peak > 0).then_some(f64::from(peak)),
         }),
+        subtitles: false,
         duration: 0,
     }
 }
