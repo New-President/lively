@@ -47,8 +47,9 @@ jobs:
           if (-not $program) { throw 'The test did not build' }
           $arguments = @()
           if ($env:IGNORED -eq 'true') {
-            cargo build --locked -p lively-core -p lively-cli -p lively-player-web -p lively-watchdog --bins
+            cargo build --locked -p lively-core -p lively-cli -p lively-player-web -p lively-player-media -p lively-watchdog --bins --examples
             if ($LASTEXITCODE) { throw 'The programs did not build' }
+            $env:LIVELY_WATCHDOG = Join-Path $PWD 'target/debug/lively-watchdog.exe'
             $env:LIVELY_WEB_PLAYER = Join-Path $PWD 'target/debug/lively-player-web.exe'
             $arguments = , '--include-ignored'
           }

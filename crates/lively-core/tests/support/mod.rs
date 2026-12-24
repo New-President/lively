@@ -62,6 +62,13 @@ impl Pinned {
         // SAFETY: the wrapper owns a process handle for the complete wait.
         unsafe { WaitForSingleObject(self.0, milliseconds) == WAIT_OBJECT_0 }
     }
+    #[allow(dead_code, reason = "Only the crash test looks at how a player ended.")]
+    pub fn exit_code(&self) -> u32 {
+        let mut code = 0;
+        // SAFETY: an owned limited-query process handle and a writable output.
+        unsafe { GetExitCodeProcess(self.0, &mut code) }.unwrap();
+        code
+    }
     fn created(&self) -> windows::core::Result<u64> {
         let (mut created, mut exited, mut kernel, mut user) = (
             FILETIME::default(),

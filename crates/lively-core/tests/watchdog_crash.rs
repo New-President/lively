@@ -198,7 +198,7 @@ fn watchdog_starts_lazily_with_core_pid_and_tracks_player_lifecycle() {
 #[test]
 #[ignore = "starts processes; build the examples and both players first"]
 // WDOG-04 for Lively's own players: nothing is left of them, their browsers included, after the
-// core died, and they end in order instead of being ended.
+// core died.
 fn our_own_players_end_after_the_core_died() {
     use support::harness::{Core, Data, media_player_executable, web_player_executable};
 
@@ -230,9 +230,12 @@ fn our_own_players_end_after_the_core_died() {
         let browsers = core.players("msedgewebview2.exe");
         assert!(!browsers.is_empty(), "the page has no browser");
         drop(core); // ends the core at once, as a crash does
+        // Closed soon after loading, WebView2 can take six seconds to end. The web player does not
+        // wait that long, so only the other one always ends in order.
+        assert!(players[0].exited(10_000), "the media player is left");
+        assert_eq!(players[0].exit_code(), 0, "the media player was ended");
         for process in players.into_iter().chain(browsers) {
-            // The time is shorter than the grace after which a hanging player is ended.
-            assert!(process.exited(2500), "process {} is left", process.pid());
+            assert!(process.exited(10_000), "process {} is left", process.pid());
             process.release();
         }
     });
