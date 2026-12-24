@@ -14,9 +14,9 @@ the app use upstream's data folder and Run value. Setup's /DRelease requires tha
 /DSideBySide refuses it. Nothing is migrated or written outside the package.
 VLC is left out by default, as in upstream's releases: the app offers its two VLC players once a
 VLC is in plugins/vlc. -IncludeVlc ships it, with VLC and libVLC sharing that one folder.
-mpv is left out too: the app plays with its own player and fetches mpv from the address in
-installer/mpv-download.json for the few wallpapers that need it. The Microsoft DLLs that mpv
-imports are staged, which is why mpv.exe is an input. -IncludeMpv ships mpv for use offline.
+mpv is left out too: the app plays with its own player and fetches mpv, and the Microsoft DLLs
+that mpv imports, from the addresses in installer/mpv-download.json for the few wallpapers that
+need it. -IncludeMpv ships both for use offline.
 Release staging uses Visual Studio's dumpbin and x64 redistributable files to
 ship app-local MSVC CRT dependencies for the supplied native payload.
 #>
@@ -72,7 +72,8 @@ if ($Plan) {
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
 $required = @($files.Source) + @((Join-Path $resources 'en-US.json'), (Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
-$runtimeRequired = @('lively-ffmpeg.dll', 'plugins/mpv/mpv.exe')
+$runtimeRequired = @('lively-ffmpeg.dll')
+if ($IncludeMpv) { $runtimeRequired += 'plugins/mpv/mpv.exe' }
 if ($IncludeVlc) { $runtimeRequired += @('plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'libvlc/win-x64/plugins') }
 # The core unpacks the bundled wallpapers and themes from these zip folders on first run.
 $bundleRequired = @('bundle/wallpapers', 'bundle/themes')
@@ -156,9 +157,6 @@ if ($Profile -eq 'release') {
             Destination = [IO.Path]::GetRelativePath($OutputDirectory, $_.FullName)
         }
     })
-    if (-not $IncludeMpv) {
-        $payload += [pscustomobject]@{ Source = Join-Path $RuntimeDirectory 'plugins/mpv/mpv.exe'; Destination = 'plugins\mpv\mpv.exe' }
-    }
     foreach ($file in Get-AppLocalCrtFiles $payload) {
         Copy-Item -LiteralPath $file.Source -Destination (Join-Path $OutputDirectory $file.Destination)
     }

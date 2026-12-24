@@ -135,9 +135,9 @@ Where the settings say mpv (their default, shown as "Lively"), Lively's own play
 GIFs and pictures. `native_factory.rs` gives a wallpaper to mpv only when it has mpv arguments, a
 `portable_config` or a property that the player lacks, when the player cannot load the file, and
 for online videos if the settings send them to a video player.
-mpv is not in the package. `mpv_download.rs` fetches mpv's own release once, checks it against
-the size and SHA-256 value in `plugins/mpv/download.json` and keeps it in the profile under
-`plugins/`. Until then Lively's player shows the wallpaper, and mpv takes over when it is there.
+mpv is not in the package. `mpv_download.rs` fetches mpv's own release once, and the C++ runtime
+it needs from Microsoft, checks both against the sizes and SHA-256 values in
+`plugins/mpv/download.json` and keeps them in the profile under `plugins/`. Until then Lively's player shows the wallpaper, and mpv takes over when it is there.
 
 ### lively-desktop
 

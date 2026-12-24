@@ -40,7 +40,7 @@ Optional build-time settings for release builds:
 Release staging (`-Profile release`) requires `-RuntimeDirectory` containing only allowed top-level entries (`plugins`, `libvlc`, `THIRD_PARTY_NOTICES.txt`, `bundle`, `licenses`, `lively-ffmpeg.dll`):
 
 - `lively-ffmpeg.dll` and its `licenses`, from the workflow `FFmpeg for the video player` or `scripts/ffmpeg/build.sh`
-- `plugins/mpv/mpv.exe` from the release that `installer/mpv-download.json` names. It is not packaged: the app downloads it when a wallpaper needs it. Staging reads which Microsoft DLLs it imports. `-IncludeMpv` packages it for use offline.
+- If `-IncludeMpv` is passed: `plugins/mpv/mpv.exe` from the release that `installer/mpv-download.json` names, for use offline. Without it, the app downloads mpv and the Microsoft DLLs that mpv imports when a wallpaper needs them. For another release of mpv, check with `dumpbin /dependents` that the list names all of them.
 - `THIRD_PARTY_NOTICES.txt`
 - `bundle/themes/` (upstream theme archives)
 - `bundle/wallpapers/` (`0.zip` and `download.json`)
@@ -54,7 +54,7 @@ python scripts/build-wallpaper-packs.py '<upstream-wallpapers-dir>' '<packs-outp
 
 Copy `<packs-output-dir>\bundle\0.zip` and `download.json` into `<runtime-dir>\bundle\wallpapers\`, and host `<packs-output-dir>\packs\*.zip` at `<download-base-url>`.
 
-During release staging, `installer/AppLocalCrt.ps1` scans every `.exe`, `.dll`, and `.scr` in the package with `dumpbin.exe` and copies any required MSVC x64 CRT DLLs (for native payloads such as `mpv`) into the package app-locally.
+During release staging, `installer/AppLocalCrt.ps1` scans every `.exe`, `.dll`, and `.scr` in the package with `dumpbin.exe` and copies any required MSVC x64 CRT DLLs into the package app-locally. Lively's own programs need none; `mpv.exe` does.
 
 ### Staging commands
 

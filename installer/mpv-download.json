@@ -1,5 +1,15 @@
 {
   "url": "https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-pc-windows-msvc.zip",
   "size": 28696222,
-  "sha256": "8dd69cbab079086765fa5d873c09513b2834b85d146c1301718a757e8c0595ef"
+  "sha256": "8dd69cbab079086765fa5d873c09513b2834b85d146c1301718a757e8c0595ef",
+  "runtime": {
+    "url": "https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
+    "size": 3380682,
+    "sha256": "40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b",
+    "files": [
+      "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/msvcp140.dll",
+      "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/vcruntime140.dll",
+      "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/vcruntime140_1.dll"
+    ]
+  }
 }
