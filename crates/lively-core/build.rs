@@ -48,10 +48,11 @@ fn main() {
     println!("cargo:rerun-if-changed={icon}");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Only loaded once something needs them: counters for wallpapers, dialogs and updates.
+        // `ws2_32` cannot be one of them. The standard library and other crates name it in two ways,
+        // the linker describes only one half to the loader, and the first connection crashes.
         println!("cargo:rustc-link-arg-bin=Lively=delayimp.lib");
         for dll in [
             "bcrypt", "cfgmgr32", "comdlg32", "crypt32", "iphlpapi", "pdh", "propsys", "secur32",
-            "ws2_32",
         ] {
             println!("cargo:rustc-link-arg-bin=Lively=/DELAYLOAD:{dll}.dll");
         }
