@@ -9,7 +9,7 @@ use std::cell::{OnceCell, RefCell};
 use std::sync::mpsc;
 use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmFlush, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GdiFlush, HBRUSH, HDC,
     InvalidateRect, PAINTSTRUCT, UpdateWindow,
@@ -403,6 +403,16 @@ impl Hidden {
             let _ = ShowWindow(hidden.0, SW_SHOWNOACTIVATE);
             Ok(hidden)
         }
+    }
+
+    /// Wait until the desktop compositor has its picture. Until then it would show it black.
+    pub fn wait(&self) -> windows::core::Result<()> {
+        // The first round can have begun before the picture was there.
+        for _ in 0..2 {
+            // SAFETY: a plain call.
+            unsafe { DwmFlush()? };
+        }
+        Ok(())
     }
 
     pub fn hwnd(&self) -> HWND {

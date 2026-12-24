@@ -583,7 +583,7 @@ impl<'a> Player<'a> {
             Event::Video(event) => match event {
                 VideoEvent::First => {
                     // Without it, the window is black until the graphics card is there.
-                    self.shown = self.show_still().is_ok();
+                    self.shown = self.show_still(false).is_ok();
                     Ok(())
                 }
                 VideoEvent::Started => {
@@ -599,7 +599,7 @@ impl<'a> Player<'a> {
                     if let Content::Video { sound, .. } = &mut self.content {
                         *sound = None;
                     }
-                    self.show_still()?;
+                    self.show_still(true)?;
                     window::give_back_memory();
                     Ok(())
                 }
@@ -609,14 +609,18 @@ impl<'a> Player<'a> {
         }
     }
 
-    /// Give the compositor the picture of a video that needs no graphics card now.
-    fn show_still(&mut self) -> Result<()> {
+    /// Give the compositor the picture of a video that needs no graphics card now. `follows`: it
+    /// takes the place of the same picture, so nothing dark may come between them.
+    fn show_still(&mut self, follows: bool) -> Result<()> {
         let Content::Video { video, .. } = &self.content else {
             return Ok(());
         };
         if let Some(picture) = video.still() {
             let surface = self.surface.as_mut().ok_or(E_POINTER)?;
             let hidden = Hidden::new(&picture)?;
+            if follows {
+                hidden.wait()?;
+            }
             surface.show_window(&hidden)?;
             self.hidden = Some(hidden);
         }
@@ -632,7 +636,10 @@ impl<'a> Player<'a> {
         match (&mut self.surface, chain) {
             (Some(surface), Some(chain)) => {
                 surface.show(&chain)?;
-                self.hidden = None;
+                if let Some(hidden) = self.hidden.take() {
+                    surface.wait()?;
+                    drop(hidden);
+                }
                 Ok(())
             }
             _ => Ok(()),

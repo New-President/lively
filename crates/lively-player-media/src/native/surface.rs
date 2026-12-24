@@ -69,12 +69,22 @@ impl Surface {
         }
     }
 
-    /// Show the picture of a hidden window, which must stay until something else is shown.
+    /// Wait until what was given is on the screen.
+    pub fn wait(&self) -> Result<()> {
+        // SAFETY: a live device.
+        unsafe { self.device.WaitForCommitCompletion() }
+    }
+
+    /// Show the picture of a hidden window, which must stay until something else is shown. It covers
+    /// everything, and nothing of the last graphics device is kept.
     pub fn show_window(&mut self, hidden: &Hidden) -> Result<()> {
-        // SAFETY: live objects.
+        // SAFETY: live objects. Removing fails if it is not there.
         unsafe {
             let content = self.device.CreateSurfaceFromHwnd(hidden.hwnd())?;
             self.visual.SetContent(&content)?;
+            let _ = self.root.RemoveVisual(&self.black);
+            self.black.SetContent(None)?;
+            (self.factory, self.picture) = (None, None);
             self.device.Commit()
         }
     }
@@ -286,5 +296,39 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(points(host.hwnd(), size), expected);
+    }
+
+    fn references(device: &ID3D11Device) -> u32 {
+        type Count = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
+        let raw = device.as_raw();
+        // SAFETY: every COM object begins with its functions, of which the second adds a
+        // reference and the third takes one away.
+        unsafe {
+            let functions = *raw.cast::<*const [Count; 3]>();
+            ((*functions)[1])(raw);
+            ((*functions)[2])(raw)
+        }
+    }
+
+    #[test]
+    fn a_hidden_picture_keeps_no_graphics_device() {
+        let host = HostWindow::composed("still", (320, 200), false).unwrap();
+        host.show();
+        let mut surface = Surface::new(host.hwnd()).unwrap();
+        let picture = Bitmap {
+            width: 64,
+            height: 64,
+            pixels: vec![255; 64 * 64 * 4],
+        };
+        let device = crate::native::device(false).unwrap();
+        let alone = references(&device);
+        surface.black(Some((320, 200))).unwrap();
+        surface.draw_with(&device).unwrap();
+        surface.draw(&picture, None).unwrap();
+        assert!(references(&device) > alone);
+        let hidden = Hidden::new(&picture).unwrap();
+        surface.show_window(&hidden).unwrap();
+        surface.wait().unwrap();
+        assert_eq!(references(&device), alone);
     }
 }
