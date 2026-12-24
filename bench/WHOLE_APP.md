@@ -23,7 +23,7 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 | Line | How it is measured |
 |---|---|
 | CPU | Processor cycles of every process in the app's job object. Processes that came and went between two samples are added from the job's own total. |
-| Memory, processes, threads, handles | Windows' performance counters of each process in the job, once a second. Memory is the private working set. |
+| Memory, processes, threads, handles | Windows' performance counters of each process in the job, once a second. Memory is the private working set: what the app holds in RAM and no other program can have. The second memory line is everything it has allocated; giving pages back to Windows makes only the first smaller. |
 | Power, GPU, video memory | Recorded on the PC, because the Sandbox cannot see them: the energy meter for the whole PC, the GPU counters for the Sandbox's virtual machine. The empty desktop of the same Sandbox is taken off. |
 | Test video | Ten seconds of ffmpeg's `testsrc2`, 1920×1080, 30 frames per second, H.264 at 6 Mbit/s: `mpv --no-config av://lavfi:testsrc2=size=1920x1080:rate=30:duration=10 --no-audio --ovc=h264_mf --ovcopts=b=6000000,g=60 --vf=format=nv12 -o bench.mp4`. |
 | Wake-ups | Thread switches per second, the closest value Windows counts per process. |

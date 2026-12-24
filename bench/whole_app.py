@@ -567,6 +567,7 @@ REPORT_METRICS = (
     ("CPU with the Windows compositor, % of the PC", "withCompositor", 3, ("web", "video", "interface")),
     ("Power, W", "pcWatts", 1, ALL_STATES),
     ("Memory, MiB", "privateMiB", 1, ALL_STATES),
+    ("Memory with what Windows may move to the disk, MiB", "commitMiB", 1, ALL_STATES),
     ("GPU, %", "vmGpuPercent", 2, ALL_STATES[1:]),
     ("Video memory, MiB", "vmVideoMiB", 1, ALL_STATES[1:]),
     ("Thread switches per second (wake-ups)", "contextSwitchesPerSecond", 1, ALL_STATES),
