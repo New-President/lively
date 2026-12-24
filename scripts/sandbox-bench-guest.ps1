@@ -19,7 +19,6 @@ $install = "$work\App"
 $data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
 $settingsPath = Join-Path $data 'Settings.json'
 $corePath = Join-Path $install 'Lively.exe'
-$cliPath = if ($App -eq 'upstream') { $corePath } else { Join-Path $install 'Livelycu.exe' }
 $video = Join-Path $PSScriptRoot 'loop.mp4'
 $web = Join-Path $PSScriptRoot 'index.html'
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -63,7 +62,7 @@ function Find-WebViewRuntime {
         Sort-Object { [version]$_.Directory.Name } -Descending | Select-Object -First 1)
 }
 function Launch-Cli([string]$Arguments) {
-    Start-Process -FilePath $cliPath -ArgumentList $Arguments -WorkingDirectory $install -PassThru -WindowStyle Hidden
+    Start-Process -FilePath $corePath -ArgumentList $Arguments -WorkingDirectory $install -PassThru -WindowStyle Hidden
 }
 function Invoke-Cli([string]$Arguments) {
     $p = Launch-Cli $Arguments
@@ -312,12 +311,10 @@ public static class BenchScreen {
     Write-Host "Using WebView2 $($report.environment.webViewVersion) from $($report.environment.webViewSource)"
     Run-Installer $Installer "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOAUTOLAUNCH /DIR=$install /LOG=$out\installer.log" $App
     if (Get-Process -Name Lively -ErrorAction SilentlyContinue) { throw 'Installer launched Lively unexpectedly' }
-    foreach ($exe in @($corePath,$cliPath)) {
-        if (!(Test-Path -LiteralPath $exe)) { throw "Installer did not provide $(Split-Path -Leaf $exe)" }
-    }
-    # Upstream 2.2.1.0 Inno forwards commands through Lively.exe. The rewrite
-    # package supplies its dedicated client with the same verbs.
-    $report.commandExecutable = Split-Path -Leaf $cliPath
+    if (!(Test-Path -LiteralPath $corePath)) { throw 'Installer did not provide Lively.exe' }
+    # Both apps take commands through a second Lively.exe. The rewrite's Livelycu.exe can write to
+    # a console, and opening one takes Windows longer than the whole command.
+    $report.commandExecutable = Split-Path -Leaf $corePath
     $report.fingerprints.core = Get-LivelyFileSha256 $corePath
     if ($App -eq 'rewrite') {
         $staged = Get-LivelyCandidateHashes "$work\package"

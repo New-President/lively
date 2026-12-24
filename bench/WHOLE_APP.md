@@ -28,7 +28,7 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 | Test video | Ten seconds of ffmpeg's `testsrc2`, 1920×1080, 30 frames per second, H.264 at 6 Mbit/s: `mpv --no-config av://lavfi:testsrc2=size=1920x1080:rate=30:duration=10 --no-audio --ovc=h264_mf --ovcopts=b=6000000,g=60 --vf=format=nv12 -o bench.mp4`. |
 | Wake-ups | Thread switches per second, the closest value Windows counts per process. |
 | Disk | Physical transfers from a kernel trace, and all file and pipe traffic of the processes. Windows writes much of the data later in its own name, so the trace alone would miss it. |
-| Times | From starting the command until the result is seen on the screen, or in the library folder for an import. The time of a command that does nothing is taken off, because people click. |
+| Times | From starting the command until the result is seen on the screen, or in the library folder for an import. The time of a command that does nothing is taken off, because people click. Both apps get the same command through a second `Lively.exe`. |
 | Sizes | Setup program, installed files and everything written for the user, less the benchmark's own wallpapers. The wallpapers that the rewrite downloads at its first start are added from the staged list. |
 | Frames per second | Counted by the page and read from the screen, so that a slower picture cannot pass as a saving. |
 
