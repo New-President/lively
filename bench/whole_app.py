@@ -564,6 +564,7 @@ ALL_STATES = tuple(SANDBOX_STATES)
 # The lines of RESULTS.md: heading, metric, decimals and the states that say something about it.
 REPORT_METRICS = (
     ("CPU, % of the PC", "cyclePercent", 3, ALL_STATES),
+    ("CPU with the Windows compositor, % of the PC", "withCompositor", 3, ("web", "video", "interface")),
     ("Power, W", "pcWatts", 1, ALL_STATES),
     ("Memory, MiB", "privateMiB", 1, ALL_STATES),
     ("GPU, %", "vmGpuPercent", 2, ALL_STATES[1:]),
@@ -597,9 +598,13 @@ def report_row(label, old, new, decimals, parts=(None, None)):
 
 def report_metric(run, state, fields):
     """(all, our code, other parts) of one run. Only named third-party programs count as other parts."""
-    state = run["states"][state]
+    name, state = state, run["states"][state]
     if fields in HOST_METRICS:
         return state.get(fields), None, None
+    if fields == "withCompositor":
+        # The compositor works for the app, but belongs to neither side. It makes the colours of a video.
+        total, ours, other = report_metric(run, name, "cyclePercent")
+        return (None, None, None) if state["dwmCpuPercent"] is None else (total + state["dwmCpuPercent"], ours, other)
     fields = (fields,) if isinstance(fields, str) else fields
     if any(field in state["unavailable"] for field in fields):
         return None, None, None

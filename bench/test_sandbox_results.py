@@ -142,6 +142,7 @@ class SandboxResultsTests(unittest.TestCase):
         self.assertNotIn("not measured yet", page)
         self.assertIn("| Power, W: idle | no counter | no counter | — | — | — |", page)
         self.assertIn("| Memory, MiB: video playing | 3.0 | 2.2 | 25.0 | 2.0 | 0.2 |", page)
+        self.assertIn("| CPU with the Windows compositor, % of the PC: video playing | 3.500 | 3.500 | 0.0 | 2.000 | 1.000 |", page)
         # The time of the command itself is taken off: 1.1 s less 0.2 s.
         self.assertIn("| Switch to a video, s | 0.90 | 0.90 | 0.0 | — | — |", page)
 

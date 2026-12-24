@@ -39,7 +39,8 @@ A process with an unknown name counts as our code.
 
 The **network** is not measured, because the Sandbox runs without one. Power, GPU and video memory cannot be split
 into processes, and power includes everything else that runs on the PC.
-The load of the Windows compositor belongs to no app. It is listed on its own in `comparison.md`.
+The load of the Windows compositor belongs to no app. RESULTS.md adds it to the app's
+load in lines of their own, because an app can move its work there.
 
 Each run leaves `results.json`, a log and screenshots under `bench/results/`. `comparison.md` has every
 measured value. RESULTS.md is generated from the same files:

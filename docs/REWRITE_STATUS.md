@@ -21,9 +21,11 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- The performance goal, at least 90 % better than upstream in each measured value, is not
-  proven. The comparison in Windows Sandbox is ready and has not been run in full. See
-  [RESULTS.md](../bench/RESULTS.md).
+- The performance goal, at least 90 % better than upstream in each measured value. The first
+  full comparison ran on 2026-12-24: [RESULTS.md](../bench/RESULTS.md). Met: idle, everything
+  paused except the memory of WebView2, start, opening the interface, installer, installed size.
+  Not met: a playing video or web wallpaper, switching, import, and most counts of threads,
+  handles and processes.
 - A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Known limits
