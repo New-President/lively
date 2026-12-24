@@ -601,11 +601,19 @@ fn without_decoders(media: &Media, path: &Path, is_right: impl Fn([u8; 3]) -> bo
     }
     assert!(seen.len() > 3, "{seen:?}");
     player.send(suspend(true));
-    std::thread::sleep(Duration::from_millis(300));
-    let paused = middle(&player);
-    let shot = |player: &mut Player| {
-        let target = media.path("shot.jpg");
-        assert!(player.screenshot(&target));
+    let mut paused = middle(&player);
+    // A busy PC can need a while until the pause arrives.
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let later = middle(&player);
+        if later == paused {
+            break;
+        }
+        paused = later;
+    }
+    let shot = |player: &mut Player, name: &str| {
+        let target = media.path(name);
+        assert!(player.screenshot(&target), "{:?}", player.process.seen);
         // SAFETY: for the decoder of pictures; it stays for the rest of this thread.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -615,10 +623,10 @@ fn without_decoders(media: &Media, path: &Path, is_right: impl Fn([u8; 3]) -> bo
         let pixel = [shot.pixels[at + 2], shot.pixels[at + 1], shot.pixels[at]];
         assert!(near(pixel, paused, 5), "{pixel:?}, not {paused:?}");
     };
-    shot(&mut player);
+    shot(&mut player, "paused.jpg");
     std::thread::sleep(Duration::from_secs(12));
     assert!(near(middle(&player), paused, 1), "{paused:?} did not stay");
-    shot(&mut player);
+    shot(&mut player, "resting.jpg");
     player.send(suspend(false));
     let next = player.until(320, 180, |p| !near(p, paused, 3));
     assert!(is_right(next) && !near(next, paused, 3), "{next:?}");

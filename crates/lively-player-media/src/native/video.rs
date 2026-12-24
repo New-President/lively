@@ -98,6 +98,7 @@ impl Video {
             reader: None,
             hardware,
             base: 0,
+            last: 0,
         };
         std::thread::Builder::new()
             .name("video".into())
@@ -204,6 +205,8 @@ struct Player {
     hardware: bool,
     /// Where the current round starts on the endless line.
     base: i64,
+    /// The time of the picture on the screen. The clock can be past the next one already.
+    last: i64,
 }
 
 /// Why the thread goes on.
@@ -297,7 +300,7 @@ impl Player {
             let place = |clock: &SharedClock| timeline.local(clock.get().now());
             if self.card.is_none() && matches!(command, Command::Look(_) | Command::Screenshot(_)) {
                 // These need the picture that was given back.
-                self.go(timeline, place(&self.clock))?;
+                self.go(timeline, timeline.local(self.last))?;
             }
             let kind = timeline.kind();
             match command {
@@ -414,6 +417,7 @@ impl Player {
 
     fn show(&mut self, timeline: &Arc<Timeline>, picture: &Picture) -> Result<()> {
         self.counts[0].fetch_add(1, Ordering::Relaxed);
+        self.last = picture.start;
         let memory = self
             .reader
             .as_ref()
