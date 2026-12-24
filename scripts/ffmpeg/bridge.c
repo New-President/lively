@@ -13,7 +13,7 @@
 #include <libswscale/swscale.h>
 
 #define EXPORT __declspec(dllexport)
-#define VERSION 4
+#define VERSION 5
 
 static const AVRational TICKS = {1, 10000000};
 
@@ -49,6 +49,8 @@ typedef struct {
     int stream, format, ending;
     int width, height; // Of every picture given out, even if the file changes its size on the way.
     int64_t next; // Where the next sample should start if it does not say.
+    int large;    // The graphics card keeps as many pictures as FFmpeg asks for.
+    int full;     // There was no room for one more.
 } Reader;
 
 EXPORT int bridge_version(void) { return VERSION; }
@@ -79,16 +81,71 @@ static enum AVPixelFormat pixel_format(int format) {
     return format == P010 ? AV_PIX_FMT_P010 : format == BGRX ? AV_PIX_FMT_BGRA : AV_PIX_FMT_NV12;
 }
 
+// How many pictures the level of a stream lets the decoder keep, or 0 if the codec has no such rule.
+static int kept_pictures(const AVCodecContext *codec) {
+    int64_t size = (int64_t)codec->coded_width * codec->coded_height;
+    if (size <= 0) return 0;
+    if (codec->codec_id == AV_CODEC_ID_H264) {
+        // Table A-1 of H.264: the level, and how many blocks of 16x16 all pictures have together.
+        static const int limits[][2] = {{10, 396},    {11, 900},    {12, 2376},   {20, 2376},   {21, 4752},
+                                        {30, 8100},   {31, 18000},  {32, 20480},  {41, 32768},  {42, 34816},
+                                        {50, 110400}, {52, 184320}, {62, 696320}};
+        for (unsigned i = 0; i < FF_ARRAY_ELEMS(limits); i++)
+            if (codec->level > 0 && codec->level <= limits[i][0])
+                return av_clip((int)(limits[i][1] * INT64_C(256) / size), 1, 16);
+    }
+    if (codec->codec_id == AV_CODEC_ID_HEVC) {
+        // Table A.8 of H.265: the level times 30, and how many points one picture can have.
+        static const int limits[][2] = {{30, 36864},    {60, 122880},   {63, 245760},   {90, 552960},
+                                        {93, 983040},   {123, 2228224}, {156, 8912896}, {186, 35651584}};
+        for (unsigned i = 0; i < FF_ARRAY_ELEMS(limits); i++) {
+            int64_t most = limits[i][1];
+            if (codec->level > 0 && codec->level <= limits[i][0])
+                return size * 4 <= most ? 16 : size * 2 <= most ? 12 : size * 4 <= most * 3 ? 8 : 6;
+        }
+    }
+    return 0;
+}
+
+// FFmpeg always asks for the 16 pictures a stream could need at most. Few are so small.
+static void take_fewer_pictures(AVCodecContext *codec) {
+    int kept = FFMAX3(kept_pictures(codec), codec->refs, codec->has_b_frames);
+    AVBufferRef *reference = NULL;
+    if (!kept_pictures(codec) ||
+        avcodec_get_hw_frames_parameters(codec, codec->hw_device_ctx, AV_PIX_FMT_D3D11, &reference) < 0)
+        return;
+    AVHWFramesContext *frames = (AVHWFramesContext *)reference->data;
+    // The one being decoded, the one on its way out, and the one the player still reads.
+    if (frames->initial_pool_size > kept + 3) {
+        frames->initial_pool_size = kept + 3;
+        if (av_hwframe_ctx_init(reference) >= 0) {
+            codec->hw_frames_ctx = reference;
+            return;
+        }
+    }
+    av_buffer_unref(&reference);
+}
+
 // Decode on the graphics card if it knows the format, else on the processor.
 static enum AVPixelFormat choose_format(AVCodecContext *codec, const enum AVPixelFormat *formats) {
-    (void)codec;
+    const Reader *r = codec->opaque;
     enum AVPixelFormat other = AV_PIX_FMT_NONE;
     for (; *formats != AV_PIX_FMT_NONE; formats++) {
-        if (*formats == AV_PIX_FMT_D3D11) return *formats;
+        if (*formats == AV_PIX_FMT_D3D11) {
+            if (!r->large) take_fewer_pictures(codec);
+            return *formats;
+        }
         const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(*formats);
         if (other == AV_PIX_FMT_NONE && d && !(d->flags & AV_PIX_FMT_FLAG_HWACCEL)) other = *formats;
     }
     return other;
+}
+
+static int get_picture(AVCodecContext *codec, AVFrame *frame, int flags) {
+    Reader *r = codec->opaque;
+    int error = avcodec_default_get_buffer2(codec, frame, flags);
+    if (error == AVERROR(ENOMEM) && codec->hw_frames_ctx && !r->large) r->full = 1;
+    return error;
 }
 
 // Without this the codec decodes on the processor, so errors do not matter.
@@ -104,6 +161,7 @@ static void use_device(AVCodecContext *codec, ID3D11Device *device) {
     }
     codec->hw_device_ctx = reference;
     codec->get_format = choose_format;
+    codec->get_buffer2 = get_picture;
 }
 
 static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D11Device *device, Info *info) {
@@ -126,6 +184,7 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
     if ((error = avcodec_parameters_to_context(r->codec, stream->codecpar)) < 0) return error;
     r->codec->pkt_timebase = stream->time_base;
     r->codec->thread_count = threads;
+    r->codec->opaque = r;
     if (device && !sound) use_device(r->codec, device);
     if ((error = avcodec_open2(r->codec, codec, NULL)) < 0) return error;
     r->packet = av_packet_alloc();
@@ -170,11 +229,14 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
     return 0;
 }
 
-// `path` is UTF-8. `device` can be NULL. Returns NULL and the error if the stream cannot be decoded.
-EXPORT Reader *bridge_open(const char *path, int sound, int threads, ID3D11Device *device, Info *info, int *error) {
+// `path` is UTF-8. `device` can be NULL. `large` is for a stream that `bridge_next` gave up with -ENOMEM.
+// Returns NULL and the error if the stream cannot be decoded.
+EXPORT Reader *bridge_open(const char *path, int sound, int threads, ID3D11Device *device, int large, Info *info,
+                           int *error) {
     memset(info, 0, sizeof *info);
     av_log_set_level(AV_LOG_QUIET);
     Reader *r = av_mallocz(sizeof *r);
+    if (r) r->large = large;
     *error = r ? open_reader(r, path, sound, threads, device, info) : AVERROR(ENOMEM);
     if (*error < 0) {
         bridge_close(r);
@@ -203,6 +265,8 @@ static int prepare_resampler(Reader *r) {
 EXPORT int bridge_next(Reader *r, int64_t *time, int64_t *duration) {
     for (;;) {
         int error = avcodec_receive_frame(r->codec, r->frame);
+        // The stream keeps more pictures than its level allows. FFmpeg would only leave some out.
+        if (r->full) return AVERROR(ENOMEM);
         if (error >= 0) break;
         if (error == AVERROR_EOF) return 0;
         if (error != AVERROR(EAGAIN)) return error;

@@ -8,7 +8,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, ERROR_FILE_CORRUPT, ERROR_MOD_NOT_FOUND, ERROR_UNSUPPORTED_TYPE,
+    E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, ERROR_FILE_CORRUPT, ERROR_MOD_NOT_FOUND,
+    ERROR_UNSUPPORTED_TYPE,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::System::LibraryLoader::{
@@ -16,7 +17,9 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
+/// What bridge.c says when the graphics card has no room for one more picture, `AVERROR(ENOMEM)`.
+const FULL: i32 = -12;
 /// For the processor. Enough for 4K; more only cost more memory.
 const THREADS: i32 = 4;
 
@@ -47,8 +50,15 @@ type Copy = unsafe extern "C" fn(*mut c_void, *mut u8, i32) -> i32;
 type Seek = unsafe extern "C" fn(*mut c_void, i64) -> i32;
 type Close = unsafe extern "C" fn(*mut c_void);
 type Texture = unsafe extern "C" fn(*mut c_void, *mut i32) -> *mut c_void;
-type Open =
-    unsafe extern "C" fn(*const c_char, i32, i32, *mut c_void, *mut Info, *mut i32) -> *mut c_void;
+type Open = unsafe extern "C" fn(
+    *const c_char,
+    i32,
+    i32,
+    *mut c_void,
+    i32,
+    *mut Info,
+    *mut i32,
+) -> *mut c_void;
 
 /// The functions of the library, which stays loaded.
 struct Bridge {
@@ -129,6 +139,16 @@ impl Drop for Reader {
 
 impl Reader {
     fn open(path: &CString, sound: bool, device: Option<&ID3D11Device>) -> Result<Self> {
+        Self::open_with(path, sound, device, false)
+    }
+
+    /// `large`: with room on the graphics card for as many pictures as any file can need.
+    fn open_with(
+        path: &CString,
+        sound: bool,
+        device: Option<&ID3D11Device>,
+        large: bool,
+    ) -> Result<Self> {
         let bridge = Bridge::get()?;
         let (mut info, mut error) = (Info::default(), 0);
         // With more than one thread FFmpeg takes more of the graphics card's memory.
@@ -140,8 +160,8 @@ impl Reader {
         let device = device.map_or(std::ptr::null_mut(), |device| device.as_raw());
         // SAFETY: the path ends in a zero, the device is live or null, the outputs are writable.
         let handle = unsafe {
-            let sound = sound.into();
-            (bridge.open)(path.as_ptr(), sound, threads, device, &mut info, &mut error)
+            let (path, sound, large) = (path.as_ptr(), sound.into(), large.into());
+            (bridge.open)(path, sound, threads, device, large, &mut info, &mut error)
         };
         if handle.is_null() {
             return Err(ERROR_UNSUPPORTED_TYPE.into());
@@ -160,6 +180,7 @@ impl Reader {
         match unsafe { (self.bridge.next)(self.handle, &mut time, &mut duration) } {
             0 => Ok(None),
             size if size > 0 => Ok(Some((time, duration, size as usize))),
+            FULL => Err(E_OUTOFMEMORY.into()),
             _ => Err(ERROR_FILE_CORRUPT.into()),
         }
     }
@@ -194,25 +215,56 @@ impl Reader {
 struct Frames {
     reader: Reader,
     memory: Vec<u8>,
-    /// Decodes on the processor instead, if the first picture shows that the card does not.
-    path: Option<CString>,
+    path: CString,
+    device: Option<ID3D11Device>,
+    /// The first picture has shown whether the card decodes the file.
+    sure: bool,
+    /// The time of the last picture, or where to start, and whether the picture was given out.
+    place: Option<(i64, bool)>,
+}
+
+type Piece = Option<(i64, i64, usize)>;
+
+impl Frames {
+    /// Go on with more room. Few files keep more pictures than their level allows.
+    fn enlarge(&mut self) -> Result<Piece> {
+        self.reader = Reader::open_with(&self.path, false, self.device.as_ref(), true)?;
+        let Some((time, given)) = self.place else {
+            return self.reader.next();
+        };
+        self.reader.seek(time)?;
+        loop {
+            let found = self.reader.next()?;
+            if !given || found.is_none_or(|(start, ..)| start > time) {
+                return Ok(found);
+            }
+        }
+    }
 }
 
 impl Pictures for Frames {
     fn next(&mut self) -> Result<Option<Picture>> {
         let mut found = match self.reader.next() {
-            Err(error) if self.path.is_none() => return Err(error),
-            found => found.unwrap_or(None),
+            Err(error) if error.code() == E_OUTOFMEMORY => self.enlarge(),
+            found => found,
         };
-        let mut texture = found.and_then(|_| self.reader.texture());
-        if let Some(path) = self.path.take()
-            && texture.is_none()
-        {
-            self.reader = Reader::open(&path, false, None)?;
-            found = self.reader.next()?;
-            texture = None;
+        let mut texture = None;
+        if self.device.is_some() {
+            if matches!(found, Ok(Some(_))) {
+                texture = self.reader.texture();
+            }
+            if texture.is_none() && !self.sure {
+                // The card does not decode it, so the processor does.
+                self.device = None;
+                self.reader = Reader::open(&self.path, false, None)?;
+                if let Some((time, _)) = self.place {
+                    self.reader.seek(time)?;
+                }
+                found = self.reader.next();
+            }
         }
-        let Some((start, duration, size)) = found else {
+        self.sure = true;
+        let Some((start, duration, size)) = found? else {
             return Ok(None);
         };
         let pixels = if let Some((texture, index)) = texture {
@@ -226,6 +278,7 @@ impl Pictures for Frames {
                 rows: info.height as usize,
             }
         };
+        self.place = Some((start, true));
         Ok(Some(Picture {
             pixels,
             start,
@@ -238,6 +291,7 @@ impl Pictures for Frames {
     }
 
     fn seek(&mut self, time: i64) -> Result<()> {
+        self.place = Some((time, false));
         self.reader.seek(time)
     }
 }
@@ -348,7 +402,10 @@ impl Media for Foreign {
         Ok(Box::new(Frames {
             reader,
             memory: Vec::new(),
-            path: device.is_some().then(|| self.path.clone()),
+            path: self.path.clone(),
+            device,
+            sure: false,
+            place: None,
         }))
     }
 
