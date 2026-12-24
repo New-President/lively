@@ -77,7 +77,8 @@ jobs:
         env:
           LIVELY_UPDATE_REPO: ${{ github.repository }}
           LIVELY_UPDATE_REPO_BETA: ${{ github.repository }}
-        run: cargo build --release --locked --workspace
+        shell: pwsh
+        run: ./scripts/build-release.ps1
 
       - name: The screensaver stub stays a few kilobytes
         shell: pwsh

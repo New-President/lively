@@ -108,8 +108,11 @@ class Packaging(unittest.TestCase):
     key=lambda p:tuple(map(int,p.parent.parent.name.split('.'))))
    # The 140_1 DLL imports msvcp140.dll, which in turn imports vcruntime140_1.dll.
    shutil.copyfile(redist/'msvcp140_1.dll',runtime/'plugins/mpv/mpv.exe')
+   # A plain Cargo build carries the paths of the downloaded crates.
+   with open(target/'release/Livelycu.exe','ab') as f:f.write(str(Path.home()/'.cargo').encode())
    # The app fetches mpv, and what it needs from Microsoft.
    r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)
+   warnings=[l for l in r.stdout.splitlines() if 'WARNING' in l];self.assertEqual(len(warnings),1,r.stdout);self.assertIn('Livelycu.exe',warnings[0])
    self.assertEqual([p.name for p in (t/'out/plugins/mpv').iterdir()],['download.json'])
    self.assertEqual((t/'out/plugins/mpv/download.json').read_bytes(),(ROOT/'installer/mpv-download.json').read_bytes())
    args=['-IncludeMpv',*args[:-1],t/'offline'];r=self.invoke(*args);self.assertEqual(r.returncode,0,r.stderr)

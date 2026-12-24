@@ -106,6 +106,14 @@ if ($IncludeVlc) {
 # Directory.CreateDirectory would silently accept an existing directory; New-Item refuses it.
 $null = New-Item -ItemType Directory -Path $OutputDirectory
 foreach ($file in $files) { Copy-Item -LiteralPath $file.Source -Destination $file.Destination }
+if ($Profile -eq 'release') {
+    # Rust puts source paths into the programs; those of plain Cargo builds name the user.
+    foreach ($file in $files) {
+        if ([IO.File]::ReadAllText($file.Destination, [Text.Encoding]::Latin1).Contains("$HOME\", 'OrdinalIgnoreCase')) {
+            Write-Warning "$($file.Source) contains the path of your user folder. Build it with scripts/build-release.ps1."
+        }
+    }
+}
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join-Path $OutputDirectory 'RUST_BUILD.md')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')

@@ -23,12 +23,14 @@ Run all commands from the repository root:
 cargo build --workspace --locked
 
 # Release build
-cargo build --release --locked --workspace
+./scripts/build-release.ps1
 ```
+
+`build-release.ps1` runs `cargo build --release --locked` (for the whole workspace, or for the packages in its arguments) with short source paths. Plain Cargo also works, but then the programs contain the path of your user folder; `package.ps1` warns about it.
 
 Optional build-time settings for release builds:
 
-- Set `LIVELY_UPDATE_REPO` (and optionally `LIVELY_UPDATE_REPO_BETA`) to `owner/repo` before `cargo build --release` if you want the updater to check a fork's GitHub Releases. Without these variables, the updater makes no network requests.
+- Set `LIVELY_UPDATE_REPO` (and optionally `LIVELY_UPDATE_REPO_BETA`) to `owner/repo` before the release build if you want the updater to check a fork's GitHub Releases. Without these variables, the updater makes no network requests.
 - `target\release\lively-screensaver.exe` (`Lively.scr`) has no Rust runtime and stays under 32 KB (checked by `.github/workflows/release.yml`).
 
 ## Stage a package
