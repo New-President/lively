@@ -169,7 +169,8 @@ if ($env:COMPUTERNAME -eq 'LIVELYTEST') {
     $toasts = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
     if (-not (Test-Path $toasts)) { $null = New-Item $toasts }
     Set-ItemProperty $toasts ToastEnabled 0
-    Get-Process -Name OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # The second one shows the messages. Windows starts it again without those that are there already.
+    Get-Process -Name OneDrive, ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 $script:Results = [Collections.Generic.List[object]]::new()
