@@ -3,7 +3,8 @@
 //! `LIVELY_TEST_MPV_EXE=<mpv.exe> cargo test --release --test native_compare -- --ignored --nocapture`.
 //! `LIVELY_TEST_ONLY=h264-1080p60,vp9-1080p60` picks some of them, and `LIVELY_TEST_MEDIA` can name
 //! more files, separated by `;`. `LIVELY_TEST_KEEP=<folder>` keeps the files that were made and
-//! uses them again; `LIVELY_TEST_ROUNDS=0` only makes them.
+//! uses them again; `LIVELY_TEST_ROUNDS=0` only makes them. `LIVELY_TEST_OWN_ONLY=1` leaves mpv out.
+//! `LIVELY_TEST_BEFORE` names an older player to measure as well.
 mod common;
 use common::*;
 use lively_models::*;
@@ -11,11 +12,9 @@ use lively_player_media::mpv;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Performance::*;
-use windows::Win32::System::ProcessStatus::*;
-use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
 use windows::core::{PCWSTR, w};
 
@@ -40,17 +39,34 @@ fn unavailable_encoder_removes_the_partial_fixture() {
     assert!(!output.exists());
 }
 
+/// What a player costs in one state.
 #[derive(Default, Clone)]
 struct Sample {
-    start_ms: f64,
     cpu_percent: f64,
+    /// How often a second one of its threads gets the processor.
+    wakes: f64,
+    read_kb: f64,
     private_mb: f64,
+    /// The part of it that is in memory now.
+    resident_mb: f64,
     video_memory_mb: f64,
     /// Busy share of each sort of graphics engine.
     gpu: BTreeMap<String, f64>,
     threads: f64,
-    dropped: f64,
+    handles: f64,
 }
+
+/// One run of a player.
+#[derive(Default)]
+struct Run {
+    start_ms: f64,
+    dropped: f64,
+    states: Vec<Sample>,
+}
+
+const STATES: [&str; 4] = ["playing", "with sound", "paused", "later"];
+/// A long pause.
+const LATER: Duration = Duration::from_secs(9);
 
 /// Raw values of the counters of one process, summed by the sort of engine in their names.
 fn counters(path: PCWSTR, pid: u32) -> BTreeMap<String, i64> {
@@ -81,59 +97,101 @@ fn counters(path: PCWSTR, pid: u32) -> BTreeMap<String, i64> {
     found
 }
 
-fn private_and_threads(pid: u32) -> (f64, f64) {
-    use windows::Win32::System::Diagnostics::ToolHelp::*;
-    // SAFETY: handles are closed and outputs have the size given.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
-        let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
-        let size = size_of_val(&memory) as u32;
-        K32GetProcessMemoryInfo(process, (&raw mut memory).cast(), size).unwrap();
-        let _ = CloseHandle(process);
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut threads = 0;
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            if entry.th32ProcessID == pid {
-                threads = entry.cntThreads;
-            }
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-        (memory.PrivateUsage as f64 / 1048576.0, f64::from(threads))
+/// What Windows counts for a process.
+struct Usage {
+    switches: u64,
+    read: u64,
+    private: u64,
+    resident: u64,
+    threads: u32,
+    handles: u32,
+}
+
+fn usage(pid: u32) -> Usage {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformation(class: i32, out: *mut u8, size: u32, used: *mut u32) -> i32;
+    }
+    const PROCESSES: i32 = 5;
+    let mut data = vec![0u8; 8 << 20];
+    // SAFETY: the buffer has the size given.
+    let status = unsafe {
+        let mut used = 0;
+        NtQuerySystemInformation(PROCESSES, data.as_mut_ptr(), data.len() as u32, &mut used)
+    };
+    assert_eq!(status, 0);
+    // The places of SYSTEM_PROCESS_INFORMATION and SYSTEM_THREAD_INFORMATION for 64 bits.
+    let short = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    let long = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+    let mut at = 0;
+    while long(at + 0x50) != u64::from(pid) {
+        assert_ne!(short(at), 0, "process {pid} is gone");
+        at += short(at) as usize;
+    }
+    let threads = short(at + 4);
+    Usage {
+        switches: (0..threads as usize)
+            .map(|i| u64::from(short(at + 0x100 + i * 0x50 + 0x40)))
+            .sum(),
+        read: long(at + 0xE8),
+        private: long(at + 0xC8),
+        resident: long(at + 8),
+        threads,
+        handles: short(at + 0x60),
     }
 }
 
 fn measure(pid: u32) -> Sample {
     std::thread::sleep(WARM_UP);
     let engines = w!("\\GPU Engine(*)\\Running Time");
-    let (cpu, gpu, started) = (cpu_time(pid), counters(engines, pid), Instant::now());
+    let gpu = counters(engines, pid);
+    let (cpu, before, started) = (cpu_time(pid), usage(pid), Instant::now());
     std::thread::sleep(MEASURE);
-    let (cpu_after, gpu_after, time) = (cpu_time(pid), counters(engines, pid), started.elapsed());
-    let (private_mb, threads) = private_and_threads(pid);
+    let (cpu_after, after, time) = (cpu_time(pid), usage(pid), started.elapsed().as_secs_f64());
+    let gpu_after = counters(engines, pid);
     let memory = counters(w!("\\GPU Process Memory(*)\\Total Committed"), pid);
+    let mb = |bytes: u64| bytes as f64 / 1048576.0;
     Sample {
-        cpu_percent: (cpu_after - cpu).as_secs_f64() / time.as_secs_f64() * 100.0,
-        private_mb,
+        cpu_percent: (cpu_after - cpu).as_secs_f64() / time * 100.0,
+        // A thread that ended meanwhile takes its count with it.
+        wakes: after.switches.saturating_sub(before.switches) as f64 / time,
+        read_kb: (after.read - before.read) as f64 / 1024.0 / time,
+        private_mb: mb(after.private),
+        resident_mb: mb(after.resident),
         video_memory_mb: memory.values().sum::<i64>() as f64 / 1048576.0,
         gpu: gpu_after
             .into_iter()
             .map(|(kind, value)| {
                 let used = value - gpu.get(&kind).copied().unwrap_or(0);
-                (kind, used as f64 / 1e7 / time.as_secs_f64() * 100.0)
+                (kind, used as f64 / 1e7 / time * 100.0)
             })
             .filter(|(_, share)| *share > 0.05)
             .collect(),
-        threads,
-        ..Default::default()
+        threads: f64::from(after.threads),
+        handles: f64::from(after.handles),
     }
 }
 
-fn own(media: &Path) -> Sample {
+/// The states of [`STATES`] one after the other.
+fn states(pid: u32, send: impl Fn(IpcMessage)) -> Vec<Sample> {
+    let volume = |volume| {
+        IpcMessage::LivelyVolumeCmd(LivelyVolumeCmd {
+            volume,
+            ..Default::default()
+        })
+    };
+    let playing = measure(pid);
+    // The files have silent sound or none.
+    send(volume(50));
+    let sound = measure(pid);
+    send(volume(0));
+    send(IpcMessage::LivelySuspendCmd(LivelySuspendCmd::default()));
+    let paused = measure(pid);
+    std::thread::sleep(LATER);
+    vec![playing, sound, paused, measure(pid)]
+}
+
+fn own(binary: &Path, media: &Path) -> Run {
     let args = [
         "--player",
         "native",
@@ -146,13 +204,20 @@ fn own(media: &Path) -> Sample {
         "--verbose-log",
     ];
     let started = Instant::now();
-    let binary = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
     let mut process = PlayerProcess::start(binary, &args.map(String::from), None);
     let window = process.window();
     place(window, -9999, 0, SIZE.0, SIZE.1);
     assert!(process.loaded(), "{:?}", process.seen);
     let start_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let mut sample = measure(process.pid());
+    let mut run = Run {
+        start_ms,
+        ..Default::default()
+    };
+    let pid = process.pid();
+    {
+        let process = std::cell::RefCell::new(&mut process);
+        run.states = states(pid, |message| process.borrow_mut().send(&message));
+    }
     process.send(&IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
     process.exit_code(Duration::from_secs(10));
     process.drain(Duration::from_millis(50));
@@ -160,16 +225,19 @@ fn own(media: &Path) -> Sample {
         if let IpcMessage::LivelyMessageConsole(m) = message
             && let Some((_, count)) = m.message.as_deref().unwrap_or("").split_once("dropped: ")
         {
-            sample.dropped = count.parse().unwrap();
+            run.dropped = count.parse().unwrap();
         }
     }
-    sample.start_ms = start_ms;
-    sample
+    run
 }
 
-fn theirs(binary: &Path, media: &Path) -> Sample {
+fn theirs(binary: &Path, media: &Path) -> Run {
     let started = Instant::now();
-    let options = mpv::MpvOptions::new(binary, media.to_string_lossy(), WallpaperType::video);
+    let options = mpv::MpvOptions::new(
+        binary,
+        media.to_string_lossy(),
+        lively_common::file_util::file_type(media),
+    );
     let player = mpv::MpvPlayer::start(options, |_| {}).unwrap();
     player.set_scaler(WallpaperScaler::uniformFill).unwrap();
     let window = HWND(player.hwnd() as *mut _);
@@ -179,7 +247,7 @@ fn theirs(binary: &Path, media: &Path) -> Sample {
         let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
     }
     // The window comes before the first picture, so wait for that.
-    while player.property("estimated-vf-fps").is_err()
+    while player.property("video-out-params").is_err()
         && started.elapsed() < Duration::from_secs(10)
     {
         std::thread::sleep(Duration::from_millis(5));
@@ -197,21 +265,34 @@ fn theirs(binary: &Path, media: &Path) -> Sample {
             .iter()
             .sum::<f64>()
     };
-    let mut sample = measure(player.pid());
-    sample.dropped = count();
+    // As the core does it.
+    let states = states(player.pid(), |message| match message {
+        IpcMessage::LivelyVolumeCmd(m) => player.set_volume(m.volume).unwrap(),
+        _ => player.pause().unwrap(),
+    });
+    let dropped = count();
     println!(
         "    mpv decodes with {:?}",
         player.property("hwdec-current").ok()
     );
-    sample.start_ms = start_ms;
     player.close(Duration::from_secs(5));
-    sample
+    Run {
+        start_ms,
+        dropped,
+        states,
+    }
 }
 
-fn median(samples: &[Sample], value: impl Fn(&Sample) -> f64) -> f64 {
-    let mut values: Vec<_> = samples.iter().map(value).collect();
+/// The value in the middle, and how far the others lie apart.
+fn middle<T>(runs: &[T], digits: usize, value: impl Fn(&T) -> f64) -> String {
+    let mut values: Vec<_> = runs.iter().map(value).collect();
     values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
+    let (least, most) = (values[0], values[values.len() - 1]);
+    let middle = values[values.len() / 2];
+    if format!("{least:.digits$}") == format!("{most:.digits$}") {
+        return format!("{middle:.digits$}");
+    }
+    format!("{middle:.digits$} ({least:.digits$}-{most:.digits$})")
 }
 
 #[test]
@@ -253,39 +334,60 @@ fn compare() {
         return;
     }
     println!(
-        "| file | player | start ms | CPU % of one core | private MB | video memory MB | threads | dropped | GPU % |"
+        "| file | player | state | CPU % of one core | wakes/s | read KB/s | private MB | resident MB | video memory MB | threads | handles | GPU % |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let mut starts = String::from("| file | player | start ms | dropped |\n|---|---|---|---|\n");
     for file in files {
-        let (mut ours, mut others) = (Vec::new(), Vec::new());
-        // Turn about, so that whatever else the PC does hits both.
+        let (mut before, mut ours, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        // Turn about, so that whatever else the PC does hits all of them.
         for _ in 0..rounds {
-            ours.push(own(&file));
-            others.push(theirs(&binary, &file));
+            if let Some(old) = std::env::var_os("LIVELY_TEST_BEFORE") {
+                before.push(own(Path::new(&old), &file));
+            }
+            let player = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
+            ours.push(own(player, &file));
+            if std::env::var_os("LIVELY_TEST_OWN_ONLY").is_none() {
+                others.push(theirs(&binary, &file));
+            }
         }
-        for (name, samples) in [("own", ours), ("mpv", others)] {
-            let kinds: std::collections::BTreeSet<_> =
-                samples.iter().flat_map(|s| s.gpu.keys().cloned()).collect();
-            let gpu: Vec<_> = kinds
-                .iter()
-                .map(|kind| {
-                    let share = median(&samples, |s| s.gpu.get(kind).copied().unwrap_or(0.0));
-                    format!("{kind} {share:.1}")
-                })
-                .collect();
-            println!(
-                "| {} | {name} | {:.0} | {:.1} | {:.0} | {:.0} | {:.0} | {:.0} | {} |",
-                file.file_stem().unwrap().to_string_lossy(),
-                median(&samples, |s| s.start_ms),
-                median(&samples, |s| s.cpu_percent),
-                median(&samples, |s| s.private_mb),
-                median(&samples, |s| s.video_memory_mb),
-                median(&samples, |s| s.threads),
-                median(&samples, |s| s.dropped),
-                gpu.join(", ")
+        let stem = file.file_stem().unwrap().to_string_lossy();
+        for (name, runs) in [("before", before), ("own", ours), ("mpv", others)] {
+            if runs.is_empty() {
+                continue;
+            }
+            starts += &format!(
+                "| {stem} | {name} | {} | {} |\n",
+                middle(&runs, 0, |r| r.start_ms),
+                middle(&runs, 0, |r| r.dropped)
             );
+            for (state, title) in STATES.iter().enumerate() {
+                let samples: Vec<_> = runs.iter().map(|run| &run.states[state]).collect();
+                let kinds: std::collections::BTreeSet<_> =
+                    samples.iter().flat_map(|s| s.gpu.keys()).collect();
+                let gpu: Vec<_> = kinds
+                    .iter()
+                    .map(|kind| {
+                        let share = |s: &&Sample| s.gpu.get(*kind).copied().unwrap_or(0.0);
+                        format!("{kind} {}", middle(&samples, 1, share))
+                    })
+                    .collect();
+                println!(
+                    "| {stem} | {name} | {title} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                    middle(&samples, 1, |s| s.cpu_percent),
+                    middle(&samples, 0, |s| s.wakes),
+                    middle(&samples, 0, |s| s.read_kb),
+                    middle(&samples, 0, |s| s.private_mb),
+                    middle(&samples, 0, |s| s.resident_mb),
+                    middle(&samples, 0, |s| s.video_memory_mb),
+                    middle(&samples, 0, |s| s.threads),
+                    middle(&samples, 0, |s| s.handles),
+                    gpu.join(", ")
+                );
+            }
         }
     }
+    println!("{starts}");
 }
 
 /// Brightness of a drawing that is known at every point, from 0 to 1. It has fine curves, but
@@ -297,7 +399,12 @@ fn drawing(x: f64, y: f64) -> f64 {
     0.5 + 0.22 * rings * (1.0 - distance).max(0.0) + 0.12 * lines
 }
 
-fn write_drawing(path: &Path, size: (u32, u32)) {
+/// One without fine parts: mpv cuts a file at whole pixels, so its place can be one of them apart.
+fn waves(x: f64, y: f64) -> f64 {
+    0.5 + 0.25 * (x * 21.0 + y * 6.0).sin() + 0.15 * (y * 17.0 - x * 4.0).cos()
+}
+
+fn write_drawing(path: &Path, size: (u32, u32), drawing: fn(f64, f64) -> f64) {
     let (width, height) = size;
     let mut frame = vec![128u8; (width * height * 3 / 2) as usize];
     for y in 0..height {
@@ -346,7 +453,7 @@ fn quality() {
         ((1920, 1080), (1280, 720)),
     ] {
         let path = folder.path().join(format!("{}.avi", video.0));
-        write_drawing(&path, video);
+        write_drawing(&path, video, drawing);
         let players = Pair::start(&path, WallpaperType::video, window);
         let [own, theirs] = players.windows.map(|window| likeness(&capture(window)));
         players.close();
@@ -406,12 +513,21 @@ impl Pair {
     }
 
     fn slider(&mut self, name: &str, value: f64) {
-        let message = IpcMessage::LivelySlider(LivelySlider {
-            name: Some(name.into()),
-            value,
-            step: 1.0,
-            ..Default::default()
-        });
+        let message = if ["keepaspect", "video-unscaled", "deband"].contains(&name) {
+            IpcMessage::LivelyCheckbox(LivelyCheckbox {
+                name: Some(name.into()),
+                value: value != 0.0,
+                ..Default::default()
+            })
+        } else {
+            IpcMessage::LivelySlider(LivelySlider {
+                name: Some(name.into()),
+                value,
+                // mpv gets a whole number if the step is one.
+                step: if value.fract() == 0.0 { 1.0 } else { 0.01 },
+                ..Default::default()
+            })
+        };
         self.own.send(&message);
         self.mpv.send_message(&message).unwrap();
     }
@@ -508,6 +624,87 @@ fn compare_colours(name: &str, path: &Path, kind: WallpaperType) {
         for (property, _) in setting {
             players.slider(property, 0.0);
         }
+    }
+    players.close();
+}
+
+/// How near the pictures of both players are with the options of mpv that this player knows.
+#[test]
+#[ignore = "a measurement, which needs an mpv.exe"]
+fn options() {
+    let folder = tempfile::tempdir().unwrap();
+    println!("| option | alike, dB | largest difference | place | own changed | mpv changed |");
+    println!("|---|---|---|---|---|---|");
+    let place_options: &[(&str, f64, f64)] = &[
+        ("panscan", 1.0, 1.0),
+        ("panscan", 1.0, 0.0),
+        ("panscan", 1.0, 0.5),
+        ("video-zoom", 0.0, 0.5),
+        ("video-zoom", 0.0, -0.5),
+        ("video-pan-x", 0.0, 0.1),
+        ("video-pan-y", 0.0, -0.2),
+        ("video-align-x", 0.0, 1.0),
+        ("video-scale-x", 1.0, 0.7),
+        ("keepaspect", 1.0, 0.0),
+        ("video-unscaled", 0.0, 1.0),
+        ("video-rotate", 0.0, 90.0),
+        ("video-rotate", 0.0, 180.0),
+        ("video-rotate", 0.0, 270.0),
+    ];
+    let detail_options: &[(&str, f64, f64)] = &[
+        ("sharpen", 0.0, 0.0),
+        ("sharpen", 0.0, 1.0),
+        ("sharpen", 0.0, 0.5),
+        ("sharpen", 0.0, -0.5),
+        ("deband", 0.0, 1.0),
+    ];
+    compare_options(folder.path(), waves, (800, 600), place_options);
+    compare_options(folder.path(), drawing, (640, 360), detail_options);
+}
+
+/// Each option with the value that takes it back and the one to compare.
+fn compare_options(
+    folder: &Path,
+    drawing: fn(f64, f64) -> f64,
+    window: (i32, i32),
+    options: &[(&str, f64, f64)],
+) {
+    let path = folder.join(format!("{}.avi", window.0));
+    write_drawing(&path, (640, 360), drawing);
+    let mut players = Pair::start(&path, WallpaperType::video, window);
+    // Mean change of a pixel by an option, where the place stays the same.
+    let before = players.windows.map(capture);
+    let changed = |new: &Capture, old: &Capture| {
+        let points = (0..new.height).flat_map(|y| (0..new.width).map(move |x| (x, y)));
+        let sum: f64 = points
+            .map(|(x, y)| f64::from(new.pixel(x, y)[1].abs_diff(old.pixel(x, y)[1])))
+            .sum();
+        sum / f64::from(new.width * new.height)
+    };
+    for &(name, back, value) in options {
+        players.slider(name, value);
+        std::thread::sleep(Duration::from_millis(300));
+        // mpv follows the shape of the file with its window.
+        place(players.windows[1], -9999, 0, window.0, window.1);
+        std::thread::sleep(Duration::from_millis(300));
+        let [own, theirs] = players.windows.map(capture);
+        let (mut sum, mut worst) = (0.0, (0, (0, 0)));
+        for y in 0..own.height {
+            for x in 0..own.width {
+                let apart = own.pixel(x, y)[1].abs_diff(theirs.pixel(x, y)[1]);
+                sum += f64::from(apart).powi(2);
+                worst = worst.max((apart, (x, y)));
+            }
+        }
+        let alike = 255.0f64.powi(2) * f64::from(own.width * own.height) / sum.max(1.0);
+        let (apart, place) = worst;
+        println!(
+            "| {name} {value} | {:.1} | {apart} | {place:?} | {:.2} | {:.2} |",
+            10.0 * alike.log10(),
+            changed(&own, &before[0]),
+            changed(&theirs, &before[1])
+        );
+        players.slider(name, back);
     }
     players.close();
 }
