@@ -2,6 +2,7 @@
 pub mod desktop;
 #[path = "windows.rs"]
 pub mod native_window;
+pub mod orphan;
 pub mod system;
 pub mod thumbnail;
 pub mod volume;

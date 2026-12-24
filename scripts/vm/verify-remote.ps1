@@ -207,7 +207,7 @@ try {
     if ($script:Only.Count -and $script:Only -notcontains 'PAUSE-06') { return }
     if (-not (Test-Path -LiteralPath $client -PathType Leaf)) { throw "Missing guest input $client" }
     $user = [Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($user.Name -ine 'LIVELYTEST\tester' -or -not ([Security.Principal.WindowsPrincipal]::new($user)).IsInRole('Administrator')) {
+    if ($user.Name -ine 'LIVELYTEST\tester' -or -not ([Security.Principal.WindowsPrincipal]::new($user)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Run in the elevated tester desktop session.'
     }
     if (-not (Test-SessionState (Get-SessionState) $false)) { throw 'The tester session must start at the unlocked console.' }

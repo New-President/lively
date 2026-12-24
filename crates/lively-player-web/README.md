@@ -60,6 +60,35 @@ profile's preferred scheme from changing another wallpaper. Supply different roo
 to force separate browser/GPU processes. An omitted root uses a process-specific
 temporary path. Never pass the live installed Lively data directory to tests.
 
+`wallpaper_temporary_profile` says that the user data folder is thrown away, which is the
+default of the core (`CefDiskCache` off). The browser of `local` pages then goes without what
+only websites and kept profiles need (`LOCAL_PAGES` in `src/lib.rs`): the separate network
+process, component downloads and the shader cache on disk. A website shown at the same time
+gets a browser of its own with Chromium's defaults, and so does every kept profile.
+
+A local page loads only once the browser has given its empty page the size of the window
+(`wait_for_size`). Without the network process a page can otherwise overtake its size on a busy
+PC and start at 961x1032, the size of a browser window. The wait costs one more picture buffer
+(8 MB of video memory at 1920x1080) until the first pause; a view hidden meanwhile gets no size.
+
+## What a web wallpaper costs
+
+`costs.py`, one 1920x1080 page at 60 Hz on an i7-10750H with an RTX 2070 Super. Nearly all of
+it is Chromium's own:
+
+* A page that does not change costs almost nothing. Neither does our process: at most 0.05 % of
+  the PC, and that only while it passes on audio samples. Shorter samples, or passing them on
+  unparsed, saved 2 of 570 million cycles a second, which is not worth the code.
+* Every drawn frame passes through the page's process and the GPU process and costs 5 to 8
+  million cycles, also for two moving circles in CSS. No Chromium switch made a frame cheaper
+  (tried: Graphite, no GPU rasterization, low-end device mode). Only fewer frames help, and those
+  can be seen, so `fps` stays off.
+* A blank page needs a browser, GPU, page, storage and crash report process with 140 threads.
+* Taking the working set from a paused page's processes (`SetProcessWorkingSetSize`) makes the
+  counter drop from 80 to 4 MB, but no memory gets free: it moves to Windows' modified page
+  list. Windows does this itself when memory is short. A memory pressure message
+  (`Memory.simulatePressureNotification`) frees no video memory either.
+
 ## Optional experiments
 
 All picture-changing options default off:
@@ -72,12 +101,14 @@ All picture-changing options default off:
 * `browser_flags` / `--browser-flags`: additional Chromium arguments for controlled
   experiments; unsupported flags may be silently ignored by Chromium.
   Defaults always include `--autoplay-policy=no-user-gesture-required`,
-  `--process-per-site`, and `--disable-features=HardwareMediaKeyHandling`.
+  `--process-per-site`, `--disable-gpu-process-for-dx12-info-collection` (a second GPU process
+  two minutes after the start, only for statistics) and
+  `--disable-features=HardwareMediaKeyHandling`.
   `--process-per-site` shares one renderer process across views of the same wallpaper
   origin (such as Duplicate mode across displays) while keeping distinct wallpapers in
   separate renderers and preserving independent pause, resume, and screenshot behavior.
   Quoted user values are retained, duplicate `--process-per-site` tokens are removed,
-  and `--disable-features` lists are merged.
+  and `--disable-features` and `--enable-features` lists are merged.
 * `{"id":"right","mirror":"left"}`: creates a second ordinary nonactivating window displaying
   a live DWM thumbnail of left. It has no renderer or independent input/state.
   When `show` is enabled (inherited from source by default or explicitly passed),
@@ -124,6 +155,8 @@ playback/media events remain unchanged. Capture/write errors return correlated
 `cargo test -p lively-player-web` includes tests with a real WebView2, temporary
 profiles and ordinary windows that do not take the focus.
 
+* `costs.py`: what a page costs in each process, for several players or switches in turn. Needs
+  no other program and shows built-in pages and unpacked wallpaper packs.
 * `benchmark.py`: compares player variants with synthetic hardware and audio data. It
   measures the player and its browser processes, not the whole app. `--plan` prints
   the runs without starting them. `--smoke --seconds 3 --repeats 1` is a quick check,
@@ -131,7 +164,8 @@ profiles and ordinary windows that do not take the focus.
   happens in `dwm.exe`, outside the measured processes. Create `bench/STOP-WEB` to stop.
 * `measure.ps1`: runs `bench/measure.ps1` for one player process.
 * `player_client.py`: JSON line client for `--multi`.
-* `pixels.py`: compares pictures (`uv run --with pillow python pixels.py ...`).
+* `pixels.py`: compares pictures (`uv run --with pillow python pixels.py ...`). `LIVELY_LIBRARY`
+  names a folder of unpacked wallpapers to use instead of the installed Lively's.
 
 Whole-app results are in [bench/RESULTS.md](../../bench/RESULTS.md). Design decisions
 are in [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#lively-player-web).

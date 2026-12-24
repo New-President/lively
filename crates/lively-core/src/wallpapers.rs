@@ -387,6 +387,7 @@ impl Wallpapers {
                 );
                 std::fs::create_dir_all(&profile)?;
                 options.wallpaper_user_data = Some(profile.to_string_lossy().into_owned());
+                options.wallpaper_temporary_profile = !keep;
                 // A page's own `--scale` stays; upstream appends it last.
                 options.wallpaper_scale = options.wallpaper_scale.or_else(|| {
                     web_scale(self.displays.len() > 1, no_desktop, || {
@@ -919,6 +920,18 @@ impl Wallpapers {
             })
             .collect()
     }
+    /// Whether a playing wallpaper reacts to the mouse or the keyboard. Videos and pictures do
+    /// not, so the core does not listen to either for them.
+    pub fn takes_input(&self) -> bool {
+        self.running.values().any(|r| {
+            r.ready
+                && !r.paused
+                && r.window.is_some()
+                && matches!(r.backend, Backend::Web | Backend::Application)
+                && lively_common::factories::is_device_input_allowed(r.category())
+        })
+    }
+
     pub fn surfaces(&self) -> Vec<WallpaperSurface> {
         self.running
             .values()
@@ -1646,6 +1659,24 @@ mod tests {
                     .join("Monitor_2")
             );
             assert!(profile.is_dir());
+            // Only a profile thrown away with the program may go without the browser's caches.
+            assert!(!flag("wallpaper_temporary_profile"));
+            wallpapers
+                .set(
+                    &paths,
+                    &SettingsModel {
+                        cef_disk_cache: false,
+                        ..settings
+                    },
+                    &folder,
+                    "test-2",
+                    false,
+                )
+                .unwrap();
+            let create = std::iter::from_fn(|| receiver.try_recv().ok())
+                .find_map(|line| line.get("create").cloned())
+                .unwrap();
+            assert_eq!(create["wallpaper_temporary_profile"], true);
         }
     }
     #[test]

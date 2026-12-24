@@ -5,6 +5,7 @@ use std::{
     io::{self, BufRead, Write},
     path::Path,
     sync::mpsc,
+    time::{Duration, Instant},
 };
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
@@ -244,7 +245,7 @@ fn close_on_input_end(
                 let event = Rc::new(OwnedHandle::from_raw_handle(event.0));
                 let signal = event.clone();
                 #[cfg(debug_assertions)]
-                let started = std::time::Instant::now();
+                let started = Instant::now();
                 let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
                     #[cfg(debug_assertions)]
                     if std::env::var_os("LIVELY_WEB_TEST_SHUTDOWN").is_some() {
@@ -466,7 +467,7 @@ fn memory_target(web: &ICoreWebView2, low: bool) -> Result<()> {
 }
 fn environment(args: &StartArgs) -> Result<ICoreWebView2Environment> {
     let options = CoreWebView2EnvironmentOptions::default();
-    let flags = browser_arguments(&args.browser_flags);
+    let flags = browser_arguments(&args.flags());
     // SAFETY: options are not shared and remain on this STA.
     unsafe {
         options.set_additional_browser_arguments(flags);
@@ -638,14 +639,31 @@ impl Player {
         let controller = rx.recv()??;
         Self::from_controller(args, window, w, h, controller, id)
     }
+    /// Wait until the browser has given the still empty page the size of the window. The size
+    /// arrives on its own time, and a local page can be faster on a busy computer. It would then
+    /// start at the size of a browser window, and many wallpapers measure themselves only once.
+    /// Scaled sizes are rounded more than once, so they may be a little off.
+    fn wait_for_size(&self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut rect = RECT::default();
+        loop {
+            // SAFETY: this window lives on the current thread; rect is writable.
+            unsafe { GetClientRect(self.window.0, &mut rect)? };
+            let sized = format!(
+                "Math.abs(innerWidth-{}/devicePixelRatio)<3&&Math.abs(innerHeight-{}/devicePixelRatio)<3",
+                rect.right, rect.bottom
+            );
+            if eval(&self.web, &sized)? == "true" || Instant::now() > deadline {
+                return Ok(());
+            }
+        }
+    }
     fn restore(&self) -> Result<()> {
         if let Some(path) = &self.args.wallpaper_property {
             if path.is_empty() {
                 return Ok(());
             }
-            let raw = std::fs::read(path)?;
-            let bytes = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
-            let properties = serde_json::from_slice(bytes)?;
+            let properties = lively_models::from_slice(&std::fs::read(path)?)?;
             let mut scripts = Vec::new();
             lively_common::properties::apply_properties(&properties, self.root(), |key, value| {
                 scripts.push(script("livelyPropertyListener", &[json!(key), value]));
@@ -877,6 +895,7 @@ impl Player {
             }
             let url = self.args.wallpaper_url.as_deref().context("missing URL")?;
             if self.args.wallpaper_type == "local" {
+                self.wait_for_size()?;
                 let file = std::path::absolute(Path::new(url))?;
                 let host = format!(
                     "{}.localhost",
@@ -1430,6 +1449,9 @@ pub fn run(args: StartArgs) -> Result<()> {
             while let Ok(line) = rx.try_recv() {
                 worked = true;
                 let Some(line) = line else {
+                    if !(players.is_empty() && creating.is_empty()) {
+                        lively_common::platform::orphan::input_ended();
+                    }
                     creating.clear();
                     close_on_input_end(&mut players, &mut mirrors);
                     return Ok(());
@@ -1577,10 +1599,7 @@ pub fn run(args: StartArgs) -> Result<()> {
                             create.validate()?;
                             let key = (
                                 create.wallpaper_user_data.clone(),
-                                format!(
-                                    "{}|{}",
-                                    create.browser_flags, create.wallpaper_color_scheme
-                                ),
+                                format!("{}|{}", create.flags(), create.wallpaper_color_scheme),
                             );
                             let env = if let Some(env) = environments.get(&key) {
                                 env.clone()

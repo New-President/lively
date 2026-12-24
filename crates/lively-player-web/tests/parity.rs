@@ -138,6 +138,8 @@ impl Player {
         let mut create = json!({
             "wallpaper_url": page,
             "wallpaper_user_data": self.dir.path().join("profile"),
+            // What the core sends unless the user keeps the browser's data.
+            "wallpaper_temporary_profile": true,
             "wallpaper_geometry": "320x240",
             "wallpaper_volume": 0,
             "browser_flags": "--disable-features=CalculateNativeWinOcclusion",
@@ -1527,6 +1529,33 @@ fn online_pages_load_and_failures_show_the_error_page() {
     assert!(text.contains("Unable to load webpage :'("), "{text}");
     assert!(text.contains("http://127.0.0.1:1/x?<b>"), "{text}");
     assert!(!player.seen.iter().any(|v| v["msg"]["Category"] == 1));
+}
+
+/// A local wallpaper's browser has its network code inside and still reaches a server. A website
+/// next to it gets a browser of its own with Chromium's separate network process.
+#[test]
+fn only_websites_have_a_network_process() {
+    let mut player = Player::new();
+    let address = server();
+    let network = |player: &Player| {
+        player
+            .descendants()
+            .iter()
+            .filter(|(_, line)| line.contains("--utility-sub-type=network.mojom.NetworkService"))
+            .count()
+    };
+    let page = player.file("index.html", "<!doctype html><title>local</title>");
+    player.create("local", &page, json!({}));
+    let reached = format!("fetch('{address}/',{{mode:'no-cors'}}).then(()=>true)");
+    assert_eq!(player.eval("local", &reached), true);
+    assert_eq!(network(&player), 0);
+    player.create(
+        "online",
+        Path::new(&format!("{address}/")),
+        json!({"wallpaper_type":"online"}),
+    );
+    assert_eq!(player.eval("online", "document.title"), "online page");
+    assert_eq!(network(&player), 1);
 }
 
 /// WEB-01: relative loads work on the virtual host, also for a file name with `#`.

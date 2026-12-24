@@ -772,7 +772,7 @@ try {
         return "Core exited (code=$($coreProc.ExitCode)), player exited, RPC closed, tray icon removed"
     }
 
-    # 7. WDOG-06: Abrupt termination of Lively.exe -> Watchdog closes player and exits
+    # 7. WDOG-06: Abrupt termination of Lively.exe -> the player ends by itself, without a watchdog
     Invoke-Check 'WDOG-06' {
         Stop-AllLively
         Seed-Settings
@@ -781,17 +781,12 @@ try {
         $player = Wait-Cond 'player running' {
             Get-Process -Name 'Lively.Player.Web' -ErrorAction SilentlyContinue | Select-Object -First 1
         } -Seconds 15
-        $wdog = Wait-Cond 'watchdog running' {
-            Get-Process -Name 'Lively.Watchdog' -ErrorAction SilentlyContinue | Select-Object -First 1
-        } -Seconds 10
+        if (Get-Process -Name 'Lively.Watchdog' -ErrorAction SilentlyContinue) { throw 'A watchdog runs for a player of our own' }
         Stop-Process -Id $coreProc.Id -Force
-        $null = Wait-Cond 'player terminated by watchdog' {
+        $null = Wait-Cond 'the player to end' {
             @(Get-Process -Name 'Lively.Player.Web' -ErrorAction SilentlyContinue).Count -eq 0
         } -Seconds 15
-        $null = Wait-Cond 'watchdog exited after cleanup' {
-            @(Get-Process -Name 'Lively.Watchdog' -ErrorAction SilentlyContinue).Count -eq 0
-        } -Seconds 10
-        return "Killed core PID=$($coreProc.Id); Watchdog PID=$($wdog.Id) cleaned up player PID=$($player.Id) and exited"
+        return "Killed core PID=$($coreProc.Id); player PID=$($player.Id) ended by itself"
     }
 
     # 8. DESK-17: High-contrast mode logs a warning and still applies wallpaper

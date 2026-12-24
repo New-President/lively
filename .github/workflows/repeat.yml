@@ -1,0 +1,51 @@
+# Runs one test program many times, on a computer without a graphics card, to find tests and
+# code that fail only sometimes.
+name: Repeat a test
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package, such as lively-player-media
+        required: true
+      test:
+        description: Integration test, such as native_playback; empty for the unit tests
+        default: ""
+      runs:
+        description: How many times
+        default: "100"
+      together:
+        description: How many at the same time
+        default: "2"
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  repeat:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and repeat
+        shell: pwsh
+        env:
+          PACKAGE: ${{ inputs.package }}
+          TEST: ${{ inputs.test }}
+          RUNS: ${{ inputs.runs }}
+          TOGETHER: ${{ inputs.together }}
+        run: |
+          $target = if ($env:TEST) { '--test', $env:TEST } else { , '--lib' }
+          $program = cargo test --locked -p $env:PACKAGE @target --no-run --message-format=json |
+            ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ } | Select-Object -Last 1
+          if (-not $program) { throw 'The test did not build' }
+          $root = Join-Path $PWD "crates/$env:PACKAGE"
+          $failed = 1..[int]$env:RUNS | ForEach-Object -ThrottleLimit ([int]$env:TOGETHER) -Parallel {
+            Set-Location $using:root
+            $log = & $using:program 2>&1 | Out-String
+            if ($LASTEXITCODE) { [pscustomobject]@{ Run = $_; Code = '0x{0:X8}' -f $LASTEXITCODE; Log = $log } }
+          }
+          foreach ($one in $failed) { "::group::Run $($one.Run): $($one.Code)"; $one.Log; '::endgroup::' }
+          "$(@($failed).Count) of $env:RUNS runs failed: $(($failed | Group-Object Code | ForEach-Object { "$($_.Count) with $($_.Name)" }) -join ', ')"
+          if ($failed) { exit 1 }
