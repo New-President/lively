@@ -22,6 +22,7 @@ public static class Session {
     [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)] static extern bool WTSQuerySessionInformationW(IntPtr s, int id, int info, out IntPtr data, out int size);
     [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
     [DllImport("user32.dll")] public static extern bool LockWorkStation();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     /// WTSSessionInfoEx, SessionFlags: 0 is locked.
     public static bool Locked() {
         IntPtr p; int n;
@@ -37,6 +38,15 @@ public static class Session {
 }
 "@
 
+# A program that a script starts stays behind the active window. Windows lets a script change that
+# while Alt is down.
+function Test-Activated {
+    param([IntPtr]$Window)
+    if ([Guest]::GetForegroundWindow() -eq $Window) { return $true }
+    [Guest]::Press(0x12, $false, $false)
+    try { $null = [Session]::SetForegroundWindow($Window) } finally { [Guest]::Press(0x12, $false, $true) }
+    return [Guest]::GetForegroundWindow() -eq $Window
+}
 function Set-Page {
     param([string]$Directory, [int]$Monitor = 0)
     $name = Split-Path -Leaf $Directory
@@ -245,14 +255,15 @@ try {
         Clear-Events
         Invoke-Cli @('setwp', '--file', $page)
         $null = Wait-Cond 'the page' { (Get-Events) -like 'pauses loaded*' } -Seconds 40
-        $text = foreach ($kind in 'ordinary', 'administrator') {
+        try { $text = foreach ($kind in 'ordinary', 'administrator') {
             foreach ($round in 1..3) {
                 Start-Sleep -Seconds 4
                 Clear-Events
                 $start = @{ FilePath = 'notepad.exe'; WindowStyle = 'Maximized'; PassThru = $true }
                 if ($kind -eq 'administrator') { $start.Verb = 'RunAs' }
                 $note = Start-Process @start
-                $null = Wait-Cond 'the window' { @([Guest]::TopLevel($note.Id, 'Notepad') | Where-Object { [Guest]::IsWindowVisible($_) }).Count } -Seconds 15 -PollMs 20
+                $window = Wait-Cond 'the window' { @([Guest]::TopLevel($note.Id, 'Notepad') | Where-Object { [Guest]::IsWindowVisible($_) })[0] } -Seconds 15 -PollMs 20
+                $null = Wait-Cond "the $kind window to be active" { Test-Activated $window } -Seconds 10 -PollMs 20
                 $clock = [Diagnostics.Stopwatch]::StartNew()
                 $null = Wait-Cond "the pause behind the $kind window" { (Get-Events) -contains 'pauses paused true' } -Seconds 15 -PollMs 20
                 $paused = $clock.ElapsedMilliseconds
@@ -266,6 +277,9 @@ try {
                 "$kind $paused/$($clock.ElapsedMilliseconds)"
                 if ([Math]::Max($paused, $clock.ElapsedMilliseconds) -gt 2500) { throw "Too slow with the $kind window: $paused ms to pause, $($clock.ElapsedMilliseconds) ms to go on" }
             }
+        } } finally {
+            # A window left open would pause the wallpapers of the next checks.
+            if (Get-Process notepad -ErrorAction SilentlyContinue) { Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c taskkill /f /im notepad.exe' }
         }
         "Milliseconds until the page paused behind a maximised window and went on without it: $($text -join ', ')"
     }
