@@ -311,8 +311,10 @@ def run(name, exe, flags, page, gpu, extra, digits):
                 wallpaper_system_nowplaying='--system-nowplaying' in arguments, wallpaper_pause_event='--pause-event' in arguments,
                 show=True, window_x=A.x + screen * int(A.size.split('x')[0]),
                 browser_flags=('--disable-features=CalculateNativeWinOcclusion ' + flags).strip(), **extra))
-        for player, id in targets:
-            player.until(lambda v: v.get('id') == id and v.get('msg', {}).get('Type') == 2)
+        # Pages of one player load in any order.
+        for player in players:
+            loading = {id for owner, id in targets if owner is player}
+            player.until(lambda v: v.get('msg', {}).get('Type') == 2 and (loading.discard(v['id']) or not loading))
         result['loadedMs'] = (time.time() - players[0].started) * 1000
         time.sleep(A.settle)
         paint = targets[0][0].evaluate(targets[0][1], "performance.timeOrigin+Math.min(...performance.getEntriesByType('paint').map(e=>e.startTime))")
