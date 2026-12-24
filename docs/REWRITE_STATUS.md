@@ -24,13 +24,19 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 ## Open
 
 - The performance goal, at least 90 % better than upstream in each measured value. The newest
-  full comparison ran on the evening of 2026-12-24: [RESULTS.md](../bench/RESULTS.md).
-  - Met: idle, everything paused except the memory and video memory of a web wallpaper, start,
-    opening the interface, commands, installer, installed size.
-  - Close: the interface with a filled library (89 %), importing a picture (89 %).
-  - Not met: a playing video (40 to 80 %), switching to a video (60 %), a playing web wallpaper
-    and showing it (WebView2 does nearly all of that work, for both apps), counts of threads,
-    handles and processes.
+  full comparison ran on the morning of 2026-12-25: [RESULTS.md](../bench/RESULTS.md).
+  - Met: processor time, memory and wake-ups while idle; processor time and wake-ups while
+    paused; start, opening the interface, a filled library, commands, installer, installed size,
+    app data.
+  - Close: importing a picture (89.5 %), memory in use of a playing video (89.3 %), allocated
+    memory of a paused video (89.6 %).
+  - Not met: a playing video (50 to 80 %), switching to a video (80 %), a playing web wallpaper
+    and showing it, the interface beside one, the memory of a paused one, counts of threads,
+    handles and processes. WebView2 alone is above the limit in the lines of web wallpapers.
+  - Power has no percentage: the meter counts the whole PC. The original draws clearly more
+    while a web wallpaper is paused, because it keeps drawing. No saving was found in the other
+    states, and with a playing web wallpaper the rewrite drew 38 W against 34 W. The cause of
+    that is unknown; three runs per app are too few to call it certain.
 - A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Known limits

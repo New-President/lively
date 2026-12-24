@@ -24,7 +24,8 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 |---|---|
 | CPU | Processor cycles of every process in the app's job object. Processes that came and went between two samples are added from the job's own total. |
 | Memory, processes, threads, handles | Windows' performance counters of each process in the job, once a second. Memory is the private working set: what the app holds in RAM and no other program can have. The second memory line is everything it has allocated; giving pages back to Windows makes only the first smaller. |
-| Power, GPU, video memory | Recorded on the PC, because the Sandbox cannot see them: the energy meter for the whole PC, the GPU counters for the Sandbox's virtual machine. The empty desktop of the same Sandbox is taken off. |
+| GPU, video memory | The PC's counters for the Sandbox's virtual machine, because the Sandbox cannot see them. The empty desktop of the same Sandbox is taken off. |
+| Power | The energy meter of the PC's processor, once a second. It counts every program on the PC, whose bursts reach 80 W. The lower quartile of each state leaves them out. It was chosen on 2026-12-25 after the first full comparison, where means depended on which runs the bursts hit. RESULTS.md shows watts with the empty desktop, and no percentages. |
 | Test video | Ten seconds of ffmpeg's `testsrc2`, 1920×1080, 30 frames per second, H.264 at 6 Mbit/s: `mpv --no-config av://lavfi:testsrc2=size=1920x1080:rate=30:duration=10 --no-audio --ovc=h264_mf --ovcopts=b=6000000,g=60 --vf=format=nv12 -o bench.mp4`. |
 | Wake-ups | Thread switches per second, the closest value Windows counts per process. |
 | Disk | Physical transfers from a kernel trace, and all file and pipe traffic of the processes. Windows writes much of the data later in its own name, so the trace alone would miss it. |
@@ -38,7 +39,7 @@ Each value of the rewrite is split into our code and the parts this project does
 A process with an unknown name counts as our code.
 
 The **network** is not measured, because the Sandbox runs without one. Power, GPU and video memory cannot be split
-into processes, and power includes everything else that runs on the PC.
+into processes. The meter covers the processor only, not the graphics card, the memory or the screen.
 The load of the Windows compositor belongs to no app. RESULTS.md adds it to the app's
 load in lines of their own, because an app can move its work there. It is counted in processor cycles:
 process times miss most of the work of a program that runs in time with the screen.

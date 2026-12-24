@@ -436,26 +436,37 @@ def sandbox_value(state, metric):
     return state["cpuPercent"] if metric == "cpuPercent" else sum(row[metric] for row in state["processes"])
 
 
-HOST_METRICS = {"pcWatts": ("host-power.csv", "watts", "Power of the whole PC (W)"),
+HOST_METRICS = {"pcWatts": ("host-power.csv", "watts", "Power of the PC's processor, empty desktop included (W)"),
                 "vmGpuPercent": ("host-gpu.csv", "gpuPercent", "GPU of the whole Sandbox (%)"),
                 "vmVideoMiB": ("host-gpu.csv", "videoMiB", "Video memory of the whole Sandbox (MiB)")}
 
 
 def host_window(rows, field, window):
-    """Mean of what the PC recorded during one window, or None. The first second belongs to the time before it."""
+    """What the PC recorded during one window, or None. The first second belongs to the time before it.
+
+    The mean, but for power the lower quartile: other programs on the PC only ever add to it, in bursts of
+    several seconds that hit some windows and miss others.
+    """
     begin, end = timestamp(window["startUtc"]) + dt.timedelta(seconds=1), timestamp(window["endUtc"])
     values = [float(row[field]) for row in rows if row[field] and begin <= timestamp(row["utc"]) <= end]
-    return statistics.fmean(values) if len(values) >= 2 else None
+    if len(values) < 2:
+        return None
+    return statistics.quantiles(values, n=4, method="inclusive")[0] if field == "watts" else statistics.fmean(values)
 
 
 def add_host_values(run, directory):
-    """Add to each state what the PC measured, less the empty desktop of the same Sandbox."""
+    """Add to each state what the PC measured, less the empty desktop of the same Sandbox.
+
+    Power stays whole, because the rest of the PC changes it more than an app does.
+    """
     for metric, (name, field, _) in HOST_METRICS.items():
         rows = []
         if (directory / name).is_file():
             with (directory / name).open(encoding="ascii", newline="") as stream:
                 rows = list(csv.DictReader(stream))
         empty = host_window(rows, field, run["baseline"]) if "baseline" in run else None
+        if metric == "pcWatts" and empty is not None:
+            run["baseline"][metric], empty = empty, 0
         for state in run["states"].values():
             value = host_window(rows, field, state) if empty is not None else None
             state[metric] = None if value is None else value - empty
@@ -533,8 +544,10 @@ def sandbox_compare(runs, smoke=False):
                                   for name in splits[0] if any(row[name] for row in splits) or name in ("Lively", "WebView2", "mpv"))
             table.append(sandbox_row(f"{label} · {description}", old, new, split))
         for field, (_, _, description) in HOST_METRICS.items():
-            table.append(sandbox_row(f"{label} · {description}, less the empty desktop",
-                                     *([r["states"][key].get(field) for r, _ in group] for group in (original, rewrite))))
+            power = field == "pcWatts"
+            table.append(sandbox_row(f"{label} · {description}" + ("" if power else ", less the empty desktop"),
+                                     *([r["states"][key].get(field) for r, _ in group] for group in (original, rewrite)),
+                                     lower_is_better=not power))
         for field, description in (("dwmCpuPercent", "CPU of the Windows compositor, outside the app (%)"),
                                    ("guestCpuPercent", "CPU of the whole guest, with the collector (%)")):
             table.append(sandbox_row(f"{label} · {description}", [r["states"][key][field] for r, _ in original],
@@ -565,7 +578,6 @@ ALL_STATES = tuple(SANDBOX_STATES)
 REPORT_METRICS = (
     ("CPU, % of the PC", "cyclePercent", 3, ALL_STATES),
     ("CPU with the Windows compositor, % of the PC", "withCompositor", 3, ("web", "video", "interface")),
-    ("Power, W", "pcWatts", 1, ALL_STATES),
     ("Memory, MiB", "privateMiB", 1, ALL_STATES),
     ("Memory with what Windows may move to the disk, MiB", "commitMiB", 1, ALL_STATES),
     ("GPU, %", "vmGpuPercent", 2, ALL_STATES[1:]),
@@ -619,6 +631,20 @@ def report_metric(run, state, fields):
     return total / scale, max(0, total - other) / scale, other / scale
 
 
+def power_table(original, rewrite):
+    """The processor's power in each state. No percentages: most of it belongs to other programs."""
+    def cell(group, state):
+        values = [(run["states"].get(state) or run.get("baseline", {})).get("pcWatts") for run, _ in group]
+        return "no counter" if None in values else f"{statistics.median(values):.0f} ({min(values):.0f}–{max(values):.0f})"
+    return ["", "## Power", "",
+            "What the PC's whole processor draws in watts, median and range of the runs. The meter counts every program",
+            "on the PC, and bursts of other programs reach 80 W. The table therefore takes the lower quartile of each",
+            "state, which leaves the bursts out for both apps. Differences inside the ranges say nothing.", "",
+            "| State | Original | Rewrite |", "|---|---:|---:|"] + [
+            f"| {label} | {cell(original, state)} | {cell(rewrite, state)} |"
+            for state, label in {None: "Empty desktop", **SANDBOX_STATES}.items()]
+
+
 def offered(package):
     """How many wallpapers the rewrite's library offers to download, and their size together."""
     listed = json.loads((package / "bundle/wallpapers/download.json").read_text(encoding="utf-8"))["wallpapers"]
@@ -666,8 +692,8 @@ def results_page(sizes, offers, runs=None):
             ("App data after the first start, MiB", old_sizes["firstRunData"], new_sizes["firstRunData"],
              (None, None))):
         lines.append(report_row(label, [old / mib], [new / mib], 1, parts))
-    lines += ["", "Power, GPU and video memory are measured from outside, because the Sandbox cannot see them: power for the whole",
-              "PC, the other two for the whole Sandbox. The empty desktop is taken off, and no process split exists.", "",
+    lines += ["", "GPU and video memory are measured from outside for the whole Sandbox, because it cannot see them itself.",
+              "The empty desktop is taken off, and no process split exists.", "",
               "The network cannot be measured, because the Sandbox runs without one.", "",
               f"The original installs all its wallpapers. The rewrite installs three, and its library offers the other {count}:",
               f"each is downloaded when it is asked for, {download / mib:.1f} MiB if all of them are."]
@@ -677,6 +703,7 @@ def results_page(sizes, offers, runs=None):
         lines += ["", "Frames per second of the web wallpaper, original and rewrite: " +
                   ", ".join(f"{old:.0f} and {new:.0f} ({SANDBOX_STATES[key].lower()})" for key, (old, new) in rates.items()) + "."]
         lines += paused_notes(original)
+        lines += power_table(original, rewrite)
     return "\n".join(lines) + "\n"
 
 

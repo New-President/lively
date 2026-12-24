@@ -8,7 +8,7 @@ import unittest
 from isolated import write_solid_png
 from whole_app import (
     Invalid, SANDBOX_METRICS, SANDBOX_ORDER, SANDBOX_SIZES, SANDBOX_STATES, SANDBOX_TIMES,
-    add_host_values, machines_compare, report_metric, report_row, results_page, sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
+    add_host_values, host_window, machines_compare, report_metric, report_row, results_page, sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
 )
 
 
@@ -160,11 +160,17 @@ class SandboxResultsTests(unittest.TestCase):
                 run["states"]["video"]["processes"][-1]["privateMiB"] = 0.25
         page = results_page([runs[0][0], runs[1][0]], (0, 0), runs)
         self.assertNotIn("not measured yet", page)
-        self.assertIn("| Power, W: idle | no counter | no counter | — | — | — |", page)
+        self.assertIn("| Empty desktop | no counter | no counter |", page)
         self.assertIn("| Memory, MiB: video playing | 3.0 | 2.2 | 25.0 | 2.0 | 0.2 |", page)
         self.assertIn("| CPU with the Windows compositor, % of the PC: video playing | 3.500 | 3.500 | 0.0 | 2.000 | 1.000 |", page)
         # The time of the command itself is taken off: 1.1 s less 0.2 s.
         self.assertIn("| Switch to a video, s | 0.90 | 0.90 | 0.0 | — | — |", page)
+
+    def test_bursts_of_other_programs_do_not_count_as_power(self):
+        window = {"startUtc": "2026-12-22T07:00:00+00:00", "endUtc": "2026-12-22T07:00:20+00:00"}
+        rows = [{"utc": f"2026-12-22T07:00:{second:02}+00:00", "watts": "79" if 6 <= second < 13 else "20", "gpuPercent": "1"}
+                for second in range(21)]
+        self.assertEqual(host_window(rows, "watts", window), 20)
 
     def test_host_values_leave_out_the_empty_desktop(self):
         def at(second):
@@ -174,7 +180,8 @@ class SandboxResultsTests(unittest.TestCase):
         rows = [f"{at(second)},{20 if second < 8 else 32}" for second in range(1, 16)]
         (self.directory / "host-power.csv").write_text("utc,watts\n" + "\n".join(rows), encoding="ascii")
         add_host_values(run, self.directory)
-        self.assertEqual(run["states"]["web"]["pcWatts"], 12)
+        # Power keeps the empty desktop, which gets its own row.
+        self.assertEqual((run["baseline"]["pcWatts"], run["states"]["web"]["pcWatts"]), (20, 32))
         # Nothing was recorded then, and there is no file for the GPU.
         self.assertIsNone(run["states"]["idle"]["pcWatts"])
         self.assertIsNone(run["states"]["web"]["vmGpuPercent"])

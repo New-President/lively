@@ -1,15 +1,15 @@
 # Size of the installer
 
-Release build of 2026-12-24 against Lively Wallpaper 2.2.1.0. All values are bytes, read from the files themselves.
-The installed files are the package plus the 4,425,410 bytes that setup adds, which were last measured on 2026-12-23.
+Release build of 2026-12-25 against Lively Wallpaper 2.2.1.0. All values are bytes, read from the files themselves.
+The installed files were measured after a real setup: the package plus the 4,421,536 bytes that setup adds.
 
 | | Original | Rewrite | % better |
 |---|---:|---:|---:|
-| Installer | 218,063,717 | 14,557,237 | 93.3 |
-| Installed files | 415,600,140 | 40,849,129 | 90.1 |
+| Installer | 218,063,717 | 14,646,459 | 93.3 |
+| Installed files | 415,600,140 | 40,950,194 | 90.1 |
 
 The goal is 90 %: at most 21,806,371 for the installer and 41,560,014 for the installed files. Both are met, the
-installed files by 710,885 bytes.
+installed files by 609,820 bytes.
 
 ## What it consists of
 
@@ -18,19 +18,19 @@ installer compresses everything as one block, so the parts do not add up exactly
 
 | Part | Installed | In the installer |
 |---|---:|---:|
-| `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,210,880 | 6,079,367 |
-| `lively-ffmpeg.dll`, the video decoders | 8,035,328 | 2,533,952 |
-| `Lively.exe`, the core | 5,285,376 | 1,993,440 |
+| `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,284,608 | 6,099,253 |
+| `lively-ffmpeg.dll`, the video decoders | 8,035,328 | 2,533,892 |
+| `Lively.exe`, the core | 5,222,400 | 1,972,444 |
 | WebView2 setup program, only run where WebView2 is missing | — | 1,872,508 |
-| `Lively.Player.Web.exe` | 1,535,488 | 635,246 |
+| `Lively.Player.Web.exe` | 1,526,784 | 633,205 |
 | Themes | 1,369,818 | 1,369,459 |
-| `Lively.Player.Media.exe` | 954,880 | 412,488 |
-| Three wallpapers and the download list of the others | 826,646 | 824,372 |
-| `Livelycu.exe`, the command line | 743,936 | 303,815 |
-| `Lively.Watchdog.exe` | 279,040 | 120,652 |
-| Licences, documents, screen saver, the download list for mpv | 181,994 | 38,556 |
+| `Lively.Player.Media.exe` | 971,264 | 417,208 |
+| Three wallpapers, and the list and pictures of the nine that can be downloaded | 923,420 | 916,853 |
+| `Livelycu.exe`, the command line | 733,184 | 300,606 |
+| `Lively.Watchdog.exe` | 277,504 | 120,113 |
+| Licences, documents, screen saver, the download list for mpv | 184,348 | 39,355 |
 
-Setup's own program and uninstall data are the rest: 4,425,410 installed.
+Setup's own program and uninstall data are the rest: 4,421,536 installed.
 
 ## What was done
 
@@ -57,11 +57,11 @@ processor time.
 |---|---:|---|
 | One library for the code that the programs share | up to −2.2 MB | All programs must be rebuilt around it, and start and memory must not suffer. |
 | Only the operators that today's depth model uses | −1.5 MB | A later model with other operators would not run. |
-| Fetch the themes at the first start, like the wallpapers | −1.4 MB | No themes until the first connection. Not decided. |
+| Fetch each theme when it is wanted, like the wallpapers | −1.4 MB | A theme needs a connection once. Not decided. |
 | Only the texts that the interface shows in its language files | −0.5 MB | Some names are put together while running, so a text could go missing unnoticed. |
 | Let setup download the WebView2 setup program where WebView2 is missing | 0 (−1.9 MB in the installer) | That program needs the internet anyway. Not decided. |
 
 ## Reproduce
 
 [RUST_BUILD.md](../docs/RUST_BUILD.md) builds the package and the installer. A new measurement of the
-three totals comes from `sizes` in the `results.json` of a [Sandbox run](../bench/WHOLE_APP.md) and from `bundle/wallpapers/download.json`.
+two totals comes from `sizes` in the `results.json` of a [Sandbox run](../bench/WHOLE_APP.md).
