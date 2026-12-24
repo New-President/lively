@@ -48,11 +48,7 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | android-properties 0.2.2 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | android_system_properties 0.1.7 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | annotate-snippets 0.12.18 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| anstream 1.0.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | anstyle 1.0.15 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| anstyle-parse 1.0.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| anstyle-query 1.1.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| anstyle-wincon 3.0.12 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | anyhow 1.0.105 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | arbitrary 1.5.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | arboard 3.7.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -119,7 +115,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | clru 0.6.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | codespan-reporting 0.13.1 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | color_quant 1.1.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| colorchoice 1.0.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | concurrent-queue 2.5.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | const-field-offset 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | const-field-offset-macro 0.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -274,7 +269,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | input-sys 1.19.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | io-lifetimes 1.0.11 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ipnet 2.12.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| is_terminal_polyfill 1.70.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | itertools 0.15.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | itoa 1.0.19 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | jni 0.22.5 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -372,7 +366,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | objc2-uniform-type-identifiers 0.2.2 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | objc2-user-notifications 0.2.2 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | once_cell 1.21.4 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| once_cell_polyfill 1.70.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | openssl 0.10.82 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | openssl-macros 0.1.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | openssl-probe 0.2.2 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -517,7 +510,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | stable_deref_trait 1.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | static_assertions 1.1.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | strict-num 0.1.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| strsim 0.11.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | strum 0.28.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | strum_macros 0.28.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | subtle 2.6.1 | BSD-3-Clause | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -587,7 +579,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | url 2.5.9 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | utf8-zero 0.8.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | utf8_iter 1.1.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| utf8parse 0.2.2 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | utf_types 1.0.0 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | uuid 1.29.3 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | valuable 0.1.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |

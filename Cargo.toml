@@ -28,7 +28,8 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tracing = "0.1"
-clap = { version = "4", features = ["derive"] }
+# Without colours and "did you mean", which upstream's command line has not either.
+clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 tokio = { version = "1", default-features = false }
 tonic = { version = "0.14", default-features = false }
 prost = "0.14"
