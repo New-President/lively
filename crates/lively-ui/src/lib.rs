@@ -25,6 +25,8 @@ pub mod thumbnails;
 #[cfg(windows)]
 pub mod title_bar;
 pub mod wallpaper_dir;
+#[cfg(windows)]
+pub mod warm_up;
 pub mod webview;
 pub mod worker;
 use lively_models::{ControlModel, LivelyProperties, SettingsModel};

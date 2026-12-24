@@ -263,6 +263,9 @@ pub struct WorkerOptions {
     /// What installing the WebView2 runtime does to the PC (UI-12). `None`: the real download
     /// and setup.
     pub webview: Option<std::sync::Arc<Mutex<dyn crate::webview::Steps + Send>>>,
+    /// Read the library and its first pictures as soon as the settings name its folder: the
+    /// window is still being made then, and asks for both next.
+    pub read_ahead: bool,
 }
 
 impl Default for WorkerOptions {
@@ -272,6 +275,7 @@ impl Default for WorkerOptions {
             data_root: None,
             host: None,
             webview: None,
+            read_ahead: false,
         }
     }
 }
@@ -383,7 +387,17 @@ fn run(
     let mut pending: std::collections::VecDeque<(Command, Callback)> = Default::default();
     let mut session = Session::new(options);
     let mut cache = thumbnails::ThumbnailCache::default();
-    for (command, callback) in receiver {
+    let mut ahead = Ahead::default();
+    let mut read_ahead = session.options.read_ahead;
+    loop {
+        let next = match receiver.try_recv() {
+            Err(mpsc::TryRecvError::Empty) if ahead.step(&session, &mut cache) => continue,
+            Err(mpsc::TryRecvError::Empty) => receiver.recv().ok(),
+            next => next.ok(),
+        };
+        let Some((command, callback)) = next else {
+            break;
+        };
         if matches!(command, Command::CreationFinished) {
             drop(creation.take());
             if let Some((command, callback)) = pending.pop_front() {
@@ -441,6 +455,9 @@ fn run(
                 .and_then(|paths| crate::screensaver::apply(&paths, &request))
                 .map(|view| Reply::ScreensaverTab(Box::new(screensaver_tab(&mut cache, view)))),
             Command::Thumbnails(paths) => Ok(load_thumbnails(&mut cache, paths)),
+            Command::Library { ref root } if ahead.has(root, &session.culture()) => {
+                Ok(ahead.library())
+            }
             Command::Animation { id, path } => thumbnails::animation(Path::new(&path))
                 .map(|frames| Reply::Animation { id, frames }),
             Command::RunningApps => crate::apps::running().map(Reply::Apps),
@@ -472,7 +489,94 @@ fn run(
                 })
             }
         };
+        if read_ahead && let Ok(Reply::SettingsUi(bundle)) = &result {
+            read_ahead = false;
+            ahead.folder = crate::library::root(&bundle.settings);
+        }
         callback(result);
+    }
+}
+
+/// The library and its first pictures, read before the window asks for them. Every command goes
+/// first: one step is one folder scan or one picture.
+#[derive(Default)]
+struct Ahead {
+    /// Still to be read.
+    folder: Option<String>,
+    read: Option<AheadLibrary>,
+    /// Still to be decoded into the cache, the last one first.
+    pictures: Vec<String>,
+}
+
+struct AheadLibrary {
+    folder: String,
+    culture: String,
+    at: std::time::Instant,
+    entries: Vec<crate::LibraryEntry>,
+    warnings: Vec<String>,
+}
+
+impl Ahead {
+    /// More than the first page of a usual window.
+    const PICTURES: usize = 24;
+    /// Older than this, the folder is read again.
+    const FRESH: Duration = Duration::from_secs(2);
+
+    /// Do one step. False: nothing is left to do.
+    fn step(&mut self, session: &Session, cache: &mut thumbnails::ThumbnailCache) -> bool {
+        if let Some(folder) = self.folder.take() {
+            let culture = session.culture();
+            // The window asks again after a failure and shows it.
+            if let Ok(paths) = session.paths()
+                && let Ok((entries, warnings)) =
+                    crate::library::scan(Path::new(&folder), &paths, &culture)
+            {
+                let order = crate::LibraryViewModel {
+                    entries,
+                    ..Default::default()
+                };
+                self.pictures = order
+                    .filtered()
+                    .into_iter()
+                    .filter_map(|entry| entry.thumbnail.clone())
+                    .take(Self::PICTURES)
+                    .collect();
+                self.pictures.reverse();
+                self.read = Some(AheadLibrary {
+                    folder,
+                    culture,
+                    at: std::time::Instant::now(),
+                    entries: order.entries,
+                    warnings,
+                });
+            }
+            return true;
+        }
+        match self.pictures.pop() {
+            Some(picture) => {
+                let _ = cache.load(Path::new(&picture));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn has(&mut self, folder: &str, culture: &str) -> bool {
+        // Any request for the library settles the matter.
+        self.folder = None;
+        self.read = self.read.take().filter(|read| {
+            read.folder == folder && read.culture == culture && read.at.elapsed() < Self::FRESH
+        });
+        self.read.is_some()
+    }
+
+    fn library(&mut self) -> Reply {
+        let (entries, warnings) = self
+            .read
+            .take()
+            .map(|read| (read.entries, read.warnings))
+            .unwrap_or_default();
+        Reply::Library { entries, warnings }
     }
 }
 
@@ -1660,5 +1764,54 @@ mod availability_tests {
             missing_players_with(Path::new(""), none),
             Default::default()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_library_is_there_before_the_window_asks_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Library");
+        let item = folder.join("wallpapers").join("one");
+        std::fs::create_dir_all(&item).unwrap();
+        image::RgbImage::new(8, 8).save(item.join("t.png")).unwrap();
+        std::fs::write(
+            item.join("LivelyInfo.json"),
+            r#"{"Title":"One","Type":4,"FileName":"a.gif","Thumbnail":"t.png"}"#,
+        )
+        .unwrap();
+        std::fs::write(item.join("a.gif"), "x").unwrap();
+        let folder = folder.to_string_lossy().into_owned();
+        let session = Session::new(WorkerOptions {
+            data_root: Some(temp.path().join("data")),
+            ..Default::default()
+        });
+        let culture = session.culture();
+        let read = |ahead: &mut Ahead, cache: &mut thumbnails::ThumbnailCache| {
+            ahead.folder = Some(folder.clone());
+            while ahead.step(&session, cache) {}
+        };
+        let mut cache = thumbnails::ThumbnailCache::default();
+        let mut ahead = Ahead::default();
+
+        read(&mut ahead, &mut cache);
+        assert!(cache.bytes_used() > 0, "the picture is decoded");
+        assert!(ahead.has(&folder, &culture));
+        let Reply::Library { entries, warnings } = ahead.library() else {
+            panic!("no library");
+        };
+        assert_eq!((entries[0].title.as_str(), warnings.len()), ("One", 0));
+        assert!(!ahead.has(&folder, &culture), "the next one is read again");
+
+        read(&mut ahead, &mut cache);
+        assert!(!ahead.has("another folder", &culture));
+        read(&mut ahead, &mut cache);
+        assert!(!ahead.has(&folder, "another language"));
+        read(&mut ahead, &mut cache);
+        ahead.read.as_mut().unwrap().at -= Ahead::FRESH;
+        assert!(!ahead.has(&folder, &culture), "too old");
     }
 }

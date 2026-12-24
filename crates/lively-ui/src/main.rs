@@ -154,10 +154,7 @@ impl State {
             .map_or_else(String::new, |resources| resources.get(key).into())
     }
     fn library_root(&self) -> Option<String> {
-        std::env::var("LIVELY_UI_TEST_LIBRARY")
-            .ok()
-            .or_else(|| self.settings.wallpaper_dir.clone())
-            .filter(|root| !root.is_empty())
+        lively_ui::library::root(&self.settings)
     }
     fn metadata_culture(&self) -> String {
         lively_ui::localization::metadata_culture(
@@ -314,6 +311,8 @@ impl App {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     lively_common::platform::system::refuse_foreign_dlls();
+    #[cfg(windows)]
+    lively_ui::warm_up::start();
     if let Ok(paths) = lively_ui::profile_paths(None) {
         lively_ui::install_panic_log(paths.log_dir_ui);
     }
@@ -346,7 +345,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(page) = args.start_page() {
         window.set_page(page.into());
     }
-    let worker = Worker::spawn(pipe.clone()).map_err(|e| e.0)?;
+    let options = lively_ui::worker::WorkerOptions {
+        read_ahead: true,
+        ..Default::default()
+    };
+    let worker = Worker::spawn_with(pipe.clone(), options).map_err(|e| e.0)?;
     let app = App {
         state: Arc::new(Mutex::new(State {
             columns: 3,

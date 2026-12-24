@@ -637,6 +637,7 @@ impl Rig {
                     packaged: false,
                 }),
                 webview: Some(setup.clone()),
+                ..Default::default()
             },
         )
         .unwrap();
