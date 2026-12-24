@@ -56,7 +56,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: candidate-*
-          path: target
+          path: target/release
           merge-multiple: true
       - name: Package and installer
         shell: pwsh
