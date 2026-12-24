@@ -342,8 +342,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | nix 0.31.4 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | nom 7.1.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | nu-ansi-term 0.50.3 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| num-complex 0.4.6 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| num-integer 0.1.47 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num-traits 0.2.19 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num_cpus 1.17.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | num_enum 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -418,7 +416,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | presser 0.3.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | prettyplease 0.2.37 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | prettyplease 0.3.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| primal-check 0.3.4 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | proc-macro-crate 3.5.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | proc-macro2 1.0.107 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | profiling 1.0.18 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -469,7 +466,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | rustc-hash 1.1.0 | Apache-2.0/MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustc-hash 2.1.5 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustc_version 0.4.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| rustfft 6.4.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustix 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustix 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | rustls 0.23.49 | Apache-2.0 OR ISC OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -525,7 +521,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | spirv 0.4.0+sdk-1.4.341.0 | Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | stable_deref_trait 1.2.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | static_assertions 1.1.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| strength_reduce 0.2.4 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | strict-num 0.1.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | strsim 0.11.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | strum 0.28.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -579,7 +574,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | tracing-core 0.1.37 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tracing-log 0.2.0 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | tracing-subscriber 0.3.24 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| transpose 0.2.3 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | try-lock 0.2.5 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | ttf-parser 0.25.1 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | typed-index-collections 3.5.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
@@ -635,7 +629,6 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | web-sys 0.3.107 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | web-time 1.1.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | webbrowser 1.2.8 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| webpki-root-certs 1.0.12 | CDLA-Permissive-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | webview2-com 0.39.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | webview2-com-macros 0.8.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | webview2-com-sys 0.39.1 | MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |
