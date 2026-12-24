@@ -1140,6 +1140,67 @@ fn given_files_play() {
     }
 }
 
+/// Pauses until the video is closed, and looks at every point all the time.
+fn stays_the_same(path: &Path) {
+    let mut player = Player::start(path, &["--stretch", "3"]);
+    std::thread::sleep(Duration::from_secs(1));
+    player.send(suspend(true));
+    let paused = Instant::now();
+    let mut before = capture(player.window);
+    // A busy PC can need a while until the pause arrives.
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let later = capture(player.window);
+        if difference(&before, &later) == 0 {
+            break;
+        }
+        before = later;
+    }
+    while paused.elapsed() < Duration::from_secs(13) {
+        let other = difference(&before, &capture(player.window));
+        let time = paused.elapsed();
+        assert!(other <= 1, "{}: {other} after {time:?}", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    player.close();
+}
+
+/// The largest difference of a colour at any point.
+fn difference(a: &Capture, b: &Capture) -> u8 {
+    let points = (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y)));
+    points
+        .flat_map(|(x, y)| {
+            let (a, b) = (a.pixel(x, y), b.pixel(x, y));
+            (0..3).map(move |i| a[i].abs_diff(b[i]))
+        })
+        .max()
+        .unwrap()
+}
+
+/// Hard edges between strong colours show every other way to make colours.
+#[test]
+fn a_long_pause_changes_no_point_of_the_picture() {
+    let media = Media::new();
+    let path = media.path("stripes.mp4");
+    let (width, height) = (640, 360);
+    let mut frame = vec![100; width * height];
+    for row in 0..height / 2 {
+        for column in 0..width / 2 {
+            let colours = [[90, 240], [54, 34], [240, 110], [166, 16]];
+            frame.extend(colours[(column / 5 + row / 7) % 4]);
+        }
+    }
+    write_frame_as_video(&path, (width as u32, height as u32), &frame);
+    stays_the_same(&path);
+}
+
+#[test]
+#[ignore = "needs LIVELY_TEST_MEDIA, files with moving pictures separated by `;`"]
+fn given_files_stay_the_same_in_a_long_pause() {
+    let files = std::env::var_os("LIVELY_TEST_MEDIA").expect("LIVELY_TEST_MEDIA");
+    std::env::split_paths(&files).for_each(|path| stays_the_same(&path));
+}
+
 /// Closes the player at many different moments. The window is gone within a tenth of a second, but
 /// on a busy PC Windows can need seconds to clean up after its VP9 decoder.
 #[test]

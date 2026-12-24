@@ -196,7 +196,11 @@ pub struct Filter {
     seed: f32,
 }
 
-fn describe(size: (i32, i32), format: DXGI_FORMAT, bind: D3D11_BIND_FLAG) -> D3D11_TEXTURE2D_DESC {
+pub fn describe(
+    size: (i32, i32),
+    format: DXGI_FORMAT,
+    bind: D3D11_BIND_FLAG,
+) -> D3D11_TEXTURE2D_DESC {
     D3D11_TEXTURE2D_DESC {
         Width: size.0 as u32,
         Height: size.1 as u32,
@@ -359,13 +363,7 @@ impl Filter {
     }
 
     fn texture(&self, shape: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
-        let mut texture = None;
-        // SAFETY: a description that lives through the call.
-        unsafe {
-            self.device
-                .CreateTexture2D(shape, None, Some(&mut texture))?;
-        }
-        texture.ok_or(E_POINTER.into())
+        texture(&self.device, shape)
     }
 
     fn view(
@@ -680,38 +678,60 @@ impl Filter {
 
     /// The held picture as a normal screen shows it.
     pub fn bitmap(&mut self, stream: &Stream, colour: &Colour, detail: &Detail) -> Result<Bitmap> {
-        let (width, height) = stream.size;
         let format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        let mut shape = describe(stream.size, format, D3D11_BIND_RENDER_TARGET);
+        let shape = describe(stream.size, format, D3D11_BIND_RENDER_TARGET);
         let target = self.texture(&shape)?;
         self.draw(&target, stream, colour, detail, Output::Normal)?;
-        shape.Usage = D3D11_USAGE_STAGING;
-        shape.BindFlags = 0;
-        shape.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        let readable = self.texture(&shape)?;
-        let stride = width as usize * 4;
-        let mut pixels = Vec::with_capacity(stride * height as usize);
-        // SAFETY: both textures have this size; rows are read while the texture is mapped.
-        unsafe {
-            self.context.CopyResource(&readable, &target);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context
-                .Map(&readable, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            for row in 0..height as usize {
-                let row = mapped
-                    .pData
-                    .cast::<u8>()
-                    .add(row * mapped.RowPitch as usize);
-                pixels.extend_from_slice(std::slice::from_raw_parts(row, stride));
-            }
-            self.context.Unmap(&readable, 0);
-        }
-        Ok(Bitmap {
-            width,
-            height,
-            pixels,
-        })
+        read(&self.context, &target, shape)
     }
+}
+
+pub fn texture(device: &ID3D11Device, shape: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
+    let mut texture = None;
+    // SAFETY: a description that lives through the call.
+    unsafe {
+        device.CreateTexture2D(shape, None, Some(&mut texture))?;
+    }
+    texture.ok_or(E_POINTER.into())
+}
+
+/// Read a texture of this shape, which has four bytes for each point.
+pub fn read(
+    context: &ID3D11DeviceContext,
+    from: &ID3D11Texture2D,
+    shape: D3D11_TEXTURE2D_DESC,
+) -> Result<Bitmap> {
+    let (width, height) = (shape.Width as i32, shape.Height as i32);
+    let stride = width as usize * 4;
+    let mut pixels = Vec::with_capacity(stride * height as usize);
+    // SAFETY: both textures have this size; rows are read while the texture is mapped.
+    unsafe {
+        let readable = texture(
+            &context.GetDevice()?,
+            &D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..shape
+            },
+        )?;
+        context.CopyResource(&readable, from);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(&readable, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        for row in 0..height as usize {
+            let row = mapped
+                .pData
+                .cast::<u8>()
+                .add(row * mapped.RowPitch as usize);
+            pixels.extend_from_slice(std::slice::from_raw_parts(row, stride));
+        }
+        context.Unmap(&readable, 0);
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// Copy a picture of a decoder, whose textures can be larger.

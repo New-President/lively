@@ -5,12 +5,13 @@
 use super::clock::{self, Handle, SharedClock, wait};
 use super::colour::{BT601, BT2020, Colour};
 use super::device;
-use super::filter::{Detail, Filter, Output, copy};
+use super::filter::{Detail, Filter, Output, copy, describe, read, texture};
 use super::foreign::Foreign;
 use super::media::{Format, Media, Picture, Pictures, Pixels, SECOND, Stream, Timeline};
 use super::windows::Native;
 use crate::picture::Bitmap;
 use crate::window::{Event, Queue, VideoEvent};
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -420,7 +421,7 @@ impl Player {
         // A copy would lose the brightness only a screen in HDR mode shows.
         if self.look.output == Output::Normal {
             let look = self.look;
-            let picture = self.card()?.bitmap(timeline.kind(), &look)?;
+            let picture = self.card()?.still(timeline.kind(), &look)?;
             *self.still.lock().unwrap() = Some(picture);
             if let Some(shown) = self.shown.lock().unwrap().as_mut() {
                 shown.chain = None;
@@ -486,6 +487,70 @@ impl Card {
     fn bitmap(&mut self, stream: &Stream, look: &Look) -> Result<Bitmap> {
         self.hold(stream)?;
         self.filter()?.bitmap(stream, &look.colour, &look.detail)
+    }
+
+    /// The picture on the screen, with exactly the colours the compositor gave it if the graphics
+    /// driver can make them.
+    fn still(&mut self, stream: &Stream, look: &Look) -> Result<Bitmap> {
+        let decoded = self.chain.as_ref().filter(|chain| chain.decoded);
+        if let Some(Ok(picture)) = decoded.map(|chain| self.converted(stream, chain)) {
+            return Ok(picture);
+        }
+        self.bitmap(stream, look)
+    }
+
+    /// The compositor lets the graphics driver make the colours of a decoded picture, so its hard
+    /// edges differ from those that are drawn.
+    fn converted(&self, stream: &Stream, chain: &Chain) -> Result<Bitmap> {
+        let (width, height) = (stream.size.0 as u32, stream.size.1 as u32);
+        let shape = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputWidth: width,
+            InputHeight: height,
+            OutputWidth: width,
+            OutputHeight: height,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+            ..Default::default()
+        };
+        let input = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let output = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        // SAFETY: live objects of one device and descriptions that live through the calls. The
+        // last buffer is the one on the screen, and is only read.
+        unsafe {
+            let device: ID3D11VideoDevice = self.device.cast()?;
+            let context: ID3D11VideoContext1 = self.context.cast()?;
+            let ways = device.CreateVideoProcessorEnumerator(&shape)?;
+            let processor = device.CreateVideoProcessor(&ways, 0)?;
+            let front: ID3D11Texture2D = chain.chain.GetBuffer(1)?;
+            let bind = D3D11_BIND_RENDER_TARGET;
+            let drawn = describe(stream.size, DXGI_FORMAT_B8G8R8A8_UNORM, bind);
+            let target = texture(&self.device, &drawn)?;
+            let (mut from, mut to) = (None, None);
+            device.CreateVideoProcessorInputView(&front, &ways, &input, Some(&mut from))?;
+            device.CreateVideoProcessorOutputView(&target, &ways, &output, Some(&mut to))?;
+            let to = to.ok_or(E_POINTER)?;
+            context.VideoProcessorSetStreamColorSpace1(&processor, 0, decoded_space(stream));
+            context.VideoProcessorSetOutputColorSpace1(
+                &processor,
+                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            );
+            context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            let mut part = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                pInputSurface: ManuallyDrop::new(from),
+                ..Default::default()
+            };
+            let done = context.VideoProcessorBlt(&processor, &to, 0, std::slice::from_ref(&part));
+            ManuallyDrop::drop(&mut part.pInputSurface);
+            done?;
+            read(&self.context, &target, drawn)
+        }
     }
 
     fn filter(&mut self) -> Result<&mut Filter> {
@@ -576,6 +641,19 @@ impl Card {
     }
 }
 
+/// How to read the colours of a decoded picture.
+fn decoded_space(stream: &Stream) -> DXGI_COLOR_SPACE_TYPE {
+    match (stream.format, stream.luma, stream.full_range) {
+        (Format::Bgra, ..) => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+        (_, BT601, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+        (_, BT601, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
+        (_, BT2020, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
+        (_, BT2020, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
+        (_, _, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+        (_, _, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
+    }
+}
+
 /// A swap chain of the size of the picture. The compositor converts what was decoded.
 fn swap_chain(
     device: &ID3D11Device,
@@ -589,14 +667,9 @@ fn swap_chain(
         (false, _, Output::High(_)) => DXGI_FORMAT_R10G10B10A2_UNORM,
         _ => DXGI_FORMAT_B8G8R8A8_UNORM,
     };
-    let space = match (decoded, stream.luma, stream.full_range) {
-        (true, BT601, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
-        (true, BT601, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
-        (true, BT2020, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
-        (true, BT2020, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
-        (true, _, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
-        (true, _, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
-        _ if format == DXGI_FORMAT_R10G10B10A2_UNORM => DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+    let space = match format {
+        _ if decoded => decoded_space(stream),
+        DXGI_FORMAT_R10G10B10A2_UNORM => DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
         _ => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
     };
     let shape = DXGI_SWAP_CHAIN_DESC1 {
