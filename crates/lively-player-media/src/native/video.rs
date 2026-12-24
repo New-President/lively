@@ -2,7 +2,7 @@
 //! to the desktop compositor as the graphics card decoded it, so between two pictures nothing runs.
 //! The compositor makes its colours and places it; only what it cannot do is drawn first.
 
-use super::clock::{Handle, SharedClock, wait};
+use super::clock::{self, Handle, SharedClock, wait};
 use super::colour::{BT601, BT2020, Colour};
 use super::device;
 use super::filter::{Detail, Filter, Output, copy};
@@ -103,6 +103,7 @@ impl Video {
         std::thread::Builder::new()
             .name("video".into())
             .spawn(move || {
+                clock::hurry();
                 if let Err(error) = player.open(&path).and_then(|file| player.run(&file)) {
                     events.push(Event::Video(VideoEvent::Failed(error.code().0)));
                 }

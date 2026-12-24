@@ -92,6 +92,15 @@ impl SharedClock {
     }
 }
 
+/// Have this thread run before most others when all processors are busy. It works for a few
+/// thousandths of a second at a time, but late pictures are easy to see.
+pub fn hurry() {
+    // SAFETY: changes this thread only; if it fails, nothing is lost.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
 /// An event or a timer.
 pub struct Handle(HANDLE);
 // SAFETY: these objects are made for use from any thread.

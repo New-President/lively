@@ -194,6 +194,24 @@ fn a_loop_has_no_gap() {
 }
 
 #[test]
+#[ignore = "keeps every processor busy for some seconds"]
+fn a_busy_pc_does_not_stop_the_picture() {
+    let media = Media::new();
+    let player = Player::start(&media.video(60, Pattern::Ring), &["--verbose-log"]);
+    let end = Instant::now() + Duration::from_secs(5);
+    let workers: Vec<_> = (0..std::thread::available_parallelism().unwrap().get())
+        .map(|_| std::thread::spawn(move || while Instant::now() < end {}))
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let counts = player.close_with_log("Frames shown: ").unwrap();
+    println!("{counts}");
+    let dropped: u32 = counts.split_once("dropped: ").unwrap().1.parse().unwrap();
+    assert!(dropped < 3, "{counts}");
+}
+
+#[test]
 #[ignore = "measures time from outside; run it alone on a quiet PC"]
 fn sound_can_come_and_go_without_a_freeze() {
     let media = Media::new();

@@ -191,6 +191,7 @@ impl<'a> Player<'a> {
             WallpaperType::picture => (Content::Picture, None),
             WallpaperType::gif => {
                 let gif = Gif::open(path)?;
+                clock::hurry();
                 let mut surface = Surface::new(host.hwnd())?;
                 surface.draw_with(&device(false)?)?;
                 (Content::Animation(Box::new(gif)), Some(surface))
