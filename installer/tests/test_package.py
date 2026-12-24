@@ -384,7 +384,9 @@ class Installer(unittest.TestCase):
   self.assertIn('Uninstall\\{appId}}}_is1',stub)
  def test_third_party_lists_every_locked_crate(self):
   lock=tomllib.loads((ROOT/'Cargo.lock').read_text(encoding='utf-8'))
-  locked={f"{p['name']} {p['version']}" for p in lock['package'] if p.get('source')}
+  # A changed copy in third_party still has its authors and their licence.
+  copied=lambda name:(ROOT/'third_party'/name/'LICENSE').is_file()
+  locked={f"{p['name']} {p['version']}" for p in lock['package'] if p.get('source') or copied(p['name'])}
   table=(ROOT/'installer/THIRD_PARTY.md').read_text(encoding='utf-8').split('## Locked Rust dependency candidates')[1]
   listed=set(re.findall(r'^\| ([A-Za-z0-9_-]+ [0-9][^ |]*) \|',table,re.M))
   self.assertEqual(sorted(locked-listed),[],'not listed');self.assertEqual(sorted(listed-locked),[],'no longer locked')

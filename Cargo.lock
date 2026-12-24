@@ -2530,8 +2530,6 @@ dependencies = [
 [[package]]
 name = "icu_segmenter"
 version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61b195dc605f81aa181bec9b3bd14e26cc71b903e4644f6af578ca9772c7a710"
 dependencies = [
  "icu_collections",
  "icu_locale_fallback",
@@ -3105,6 +3103,7 @@ name = "lively-ui"
 version = "3.0.0-alpha.1"
 dependencies = [
  "async-stream",
+ "icu_segmenter",
  "image",
  "lively-common",
  "lively-gallery",

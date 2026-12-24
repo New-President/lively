@@ -264,7 +264,7 @@ This conservative inventory includes every registry package in Cargo.lock, inclu
 | icu_properties 2.4.0 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | icu_properties_data 2.4.0 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | icu_provider 2.4.0 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
-| icu_segmenter 2.4.0 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
+| icu_segmenter 2.4.0 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms; changed copy in `third_party/icu_segmenter` (its README.md says what) |
 | icu_segmenter_data 2.4.0 | Unicode-3.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | idna 1.1.0 | MIT OR Apache-2.0 | Preserve licence/copyright and NOTICE if present; verify selected terms |
 | idna_adapter 1.2.2 | Apache-2.0 OR MIT | Preserve licence/copyright and NOTICE if present; verify selected terms |

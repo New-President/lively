@@ -38,6 +38,10 @@ tempfile = "3"
 windows = "0.62"
 webview2-com = "0.39.1"
 
+[patch.crates-io]
+# Slint's text library, with the same word lists in half the size
+icu_segmenter = { path = "third_party/icu_segmenter" }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
