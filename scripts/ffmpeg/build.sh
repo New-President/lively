@@ -58,7 +58,7 @@ video=h264,hevc,libdav1d,av1,vp8,vp9,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,mp
 picture=gif,png,apng,webp,bmp,tiff
 # bridge.c leaves out the transforms of aac_fixed and ac3_fixed.
 audio=aac,aac_latm,mp3float,mp2float,opus,vorbis,flac,alac,ac3,eac3,dca,wmav1,wmav2,wmapro,wmalossless,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,adpcm_ms,adpcm_ima_wav,amrnb,amrwb
-demuxers=mov,matroska,avi,asf,flv,mpegts,mpegps,mpegvideo,m4v,h264,hevc,ivf,obu,ogg,gif,apng,image2,webp_pipe,png_pipe,jpeg_pipe,bmp_pipe,tiff_pipe,hls,dash,wav,mp3,flac,aac
+demuxers=mov,matroska,avi,asf,flv,mpegts,mpegps,mpegvideo,m4v,h264,hevc,ivf,obu,ogg,gif,apng,image2,hls,wav,mp3,flac,aac
 parsers=h264,hevc,av1,vp8,vp9,mpeg4video,mpegvideo,vc1,h263,mjpeg,png,gif,webp,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis
 ./configure --prefix="$out" --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
   --pkg-config=pkg-config --pkg-config-flags=--static \
