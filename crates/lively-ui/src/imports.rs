@@ -110,10 +110,8 @@ pub fn import_media(
         let thumbnail = lively_common::file_util::next_available_filename(
             &staging.path().join("thumbnail.jpg"),
         );
-        image::RgbaImage::from_raw(picture.width, picture.height, picture.rgba.to_vec())
-            .map(image::DynamicImage::ImageRgba8)
-            .ok_or("The thumbnail has the wrong size")?
-            .to_rgb8()
+        image::DynamicImage::from(picture.to_rgba())
+            .into_rgb8()
             .save(&thumbnail)?;
         let text = |path: &std::ffi::OsStr| path.to_string_lossy().into_owned();
         let info = lively_models::LivelyInfoModel {

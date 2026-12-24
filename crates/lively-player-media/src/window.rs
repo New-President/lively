@@ -3,14 +3,18 @@
 //! `GetMessageW` until one arrives, so an idle player uses no CPU.
 
 use crate::ipc;
-use std::cell::RefCell;
+use crate::native::clock::Handle;
+use std::cell::{OnceCell, RefCell};
 use std::sync::mpsc;
+use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GdiFlush, HBRUSH, HDC,
-    InvalidateRect, PAINTSTRUCT,
+    InvalidateRect, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -20,20 +24,21 @@ use windows::core::{HSTRING, PCWSTR, w};
 const WM_WAKE: u32 = WM_APP + 1;
 const CLASS: PCWSTR = w!("LivelyPlayerMedia");
 
-/// What the player does after the audio worker handles an event.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SoundAction {
-    Nothing,
-    Schedule {
-        at: std::time::Instant,
-        /// A measured delay to use the next time sound starts.
-        delay: Option<std::time::Duration>,
-    },
-    /// Prepare the sound again, further ahead or with a better estimate of its delay.
-    Again {
-        attempt: u32,
-        delay: std::time::Duration,
-    },
+/// What the thread of a video tells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoEvent {
+    /// The first picture is there.
+    Started,
+    /// The picture of the new place is there.
+    Sought,
+    /// The pictures come through something else now.
+    Changed,
+    /// A video with a high dynamic range starts again.
+    Round,
+    /// It has been paused for a while, so the decoder is gone.
+    Rests,
+    /// It cannot go on, with the code of the error.
+    Failed(i32),
 }
 
 /// Something the player's window thread has to act on.
@@ -45,17 +50,10 @@ pub enum Event {
     Resized,
     /// A native MFPlay callback, copied before its borrowed header expires.
     MfPlay { event: i32, result: i32 },
-    /// The media engine's event, with its error kind and code.
-    Engine { event: i32, kind: i32, error: i32 },
-    /// The same from the engine that plays a video's sound.
-    Sound { generation: u64, event: i32 },
-    /// The sound's next action, returned by its worker.
-    SoundProgress {
-        generation: u64,
-        next: std::result::Result<SoundAction, i32>,
-    },
-    /// The time asked for has come, with the number of the request.
-    Tick(u64),
+    /// From the thread of a video.
+    Video(VideoEvent),
+    /// The time given to [`HostWindow::tick_at`] has come.
+    Tick,
     /// libVLC started playing.
     VlcPlaying,
     /// libVLC created a video output that can accept filters and snapshots.
@@ -126,6 +124,22 @@ pub fn set_dpi_aware() {
     }
 }
 
+/// Give back memory that this process will not need soon.
+pub fn give_back_memory() {
+    // SAFETY: plain calls for this process; the structure lives through its call.
+    unsafe {
+        // `HEAP_OPTIMIZE_RESOURCES_INFORMATION`: version 1 and no flags.
+        let information = [1u32, 0];
+        let _ = HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some((&raw const information).cast()),
+            size_of_val(&information),
+        );
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 /// Size of the primary screen in pixels.
 pub fn screen_size() -> (i32, i32) {
     // SAFETY: Read-only system queries.
@@ -139,6 +153,8 @@ pub struct HostWindow {
     state: Box<State>,
     receiver: mpsc::Receiver<Event>,
     queue: Queue,
+    /// Made when a time is asked for the first time.
+    timer: OnceCell<Handle>,
 }
 
 impl HostWindow {
@@ -149,12 +165,26 @@ impl HostWindow {
 
     /// Like `new`, for a window that only shows DirectComposition content.
     pub fn composed(title: &str, size: (i32, i32), windowed: bool) -> windows::core::Result<Self> {
+        Self::player(title, size, windowed, WS_EX_NOREDIRECTIONBITMAP)
+    }
+
+    /// Like `new`, with a frame if it is `windowed`.
+    pub fn painted(title: &str, size: (i32, i32), windowed: bool) -> windows::core::Result<Self> {
+        Self::player(title, size, windowed, WINDOW_EX_STYLE(0))
+    }
+
+    fn player(
+        title: &str,
+        size: (i32, i32),
+        windowed: bool,
+        extended: WINDOW_EX_STYLE,
+    ) -> windows::core::Result<Self> {
         let style = if windowed {
             WS_OVERLAPPEDWINDOW
         } else {
             WS_POPUP
         };
-        Self::create_with(title, size, [0; 3], None, style, WS_EX_NOREDIRECTIONBITMAP)
+        Self::create_with(title, size, [0; 3], None, style, extended)
     }
 
     /// An owned child render surface. Its events wake the parent's loop.
@@ -241,6 +271,7 @@ impl HostWindow {
             state,
             receiver,
             queue,
+            timer: OnceCell::new(),
         })
     }
 
@@ -281,6 +312,26 @@ impl HostWindow {
         }
     }
 
+    /// Draw now what has to be drawn.
+    pub fn paint(&self) {
+        // SAFETY: Our own window.
+        unsafe {
+            let _ = UpdateWindow(self.hwnd);
+        }
+    }
+
+    /// Handle [`Event::Tick`] at this time, and no longer at the last one that was asked for.
+    pub fn tick_at(&self, due: Instant) -> windows::core::Result<()> {
+        if self.timer.get().is_none() {
+            let _ = self.timer.set(Handle::timer()?);
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        if let Some(timer) = self.timer.get() {
+            timer.after((left.as_nanos() / 100) as i64);
+        }
+        Ok(())
+    }
+
     /// Handle messages and events until `handle` returns false.
     pub fn run(&self, mut handle: impl FnMut(Event) -> bool) {
         let mut message = MSG::default();
@@ -292,7 +343,19 @@ impl HostWindow {
             }
             // SAFETY: `message` is a writable MSG; this thread owns the queue.
             unsafe {
-                if GetMessageW(&mut message, None, 0, 0).0 <= 0 {
+                // Looking first and fetching later would miss the timer: a request to paint can
+                // be gone by then, and the fetch would wait for something else.
+                if let Some(timer) = self.timer.get() {
+                    if !PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        if timer.wait_or_message() && !handle(Event::Tick) {
+                            return;
+                        }
+                        continue;
+                    }
+                    if message.message == WM_QUIT {
+                        return;
+                    }
+                } else if GetMessageW(&mut message, None, 0, 0).0 <= 0 {
                     return;
                 }
                 let _ = TranslateMessage(&message);

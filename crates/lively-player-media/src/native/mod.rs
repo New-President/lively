@@ -2,56 +2,75 @@
 //! shows what it makes; between two frames of an animation, and while a picture is shown,
 //! nothing runs.
 
+pub(crate) mod clock;
 mod colour;
-mod engine;
+mod filter;
 mod foreign;
 mod gif;
 mod hdr;
+mod media;
 mod sound;
-mod source;
+mod stretch;
 mod surface;
-mod ticker;
 mod video;
+mod view;
+mod windows;
 
 use crate::args::NativeArgs;
-use crate::window::{Event, HostWindow, SoundAction};
-use crate::wmf::{MediaFoundation, common, console, report_load_error, scaler_of};
-use crate::{geometry, ipc, launch, picture, window};
+use crate::window::{Event, HostWindow, VideoEvent};
+use crate::wmf::{common, console, report_load_error, scaler_of};
+use crate::{ipc, launch, picture, window};
+use ::windows::Win32::Foundation::{E_POINTER, HMODULE, HWND};
+use ::windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use ::windows::Win32::Graphics::Direct3D11::*;
+use ::windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+use ::windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
+use ::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use ::windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use ::windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+use ::windows::core::{Error, Interface, Result};
 use colour::{BT709, Colour};
-use foreign::Foreign;
+use filter::{Detail, Output};
 use gif::Gif;
 use lively_models::{
     ConsoleMessageType, ControlModel, IpcMessage, LivelyMessageScreenshot, LivelyProperties,
-    WallpaperScaler, WallpaperType,
+    TargetColorspaceHintMode, WallpaperScaler, WallpaperType,
 };
+use media::SECOND;
 use serde_json::Value;
-use sound::{Start, Worker as SoundWorker};
+use sound::Sound;
+use std::cell::Cell;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::Instant;
 use surface::{Filter, Surface};
-use ticker::Ticker;
-use video::Video;
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
-use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::core::{Interface, Result};
+use video::{Look, Source, Video};
+use view::View;
 
 /// mpv fills what the picture leaves free with black.
 const BACKGROUND: [u8; 3] = [0; 3];
 /// Narrower animations are enlarged to this width in a screenshot, as upstream does.
 const SCREENSHOT_WIDTH: i32 = 1920;
 
-/// Pictures only have to reach the compositor. The software device does that with less memory
+/// Animations only have to reach the compositor. The software device does that with less memory
 /// than a graphics driver takes, and starts and ends faster.
 fn device(video: bool) -> Result<ID3D11Device> {
-    let hardware = (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
-    let software = (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0));
-    let mut last = windows::core::Error::empty();
-    for (driver, flags) in [hardware, software] {
+    // Without helper threads of the driver, which only take part in drawing with many calls.
+    let quiet = D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+    let ways = [
+        (
+            D3D_DRIVER_TYPE_HARDWARE,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | quiet,
+        ),
+        // Some cards draw but cannot decode, as those of virtual machines.
+        (D3D_DRIVER_TYPE_HARDWARE, quiet),
+        (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0)),
+    ];
+    // To test and to rule out a graphics driver.
+    let video = video && std::env::var_os("LIVELY_PLAYER_GRAPHICS").is_none_or(|v| v != "software");
+    let mut last = Error::empty();
+    for (driver, flags) in ways {
         if !video && driver == D3D_DRIVER_TYPE_HARDWARE {
             continue;
         }
@@ -72,7 +91,7 @@ fn device(video: bool) -> Result<ID3D11Device> {
         };
         match (created, device) {
             (Ok(()), Some(device)) => {
-                // SAFETY: the engine uses the device from its own threads.
+                // SAFETY: a new device. The thread of the video uses it as well as this one.
                 unsafe {
                     let _ = device
                         .cast::<ID3D11Multithread>()?
@@ -87,87 +106,54 @@ fn device(video: bool) -> Result<ID3D11Device> {
     Err(last)
 }
 
-/// Whether Windows uses a screen in HDR mode now.
-fn hdr_screen() -> bool {
+/// What the screen under a window takes for a video with a high dynamic range.
+fn screen(window: HWND, mode: TargetColorspaceHintMode) -> Output {
     // SAFETY: plain queries; the interfaces live through each of them.
-    unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
-            return false;
-        };
-        (0..)
-            .map_while(|number| factory.EnumAdapters1(number).ok())
-            .flat_map(|adapter| (0..).map_while(move |number| adapter.EnumOutputs(number).ok()))
-            .filter_map(|output| output.cast::<IDXGIOutput6>().ok()?.GetDesc1().ok())
-            .any(|screen| screen.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+    let peak = unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()
+            .and_then(|factory| {
+                (0..)
+                    .map_while(|number| factory.EnumAdapters1(number).ok())
+                    .flat_map(|adapter| {
+                        (0..).map_while(move |number| adapter.EnumOutputs(number).ok())
+                    })
+                    .filter_map(|output| output.cast::<IDXGIOutput6>().ok()?.GetDesc1().ok())
+                    .find(|screen| screen.Monitor == monitor)
+            })
+            .filter(|screen| screen.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+            .map(|screen| f64::from(screen.MaxLuminance))
+    };
+    match peak {
+        None => Output::Normal,
+        // The screen gets the values of the file and does the rest itself.
+        Some(_) if mode != TargetColorspaceHintMode::target => Output::High(hdr::MOST),
+        Some(peak) => Output::High(if peak > 0.0 { peak } else { hdr::MOST }),
     }
 }
 
-fn open(
-    device: &ID3D11Device,
-    host: &HostWindow,
-    options: &NativeArgs,
-    foreign: bool,
-) -> Result<Video> {
-    // For the tests, which have no other file that both can open.
-    let foreign = foreign
-        || cfg!(debug_assertions)
-            && std::env::var_os("LIVELY_FFMPEG_ALWAYS").is_some_and(|v| !v.is_empty());
-    let hardware = options.hardware_decoding;
-    Video::new(device, host.queue(), &options.path, hardware, foreign)
+/// Whether [`Player::set`] can do what mpv does with a property of this name and value.
+pub fn supports(name: &str, value: f64) -> bool {
+    matches!(
+        name,
+        "volume" | "speed" | "mute" | "pause" | "audio-delay" | "sub-visibility"
+    ) || Colour::default().set(name, value)
+        || Detail::default().set(name, value)
+        || View::new(WallpaperScaler::uniform).set(name, value)
 }
 
-/// How often a seek that ends without a picture starts again.
-const SEEK_TRIES: u32 = 10;
-
-/// Seeks of a video, one after the other.
-#[derive(Debug, Default)]
-struct Seeks {
-    /// The engine has shown its first picture and is not on its way to another place.
-    idle: bool,
-    /// Where the last seek goes, until it is there.
-    target: Option<i64>,
-    /// The engine does not know the target yet.
-    waiting: bool,
-    /// How often the engine has ended this seek without a picture.
-    missed: u32,
-}
-
-impl Seeks {
-    /// Take a new target. Returns whether the engine can go there now.
-    fn go(&mut self, target: i64) -> bool {
-        self.target = Some(target);
-        self.missed = 0;
-        self.waiting = !std::mem::take(&mut self.idle);
-        !self.waiting
+/// What a file is to this player: a picture, an animation (`gif`) or something else.
+fn kind(options: &NativeArgs) -> WallpaperType {
+    if options.path.contains("://") {
+        return WallpaperType::video;
     }
-
-    /// The engine has ended what it did, perhaps without a picture. Returns where it has to go
-    /// next.
-    fn arrived(&mut self, picture: bool) -> Option<i64> {
-        let waiting = std::mem::take(&mut self.waiting);
-        let again = !waiting && !picture && self.missed < SEEK_TRIES;
-        if again {
-            self.missed += 1;
-        }
-        if !waiting && !again {
-            self.target = None;
-        }
-        self.idle = self.target.is_none();
-        self.target
-    }
-    /// A new engine takes over and starts from the beginning.
-    fn restart(&mut self) {
-        self.idle = false;
-        self.waiting = self.target.is_some();
-    }
+    lively_common::file_util::file_type(Path::new(&options.path))
 }
 
 enum Content {
-    Video {
-        video: Video,
-        sound: Option<SoundWorker>,
-    },
-    Animation(Gif),
+    Video { video: Video, sound: Option<Sound> },
+    Animation(Box<Gif>),
     Picture,
 }
 
@@ -175,24 +161,20 @@ struct Player<'a> {
     host: &'a HostWindow,
     options: &'a NativeArgs,
     path: &'a Path,
-    device: ID3D11Device,
-    /// FFmpeg decodes the video.
-    foreign: bool,
-    surface: Surface,
+    /// Not for a picture, which the window itself draws.
+    surface: Option<Surface>,
     content: Content,
-    ticker: Ticker,
-    scaler: WallpaperScaler,
-    colour: Colour,
+    view: View,
+    look: Look,
     speed: f64,
     volume: i32,
     mute: bool,
+    /// How much later than the picture the sound comes, in 100 ns.
+    sound_delay: i64,
     paused: bool,
-    /// How long sound has taken to start so far.
-    sound_delay: Duration,
     size: (i32, i32),
     /// The first picture is there.
     shown: bool,
-    seeks: Seeks,
     /// When the next frame of an animation is due.
     due: Instant,
 }
@@ -200,239 +182,135 @@ struct Player<'a> {
 impl<'a> Player<'a> {
     fn new(host: &'a HostWindow, options: &'a NativeArgs) -> Result<Self> {
         let path = Path::new(&options.path);
-        let kind = lively_common::file_util::file_type(path);
-        let content = if options.path.contains("://") {
-            None
-        } else if kind == WallpaperType::gif {
-            Some(Content::Animation(Gif::open(path)?))
-        } else if kind == WallpaperType::picture {
-            Some(Content::Picture)
-        } else {
-            None
+        let look = Look {
+            colour: Colour::default(),
+            detail: Detail::default(),
+            output: Output::Normal,
         };
-        let device = device(content.is_none())?;
-        let mut foreign = false;
-        let content = match content {
-            Some(content) => content,
-            None => Content::Video {
-                video: open(&device, host, options, false).or_else(|error| {
-                    foreign = true;
-                    // The first error tells more if FFmpeg is not there or fails too.
-                    open(&device, host, options, true).map_err(|_| error)
-                })?,
-                sound: None,
-            },
+        let (content, surface) = match kind(options) {
+            WallpaperType::picture => (Content::Picture, None),
+            WallpaperType::gif => {
+                let gif = Gif::open(path)?;
+                clock::hurry();
+                let mut surface = Surface::new(host.hwnd())?;
+                surface.draw_with(&device(false)?)?;
+                (Content::Animation(Box::new(gif)), Some(surface))
+            }
+            _ => {
+                let source = Source {
+                    path: &options.path,
+                    hardware: options.hardware_decoding,
+                    subtitles_by_mpv: options.subtitles_by_mpv,
+                };
+                let video = Video::new(host.queue(), &source, look)?;
+                let surface = Surface::new(host.hwnd())?;
+                (Content::Video { video, sound: None }, Some(surface))
+            }
         };
         let mut player = Self {
             host,
             options,
             path,
-            surface: Surface::new(&device, host.hwnd())?,
-            device,
-            foreign,
+            surface,
             content,
-            ticker: Ticker::new(host.queue()),
-            scaler: scaler_of(options.stretch),
-            colour: Colour::default(),
+            view: View::new(scaler_of(options.stretch)),
+            look,
             speed: 1.0,
             volume: options.volume,
             mute: false,
+            sound_delay: 0,
             paused: false,
-            sound_delay: Duration::ZERO,
             size: host.size(),
             shown: false,
-            seeks: Seeks::default(),
             due: Instant::now(),
         };
-        player.apply_volume()?;
         player.apply_properties();
-        player.start()?;
+        match &player.content {
+            Content::Video { .. } => {}
+            Content::Animation(_) => player.next_frame()?,
+            Content::Picture => player.place()?,
+        }
         Ok(player)
     }
 
-    fn start(&mut self) -> Result<()> {
-        match &mut self.content {
-            Content::Video { video, .. } => video.pause(false),
-            Content::Animation(_) => self.next_frame(),
+    /// Start or end the sound of a video. It exists only while it can be heard.
+    fn apply_sound(&mut self) -> Result<()> {
+        let Content::Video { video, sound } = &mut self.content else {
+            return Ok(());
+        };
+        let volume = if self.mute { 0 } else { self.volume };
+        if volume <= 0 {
+            *sound = None;
+        } else if let Some(sound) = sound {
+            sound.volume(volume);
+        } else if let Some(shown) = video.shown().filter(|_| !self.paused) {
+            let clock = video.clock.clone();
+            *sound = Some(Sound::new(shown.timeline, clock, volume, self.sound_delay)?);
+        }
+        Ok(())
+    }
+
+    /// The place, the speed or the delay is another one.
+    fn restart_sound(&mut self) -> Result<()> {
+        if let Content::Video { sound, .. } = &mut self.content {
+            *sound = None;
+        }
+        self.apply_sound()
+    }
+
+    fn apply_look(&mut self) -> Result<()> {
+        match &self.content {
+            Content::Video { video, .. } => {
+                video.look(self.look);
+                Ok(())
+            }
+            Content::Animation(_) => self.draw_frame(false),
             Content::Picture => self.place(),
         }
     }
 
-    fn apply_volume(&mut self) -> Result<()> {
-        let volume = self.audible();
-        match &self.content {
-            Content::Video { video, .. } if video.separate_sound().is_none() => {
-                video.volume(volume)
-            }
-            Content::Video {
-                sound: Some(sound), ..
-            } if volume > 0 && sound.active() => {
-                sound.volume(volume);
-                Ok(())
-            }
-            _ => self.start_sound(0),
-        }
-    }
-
-    fn audible(&self) -> i32 {
-        if self.mute { 0 } else { self.volume }
-    }
-
-    /// Start the sound of a video where the picture is, or end it if it cannot be heard.
-    fn start_sound(&mut self, attempt: u32) -> Result<()> {
-        let volume = self.audible();
-        let Content::Video { video, sound } = &mut self.content else {
-            return Ok(());
-        };
-        if let Some(sound) = sound {
-            self.ticker.cancel();
-            sound.stop();
-        }
-        if let Some(timeline) = video.separate_sound()
-            && self.shown
-            && !self.paused
-            && volume > 0
-        {
-            let position = video.position()?;
-            sound
-                .get_or_insert_with(|| SoundWorker::new(self.host.queue()))
-                .start(Start {
-                    timeline: timeline.clone(),
-                    position,
-                    speed: self.speed,
-                    volume,
-                    attempt,
-                    delay: self.sound_delay,
-                });
-        }
-        Ok(())
-    }
-
-    /// Windows could take the file apart but not decode it. Returns whether FFmpeg can.
-    fn try_foreign(&mut self) -> bool {
-        let Content::Video { video, .. } = &mut self.content else {
-            return false;
-        };
-        if std::mem::replace(&mut self.foreign, true) {
-            return false;
-        }
-        match open(&self.device, self.host, self.options, true) {
-            Ok(other) => {
-                *video = other;
-                self.seeks.restart();
-                self.apply_volume()
-                    .and_then(|()| match &self.content {
-                        Content::Video { video, .. } => {
-                            video.speed(self.speed)?;
-                            video.pause(self.paused)
-                        }
-                        _ => Ok(()),
-                    })
-                    .is_ok()
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// Windows cannot decode the sound. The picture goes on in any case.
-    fn try_foreign_sound(&mut self) -> Result<()> {
-        if let Content::Video { video, .. } = &self.content
-            && let Some(timeline) = video.separate_sound()
-            && let Ok(media) = Foreign::open(&self.options.path, None)
-            && timeline.replace_sound(Box::new(media))
-        {
-            return self.start_sound(0);
-        }
-        console(ConsoleMessageType::error, "The sound cannot be played.");
-        Ok(())
-    }
-
-    /// Let the sound follow an event of its own. A failure ends the sound, not the picture.
-    fn follow(&mut self, ready: bool) -> Result<()> {
-        let Content::Video {
-            video,
-            sound: Some(sound),
-        } = &mut self.content
-        else {
-            return Ok(());
-        };
-        if sound.active() {
-            sound.sync(video.position()?, ready);
-        }
-        Ok(())
-    }
-
-    fn current_sound(&self, generation: u64) -> bool {
-        matches!(
-            &self.content,
-            Content::Video { sound: Some(sound), .. } if sound.current(generation)
-        )
-    }
-
-    fn sound_progress(&mut self, next: &std::result::Result<SoundAction, i32>) -> Result<()> {
-        match next {
-            Ok(SoundAction::Nothing) => Ok(()),
-            Ok(SoundAction::Schedule { at, delay }) => {
-                if let Some(delay) = delay {
-                    self.sound_delay = *delay;
-                }
-                self.ticker.at(*at);
-                Ok(())
-            }
-            Ok(SoundAction::Again { attempt, delay }) => {
-                self.sound_delay = *delay;
-                self.start_sound(*attempt)
-            }
-            Err(code) => Err(windows::core::HRESULT(*code).into()),
-        }
-    }
-
-    fn apply_colour(&mut self) -> Result<()> {
-        let (luma, hdr) = match &self.content {
-            Content::Video { video, .. } => (video.luma(), video.hdr()),
-            _ => (BT709, None),
-        };
-        self.surface.colour(&self.colour, luma, hdr)
-    }
-
     /// Lay the picture out for the window as it is now.
     fn place(&mut self) -> Result<()> {
-        match &self.content {
-            // The engine's own border is dark grey, so it only gets the size of the picture.
-            Content::Video { video, .. } if self.shown => {
-                let Some(placed) = video.place(self.scaler, self.size)? else {
+        let (pixels, shape, filter) = match &self.content {
+            Content::Video { video, .. } => {
+                let Some(shown) = video.shown() else {
                     return Ok(());
                 };
-                let whole = (placed.area.width, placed.area.height) == self.size;
-                self.surface.black((!whole).then_some(self.size))?;
-                self.surface.place(
-                    placed.scale,
-                    (placed.area.x as f32, placed.area.y as f32),
-                    placed.filter,
-                )
+                let stream = shown.timeline.kind();
+                (stream.size, stream.shape(), Filter::Cubic)
             }
-            Content::Video { .. } => Ok(()),
-            Content::Animation(gif) => {
-                let Some(layout) = geometry::layout(self.scaler, gif.size(), self.size) else {
-                    return Ok(());
-                };
-                let (source, target) = (layout.source, layout.target);
-                let scale = (
-                    target.width as f32 / source.width as f32,
-                    target.height as f32 / source.height as f32,
-                );
-                let offset = (
-                    target.x as f32 - source.x as f32 * scale.0,
-                    target.y as f32 - source.y as f32 * scale.1,
-                );
-                self.surface.black(Some(self.size))?;
-                self.surface.place(scale, offset, Filter::Nearest)
-            }
-            Content::Picture => {
-                let bitmap = picture::render(self.path, self.scaler, self.size, BACKGROUND)?;
-                self.surface.draw(&bitmap)
-            }
-        }
+            Content::Animation(gif) => (gif.size(), gif.size(), Filter::Nearest),
+            Content::Picture => return self.paint(),
+        };
+        let Some(placed) = self.view.place(pixels, shape, self.size) else {
+            return Ok(());
+        };
+        let surface = self.surface.as_mut().ok_or(E_POINTER)?;
+        surface.black((!placed.covers).then_some(self.size))?;
+        surface.place(&placed, pixels, filter)
+    }
+
+    /// Draw a picture. Nothing of it is kept: Windows holds what the window shows, and it is read
+    /// again when that is lost or the window gets another size.
+    fn paint(&self) -> Result<()> {
+        let (path, view, colour) = (self.path.to_owned(), self.view.clone(), self.look.colour);
+        let failed = Rc::new(Cell::new(None));
+        let error = failed.clone();
+        self.host
+            .set_painter(Box::new(move |context, width, height| {
+                let window = (width, height);
+                let place = |size| view.layout(size, window);
+                match picture::render_turned(&path, view.turns(), place, window, BACKGROUND) {
+                    Ok(mut bitmap) => {
+                        colour.apply(BT709, &mut bitmap.pixels);
+                        bitmap.draw(context);
+                    }
+                    Err(problem) => error.set(Some(problem)),
+                }
+                window::give_back_memory();
+            }));
+        self.host.paint();
+        failed.take().map_or(Ok(()), Err)
     }
 
     /// Show the next frame of an animation and ask to be called for the one after it.
@@ -441,15 +319,34 @@ impl<'a> Player<'a> {
             return Ok(());
         };
         let delay = gif.advance()?;
-        self.surface.draw(gif.canvas())?;
-        if gif.is_animated() && !self.paused {
-            let now = Instant::now();
-            let delay = delay.div_f64(self.speed);
+        let animated = gif.is_animated();
+        self.draw_frame(true)?;
+        if !self.shown {
+            self.shown = true;
+            self.place()?;
+        }
+        if animated && !self.paused {
             // After a stop the clock starts again instead of catching up.
-            self.due = (self.due + delay).max(now);
-            self.ticker.at(self.due);
+            self.due = (self.due + delay.div_f64(self.speed)).max(Instant::now());
+            self.host.tick_at(self.due)?;
         }
         Ok(())
+    }
+
+    /// Hand the canvas of an animation to the compositor.
+    /// `follows`: it differs from what the compositor has only where the last frames changed it.
+    fn draw_frame(&mut self, follows: bool) -> Result<()> {
+        let Content::Animation(gif) = &mut self.content else {
+            return Ok(());
+        };
+        let changed = follows.then_some(gif.take_changed());
+        let surface = self.surface.as_mut().ok_or(E_POINTER)?;
+        if self.look.colour.is_default() {
+            return surface.draw(gif.canvas(), changed);
+        }
+        let mut canvas = gif.canvas().clone();
+        self.look.colour.apply(BT709, &mut canvas.pixels);
+        surface.draw(&canvas, changed)
     }
 
     fn pause(&mut self, paused: bool) -> Result<()> {
@@ -457,17 +354,18 @@ impl<'a> Player<'a> {
             return Ok(());
         }
         self.paused = paused;
-        match &self.content {
-            Content::Video { video, .. } => {
-                video.pause(paused)?;
-                self.start_sound(0)
+        match &mut self.content {
+            Content::Video { video, sound } => {
+                video.pause(paused);
+                if let Some(sound) = sound {
+                    sound.pause(paused);
+                }
+                self.apply_sound()
             }
-            Content::Animation(_) => {
-                if paused {
-                    self.ticker.cancel();
-                } else {
+            Content::Animation(gif) => {
+                if !paused && gif.is_animated() {
                     self.due = Instant::now();
-                    self.ticker.at(self.due);
+                    self.host.tick_at(self.due)?;
                 }
                 Ok(())
             }
@@ -479,27 +377,20 @@ impl<'a> Player<'a> {
     fn seek(&mut self, percent: f64, relative: bool) -> Result<()> {
         let share = percent / 100.0;
         match &mut self.content {
-            Content::Video { video, .. } => {
-                let from = match (relative, self.seeks.target) {
-                    (false, _) => 0,
-                    (true, Some(target)) => target,
-                    (true, None) => video.position()?,
-                };
-                match video.target(share, from)? {
-                    Some(target) if self.seeks.go(target) => {
-                        video.seek(target)?;
-                        self.start_sound(0)
-                    }
-                    _ => Ok(()),
-                }
+            Content::Video { video, sound } => {
+                // It comes back when the picture has arrived.
+                *sound = None;
+                video.seek(share, relative);
+                Ok(())
             }
             Content::Animation(gif) => {
                 let from = if relative { gif.position() } else { 0.0 };
                 let delay = gif.seek(from + share)?;
-                self.surface.draw(gif.canvas())?;
-                if gif.is_animated() && !self.paused {
+                let animated = gif.is_animated();
+                self.draw_frame(true)?;
+                if animated && !self.paused {
                     self.due = Instant::now() + delay.div_f64(self.speed);
-                    self.ticker.at(self.due);
+                    self.host.tick_at(self.due)?;
                 }
                 Ok(())
             }
@@ -507,52 +398,47 @@ impl<'a> Player<'a> {
         }
     }
 
-    /// The engine is free again: go on to a place that was asked for meanwhile.
-    fn next_seek(&mut self) -> Result<()> {
-        let Content::Video { video, .. } = &self.content else {
-            return Ok(());
-        };
-        // While it plays, the next picture comes by itself.
-        let picture = !self.paused || video.has_picture();
-        if let Some(target) = self.seeks.arrived(picture) {
-            video.seek(target)?;
-            self.start_sound(0)?;
-        }
-        Ok(())
-    }
-
     fn set_scaler(&mut self, scaler: WallpaperScaler) -> Result<()> {
-        if !(0..=3).contains(&scaler.0) {
-            return Ok(());
-        }
-        self.scaler = scaler;
+        self.view.scaler(scaler);
         self.place()
     }
 
     /// Set a property of the wallpaper by its name in mpv.
     fn set(&mut self, name: &str, value: &Value) -> Result<()> {
-        let number = value.as_f64();
-        match (name, number, value.as_bool()) {
-            ("mute", _, Some(mute)) => {
-                self.mute = mute;
-                self.apply_volume()
+        // mpv takes a checkbox for an option that is on or off, and the numbers for the others.
+        let number = value
+            .as_f64()
+            .or_else(|| value.as_bool().map(|on| f64::from(u8::from(on))));
+        let Some(number) = number else {
+            return Ok(());
+        };
+        match name {
+            "mute" => {
+                self.mute = number != 0.0;
+                self.apply_sound()
             }
-            ("pause", _, Some(paused)) => self.pause(paused),
-            ("volume", Some(volume), _) => {
-                self.volume = volume as i32;
-                self.apply_volume()
+            "pause" => self.pause(number != 0.0),
+            "volume" => {
+                self.volume = number as i32;
+                self.apply_sound()
             }
-            ("speed", Some(speed), _) if speed > 0.0 => {
-                self.speed = speed.clamp(0.01, 100.0);
-                match &self.content {
-                    Content::Video { video, .. } => {
-                        video.speed(self.speed)?;
-                        self.start_sound(0)
-                    }
-                    _ => Ok(()),
+            "speed" if number > 0.0 => {
+                self.speed = number.clamp(0.01, 100.0);
+                if let Content::Video { video, .. } = &self.content {
+                    video.speed(self.speed);
                 }
+                self.restart_sound()
             }
-            (name, Some(value), _) if self.colour.set(name, value) => self.apply_colour(),
+            "audio-delay" => {
+                self.sound_delay = (number * SECOND as f64) as i64;
+                self.restart_sound()
+            }
+            // This player shows no subtitles.
+            "sub-visibility" => Ok(()),
+            _ if self.look.colour.set(name, number) || self.look.detail.set(name, number) => {
+                self.apply_look()
+            }
+            _ if self.view.set(name, number) => self.place(),
             _ => {
                 console(
                     ConsoleMessageType::error,
@@ -602,23 +488,19 @@ impl<'a> Player<'a> {
         {
             target.as_mut_os_string().push(".jpg");
         }
-        let (mut bitmap, luma) = match &self.content {
-            Content::Video { video, .. } => (video.picture()?, video.luma()),
+        let bitmap = match &self.content {
+            Content::Video { video, .. } => video.picture()?,
             Content::Animation(_) => {
                 return picture::save_first_frame_jpeg(self.path, &target, SCREENSHOT_WIDTH);
             }
             Content::Picture => {
                 let size = picture::size(self.path)?;
                 let whole = WallpaperScaler::none;
-                (picture::render(self.path, whole, size, BACKGROUND)?, BT709)
+                let mut bitmap = picture::render(self.path, whole, size, BACKGROUND)?;
+                self.look.colour.apply(BT709, &mut bitmap.pixels);
+                bitmap
             }
         };
-        self.colour.apply(luma, &mut bitmap.pixels);
-        if let Content::Video { video, .. } = &self.content
-            && let Some(hdr) = video.hdr()
-        {
-            hdr.apply(&mut bitmap.pixels);
-        }
         bitmap.save_jpeg(&target)
     }
 
@@ -629,7 +511,7 @@ impl<'a> Player<'a> {
             IpcMessage::LivelyResumeCmd(_) => self.pause(false),
             IpcMessage::LivelyVolumeCmd(m) => {
                 self.volume = m.volume;
-                self.apply_volume()
+                self.apply_sound()
             }
             // A reload starts over. The core adds a position to it to seek.
             IpcMessage::LivelyReloadCmd(m) => {
@@ -666,74 +548,116 @@ impl<'a> Player<'a> {
     fn event(&mut self, event: &Event) -> Result<()> {
         match event {
             Event::Input(ipc::Input::Message(message)) => self.message(message),
-            Event::Resized if self.host.size() != self.size => {
+            // A window that draws itself does so again.
+            Event::Resized if self.host.size() != self.size && self.surface.is_some() => {
                 self.size = self.host.size();
+                self.check_screen()?;
                 self.place()
             }
-            Event::Tick(number) if self.ticker.is_current(*number) => match &self.content {
-                Content::Animation(_) => self.next_frame(),
-                _ => self.follow(false),
-            },
-            Event::Sound { generation, event } if self.current_sound(*generation) => {
-                if MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_ERROR {
-                    return self.try_foreign_sound();
+            // One from before a pause or a seek does not count.
+            Event::Tick if !self.paused => {
+                if Instant::now() < self.due {
+                    return self.host.tick_at(self.due);
                 }
-                self.follow(true)
+                self.next_frame()
             }
-            Event::SoundProgress { generation, next } if self.current_sound(*generation) => {
-                self.sound_progress(next)
-            }
-            Event::Engine { event, .. } => match MF_MEDIA_ENGINE_EVENT(*event) {
-                MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
-                    let first = !std::mem::replace(&mut self.shown, true);
+            Event::Video(event) => match event {
+                VideoEvent::Started => {
+                    self.shown = true;
                     self.place()?;
-                    if let Content::Video { video, .. } = &self.content {
-                        video.show(&self.surface)?;
+                    self.show()?;
+                    self.check_screen()?;
+                    self.apply_sound()
+                }
+                VideoEvent::Changed => self.show(),
+                VideoEvent::Sought => self.restart_sound(),
+                VideoEvent::Round => self.check_screen(),
+                VideoEvent::Rests => {
+                    let Content::Video { video, sound } = &mut self.content else {
+                        return Ok(());
+                    };
+                    *sound = None;
+                    if let Some(picture) = video.still() {
+                        let surface = self.surface.as_mut().ok_or(E_POINTER)?;
+                        surface.draw_with(&device(false)?)?;
+                        surface.draw(&picture, None)?;
                     }
-                    if first {
-                        // Only the file tells how its colours have to be treated.
-                        self.apply_colour()?;
-                        self.apply_volume()?;
-                    }
-                    if MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY {
-                        return self.next_seek();
-                    }
+                    window::give_back_memory();
                     Ok(())
                 }
-                MF_MEDIA_ENGINE_EVENT_SEEKED => self.next_seek(),
-                _ => Ok(()),
+                VideoEvent::Failed(_) => Ok(()),
             },
             _ => Ok(()),
         }
     }
+
+    /// Give the compositor what the video is drawn into.
+    fn show(&mut self) -> Result<()> {
+        let Content::Video { video, .. } = &self.content else {
+            return Ok(());
+        };
+        let chain = video.shown().and_then(|shown| shown.chain);
+        match (&mut self.surface, chain) {
+            (Some(surface), Some(chain)) => surface.show(&chain),
+            _ => Ok(()),
+        }
+    }
+
+    /// A video with a high dynamic range looks different on a screen that has one.
+    fn check_screen(&mut self) -> Result<()> {
+        let Content::Video { video, .. } = &self.content else {
+            return Ok(());
+        };
+        if video
+            .shown()
+            .is_some_and(|shown| shown.timeline.kind().hdr.is_some())
+        {
+            self.look.output = screen(self.host.hwnd(), self.options.colour_space);
+            video.look(self.look);
+        }
+        Ok(())
+    }
 }
 
-fn playback_error(error: &windows::core::Error) {
+fn playback_error(error: &Error) {
     console(
         ConsoleMessageType::error,
         format!("Media playback failure: {error}"),
     );
 }
 
-/// Run the player until the core closes it. Returns the exit code.
-pub fn run(options: NativeArgs) -> i32 {
+/// End the process. Other threads still work with the graphics driver and the decoder. Ending
+/// them one by one can take seconds and has nothing left to save.
+fn leave(code: i32) -> ! {
+    // SAFETY: ends this process only.
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code)
+}
+
+/// Run the player until the core closes it, and end the process.
+pub fn run(options: NativeArgs) -> ! {
     window::set_dpi_aware();
     // SAFETY: initialises COM for this thread, which lives as long as the process.
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
-        .and_then(|()| MediaFoundation::start())
-        .and_then(|platform| {
-            HostWindow::composed("MediaPlayer", window::screen_size(), options.windowed)
-                .map(|h| (platform, h))
+        .and_then(|()| {
+            let create = if kind(&options) == WallpaperType::picture {
+                HostWindow::painted
+            } else {
+                HostWindow::composed
+            };
+            create("MediaPlayer", window::screen_size(), options.windowed)
         });
-    let (_platform, host) = match started {
-        Ok(started) => started,
+    let host = match started {
+        Ok(host) => host,
         Err(error) => {
             console(
                 ConsoleMessageType::error,
                 format!("Initialization failed: {error}"),
             );
-            return launch::EXIT_FAILURE;
+            leave(launch::EXIT_FAILURE);
         }
     };
     host.show();
@@ -745,16 +669,7 @@ pub fn run(options: NativeArgs) -> i32 {
     let mut announced = false;
     let mut player = Player::new(&host, &options)
         .inspect_err(|error| report_load_error(path, &error.to_string()))
-        .ok()
-        .filter(|player| {
-            let refused = options.hdr_by_mpv
-                && matches!(&player.content, Content::Video { video, .. } if video.better_in_mpv(hdr_screen));
-            if refused {
-                console(ConsoleMessageType::error, "This HDR video is left to mpv.");
-                ipc::send_to_parent(&ipc::loaded(false));
-            }
-            !refused
-        });
+        .ok();
     if let Some(player) = &player
         && !matches!(player.content, Content::Video { .. })
     {
@@ -765,10 +680,13 @@ pub fn run(options: NativeArgs) -> i32 {
         let Some(player) = player.as_mut() else {
             return common(&event);
         };
-        if let Event::Engine { event, error, kind } = &event
-            && MF_MEDIA_ENGINE_EVENT(*event) == MF_MEDIA_ENGINE_EVENT_ERROR
-        {
-            let detail = format!("{kind}, 0x{error:08x}");
+        if let Event::Video(VideoEvent::Failed(code_of_error)) = &event {
+            let result = ::windows::core::HRESULT(*code_of_error);
+            let detail = if result == video::SUBTITLES {
+                "It has subtitles, which are left to mpv.".into()
+            } else {
+                Error::from_hresult(result).to_string()
+            };
             if announced {
                 // It has played before, so a new start can help. The core sees to that.
                 console(
@@ -778,9 +696,7 @@ pub fn run(options: NativeArgs) -> i32 {
                 code = launch::EXIT_FAILURE;
                 return false;
             }
-            if !player.try_foreign() {
-                report_load_error(path, &detail);
-            }
+            report_load_error(path, &detail);
             return true;
         }
         let result = player.event(&event);
@@ -799,14 +715,12 @@ pub fn run(options: NativeArgs) -> i32 {
             ..
         }) = &player
     {
-        let (shown, dropped) = video.counts();
+        let [shown, dropped] = video.counts();
         console(
             ConsoleMessageType::log,
             format!("Frames shown: {shown}, dropped: {dropped}"),
         );
-        if let (Some(sound), Ok(position)) = (sound, video.position())
-            && let Some(ahead) = sound.offset(position)
-        {
+        if let Some(ahead) = sound.as_ref().and_then(Sound::ahead) {
             let ahead = ahead as f64 / 10_000.0;
             console(
                 ConsoleMessageType::log,
@@ -814,46 +728,23 @@ pub fn run(options: NativeArgs) -> i32 {
             );
         }
     }
-    code
+    // Before the window and the video are taken apart, which can wait for the driver as well.
+    // SAFETY: the window of this thread.
+    unsafe {
+        let _ = ShowWindow(host.hwnd(), SW_HIDE);
+    }
+    lively_common::platform::orphan::finish();
+    leave(code)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SEEK_TRIES, Seeks};
+    use super::*;
+    use ::windows::Win32::Graphics::Direct3D11::ID3D11VideoDevice;
 
+    /// So the tests with `LIVELY_PLAYER_GRAPHICS=software` stand for a card that cannot decode.
     #[test]
-    fn seeks_wait_for_the_engine_and_only_the_last_one_counts() {
-        let mut seeks = Seeks::default();
-        // Before the first picture nothing goes to the engine.
-        assert!(!seeks.go(10));
-        assert!(!seeks.go(20));
-        assert_eq!(seeks.arrived(true), Some(20));
-        // While it is on its way, the next one waits.
-        assert!(!seeks.go(30));
-        assert_eq!(seeks.arrived(true), Some(30));
-        assert_eq!(seeks.arrived(true), None);
-        assert_eq!(seeks.target, None);
-        assert!(seeks.go(40));
-        // Another decoder takes over before it was there.
-        seeks.restart();
-        assert_eq!(seeks.arrived(true), Some(40));
-        assert_eq!(seeks.arrived(true), None);
-        assert!(seeks.idle);
-    }
-
-    #[test]
-    fn a_seek_without_a_picture_starts_again_but_not_for_ever() {
-        let mut seeks = Seeks::default();
-        assert_eq!(seeks.arrived(false), None);
-        assert!(seeks.go(10));
-        assert_eq!(seeks.arrived(false), Some(10));
-        // A newer target replaces the one that was missed.
-        assert!(!seeks.go(20));
-        assert_eq!(seeks.arrived(false), Some(20));
-        for _ in 0..SEEK_TRIES {
-            assert_eq!(seeks.arrived(false), Some(20));
-        }
-        assert_eq!(seeks.arrived(false), None);
-        assert!(seeks.idle);
+    fn the_software_device_has_no_decoders() {
+        assert!(device(false).unwrap().cast::<ID3D11VideoDevice>().is_err());
     }
 }

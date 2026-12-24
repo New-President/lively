@@ -47,7 +47,7 @@ Requires Windows 10 version 1903 (build 18362) or later on x64. Setup checks for
 See [docs/RUST_BUILD.md](docs/RUST_BUILD.md) for prerequisites, runtime files, installer and MSIX builds, opt-in tests, and Sandbox/VM checks. Never run a development build against `%LOCALAPPDATA%\Lively Wallpaper`.
 
 ```powershell
-cargo build --release --locked
+pwsh -File scripts/build-release.ps1
 pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory '<runtime-dir>'
 pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi
 

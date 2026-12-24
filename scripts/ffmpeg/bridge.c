@@ -13,7 +13,7 @@
 #include <libswscale/swscale.h>
 
 #define EXPORT __declspec(dllexport)
-#define VERSION 3
+#define VERSION 4
 
 static const AVRational TICKS = {1, 10000000};
 
@@ -26,6 +26,7 @@ typedef struct {
     int32_t matrix, primaries, transfer; // Numbers of ITU-T H.273.
     int32_t sample_rate, channels;   // Sound comes as interleaved 32 bit floats.
     int32_t peak;                    // Brightest value of an HDR file in cd/m2, 0 if unknown.
+    int32_t subtitles;               // 1 if the file has some that are meant to be shown at once.
     int64_t duration;                // Of the whole file, 0 if unknown.
 } Info;
 
@@ -108,8 +109,13 @@ static int open_reader(Reader *r, const char *path, int sound, int threads, ID3D
     enum AVMediaType type = sound ? AVMEDIA_TYPE_AUDIO : AVMEDIA_TYPE_VIDEO;
     r->stream = av_find_best_stream(r->file, type, -1, -1, &codec, 0);
     if (r->stream < 0) return r->stream;
-    for (unsigned i = 0; i < r->file->nb_streams; i++)
-        r->file->streams[i]->discard = (int)i == r->stream ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+    for (unsigned i = 0; i < r->file->nb_streams; i++) {
+        AVStream *other = r->file->streams[i];
+        other->discard = (int)i == r->stream ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        if (other->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE
+            && other->disposition & (AV_DISPOSITION_DEFAULT | AV_DISPOSITION_FORCED))
+            info->subtitles = 1;
+    }
     AVStream *stream = r->file->streams[r->stream];
     if (!(r->codec = avcodec_alloc_context3(codec))) return AVERROR(ENOMEM);
     if ((error = avcodec_parameters_to_context(r->codec, stream->codecpar)) < 0) return error;

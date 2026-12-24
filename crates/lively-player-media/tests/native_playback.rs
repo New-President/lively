@@ -194,6 +194,24 @@ fn a_loop_has_no_gap() {
 }
 
 #[test]
+#[ignore = "keeps every processor busy for some seconds"]
+fn a_busy_pc_does_not_stop_the_picture() {
+    let media = Media::new();
+    let player = Player::start(&media.video(60, Pattern::Ring), &["--verbose-log"]);
+    let end = Instant::now() + Duration::from_secs(5);
+    let workers: Vec<_> = (0..std::thread::available_parallelism().unwrap().get())
+        .map(|_| std::thread::spawn(move || while Instant::now() < end {}))
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let counts = player.close_with_log("Frames shown: ").unwrap();
+    println!("{counts}");
+    let dropped: u32 = counts.split_once("dropped: ").unwrap().1.parse().unwrap();
+    assert!(dropped < 3, "{counts}");
+}
+
+#[test]
 #[ignore = "measures time from outside; run it alone on a quiet PC"]
 fn sound_can_come_and_go_without_a_freeze() {
     let media = Media::new();
@@ -467,26 +485,200 @@ fn a_file_without_a_codec_is_reported() {
 }
 
 #[test]
-// MPV-06: without FFmpeg only mpv maps the colours of HDR, so the core gets the video back.
-fn an_hdr_video_is_left_to_mpv_if_there_is_one() {
+// The Windows decoder is used where the FFmpeg library is missing.
+fn an_hdr_video_is_mapped_to_a_normal_screen() {
     let media = Media::new();
     let path = media.video(30, Pattern::Colour);
-    let normal = Player::start(&path, &["--hdr-by-mpv"]);
+    let normal = Player::start(&path, &["--stretch", "1"]);
+    let plain = normal.until(320, 180, |p| p[0] > 40);
     normal.close();
     mark_as_hdr(&path);
-    let alone = Player::start(&path, &[]);
-    alone.close();
-    // Without the FFmpeg library, whose decoder the player's own colour mapping needs.
-    let without = [("LIVELY_FFMPEG", ""), ("LIVELY_FFMPEG_ALWAYS", "")];
-    let mut player = Player::spawn_with(&path, &["--hdr-by-mpv"], &without);
-    assert!(!player.process.loaded());
-    let errors = player.process.errors();
-    assert!(
-        errors.iter().any(|e| e.contains("left to mpv")),
-        "{errors:?}"
-    );
-    player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
-    assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
+    let player = Player::start(&path, &["--stretch", "1"]);
+    // The same numbers mean other colours now.
+    let mapped = player.until(320, 180, |p| p[0] > 40);
+    println!("{plain:?} becomes {mapped:?}");
+    assert!(!near(plain, mapped, 10), "{plain:?} and {mapped:?}");
+    player.close();
+}
+
+#[test]
+fn options_of_mpv_place_the_picture() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(30, Pattern::Ring), &["--stretch", "2"]);
+    let black = |p: [u8; 3]| p[0] < 24;
+    let ring = |p: [u8; 3]| p[0] > 225;
+    let inside = |p: [u8; 3]| (24..=225).contains(&p[0]);
+    // 320x240 in 640x360 is 480x360 at 80, with a ring of a tenth.
+    let start: &[(i32, i32, Expected)] = &[(40, 180, &black), (100, 180, &ring)];
+    for (name, value, points) in [
+        (
+            "panscan",
+            1.0,
+            &[(10, 180, &ring as Expected), (320, 10, &inside)][..],
+        ),
+        ("panscan", 0.0, start),
+        (
+            "video-zoom",
+            -1.0,
+            &[(180, 180, &black), (210, 180, &ring), (320, 80, &black)],
+        ),
+        ("video-zoom", 0.0, start),
+        (
+            "video-pan-x",
+            0.25,
+            &[(180, 180, &black), (210, 180, &ring), (630, 180, &inside)],
+        ),
+        ("video-pan-x", 0.0, start),
+        // Now 270x360 at 185.
+        (
+            "video-rotate",
+            90.0,
+            &[(170, 180, &black), (195, 180, &ring), (320, 20, &ring)],
+        ),
+        ("video-rotate", 0.0, start),
+    ] {
+        player.slider(name, value, 0.01);
+        for (x, y, test) in points {
+            let pixel = player.until(*x, *y, test);
+            assert!(test(pixel), "{name} {value}: {pixel:?} at {x},{y}");
+        }
+    }
+    player.close();
+}
+
+#[test]
+fn details_follow_the_options_of_mpv() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(30, Pattern::Ring), &["--stretch", "0"]);
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(300));
+    // Just inside the bright ring, which begins at 160 and is 32 wide.
+    let edge =
+        |player: &Player, test: &dyn Fn(u8) -> bool| player.until(193, 180, |p| test(p[0]))[0];
+    let inside = |p: [u8; 3]| (24..=225).contains(&p[0]);
+    let centre = player.until(320, 180, inside)[0];
+    let plain = player.until(193, 180, inside)[0];
+    player.slider("sharpen", 1.0, 0.1);
+    let sharp = edge(&player, &|p| p.abs_diff(plain) > 4);
+    assert!(sharp.abs_diff(plain) > 4, "{plain} is {sharp} sharpened");
+    assert!(player.pixel(320, 180)[0].abs_diff(centre) <= 1);
+    player.slider("sharpen", 0.0, 0.1);
+    let again = edge(&player, &|p| p.abs_diff(plain) <= 1);
+    assert!(again.abs_diff(plain) <= 1, "{plain}, later {again}");
+    // An edge is no band, unless the threshold says so.
+    player.slider("deband", 1.0, 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    let edged = player.pixel(193, 180)[0];
+    assert!(edged.abs_diff(plain) <= 2, "{plain} is {edged} debanded");
+    player.slider("deband-range", 64.0, 1.0);
+    player.slider("deband-threshold", 4096.0, 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    let row: Vec<_> = (193..240).map(|x| player.pixel(x, 180)[0]).collect();
+    let mixed = row.iter().filter(|p| p.abs_diff(plain) > 4).count();
+    assert!(mixed > 3, "{row:?}");
+    player.close();
+}
+
+#[test]
+fn a_long_pause_gives_the_decoder_back() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(300, Pattern::Ring), &["--stretch", "3"]);
+    player.until(320, 180, |p| p[0] > 24);
+    player.send(suspend(true));
+    std::thread::sleep(Duration::from_millis(300));
+    let picture = player.pixel(320, 180);
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(player.pixel(320, 180), picture);
+    player.send(suspend(false));
+    let pixel = player.until(320, 180, |p| p != picture);
+    assert_ne!(pixel, picture);
+    player.close();
+}
+
+/// Plays, pauses until the video is closed, writes a screenshot and goes on, on a device without
+/// decoders. `is_right` tells whether the middle of a picture has the colours of the file.
+fn without_decoders(media: &Media, path: &Path, is_right: impl Fn([u8; 3]) -> bool) {
+    use lively_models::WallpaperScaler;
+    use lively_player_media::picture;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+    let software = [("LIVELY_PLAYER_GRAPHICS", "software")];
+    let mut player = Player::spawn_with(path, &["--stretch", "1"], &software);
+    assert!(player.process.loaded(), "{:?}", player.process.seen);
+    let middle = |player: &Player| player.pixel(320, 180);
+    player.until(320, 180, &is_right);
+    let mut seen = Vec::new();
+    let started = Instant::now();
+    // A busy PC skips most pictures.
+    while started.elapsed() < Duration::from_secs(if seen.len() > 3 { 2 } else { 30 }) {
+        let pixel = middle(&player);
+        assert!(is_right(pixel), "{pixel:?}");
+        if !seen.contains(&pixel) {
+            seen.push(pixel);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(seen.len() > 3, "{seen:?}");
+    player.send(suspend(true));
+    let mut paused = middle(&player);
+    // A busy PC can need a while until the pause arrives.
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let later = middle(&player);
+        if later == paused {
+            break;
+        }
+        paused = later;
+    }
+    let shot = |player: &mut Player, name: &str| {
+        let target = media.path(name);
+        assert!(player.screenshot(&target), "{:?}", player.process.seen);
+        // SAFETY: for the decoder of pictures; it stays for the rest of this thread.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let shot = picture::render(&target, WallpaperScaler::fill, (3, 3), [0; 3]).unwrap();
+        let at = 4 * 4;
+        let pixel = [shot.pixels[at + 2], shot.pixels[at + 1], shot.pixels[at]];
+        assert!(near(pixel, paused, 5), "{pixel:?}, not {paused:?}");
+    };
+    shot(&mut player, "paused.jpg");
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(near(middle(&player), paused, 1), "{paused:?} did not stay");
+    shot(&mut player, "resting.jpg");
+    player.send(suspend(false));
+    let next = player.until(320, 180, |p| !near(p, paused, 3));
+    assert!(is_right(next) && !near(next, paused, 3), "{next:?}");
+    player.close();
+}
+
+#[test]
+fn a_card_without_decoders_plays_h264() {
+    let media = Media::new();
+    let path = media.video(60, Pattern::Ring);
+    let grey = |p: [u8; 3]| p[0] > 24 && near(p, [p[0]; 3], 3);
+    without_decoders(&media, &path, grey);
+}
+
+/// The clip of `New-Clip` in `scripts/vm/guest-common.ps1`, only with its colours changing faster.
+#[test]
+fn a_card_without_decoders_plays_plain_colours() {
+    let media = Media::new();
+    let path = media.path("clip.avi");
+    let green = |step: u32| (40 + step * 37 % 200) as u8;
+    // The last quarter is at the top: such a file begins with the lowest row.
+    write_avi(&path, b"DIB ", (64, 36), 24, 60, |frame| {
+        let mut picture = [200, green(frame / 10), 60].repeat(64 * 27);
+        picture.extend([20, 20, 120].repeat(64 * 9));
+        picture
+    });
+    let player = Player::start(&path, &["--stretch", "1"]);
+    let top = player.until(320, 30, |p| near(p, [120, 20, 20], 4));
+    assert!(near(top, [120, 20, 20], 4), "{top:?}");
+    player.close();
+    without_decoders(&media, &path, |p| {
+        (0..6).any(|step| near(p, [60, green(step), 200], 4))
+    });
 }
 
 #[test]
@@ -622,6 +814,25 @@ fn a_picture_is_shown_with_its_colours() {
 }
 
 /// Four 8x6 frames of 60 ms: red, then a green square on it, then blue, then the first again.
+#[test]
+fn a_picture_follows_the_sliders() {
+    let media = Media::new();
+    let path = media.path("picture.bmp");
+    write_bmp(&path, 64, 64, [100, 110, 120]);
+    let mut player = Player::start(&path, &["--stretch", "1"]);
+    for step in 1..=20 {
+        let value = f64::from(step % 5) * 10.0;
+        player.slider("brightness", value, 1.0);
+        let added = (value * 2.55).round() as u8;
+        let expected = [100 + added, 110 + added, 120 + added];
+        let started = Instant::now();
+        let pixel = player.until(320, 180, |p| near(p, expected, 1));
+        assert!(near(pixel, expected, 1), "{pixel:?}, not {expected:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "step {step}");
+    }
+    player.close();
+}
+
 fn write_gif(path: &Path) {
     let mut out = b"GIF89a\x08\0\x06\0\xf1\0\0".to_vec();
     out.extend([200, 0, 0, 0, 200, 0, 0, 0, 200, 0, 0, 0]);
@@ -821,6 +1032,88 @@ fn a_format_windows_does_not_know_plays_and_loops() {
     let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(15)) <= 4);
     assert!(pixel[0].abs_diff(shade(15)) <= 4, "{pixel:?}");
     player.close();
+}
+
+/// A Matroska video of raw pictures with a track of subtitles.
+fn write_subtitled(path: &Path, shown_at_once: bool) {
+    fn element(id: &[u8], data: &[u8]) -> Vec<u8> {
+        let size = (data.len() as u64 | 1 << 56).to_be_bytes();
+        [id, size.as_slice(), data].concat()
+    }
+    fn number(id: &[u8], value: u32) -> Vec<u8> {
+        element(id, &value.to_be_bytes())
+    }
+    const TRACK: &[u8] = &[0xAE];
+    const NUMBER: &[u8] = &[0xD7];
+    const KIND: &[u8] = &[0x83];
+    const CODEC: &[u8] = &[0x86];
+    let (width, height) = (64u32, 48u32);
+    let size = [number(&[0xB0], width), number(&[0xBA], height)].concat();
+    let picture = [size, element(&[0x2E, 0xB5, 0x24], b"Y42B")].concat();
+    let video = [
+        number(NUMBER, 1),
+        number(&[0x73, 0xC5], 1),
+        number(KIND, 1),
+        element(CODEC, b"V_UNCOMPRESSED"),
+        number(&[0x23, 0xE3, 0x83], 33_333_333),
+        element(&[0xE0], &picture),
+    ];
+    let text = [
+        number(NUMBER, 2),
+        number(&[0x73, 0xC5], 2),
+        number(KIND, 17),
+        number(&[0x88], shown_at_once.into()),
+        element(CODEC, b"S_TEXT/UTF8"),
+    ];
+    let tracks = [
+        element(TRACK, &video.concat()),
+        element(TRACK, &text.concat()),
+    ];
+    let mut cluster = number(&[0xE7], 0);
+    for index in 0..30u16 {
+        let [high, low] = (index * 33).to_be_bytes();
+        let mut block = vec![0x81, high, low, 0x80];
+        block.resize(4 + (width * height) as usize, level(index.into()));
+        block.resize(4 + (width * height * 2) as usize, 128);
+        cluster.extend(element(&[0xA3], &block));
+    }
+    let info = number(&[0x2A, 0xD7, 0xB1], 1_000_000);
+    let file = [
+        element(
+            &[0x1A, 0x45, 0xDF, 0xA3],
+            &element(&[0x42, 0x82], b"matroska"),
+        ),
+        element(
+            &[0x18, 0x53, 0x80, 0x67],
+            &[
+                element(&[0x15, 0x49, 0xA9, 0x66], &info),
+                element(&[0x16, 0x54, 0xAE, 0x6B], &tracks.concat()),
+                element(&[0x1F, 0x43, 0xB6, 0x75], &cluster),
+            ]
+            .concat(),
+        ),
+    ];
+    std::fs::write(path, file.concat()).unwrap();
+}
+
+#[test]
+#[ignore = "needs LIVELY_FFMPEG, the path of lively-ffmpeg.dll"]
+fn a_video_with_subtitles_is_left_to_mpv_if_there_is_one() {
+    let media = Media::new();
+    let (shown, hidden) = (media.path("shown.mkv"), media.path("hidden.mkv"));
+    write_subtitled(&shown, true);
+    write_subtitled(&hidden, false);
+    Player::start(&shown, &[]).close();
+    Player::start(&hidden, &["--subtitles-by-mpv"]).close();
+    let mut player = Player::spawn(&shown, &["--subtitles-by-mpv"]);
+    assert!(!player.process.loaded());
+    let errors = player.process.errors();
+    assert!(
+        errors.iter().any(|e| e.contains("left to mpv")),
+        "{errors:?}"
+    );
+    player.send(IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+    assert_eq!(player.process.exit_code(Duration::from_secs(20)), Some(0));
 }
 
 /// Real files, which the repository does not hold.

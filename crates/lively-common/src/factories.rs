@@ -67,16 +67,26 @@ impl WallpaperLibraryFactory {
     /// Read LivelyInfo.json from the supplied wallpaper directory.
     pub fn get_metadata(&self, folder: &Path) -> Result<LivelyInfoModel> {
         let path = folder.join("LivelyInfo.json");
-        if !path.is_file() {
-            return Err(Error::WallpaperFile("LivelyInfo.json not found".into()));
-        }
-        match JsonStorage::load(path) {
+        match JsonStorage::load(&path) {
             Err(Error::Json(_)) => Err(Error::WallpaperFile("Corrupted wallpaper metadata".into())),
+            Err(Error::Io(_)) if !path.is_file() => {
+                Err(Error::WallpaperFile("LivelyInfo.json not found".into()))
+            }
             result => result,
         }
     }
     /// Resolve library paths and default media properties from on-disk metadata.
     pub fn create_from_directory(&self, folder: &Path) -> Result<LibraryModel> {
+        self.create_from_listing(folder, &file_util::Listing::new(folder))
+    }
+    /// The same for a folder whose files are known, which saves opening each to see if it exists.
+    pub fn create_from_listing(
+        &self,
+        folder: &Path,
+        files: &file_util::Listing,
+    ) -> Result<LibraryModel> {
+        let existing =
+            |path: Option<PathBuf>| path.filter(|path| files.is_file(path)).as_deref().map(text);
         let info = self.get_metadata(folder)?;
         let main = info
             .file_name
@@ -121,7 +131,7 @@ impl WallpaperLibraryFactory {
                     &self.paths.temp_video_dir.join("LivelyProperties.json"),
                 ))
             }
-            if !folder.join("LivelyProperties.loc.json").is_file() {
+            if !files.is_file(&folder.join("LivelyProperties.loc.json")) {
                 model.lively_property_localization_path = Some(text(
                     &self.paths.temp_video_dir.join("LivelyProperties.loc.json"),
                 ))

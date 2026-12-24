@@ -2,7 +2,7 @@
 //! options of upstream's `StartArgs` classes
 //! (`Lively.Player.Wmf/StartArgs.cs`, `Lively.Player.Vlc/StartArgs.cs`).
 
-use lively_models::AppTheme;
+use lively_models::{AppTheme, TargetColorspaceHintMode};
 use std::path::PathBuf;
 
 /// Which player to run, with its options.
@@ -42,9 +42,10 @@ pub struct NativeArgs {
     pub volume: i32,
     /// `--hardware-decoding [true|false]`, on when absent.
     pub hardware_decoding: bool,
-    /// `--hdr-by-mpv`: refuse a video with a high dynamic range that only mpv shows well here,
-    /// so that the core starts mpv.
-    pub hdr_by_mpv: bool,
+    /// `--colour-space`: a `TargetColorspaceHintMode` number, for a screen in HDR mode.
+    pub colour_space: TargetColorspaceHintMode,
+    /// `--subtitles-by-mpv`: refuse a video with subtitles, which this player does not show.
+    pub subtitles_by_mpv: bool,
     /// Whether to use a bordered preview window.
     pub windowed: bool,
     /// `--property`: the wallpaper's `LivelyProperties.json` copy.
@@ -200,7 +201,8 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
         stretch: 0,
         volume: 100,
         hardware_decoding: true,
-        hdr_by_mpv: false,
+        colour_space: TargetColorspaceHintMode::target,
+        subtitles_by_mpv: false,
         windowed: false,
         property: None,
         verbose_log: false,
@@ -212,7 +214,11 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
             "volume" => result.volume = number(&name, options.value(&name, attached)?)?,
             "hardware-decoding" => result.hardware_decoding = options.flag(&name, attached)?,
             "windowed" => result.windowed = options.flag(&name, attached)?,
-            "hdr-by-mpv" => result.hdr_by_mpv = options.flag(&name, attached)?,
+            "colour-space" => {
+                let mode = number(&name, options.value(&name, attached)?)?;
+                result.colour_space = TargetColorspaceHintMode(mode);
+            }
+            "subtitles-by-mpv" => result.subtitles_by_mpv = options.flag(&name, attached)?,
             "property" => result.property = non_empty(options.value(&name, attached)?),
             "verbose-log" => result.verbose_log = options.flag(&name, attached)?,
             _ => return Err(ArgError::Unknown(format!("--{name}"))),

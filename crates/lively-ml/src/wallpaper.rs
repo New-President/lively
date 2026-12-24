@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Limits, RgbImage};
 use serde_json::Value;
 
 use crate::depth::resize_exact;
@@ -90,13 +91,21 @@ pub fn create_depth_wallpaper(
 /// Upstream dropped the EXIF data without applying its orientation, so
 /// rotated photos ended up sideways.
 fn load(path: &Path) -> Result<RgbImage, MlError> {
-    let mut decoder = ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
-    let orientation = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
+    let (mut image, orientation) = read_picture(path, Limits::no_limits())?;
     image.apply_orientation(orientation);
     Ok(image.into_rgb8())
+}
+
+/// Decodes a picture and tells how it has to be turned. The previews of the interface are read
+/// here too: every crate that names a file type for the decoders gets its own copy of them.
+pub fn read_picture(path: &Path, mut limits: Limits) -> ImageResult<(DynamicImage, Orientation)> {
+    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder()?;
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    Ok((DynamicImage::from_decoder(decoder)?, orientation))
 }
 
 fn limit_size(image: RgbImage) -> RgbImage {

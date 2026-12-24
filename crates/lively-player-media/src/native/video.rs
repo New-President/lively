@@ -1,454 +1,645 @@
-//! Video through Windows' media engine. It decodes on the graphics card and gives the frames to
-//! the desktop compositor through its own swap chain, so this process does nothing for a frame.
+//! Plays the picture of a video. One thread decodes a picture, sleeps until it is due and hands it
+//! to the desktop compositor as the graphics card decoded it, so between two pictures nothing runs.
+//! The compositor makes its colours and places it; only what it cannot do is drawn first.
 
-use super::colour::{BT601, BT709, BT2020, Luma};
-use super::engine::{Origin, create};
-use super::foreign::{Foreign, Graphics};
-use super::hdr::Hdr;
-use super::source::{Endless, Media, Native, PICTURE, SECOND, Timeline};
-use super::surface::{Filter, Surface};
-use crate::geometry::{self, Area};
+use super::clock::{self, Handle, SharedClock, wait};
+use super::colour::{BT601, BT2020, Colour};
+use super::device;
+use super::filter::{Detail, Filter, Output, copy};
+use super::foreign::Foreign;
+use super::media::{Format, Media, Picture, Pictures, Pixels, SECOND, Stream, Timeline};
+use super::windows::Native;
 use crate::picture::Bitmap;
-use crate::window::Queue;
-use lively_models::WallpaperScaler;
-use std::sync::Arc;
-use windows::Win32::Foundation::{E_POINTER, RECT};
+use crate::window::{Event, Queue, VideoEvent};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use windows::Win32::Foundation::{E_ABORT, E_POINTER};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
-use windows::core::Result;
+use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::core::{HRESULT, Interface, Owned, Result};
 
-/// The part of the window that the picture covers, and how the compositor gets it there.
-pub struct Placed {
-    pub area: Area,
-    pub scale: (f32, f32),
-    pub filter: Filter,
+/// A picture this late means that the PC slept or stood still, so the clock starts again.
+const LOST: i64 = SECOND / 2;
+/// After a pause of this length the graphics card and everything on it are given back.
+const REST: Duration = Duration::from_secs(10);
+/// The video has subtitles, which are left to mpv.
+pub const SUBTITLES: HRESULT = HRESULT(0xA004_0001_u32 as i32);
+
+/// What to open, and how.
+pub struct Source<'a> {
+    pub path: &'a str,
+    /// The graphics card may decode.
+    pub hardware: bool,
+    /// Refuse a video with subtitles.
+    pub subtitles_by_mpv: bool,
 }
 
+/// What the pictures look like, apart from their place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub colour: Colour,
+    pub detail: Detail,
+    pub output: Output,
+}
+
+enum Command {
+    /// The clock has changed.
+    Wake,
+    Seek {
+        share: f64,
+        relative: bool,
+    },
+    Look(Look),
+    Screenshot(Sender<Result<Bitmap>>),
+}
+
+/// What the window's thread has to know of the picture.
+#[derive(Clone)]
+pub struct Shown {
+    pub timeline: Arc<Timeline>,
+    /// Missing while the video rests.
+    pub chain: Option<IDXGISwapChain1>,
+}
+// SAFETY: a swap chain can be shown from any thread; its device is protected.
+unsafe impl Send for Shown {}
+
+/// Ends its thread when it is dropped.
 pub struct Video {
-    engine: IMFMediaEngineEx,
-    device: ID3D11Device,
-    /// Absent for a stream address, which the engine opens itself.
-    file: Option<(Arc<Timeline>, Endless)>,
-    luma: Luma,
-    hdr: Option<Hdr>,
-    /// The file has a high dynamic range, also if `hdr` is not known.
-    high_range: bool,
-    _manager: IMFDXGIDeviceManager,
+    commands: Option<Sender<Command>>,
+    wake: Arc<Handle>,
+    pub clock: SharedClock,
+    shown: Arc<Mutex<Option<Shown>>>,
+    still: Arc<Mutex<Option<Bitmap>>>,
+    counts: Arc<[AtomicU32; 2]>,
 }
 
 impl Drop for Video {
     fn drop(&mut self) {
-        // SAFETY: stops the engine and its callbacks before the window goes.
-        unsafe {
-            let _ = self.engine.Shutdown();
-        }
-        if let Some((_, endless)) = &self.file {
-            endless.shutdown();
-        }
+        self.commands = None;
+        self.wake.set();
     }
-}
-
-/// The weights mpv uses: those the file names, else a guess from the size.
-fn luma(kind: &IMFMediaType) -> Luma {
-    // SAFETY: queries on a live media type.
-    let (matrix, size) = unsafe {
-        (
-            kind.GetUINT32(&MF_MT_YUV_MATRIX).unwrap_or(0),
-            kind.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0),
-        )
-    };
-    let (width, height) = (size >> 32, size & 0xffff_ffff);
-    // The numbers of `MFVideoTransferMatrix`.
-    match matrix {
-        1 => BT709,
-        2 => BT601,
-        4 | 5 => BT2020,
-        _ if width >= 1280 || height > 576 => BT709,
-        _ => BT601,
-    }
-}
-
-/// Larger than Full HD. From there on the engine's own way to the graphics card's decoder needs two
-/// to three times the processor time of FFmpeg's (measured with H.264 at 60 pictures a second).
-/// Below, both need the same and the engine needs less memory.
-fn is_large(kind: &IMFMediaType) -> bool {
-    // SAFETY: a query on a live media type.
-    let size = unsafe { kind.GetUINT64(&MF_MT_FRAME_SIZE) }.unwrap_or(0);
-    (size >> 32) * (size & 0xffff_ffff) > 1920 * 1088
 }
 
 impl Video {
-    /// `foreign` decodes with FFmpeg.
-    pub fn new(
-        device: &ID3D11Device,
-        queue: Queue,
-        path: &str,
-        hardware_decoding: bool,
-        foreign: bool,
-    ) -> Result<Self> {
-        // SAFETY: plain object creation; every interface is kept by the returned value.
-        let manager = unsafe {
-            let (mut token, mut manager) = (0, None);
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.ok_or(E_POINTER)?;
-            manager.ResetDevice(device, token)?;
-            manager
+    /// Open a file or an address. `Event::Video` tells when its first picture is there.
+    pub fn new(queue: Queue, source: &Source<'_>, look: Look) -> Result<Self> {
+        let (commands, receiver) = channel();
+        let wake = Arc::new(Handle::event()?);
+        let shown = Arc::new(Mutex::new(None));
+        let still = Arc::new(Mutex::new(None));
+        let counts = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+        let clock = SharedClock::new();
+        let path = source.path.to_owned();
+        let events = queue.clone();
+        let mut player = Player {
+            queue,
+            commands: receiver,
+            wake: wake.clone(),
+            timer: Handle::timer()?,
+            clock: clock.clone(),
+            shown: shown.clone(),
+            still: still.clone(),
+            counts: counts.clone(),
+            look,
+            card: None,
+            reader: None,
+            hardware: source.hardware,
+            subtitles_by_mpv: source.subtitles_by_mpv,
+            base: 0,
+            last: 0,
         };
-        let mut hdr = None;
-        let mut high_range = false;
-        let (file, luma) = if path.contains("://") {
-            (None, BT709)
-        } else {
-            let graphics = || {
-                hardware_decoding.then(|| Graphics {
-                    device: device.clone(),
-                    manager: manager.clone(),
-                })
-            };
-            let media: Box<dyn Media> = if foreign {
-                let media = Foreign::open(path, graphics())?;
-                hdr = media.hdr();
-                Box::new(media)
-            } else {
-                let media = Native::open(path, !hardware_decoding)?;
-                // The engine does not map a high dynamic range well by itself.
-                high_range = media.is_hdr();
-                let better = high_range || hardware_decoding && is_large(&media.kinds()[PICTURE]);
-                match better.then(|| Foreign::open(path, graphics())) {
-                    Some(Ok(media)) => {
-                        hdr = media.hdr();
-                        Box::new(media)
-                    }
-                    _ => Box::new(media),
+        std::thread::Builder::new()
+            .name("video".into())
+            .spawn(move || {
+                clock::hurry();
+                if let Err(error) = player.open(&path).and_then(|file| player.run(&file)) {
+                    events.push(Event::Video(VideoEvent::Failed(error.code().0)));
                 }
-            };
-            let timeline = Timeline::new(media);
-            let luma = luma(timeline.kind(PICTURE));
-            let endless = Endless::new(timeline.clone(), PICTURE, 0)?;
-            (Some((timeline, endless)), luma)
-        };
-        let origin = match &file {
-            Some((_, endless)) => Origin::Endless(endless),
-            None => Origin::Address(path),
-        };
-        let engine = create(&origin, queue, None, Some(&manager), hdr.is_some())?;
+            })
+            .map_err(|_| E_POINTER)?;
         Ok(Self {
-            engine,
-            device: device.clone(),
-            file,
-            luma,
-            hdr,
-            high_range: high_range || hdr.is_some(),
-            _manager: manager,
+            commands: Some(commands),
+            wake,
+            clock,
+            shown,
+            still,
+            counts,
         })
     }
 
-    /// The file, if its sound has to be played separately.
-    pub fn separate_sound(&self) -> Option<&Arc<Timeline>> {
-        let (timeline, _) = self.file.as_ref()?;
-        timeline.has_sound().then_some(timeline)
-    }
-
-    /// Where the picture is in the file.
-    pub fn position(&self) -> Result<i64> {
-        // SAFETY: a query on a live engine.
-        let time = unsafe { self.engine.GetCurrentTime() };
-        match &self.file {
-            Some((_, endless)) => endless.local(time),
-            None => Ok((time * SECOND as f64) as i64),
+    fn send(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+            self.wake.set();
         }
     }
 
-    /// Whether mpv would show the file better: it can use the range of an HDR screen, and it
-    /// needs no other library to map the colours to a normal one.
-    pub fn better_in_mpv(&self, hdr_screen: impl FnOnce() -> bool) -> bool {
-        self.high_range && (self.hdr.is_none() || hdr_screen())
+    /// Nothing before the first picture.
+    pub fn shown(&self) -> Option<Shown> {
+        self.shown.lock().unwrap().clone()
     }
 
-    pub fn hdr(&self) -> Option<Hdr> {
-        self.hdr
+    /// The picture to show while the video rests.
+    pub fn still(&self) -> Option<Bitmap> {
+        self.still.lock().unwrap().take()
     }
 
-    pub fn luma(&self) -> Luma {
-        self.luma
+    pub fn pause(&self, paused: bool) {
+        self.clock.pause(paused);
+        self.send(Command::Wake);
     }
 
-    /// Connect the engine's swap chain, which changes with the format of the video. Decoded
-    /// samples have none before the picture has its place.
-    pub fn show(&self, surface: &Surface) -> Result<()> {
-        // SAFETY: the handle belongs to the engine and is live.
-        let swap_chain = unsafe { self.engine.GetVideoSwapchainHandle()? };
-        if swap_chain.is_invalid() {
-            return Err(MF_E_NOT_INITIALIZED.into());
-        }
-        surface.show(swap_chain)
+    pub fn speed(&self, speed: f64) {
+        self.clock.speed(speed);
+        self.send(Command::Wake);
     }
 
-    /// Size of the picture as it is meant to be seen; its pixels need not be square.
-    fn size(&self) -> Result<(i32, i32)> {
-        let (mut width, mut height, mut across, mut down) = (0, 0, 0, 0);
-        // SAFETY: writable outputs.
-        unsafe {
-            self.engine
-                .GetNativeVideoSize(Some(&mut width), Some(&mut height))?;
-            self.engine
-                .GetVideoAspectRatio(Some(&mut across), Some(&mut down))?;
-        }
-        if across > 0 && down > 0 {
-            width = ((u64::from(height) * u64::from(across) + u64::from(down) / 2)
-                / u64::from(down)) as u32;
-        }
-        Ok((width as i32, height as i32))
+    pub fn seek(&self, share: f64, relative: bool) {
+        self.send(Command::Seek { share, relative });
     }
 
-    /// The engine always keeps the shape of the picture, so the compositor does the rest.
-    pub fn place(&self, scaler: WallpaperScaler, size: (i32, i32)) -> Result<Option<Placed>> {
-        let video = self.size()?;
-        let Some(layout) = geometry::layout(scaler, video, size) else {
-            return Ok(None);
-        };
-        let (source, target) = (layout.source, layout.target);
-        let across = f64::from(target.width) / f64::from(source.width);
-        let down = f64::from(target.height) / f64::from(source.height);
-        // The engine enlarges linearly, so it draws the pixels as they are and the compositor
-        // enlarges them. It reduces well.
-        let enlarge = across.max(down) > 1.0;
-        // Less than a pixel of difference comes from rounding, not from stretching.
-        let drawn = if enlarge {
-            (source.width, source.height)
-        } else if (across / down - 1.0).abs() * f64::from(target.width.max(target.height)) < 2.0 {
-            (target.width, target.height)
-        } else {
-            let scale = across.max(down);
-            let length = |n: i32| (f64::from(n) * scale).round() as i32;
-            (length(source.width), length(source.height))
-        };
-        // SAFETY: the rectangles live through the call.
-        unsafe {
-            self.engine.UpdateVideoStream(
-                Some(&MFVideoNormalizedRect {
-                    left: source.x as f32 / video.0 as f32,
-                    top: source.y as f32 / video.1 as f32,
-                    right: (source.x + source.width) as f32 / video.0 as f32,
-                    bottom: (source.y + source.height) as f32 / video.1 as f32,
-                }),
-                Some(&RECT {
-                    left: 0,
-                    top: 0,
-                    right: drawn.0,
-                    bottom: drawn.1,
-                }),
-                Some(&MFARGB {
-                    rgbAlpha: 255,
-                    ..Default::default()
-                }),
-            )?;
-        }
-        let scale = (
-            target.width as f32 / drawn.0 as f32,
-            target.height as f32 / drawn.1 as f32,
-        );
-        let filter = if enlarge {
-            Filter::Cubic
-        } else {
-            Filter::Linear
-        };
-        Ok(Some(Placed {
-            area: target,
-            scale,
-            filter,
-        }))
-    }
-
-    /// Volume from 0 to 100, for a stream address.
-    pub fn volume(&self, volume: i32) -> Result<()> {
-        // SAFETY: live engine and scalar values.
-        unsafe {
-            self.engine.SetMuted(volume <= 0)?;
-            self.engine
-                .SetVolume(f64::from(volume.clamp(0, 100)) / 100.0)
-        }
-    }
-
-    pub fn speed(&self, speed: f64) -> Result<()> {
-        // SAFETY: live engine and scalar values.
-        unsafe {
-            self.engine.SetDefaultPlaybackRate(speed)?;
-            self.engine.SetPlaybackRate(speed)
-        }
-    }
-
-    pub fn pause(&self, paused: bool) -> Result<()> {
-        // SAFETY: live engine.
-        unsafe {
-            if paused {
-                self.engine.Pause()
-            } else {
-                self.engine.Play()
-            }
-        }
-    }
-
-    /// Where a seek by a share of the length goes, from the start or from a position. A stream
-    /// without an end has no such place.
-    pub fn target(&self, share: f64, from: i64) -> Result<Option<i64>> {
-        let length = match &self.file {
-            Some((_, endless)) => endless.length()?,
-            None => {
-                // SAFETY: a query on a live engine.
-                let length = unsafe { self.engine.GetDuration() };
-                if !length.is_finite() {
-                    return Ok(None);
-                }
-                (length * SECOND as f64) as i64
-            }
-        };
-        let target = from + (share * length as f64).round() as i64;
-        Ok(Some(target.clamp(0, (length - 1).max(0))))
-    }
-
-    /// Start a seek to a position. The engine ends it with an event, and must have ended the one
-    /// before: it can lose a seek that starts earlier.
-    pub fn seek(&self, target: i64) -> Result<()> {
-        // SAFETY: live engine and scalar values.
-        unsafe {
-            let time = match &self.file {
-                Some((_, endless)) => {
-                    let length = endless.length()? as f64 / SECOND as f64;
-                    endless.aim(target);
-                    // The time line goes on; only the place in the file changes.
-                    self.engine.GetCurrentTime().max(length) + 1.0
-                }
-                None => target as f64 / SECOND as f64,
-            };
-            self.engine.SetCurrentTime(time)
-        }
-    }
-
-    /// Whether a picture has come since the last seek. While it is paused, the engine sometimes
-    /// takes a picture that it decodes on the way to the target for the target and drops it.
-    pub fn has_picture(&self) -> bool {
-        // SAFETY: a query on a live engine. A stream address has its own ways to seek.
-        self.file.is_none()
-            || unsafe { self.engine.OnVideoStreamTick() }.is_ok_and(|time| time >= 0)
+    pub fn look(&self, look: Look) {
+        self.send(Command::Look(look));
     }
 
     /// The picture that is on the screen, in the size of the video.
     pub fn picture(&self) -> Result<Bitmap> {
-        let (width, height) = self.size()?;
-        // SAFETY: both textures have the size that is copied, and the mapped rows are read
-        // within the pitch the driver reports.
-        unsafe {
-            let mut shape = D3D11_TEXTURE2D_DESC {
-                Width: width as u32,
-                Height: height as u32,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                ..Default::default()
+        let (reply, answer) = channel();
+        self.send(Command::Screenshot(reply));
+        answer.recv().map_err(|_| E_ABORT)?
+    }
+
+    /// Pictures shown, and pictures left out because they came too late.
+    pub fn counts(&self) -> [u32; 2] {
+        [0, 1].map(|i| self.counts[i].load(Ordering::Relaxed))
+    }
+}
+
+/// What the compositor gets the pictures through.
+struct Chain {
+    chain: IDXGISwapChain1,
+    /// It takes them as they were decoded.
+    decoded: bool,
+    output: Output,
+    /// The window's thread knows it.
+    known: bool,
+}
+
+/// The graphics card, and what lies on it.
+struct Card {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    filter: Option<Filter>,
+    chain: Option<Chain>,
+    /// The compositor or the graphics card cannot take pictures as they were decoded.
+    draws: bool,
+}
+
+type Reader = Box<dyn Pictures>;
+
+struct Player {
+    queue: Queue,
+    commands: Receiver<Command>,
+    wake: Arc<Handle>,
+    timer: Handle,
+    clock: SharedClock,
+    shown: Arc<Mutex<Option<Shown>>>,
+    still: Arc<Mutex<Option<Bitmap>>>,
+    counts: Arc<[AtomicU32; 2]>,
+    look: Look,
+    /// Missing while the video rests, as is the reader.
+    card: Option<Card>,
+    reader: Option<Reader>,
+    /// The graphics card may decode.
+    hardware: bool,
+    subtitles_by_mpv: bool,
+    /// Where the current round starts on the endless line.
+    base: i64,
+    /// The time of the picture on the screen. The clock can be past the next one already.
+    last: i64,
+}
+
+/// Why the thread goes on.
+enum Next {
+    Close,
+    Seek(i64),
+    Nothing,
+}
+
+impl Player {
+    fn card(&mut self) -> Result<&mut Card> {
+        self.card.as_mut().ok_or(E_POINTER.into())
+    }
+
+    /// FFmpeg reads the file, or Windows where its library is missing.
+    fn open(&mut self, path: &str) -> Result<Arc<Timeline>> {
+        let card = Card::new()?;
+        let decoder = card.decoder().filter(|_| self.hardware);
+        let open = |media: Box<dyn Media>| {
+            let timeline = Timeline::new(media);
+            let reader = timeline.pictures()?;
+            Ok((timeline, reader))
+        };
+        let (timeline, reader) = Foreign::open(path, decoder)
+            .and_then(|media| open(Box::new(media)))
+            .or_else(|error| {
+                Native::open(path, decoder)
+                    .and_then(|media| open(Box::new(media)))
+                    // The first error tells more, unless it is about the library.
+                    .map_err(|other| if Foreign::is_there() { error } else { other })
+            })?;
+        if self.subtitles_by_mpv && timeline.kind().subtitles {
+            return Err(SUBTITLES.into());
+        }
+        (self.card, self.reader) = (Some(card), Some(reader));
+        Ok(timeline)
+    }
+
+    fn run(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
+        let mut next: Option<Picture> = None;
+        self.go(timeline, 0)?;
+        loop {
+            match self.listen(timeline)? {
+                Next::Close => return Ok(()),
+                Next::Seek(target) => {
+                    next = None;
+                    self.go(timeline, target)?;
+                    continue;
+                }
+                Next::Nothing => {}
+            }
+            let clock = self.clock.get();
+            if clock.stands() {
+                let limit = self.reader.is_some().then_some(REST);
+                if !wait(&[&self.wake], limit) {
+                    next = None;
+                    self.rest(timeline)?;
+                }
+                continue;
+            }
+            if self.reader.is_none() {
+                self.go(timeline, timeline.local(clock.now()))?;
+                continue;
+            }
+            let picture = match next.take() {
+                Some(picture) => picture,
+                None => self.decode(timeline)?,
             };
-            let (mut target, mut readable) = (None, None);
-            self.device
-                .CreateTexture2D(&shape, None, Some(&mut target))?;
-            shape.Usage = D3D11_USAGE_STAGING;
-            shape.BindFlags = 0;
-            shape.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            self.device
-                .CreateTexture2D(&shape, None, Some(&mut readable))?;
-            let (target, readable) = (target.ok_or(E_POINTER)?, readable.ok_or(E_POINTER)?);
-            self.engine.TransferVideoFrame(
-                &target,
-                None,
-                &RECT {
-                    left: 0,
-                    top: 0,
-                    right: width,
-                    bottom: height,
-                },
-                None,
-            )?;
-            read(&self.device, &target, &readable, (width, height))
+            let late = clock.now() - picture.start;
+            if late < 0 {
+                self.timer.after((-late as f64 / clock.speed) as i64);
+                wait(&[&self.wake, &self.timer], None);
+                next = Some(picture);
+                continue;
+            }
+            if late > LOST {
+                self.clock.set(picture.start);
+            } else if late > picture.duration {
+                self.counts[1].fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            self.show(timeline, &picture)?;
         }
     }
 
-    /// Frames shown and frames that came too late.
-    pub fn counts(&self) -> (u32, u32) {
-        let count = |which| {
-            // SAFETY: queries on a live engine.
-            unsafe {
-                self.engine
-                    .GetStatistics(which)
-                    .and_then(|value| PropVariantToUInt32(&value))
-                    .unwrap_or(0)
+    fn listen(&mut self, timeline: &Arc<Timeline>) -> Result<Next> {
+        let mut seek = None;
+        loop {
+            let command = match self.commands.try_recv() {
+                Ok(command) => command,
+                Err(TryRecvError::Empty) => return Ok(seek.map_or(Next::Nothing, Next::Seek)),
+                Err(TryRecvError::Disconnected) => return Ok(Next::Close),
+            };
+            let place = |clock: &SharedClock| timeline.local(clock.get().now());
+            if self.card.is_none() && matches!(command, Command::Look(_) | Command::Screenshot(_)) {
+                // These need the picture that was given back.
+                self.go(timeline, timeline.local(self.last))?;
+            }
+            let kind = timeline.kind();
+            match command {
+                Command::Wake => {}
+                Command::Seek { share, relative } => {
+                    // Only the last place counts.
+                    let from = match (relative, seek) {
+                        (false, _) => 0,
+                        (true, Some(target)) => target,
+                        (true, None) => place(&self.clock),
+                    };
+                    let length = timeline.period()?;
+                    let target = from + (share * length as f64).round() as i64;
+                    seek = Some(target.clamp(0, length - 1));
+                }
+                Command::Look(look) if look == self.look => {}
+                Command::Look(look) => {
+                    self.card()?.hold(kind)?;
+                    self.look = look;
+                    self.card()?.refresh(kind, &look)?;
+                    self.tell(timeline)?;
+                }
+                Command::Screenshot(reply) => {
+                    let look = self.look;
+                    let _ = reply.send(self.card()?.bitmap(kind, &look));
+                }
+            }
+        }
+    }
+
+    /// The next picture, with its time on the endless line.
+    fn decode(&mut self, timeline: &Timeline) -> Result<Picture> {
+        let pictures = self.reader.as_mut().ok_or(E_POINTER)?;
+        let mut rewound = false;
+        loop {
+            if let Some(mut picture) = pictures.next()? {
+                timeline.started(picture.start);
+                let local = picture.start - timeline.origin();
+                // Pictures before the first key frame need one that is not there.
+                if local < 0 {
+                    continue;
+                }
+                timeline.reached(local + picture.duration);
+                picture.start = self.base + local;
+                return Ok(picture);
+            }
+            if rewound {
+                // Nothing in the whole file.
+                return Err(E_ABORT.into());
+            }
+            rewound = true;
+            timeline.ended();
+            if timeline.kind().hdr.is_some() {
+                self.queue.push(Event::Video(VideoEvent::Round));
+            }
+            self.base += timeline.period()?;
+            pictures.seek(0)?;
+        }
+    }
+
+    /// Show the picture at a position of the file and let the clock go on from there.
+    fn go(&mut self, timeline: &Arc<Timeline>, target: i64) -> Result<()> {
+        let first = self.shown.lock().unwrap().is_none();
+        if self.card.is_none() {
+            let card = Card::new()?;
+            timeline.device(card.decoder().filter(|_| self.hardware))?;
+            self.card = Some(card);
+            self.still.lock().unwrap().take();
+        }
+        if self.reader.is_none() {
+            self.reader = Some(timeline.pictures()?);
+        }
+        self.base = 0;
+        if !first && let Some(reader) = &mut self.reader {
+            reader.seek(if target == 0 {
+                0
+            } else {
+                target + timeline.origin()
+            })?;
+        }
+        let picture = loop {
+            let picture = self.decode(timeline)?;
+            if picture.start + picture.duration > target {
+                break picture;
             }
         };
-        (
-            count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED),
-            count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED),
-        )
+        self.show(timeline, &picture)?;
+        self.clock.set(picture.start);
+        self.queue.push(Event::Video(if first {
+            VideoEvent::Started
+        } else {
+            VideoEvent::Sought
+        }));
+        Ok(())
+    }
+
+    /// Leave a copy of the picture and give back everything else.
+    fn rest(&mut self, timeline: &Timeline) -> Result<()> {
+        self.reader = None;
+        // A copy would lose the brightness only a screen in HDR mode shows.
+        if self.look.output == Output::Normal {
+            let look = self.look;
+            let picture = self.card()?.bitmap(timeline.kind(), &look)?;
+            *self.still.lock().unwrap() = Some(picture);
+            if let Some(shown) = self.shown.lock().unwrap().as_mut() {
+                shown.chain = None;
+            }
+            self.card = None;
+            timeline.device(None)?;
+        }
+        self.queue.push(Event::Video(VideoEvent::Rests));
+        Ok(())
+    }
+
+    fn show(&mut self, timeline: &Arc<Timeline>, picture: &Picture) -> Result<()> {
+        self.counts[0].fetch_add(1, Ordering::Relaxed);
+        self.last = picture.start;
+        let memory = self
+            .reader
+            .as_ref()
+            .map_or(&[][..], |reader| reader.memory());
+        let card = self.card.as_mut().ok_or(E_POINTER)?;
+        card.show(timeline.kind(), picture, memory, &self.look)?;
+        self.tell(timeline)
+    }
+
+    /// Tell the window's thread of a new swap chain.
+    fn tell(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
+        let chain = self.card()?.chain.as_mut().ok_or(E_POINTER)?;
+        if !std::mem::replace(&mut chain.known, true) {
+            let chain = Some(chain.chain.clone());
+            let timeline = timeline.clone();
+            let old = self
+                .shown
+                .lock()
+                .unwrap()
+                .replace(Shown { timeline, chain });
+            if old.is_some() {
+                self.queue.push(Event::Video(VideoEvent::Changed));
+            }
+        }
+        Ok(())
     }
 }
 
-/// Copy a texture to memory.
-unsafe fn read(
+impl Card {
+    fn new() -> Result<Self> {
+        let device = device(true)?;
+        Ok(Self {
+            // SAFETY: a live device.
+            context: unsafe { device.GetImmediateContext()? },
+            device,
+            filter: None,
+            chain: None,
+            draws: false,
+        })
+    }
+
+    /// For decoders, if the card has any. Without them the pictures come in memory.
+    fn decoder(&self) -> Option<&ID3D11Device> {
+        let has_any = self.device.cast::<ID3D11VideoDevice>().is_ok();
+        has_any.then_some(&self.device)
+    }
+
+    /// The picture on the screen as a normal screen shows it.
+    fn bitmap(&mut self, stream: &Stream, look: &Look) -> Result<Bitmap> {
+        self.hold(stream)?;
+        self.filter()?.bitmap(stream, &look.colour, &look.detail)
+    }
+
+    fn filter(&mut self) -> Result<&mut Filter> {
+        if self.filter.is_none() {
+            self.filter = Some(Filter::new(&self.device)?);
+        }
+        self.filter.as_mut().ok_or(E_POINTER.into())
+    }
+
+    /// Whether the compositor can show a picture as it was decoded.
+    fn is_plain(&self, stream: &Stream, look: &Look) -> bool {
+        look.colour.is_default()
+            && look.detail.is_plain()
+            && stream.hdr.is_none()
+            && !stream.wide
+            && !self.draws
+    }
+
+    fn show(
+        &mut self,
+        stream: &Stream,
+        picture: &Picture,
+        memory: &[u8],
+        look: &Look,
+    ) -> Result<()> {
+        if self.is_plain(stream, look)
+            && let Pixels::Texture(texture, index, _) = &picture.pixels
+        {
+            if let Ok(target) = self.target(stream, true, look.output) {
+                self.filter = None;
+                copy(&self.context, &target, texture, *index, stream.size);
+                return self.present();
+            }
+            self.draws = true;
+        }
+        self.filter()?.hold(stream, &picture.pixels, memory)?;
+        self.refresh(stream, look)
+    }
+
+    /// Draw the held picture.
+    fn refresh(&mut self, stream: &Stream, look: &Look) -> Result<()> {
+        let target = self.target(stream, false, look.output)?;
+        self.filter()?
+            .draw(&target, stream, &look.colour, &look.detail, look.output)?;
+        self.present()
+    }
+
+    /// Make sure that the picture on the screen is held.
+    fn hold(&mut self, stream: &Stream) -> Result<()> {
+        if self.filter.as_ref().is_some_and(Filter::holds) {
+            return Ok(());
+        }
+        let chain = &self.chain.as_ref().ok_or(E_POINTER)?.chain;
+        // SAFETY: the last buffer is the one that is on the screen, and is only read.
+        let front: ID3D11Texture2D = unsafe { chain.GetBuffer(1)? };
+        self.filter()?
+            .hold(stream, &Pixels::Texture(front, 0, None), &[])
+    }
+
+    /// The texture for the next picture, as it was decoded or drawn.
+    fn target(
+        &mut self,
+        stream: &Stream,
+        decoded: bool,
+        output: Output,
+    ) -> Result<ID3D11Texture2D> {
+        if !self
+            .chain
+            .as_ref()
+            .is_some_and(|chain| chain.decoded == decoded && chain.output == output)
+        {
+            self.chain = Some(Chain {
+                chain: swap_chain(&self.device, stream, decoded, output)?,
+                decoded,
+                output,
+                known: false,
+            });
+        }
+        let chain = &self.chain.as_ref().ok_or(E_POINTER)?.chain;
+        // SAFETY: a live swap chain.
+        unsafe { chain.GetBuffer(0) }
+    }
+
+    fn present(&self) -> Result<()> {
+        let chain = &self.chain.as_ref().ok_or(E_POINTER)?.chain;
+        // SAFETY: a live swap chain.
+        unsafe { chain.Present(0, DXGI_PRESENT(0)).ok() }
+    }
+}
+
+/// A swap chain of the size of the picture. The compositor converts what was decoded.
+fn swap_chain(
     device: &ID3D11Device,
-    texture: &ID3D11Texture2D,
-    readable: &ID3D11Texture2D,
-    (width, height): (i32, i32),
-) -> Result<Bitmap> {
-    let stride = width as usize * 4;
-    let mut pixels = Vec::with_capacity(stride * height as usize);
-    // SAFETY: the caller's textures have this size; rows are read while the texture is mapped.
+    stream: &Stream,
+    decoded: bool,
+    output: Output,
+) -> Result<IDXGISwapChain1> {
+    let format = match (decoded, stream.format, output) {
+        (true, Format::Nv12, _) => DXGI_FORMAT_NV12,
+        (true, Format::P010, _) => DXGI_FORMAT_P010,
+        (false, _, Output::High(_)) => DXGI_FORMAT_R10G10B10A2_UNORM,
+        _ => DXGI_FORMAT_B8G8R8A8_UNORM,
+    };
+    let space = match (decoded, stream.luma, stream.full_range) {
+        (true, BT601, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+        (true, BT601, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
+        (true, BT2020, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
+        (true, BT2020, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
+        (true, _, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+        (true, _, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
+        _ if format == DXGI_FORMAT_R10G10B10A2_UNORM => DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+        _ => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    };
+    let shape = DXGI_SWAP_CHAIN_DESC1 {
+        Width: stream.size.0 as u32,
+        Height: stream.size.1 as u32,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        ..Default::default()
+    };
+    // SAFETY: plain object creation from a description that lives through the calls. The handle
+    // is owned and closed here; the swap chain keeps its own.
     unsafe {
-        let context = device.GetImmediateContext()?;
-        context.CopyResource(readable, texture);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(readable, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-        for row in 0..height as usize {
-            let row = mapped
-                .pData
-                .cast::<u8>()
-                .add(row * mapped.RowPitch as usize);
-            pixels.extend_from_slice(std::slice::from_raw_parts(row, stride));
+        let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
+        let chain = if decoded && stream.format != Format::Bgra {
+            const ALL_ACCESS: u32 = 3; // COMPOSITIONOBJECT_ALL_ACCESS
+            let handle = Owned::new(DCompositionCreateSurfaceHandle(ALL_ACCESS, None)?);
+            adapter
+                .GetParent::<IDXGIFactoryMedia>()?
+                .CreateSwapChainForCompositionSurfaceHandle(
+                    device,
+                    Some(*handle),
+                    &DXGI_SWAP_CHAIN_DESC1 {
+                        Flags: DXGI_SWAP_CHAIN_FLAG_YUV_VIDEO.0 as u32,
+                        ..shape
+                    },
+                    None,
+                )?
+        } else {
+            adapter
+                .GetParent::<IDXGIFactory2>()?
+                .CreateSwapChainForComposition(device, &shape, None)?
+        };
+        if format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            chain.cast::<IDXGISwapChain3>()?.SetColorSpace1(space)?;
         }
-        context.Unmap(readable, 0);
-    }
-    Ok(Bitmap {
-        width,
-        height,
-        pixels,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_more_than_full_hd_is_large() {
-        for (width, height, large) in [
-            (1280, 720, false),
-            (1920, 1088, false),
-            (1088, 1920, false),
-            (2560, 1440, true),
-            (3840, 2160, true),
-        ] {
-            // SAFETY: plain values set on a new object.
-            let kind = unsafe {
-                let kind = MFCreateMediaType().unwrap();
-                kind.SetUINT64(&MF_MT_FRAME_SIZE, width << 32 | height)
-                    .unwrap();
-                kind
-            };
-            assert_eq!(is_large(&kind), large, "{width}x{height}");
-        }
+        Ok(chain)
     }
 }

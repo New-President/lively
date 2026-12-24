@@ -1,27 +1,28 @@
-//! Files that Windows cannot open or decode, through FFmpeg. Its library is loaded when the
-//! first such file comes, and lies in a file of its own, `lively-ffmpeg.dll`
-//! (`scripts/ffmpeg/bridge.c`). The media engine gets decoded pictures and sound.
+//! Reads and decodes files with FFmpeg, on the graphics card where that knows the format. The
+//! library lies in a file of its own, `lively-ffmpeg.dll` (`scripts/ffmpeg/bridge.c`).
 
+use super::colour::{BT601, BT709, BT2020};
 use super::hdr::{Encoding, Hdr};
-use super::source::{Media, SOUND, Track};
+use super::media::{Format, Media, Picture, Pictures, Pixels, Samples, Stream};
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, ERROR_MOD_NOT_FOUND};
+use std::sync::{Mutex, OnceLock};
+use windows::Win32::Foundation::{
+    E_FAIL, E_INVALIDARG, ERROR_FILE_CORRUPT, ERROR_MOD_NOT_FOUND, ERROR_UNSUPPORTED_TYPE,
+};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::core::{Error, HSTRING, Interface, PCSTR, Result, s};
 
-const VERSION: i32 = 3;
-/// Enough for 4K; more threads only cost more memory.
+const VERSION: i32 = 4;
+/// For the processor. Enough for 4K; more only cost more memory.
 const THREADS: i32 = 4;
 
 /// `Info` of bridge.c.
 #[repr(C)]
-#[derive(Default, Clone, std::marker::Copy)]
+#[derive(Default)]
 struct Info {
     width: i32,
     height: i32,
@@ -37,6 +38,7 @@ struct Info {
     sample_rate: i32,
     channels: i32,
     peak: i32,
+    subtitles: i32,
     duration: i64,
 }
 
@@ -110,84 +112,13 @@ impl Bridge {
     }
 }
 
-/// The graphics card's part of decoding.
-#[derive(Clone)]
-pub struct Graphics {
-    pub device: ID3D11Device,
-    pub manager: IMFDXGIDeviceManager,
-}
-
-/// Textures for the media engine. The decoder's own are few and it uses them again at once.
-struct Textures {
-    allocator: IMFVideoSampleAllocatorEx,
-    context: ID3D11DeviceContext,
-}
-
-/// The engine holds a few pictures; more than this means that it does not give them back.
-const TEXTURES: u32 = 20;
-
-impl Textures {
-    fn new(graphics: &Graphics, kind: &IMFMediaType) -> Result<Self> {
-        // SAFETY: live objects; the allocator keeps what it needs of them.
-        unsafe {
-            let mut allocator = std::ptr::null_mut();
-            MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut allocator)?;
-            let allocator = IMFVideoSampleAllocatorEx::from_raw(allocator);
-            allocator.SetDirectXManager(&graphics.manager)?;
-            let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1)?;
-            let attributes = attributes.ok_or(E_POINTER)?;
-            // The engine's video processor reads no texture without the second flag.
-            let bind = (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32;
-            attributes.SetUINT32(&MF_SA_D3D11_BINDFLAGS, bind)?;
-            allocator.InitializeSampleAllocatorEx(2, TEXTURES, &attributes, kind)?;
-            Ok(Self {
-                allocator,
-                context: graphics.device.GetImmediateContext()?,
-            })
-        }
-    }
-
-    /// Copy one picture of the decoder.
-    fn copy(&self, from: &ID3D11Texture2D, index: u32, info: &Info) -> Result<IMFSample> {
-        // SAFETY: live objects of one device; the box lies within both textures.
-        unsafe {
-            let sample = loop {
-                match self.allocator.AllocateSample() {
-                    // The engine gives one back within a frame.
-                    Err(error) if error.code() == MF_E_SAMPLEALLOCATOR_EMPTY => {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                    }
-                    other => break other?,
-                }
-            };
-            let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
-            let mut texture = std::ptr::null_mut();
-            buffer.GetResource(&ID3D11Texture2D::IID, &mut texture)?;
-            let texture = ID3D11Texture2D::from_raw(texture);
-            let area = D3D11_BOX {
-                left: 0,
-                top: 0,
-                front: 0,
-                right: info.width as u32,
-                bottom: info.height as u32,
-                back: 1,
-            };
-            let place = buffer.GetSubresourceIndex()?;
-            self.context
-                .CopySubresourceRegion(&texture, place, 0, 0, 0, from, index, Some(&area));
-            Ok(sample)
-        }
-    }
-}
-
 struct Reader {
     bridge: &'static Bridge,
     handle: *mut c_void,
     info: Info,
-    graphics: Option<Graphics>,
-    textures: Option<Textures>,
 }
+// SAFETY: a reader has no ties to the thread that opened it.
+unsafe impl Send for Reader {}
 
 impl Drop for Reader {
     fn drop(&mut self) {
@@ -197,88 +128,57 @@ impl Drop for Reader {
 }
 
 impl Reader {
-    fn open(path: &CString, sound: bool, graphics: Option<Graphics>) -> Result<Self> {
+    fn open(path: &CString, sound: bool, device: Option<&ID3D11Device>) -> Result<Self> {
         let bridge = Bridge::get()?;
         let (mut info, mut error) = (Info::default(), 0);
-        let device = graphics
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |g| g.device.as_raw());
+        // With more than one thread FFmpeg takes more of the graphics card's memory.
+        let threads = if sound || device.is_some() {
+            1
+        } else {
+            THREADS
+        };
+        let device = device.map_or(std::ptr::null_mut(), |device| device.as_raw());
         // SAFETY: the path ends in a zero, the device is live or null, the outputs are writable.
         let handle = unsafe {
             let sound = sound.into();
-            (bridge.open)(path.as_ptr(), sound, THREADS, device, &mut info, &mut error)
+            (bridge.open)(path.as_ptr(), sound, threads, device, &mut info, &mut error)
         };
         if handle.is_null() {
-            return Err(MF_E_INVALIDMEDIATYPE.into());
+            return Err(ERROR_UNSUPPORTED_TYPE.into());
         }
         Ok(Self {
             bridge,
             handle,
             info,
-            graphics,
-            textures: None,
         })
     }
 
-    /// What was decoded on the graphics card.
-    fn texture(&mut self) -> Result<Option<IMFSample>> {
-        let mut index = 0;
-        // SAFETY: a live reader; the texture belongs to it and stays until the next picture.
-        let texture = unsafe { (self.bridge.texture)(self.handle, &mut index) };
-        // SAFETY: as above.
-        let texture = unsafe { ID3D11Texture2D::from_raw_borrowed(&texture) };
-        let (Some(texture), Some(graphics)) = (texture, &self.graphics) else {
-            return Ok(None);
-        };
-        if self.textures.is_none() {
-            self.textures = Some(Textures::new(graphics, &picture_kind(&self.info)?)?);
-        }
-        let textures = self.textures.as_ref().ok_or(E_POINTER)?;
-        textures.copy(texture, index as u32, &self.info).map(Some)
-    }
-
-    /// What was decoded on the processor.
-    fn memory(&mut self, size: i32) -> Result<IMFSample> {
-        // SAFETY: a live reader; the buffer has the size that is asked for and is only written
-        // while it is locked.
-        unsafe {
-            let buffer = MFCreateMemoryBuffer(size as u32)?;
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None)?;
-            let copied = (self.bridge.copy)(self.handle, data, size);
-            buffer.Unlock()?;
-            if copied < 0 {
-                return Err(MF_E_INVALID_FILE_FORMAT.into());
-            }
-            buffer.SetCurrentLength(copied as u32)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            Ok(sample)
-        }
-    }
-}
-
-impl Track for Reader {
-    fn read(&mut self) -> Result<Option<IMFSample>> {
+    /// Decode the next piece. Returns its time, its duration and the bytes it needs in memory.
+    fn next(&mut self) -> Result<Option<(i64, i64, usize)>> {
         let (mut time, mut duration) = (0, 0);
         // SAFETY: a live reader and writable outputs.
-        let size = unsafe { (self.bridge.next)(self.handle, &mut time, &mut duration) };
-        if size < 0 {
-            return Err(MF_E_INVALID_FILE_FORMAT.into());
+        match unsafe { (self.bridge.next)(self.handle, &mut time, &mut duration) } {
+            0 => Ok(None),
+            size if size > 0 => Ok(Some((time, duration, size as usize))),
+            _ => Err(ERROR_FILE_CORRUPT.into()),
         }
-        if size == 0 {
-            return Ok(None);
-        }
-        let sample = match self.texture()? {
-            Some(sample) => sample,
-            None => self.memory(size)?,
-        };
-        // SAFETY: plain values set on a sample that is used here only.
+    }
+
+    /// Copy the piece to the start of `target` and return its bytes.
+    fn copy(&mut self, target: &mut [u8]) -> Result<usize> {
+        // SAFETY: a live reader and memory of the size given.
+        let copied =
+            unsafe { (self.bridge.copy)(self.handle, target.as_mut_ptr(), target.len() as i32) };
+        usize::try_from(copied).map_err(|_| ERROR_FILE_CORRUPT.into())
+    }
+
+    fn texture(&mut self) -> Option<(ID3D11Texture2D, u32)> {
+        let mut index = 0;
+        // SAFETY: a live reader; the texture belongs to it, and the clone keeps a reference.
         unsafe {
-            sample.SetSampleTime(time)?;
-            sample.SetSampleDuration(duration)?;
-            sample.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
-            Ok(Some(sample))
+            let texture = (self.bridge.texture)(self.handle, &mut index);
+            let texture = ID3D11Texture2D::from_raw_borrowed(&texture)?;
+            Some((texture.clone(), index as u32))
         }
     }
 
@@ -286,185 +186,179 @@ impl Track for Reader {
         // SAFETY: a live reader.
         match unsafe { (self.bridge.seek)(self.handle, time) } {
             0 => Ok(()),
-            _ => Err(MF_E_INVALIDREQUEST.into()),
+            _ => Err(E_FAIL.into()),
         }
     }
 }
 
-fn pair(high: i32, low: i32) -> u64 {
-    (high as u32 as u64) << 32 | u64::from(low as u32)
+struct Frames {
+    reader: Reader,
+    memory: Vec<u8>,
+    /// Decodes on the processor instead, if the first picture shows that the card does not.
+    path: Option<CString>,
 }
 
-/// The names Media Foundation has for the numbers of ITU-T H.273.
-fn matrix(number: i32) -> Option<MFVideoTransferMatrix> {
-    Some(match number {
-        1 => MFVideoTransferMatrix_BT709,
-        5 | 6 => MFVideoTransferMatrix_BT601,
-        7 => MFVideoTransferMatrix_SMPTE240M,
-        9 => MFVideoTransferMatrix_BT2020_10,
-        _ => return None,
-    })
-}
-
-fn primaries(number: i32) -> Option<MFVideoPrimaries> {
-    Some(match number {
-        1 => MFVideoPrimaries_BT709,
-        4 => MFVideoPrimaries_BT470_2_SysM,
-        5 => MFVideoPrimaries_BT470_2_SysBG,
-        6 => MFVideoPrimaries_SMPTE170M,
-        7 => MFVideoPrimaries_SMPTE240M,
-        9 => MFVideoPrimaries_BT2020,
-        _ => return None,
-    })
-}
-
-fn transfer(number: i32) -> Option<MFVideoTransferFunction> {
-    Some(match number {
-        1 | 6 | 14 | 15 => MFVideoTransFunc_709,
-        4 => MFVideoTransFunc_22,
-        5 => MFVideoTransFunc_28,
-        8 => MFVideoTransFunc_10,
-        13 => MFVideoTransFunc_sRGB,
-        _ => return None,
-    })
-}
-
-impl Info {
-    fn hdr(&self) -> Option<Hdr> {
-        let encoding = match self.transfer {
-            16 => Encoding::Pq,
-            18 => Encoding::Hlg,
-            _ => return None,
+impl Pictures for Frames {
+    fn next(&mut self) -> Result<Option<Picture>> {
+        let mut found = match self.reader.next() {
+            Err(error) if self.path.is_none() => return Err(error),
+            found => found.unwrap_or(None),
         };
-        let peak = (self.peak > 0).then_some(f64::from(self.peak));
-        Some(Hdr { encoding, peak })
-    }
-}
-
-fn picture_kind(info: &Info) -> Result<IMFMediaType> {
-    let (width, height) = (info.width, info.height);
-    let (subtype, stride, size) = match info.format {
-        0 => (MFVideoFormat_NV12, width, width * height / 2 * 3),
-        1 => (MFVideoFormat_P010, width * 2, width * height * 3),
-        _ => (MFVideoFormat_RGB32, width * 4, width * height * 4),
-    };
-    // SAFETY: plain values set on a new object.
-    unsafe {
-        let kind = MFCreateMediaType()?;
-        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        kind.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
-        kind.SetUINT64(&MF_MT_FRAME_SIZE, pair(width, height))?;
-        if info.rate > 0 && info.rate_base > 0 {
-            kind.SetUINT64(&MF_MT_FRAME_RATE, pair(info.rate, info.rate_base))?;
+        let mut texture = found.and_then(|_| self.reader.texture());
+        if let Some(path) = self.path.take()
+            && texture.is_none()
+        {
+            self.reader = Reader::open(&path, false, None)?;
+            found = self.reader.next()?;
+            texture = None;
         }
-        let aspect = pair(info.aspect_across, info.aspect_down);
-        kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect)?;
-        kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        kind.SetUINT32(&MF_MT_DEFAULT_STRIDE, stride as u32)?;
-        kind.SetUINT32(&MF_MT_SAMPLE_SIZE, size as u32)?;
-        kind.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
-        kind.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-        if info.format < 2 {
-            let range = if info.full_range != 0 {
-                MFNominalRange_0_255
-            } else {
-                MFNominalRange_16_235
-            };
-            kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, range.0 as u32)?;
-            if let Some(matrix) = matrix(info.matrix) {
-                kind.SetUINT32(&MF_MT_YUV_MATRIX, matrix.0 as u32)?;
+        let Some((start, duration, size)) = found else {
+            return Ok(None);
+        };
+        let pixels = if let Some((texture, index)) = texture {
+            Pixels::Texture(texture, index, None)
+        } else {
+            self.memory.resize(size, 0);
+            self.reader.copy(&mut self.memory)?;
+            let info = &self.reader.info;
+            Pixels::Memory {
+                stride: info.width as usize * [1, 2, 4][info.format.clamp(0, 2) as usize],
+                rows: info.height as usize,
             }
-        }
-        if info.hdr().is_some() {
-            // The engine must not change these values, so they pass for those of a normal picture.
-            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
-            return Ok(kind);
-        }
-        if let Some(primaries) = primaries(info.primaries) {
-            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, primaries.0 as u32)?;
-        }
-        if let Some(transfer) = transfer(info.transfer) {
-            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, transfer.0 as u32)?;
-        }
-        Ok(kind)
+        };
+        Ok(Some(Picture {
+            pixels,
+            start,
+            duration,
+        }))
+    }
+
+    fn memory(&self) -> &[u8] {
+        &self.memory
+    }
+
+    fn seek(&mut self, time: i64) -> Result<()> {
+        self.reader.seek(time)
     }
 }
 
-fn sound_kind(info: &Info) -> Result<IMFMediaType> {
-    let (rate, frame) = (info.sample_rate as u32, info.channels as u32 * 4);
-    if rate == 0 || frame == 0 {
-        return Err(E_INVALIDARG.into());
+impl Samples for Reader {
+    fn format(&self) -> (u32, usize) {
+        (self.info.sample_rate as u32, self.info.channels as usize)
     }
-    // SAFETY: plain values set on a new object.
-    unsafe {
-        let kind = MFCreateMediaType()?;
-        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-        kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
-        kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, info.channels as u32)?;
-        kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-        kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
-        kind.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, frame)?;
-        kind.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * frame)?;
-        kind.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-        Ok(kind)
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<i64>> {
+        let Some((time, _, size)) = self.next()? else {
+            return Ok(None);
+        };
+        let old = out.len();
+        out.resize(old + size / 4, 0.0);
+        // SAFETY: any bytes are valid numbers, and the length is that of the new part.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(out[old..].as_mut_ptr().cast::<u8>(), size / 4 * 4)
+        };
+        let copied = self.copy(bytes)?;
+        out.truncate(old + copied / 4);
+        Ok(Some(time))
+    }
+
+    fn seek(&mut self, time: i64) -> Result<()> {
+        Reader::seek(self, time)
+    }
+}
+
+/// The numbers are those of ITU-T H.273.
+fn stream(info: &Info) -> Stream {
+    let size = (info.width, info.height);
+    let encoding = match info.transfer {
+        16 => Some(Encoding::Pq),
+        18 => Some(Encoding::Hlg),
+        _ => None,
+    };
+    Stream {
+        size,
+        aspect: (info.aspect_across, info.aspect_down),
+        format: match info.format {
+            0 => Format::Nv12,
+            1 => Format::P010,
+            _ => Format::Bgra,
+        },
+        full_range: info.full_range != 0,
+        // What the file names, else what mpv guesses from the size.
+        luma: match info.matrix {
+            1 => BT709,
+            5 | 6 => BT601,
+            9 | 10 => BT2020,
+            _ if size.0 >= 1280 || size.1 > 576 => BT709,
+            _ => BT601,
+        },
+        // The same guess for the primaries.
+        wide: match info.primaries {
+            0 | 2 => matches!(info.matrix, 9 | 10),
+            primaries => primaries == 9,
+        },
+        hdr: encoding.map(|encoding| Hdr {
+            encoding,
+            peak: (info.peak > 0).then_some(f64::from(info.peak)),
+        }),
+        subtitles: info.subtitles != 0,
+        duration: info.duration,
     }
 }
 
 /// A file FFmpeg reads and decodes.
 pub struct Foreign {
     path: CString,
-    graphics: Option<Graphics>,
-    kinds: Vec<IMFMediaType>,
-    duration: i64,
-    hdr: Option<Hdr>,
+    device: Mutex<Option<ID3D11Device>>,
+    kind: Stream,
+    /// What was opened to look at the file. It becomes the first reader.
+    first: Mutex<Option<Reader>>,
 }
-// SAFETY: media types are free-threaded and are not changed after `open`.
-unsafe impl Send for Foreign {}
-// SAFETY: as above.
-unsafe impl Sync for Foreign {}
 
 impl Foreign {
-    /// Decodes on the graphics card with `graphics`, if the card knows the format.
-    pub fn open(path: &str, graphics: Option<Graphics>) -> Result<Self> {
+    pub fn open(path: &str, device: Option<&ID3D11Device>) -> Result<Self> {
         let path = CString::new(path).map_err(|_| E_INVALIDARG)?;
-        let picture = Reader::open(&path, false, None)?;
-        let mut kinds = vec![picture_kind(&picture.info)?];
-        if let Ok(sound) = Reader::open(&path, true, None)
-            && let Ok(kind) = sound_kind(&sound.info)
-        {
-            kinds.push(kind);
-        }
+        let first = Reader::open(&path, false, device)?;
         Ok(Self {
             path,
-            graphics,
-            kinds,
-            duration: picture.info.duration,
-            hdr: picture.info.hdr(),
+            device: Mutex::new(device.cloned()),
+            kind: stream(&first.info),
+            first: Mutex::new(Some(first)),
         })
     }
 
-    pub fn hdr(&self) -> Option<Hdr> {
-        self.hdr
+    /// Whether the library was found.
+    pub fn is_there() -> bool {
+        Bridge::get().is_ok()
     }
 }
 
 impl Media for Foreign {
-    fn kinds(&self) -> &[IMFMediaType] {
-        &self.kinds
+    fn kind(&self) -> &Stream {
+        &self.kind
     }
-    fn duration(&self) -> i64 {
-        self.duration
+
+    fn pictures(&self) -> Result<Box<dyn Pictures>> {
+        let first = self.first.lock().unwrap().take();
+        let device = self.device.lock().unwrap().clone();
+        let reader = match first {
+            Some(reader) => reader,
+            None => Reader::open(&self.path, false, device.as_ref())?,
+        };
+        Ok(Box::new(Frames {
+            reader,
+            memory: Vec::new(),
+            path: device.is_some().then(|| self.path.clone()),
+        }))
     }
-    fn open(&self, index: usize) -> Result<Box<dyn Track>> {
-        if index >= self.kinds.len() {
-            return Err(E_POINTER.into());
-        }
-        Ok(Box::new(Reader::open(
-            &self.path,
-            index == SOUND,
-            self.graphics.clone(),
-        )?))
+
+    fn sound(&self) -> Result<Box<dyn Samples>> {
+        Ok(Box::new(Reader::open(&self.path, true, None)?))
+    }
+
+    fn device(&self, device: Option<&ID3D11Device>) -> Result<()> {
+        *self.device.lock().unwrap() = device.cloned();
+        Ok(())
     }
 }
 
@@ -487,14 +381,11 @@ mod tests {
         std::fs::write(file.path(), sound).unwrap();
         let path = CString::new(file.path().to_str().unwrap()).unwrap();
         let mut reader = Reader::open(&path, true, None).unwrap();
-        assert_eq!((reader.info.channels, reader.info.sample_rate), (2, 44100));
-        let mut bytes = 0;
-        while let Some(sample) = reader.read().unwrap() {
-            // SAFETY: a query on a live sample.
-            bytes += unsafe { sample.GetTotalLength() }.unwrap();
-        }
+        assert_eq!(reader.format(), (44100, 2));
+        let mut samples = Vec::new();
+        while reader.read(&mut samples).unwrap().is_some() {}
         // The decoder can leave out a few frames at the start and at the change.
-        let seen = bytes / (1152 * 2 * 4);
+        let seen = samples.len() / (1152 * 2);
         assert!((100..=121).contains(&seen), "{seen} frames");
     }
 }

@@ -58,27 +58,51 @@ fn mpv_options(
     Ok(options)
 }
 
+/// Whether a subtitle file that mpv shows by itself lies beside the video: `name.srt` or, with a
+/// language, `name.en.srt`.
+fn has_subtitle_file(video: &Path) -> bool {
+    const KINDS: [&str; 17] = [
+        "ass", "idx", "lrc", "mks", "pgs", "rt", "sbv", "scc", "smi", "srt", "ssa", "sub", "sup",
+        "utf", "utf-8", "utf8", "vtt",
+    ];
+    let (Some(folder), Some(name)) = (video.parent(), video.file_stem()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    std::fs::read_dir(folder).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            let file = file.file_name().to_string_lossy().to_lowercase();
+            let Some((other, kind)) = file.rsplit_once('.') else {
+                return false;
+            };
+            KINDS.contains(&kind)
+                && other.strip_prefix(&name).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest.strip_prefix('.').is_some_and(|language| {
+                            (2..=3).contains(&language.split('-').next().unwrap_or_default().len())
+                                && !language.contains(['.', ' '])
+                        })
+                })
+        })
+    })
+}
+
 /// What this wallpaper asks for that only mpv can do.
 fn only_in_mpv(
+    file: &Path,
     config_present: bool,
     property: Option<&Path>,
     arguments: &str,
-    color_space: TargetColorspaceHintMode,
 ) -> Vec<String> {
     let mut skipped = Vec::new();
+    if has_subtitle_file(file) {
+        skipped.push("subtitles".into());
+    }
     if config_present {
         skipped.push("portable_config".into());
     }
     if !arguments.trim().is_empty() {
         skipped.push("LivelyInfo.Arguments".into());
-    }
-    if color_space != TargetColorspaceHintMode::target {
-        let mode = match color_space {
-            TargetColorspaceHintMode::source => "source",
-            TargetColorspaceHintMode::sourceDynamic => "source-dynamic",
-            _ => "unknown",
-        };
-        skipped.push(format!("ColorSpaceMode {mode}"));
     }
     if let Some(property) = property.filter(|path| path.is_file()) {
         match lively_common::JsonStorage::load::<LivelyProperties>(property) {
@@ -147,10 +171,10 @@ pub fn launch(
                 return Ok(Launch::Mpv(mpv_options(mpv?)?, settings.wallpaper_scaling));
             }
             let skipped = only_in_mpv(
+                Path::new(file),
                 config_dir.is_some(),
                 property.or_else(|| model.lively_property_path.as_deref().map(Path::new)),
                 info.arguments.as_deref().unwrap_or_default(),
-                settings.video_target_color_space_mode,
             );
             let native = executable(
                 "LIVELY_MEDIA_PLAYER",
@@ -166,16 +190,20 @@ pub fn launch(
                 ));
             }
             let fallback = mpv.ok().map(mpv_options).transpose()?.map(Box::new);
+            let mut args = lively_player_media::launch::native_player_args(
+                file,
+                property,
+                settings.wallpaper_scaling,
+                settings.video_player_hw_accel,
+                no_desktop,
+                settings.video_target_color_space_mode,
+            );
+            if fallback.is_some() {
+                args.push(lively_player_media::launch::SUBTITLES_BY_MPV.into());
+            }
             ProcessLaunch {
                 executable: native?,
-                args: lively_player_media::launch::native_player_args(
-                    file,
-                    property,
-                    settings.wallpaper_scaling,
-                    settings.video_player_hw_accel,
-                    no_desktop,
-                    fallback.is_some(),
-                ),
+                args,
                 protocol: true,
                 seek: info.kind != WallpaperType::picture,
                 native: Some(NativePolicy {
@@ -377,25 +405,31 @@ mod tests {
         .unwrap();
         std::fs::write(
             &custom,
-            r#"{"deband":{"type":"checkbox","value":true},"panscan":{"type":"slider","value":1}}"#,
+            r#"{"deband":{"type":"checkbox","value":true},"dither":{"type":"slider","value":1}}"#,
         )
         .unwrap();
-        use TargetColorspaceHintMode as Mode;
         let (known, custom) = (Some(known.as_path()), Some(custom.as_path()));
-        assert!(only_in_mpv(false, known, " ", Mode::target).is_empty());
+        let video = root.path().join("Sea.mp4");
+        assert!(only_in_mpv(&video, false, known, " ").is_empty());
+        for (name, shown) in [
+            ("sea.txt", false),
+            ("seaside.srt", false),
+            ("sea.behind the scenes.srt", false),
+            ("sea.srt", true),
+            ("Sea.en.ass", true),
+            ("sea.pt-br.vtt", true),
+        ] {
+            let file = root.path().join(name);
+            std::fs::write(&file, "x").unwrap();
+            assert_eq!(has_subtitle_file(&video), shown, "{name}");
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::write(root.path().join("sea.srt"), "x").unwrap();
+        assert_eq!(only_in_mpv(&video, false, known, " "), ["subtitles"]);
+        let video = root.path().join("other.mp4");
         assert_eq!(
-            only_in_mpv(true, custom, "--loop=inf", Mode::source),
-            [
-                "portable_config",
-                "LivelyInfo.Arguments",
-                "ColorSpaceMode source",
-                "property deband",
-                "property panscan",
-            ]
-        );
-        assert_eq!(
-            only_in_mpv(false, None, "", Mode::sourceDynamic),
-            ["ColorSpaceMode source-dynamic"]
+            only_in_mpv(&video, true, custom, "--loop=inf"),
+            ["portable_config", "LivelyInfo.Arguments", "property dither",]
         );
     }
 
@@ -417,15 +451,13 @@ mod tests {
         )
         .unwrap();
         let paths = lively_common::CommonPaths::new(root.path(), root.path());
-        let start = |mode| {
-            let settings = SettingsModel {
-                video_target_color_space_mode: mode,
-                ..Default::default()
-            };
+        let start = |arguments: &str| {
+            let mut model = model("a.mp4");
+            model.lively_info.as_mut().unwrap().arguments = Some(arguments.into());
             launch(
                 Backend::Native,
-                &model("a.mp4"),
-                &settings,
+                &model,
+                &SettingsModel::default(),
                 &paths,
                 None,
                 Rectangle::new(0, 0, 320, 240),
@@ -435,21 +467,20 @@ mod tests {
         };
         let policy = |launch| match launch {
             Launch::Process(process) => {
-                let hdr = lively_player_media::launch::HDR_BY_MPV;
                 let native = process.native.unwrap();
-                let hands_over = process.args.iter().any(|arg| arg == hdr);
-                assert_eq!(hands_over, native.fallback.is_some());
+                let by_mpv = lively_player_media::launch::SUBTITLES_BY_MPV;
+                let leaves = process.args.iter().any(|arg| arg == by_mpv);
+                assert_eq!(leaves, native.fallback.is_some());
                 (native.fallback.map(|mpv| mpv.executable), native.skipped)
             }
             Launch::Mpv(..) => panic!("mpv was started first"),
         };
-        use TargetColorspaceHintMode as Mode;
         {
             let _env = TestEnvGuard::set(&[("LIVELY_MEDIA_PLAYER", &player), ("LIVELY_MPV", &mpv)]);
-            assert_eq!(policy(start(Mode::target)), (Some(mpv.clone()), vec![]));
-            assert!(matches!(start(Mode::source), Launch::Mpv(..)));
+            assert_eq!(policy(start("")), (Some(mpv.clone()), vec![]));
+            assert!(matches!(start("--loop=inf"), Launch::Mpv(..)));
         }
-        let skipped = vec!["ColorSpaceMode source".to_owned()];
+        let skipped = vec!["LivelyInfo.Arguments".to_owned()];
         {
             let _env = TestEnvGuard::set(&[
                 ("LIVELY_MEDIA_PLAYER", &player),
@@ -457,18 +488,18 @@ mod tests {
             ]);
             let later = root.path().join("plugins/mpv-abababab/mpv.exe");
             assert_eq!(
-                policy(start(Mode::source)),
+                policy(start("--loop=inf")),
                 (Some(later.clone()), skipped.clone())
             );
             std::fs::create_dir_all(later.parent().unwrap()).unwrap();
             std::fs::write(&later, "x").unwrap();
-            assert!(matches!(start(Mode::source), Launch::Mpv(..)));
+            assert!(matches!(start("--loop=inf"), Launch::Mpv(..)));
         }
         let _env = TestEnvGuard::set(&[
             ("LIVELY_MEDIA_PLAYER", &player),
             ("LIVELY_MPV_DOWNLOAD", &root.path().join("absent.json")),
         ]);
-        assert_eq!(policy(start(Mode::source)), (None, skipped));
+        assert_eq!(policy(start("--loop=inf")), (None, skipped));
     }
 
     #[test]

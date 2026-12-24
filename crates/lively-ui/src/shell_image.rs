@@ -34,11 +34,9 @@ pub fn load(path: &Path, size: i32, icon_only: bool) -> Result<Thumbnail, UiErro
         SIIGBF(0)
     };
     let image = get_thumbnail(path, size, size, flags).map_err(|e| UiError(e.to_string()))?;
-    Ok(Thumbnail {
-        width: image.width,
-        height: image.height,
-        rgba: straight_rgba(&image.bgra).into(),
-    })
+    image::RgbaImage::from_raw(image.width, image.height, straight_rgba(&image.bgra))
+        .map(|picture| Thumbnail::new(picture.into()))
+        .ok_or_else(|| UiError("The shell image has the wrong size".into()))
 }
 
 #[cfg(not(windows))]
@@ -80,6 +78,6 @@ mod tests {
             .unwrap();
         let shown = load(&picture, 64, false).unwrap();
         assert!(shown.width >= shown.height && shown.width <= 64);
-        assert!(shown.rgba.as_chunks::<4>().0.iter().any(|p| p[0] > 150));
+        assert!(shown.to_rgba().pixels().any(|p| p[0] > 150));
     }
 }

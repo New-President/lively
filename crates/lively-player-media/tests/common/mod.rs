@@ -745,7 +745,8 @@ pub fn write_avi(
         area,
     ]));
     let mut kind = numbers(&[40, width, height, 1 | (bits << 16)]);
-    kind.extend(format);
+    // Plain colours have no code there.
+    kind.extend(if format == b"DIB " { &[0; 4] } else { format });
     kind.extend(numbers(&[size, 0, 0, 0, 0]));
     let header = list(
         b"hdrl",

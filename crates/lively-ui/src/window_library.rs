@@ -356,7 +356,7 @@ fn finish_import(app: &App, ui: &MainWindow, result: lively_ui::imports::Importe
     refresh_library(ui, &state);
     let done = state.text("TextCompleted");
     drop(state);
-    ui.invoke_thumbnail_range(0, 18);
+    reload_thumbnails(app, ui);
     if !failures.is_empty() {
         ui.set_notification(failures.join("\n").into());
     } else if added {

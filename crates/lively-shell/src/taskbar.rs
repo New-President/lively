@@ -211,7 +211,10 @@ pub fn average_rgb(pixels: impl IntoIterator<Item = [u8; 3]>) -> Option<[u8; 3]>
 /// Average colour of a screenshot. Decodes the whole image; safe to call on a
 /// worker thread.
 pub fn average_image(path: &Path) -> io::Result<[u8; 3]> {
-    let image = image::open(path).map_err(io::Error::other)?.into_rgb8();
+    // From memory: decoding from a file would build a second copy of the decoders into the core.
+    let image = image::load_from_memory(&std::fs::read(path)?)
+        .map_err(io::Error::other)?
+        .into_rgb8();
     average_rgb(image.pixels().map(|pixel| pixel.0))
         .ok_or_else(|| io::Error::other("empty screenshot"))
 }

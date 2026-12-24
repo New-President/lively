@@ -177,6 +177,41 @@ mod tests {
     }
 
     #[test]
+    fn every_text_the_programs_use_is_built_in() {
+        fn add_code(folder: &Path, code: &mut String) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    add_code(&path, code);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    code.push_str(&std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut code = String::new();
+        for entry in std::fs::read_dir(crates).unwrap() {
+            let entry = entry.unwrap();
+            let source = entry.path().join("src");
+            // The interface ships with its own files.
+            if entry.file_name() != "lively-ui" && source.is_dir() {
+                add_code(&source, &mut code);
+            }
+        }
+        let upstream = crates.join("../src/Lively/Lively/Properties/Resources.resx");
+        let upstream = std::fs::read_to_string(upstream).unwrap();
+        let built_in: BTreeMap<String, String> = serde_json::from_slice(embedded("en-US")).unwrap();
+        for key in upstream.split("<data name=\"").skip(1) {
+            let key = key.split('"').next().unwrap();
+            assert!(
+                built_in.contains_key(key) || !code.contains(&format!("\"{key}\"")),
+                "{key} is missing: run scripts/convert_resources.py"
+            );
+        }
+        assert!(built_in.contains_key("TextExit"));
+    }
+
+    #[test]
     fn only_active_table_is_loaded() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("en-US.json"), r#"{"Exit":"Exit"}"#).unwrap();

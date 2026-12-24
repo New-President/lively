@@ -425,7 +425,7 @@ fn row(state: &State, tile: &g::Tile, selected: bool) -> GalleryRow {
             .gallery
             .pictures
             .get(&tile.id)
-            .map_or_else(slint::Image::default, ui_model::image),
+            .map_or_else(slint::Image::default, |picture| picture.image()),
         installed: held.is_some_and(|held| held.ready) && !downloading,
         downloading,
         progress_text: text.into(),
@@ -462,7 +462,7 @@ pub fn render(ui: &MainWindow, state: &State) {
         gallery
             .pictures
             .get("")
-            .map_or_else(slint::Image::default, ui_model::image),
+            .map_or_else(slint::Image::default, |picture| picture.image()),
     );
     ui.set_gallery_view(
         if gallery.view.is_empty() {

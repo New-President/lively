@@ -1,4 +1,4 @@
-use rustfft::{FftPlanner, num_complex::Complex};
+use crate::low_bins::{BINS, LowBins};
 use std::{collections::VecDeque, sync::Arc};
 /// MathNet FourierOptions.Default: positive exponent, symmetric 1/sqrt(N)
 /// normalization. Magnitudes are independent of the exponent sign.
@@ -8,19 +8,11 @@ use std::{collections::VecDeque, sync::Arc};
 /// `process` takes the whole capture buffer (100 ms of interleaved floats). The
 /// transform covers its first half: upstream writes `FloatBuffer.Length / 8`,
 /// and NAudio's `FloatBuffer.Length` is the length in bytes, not floats.
+#[derive(Default)]
 pub struct Spectrum {
-    history: VecDeque<Vec<f64>>,
-    planner: FftPlanner<f64>,
+    history: VecDeque<[f64; BINS]>,
+    transform: LowBins,
     silent: bool,
-}
-impl Default for Spectrum {
-    fn default() -> Self {
-        Self {
-            history: VecDeque::new(),
-            planner: FftPlanner::new(),
-            silent: false,
-        }
-    }
 }
 impl Spectrum {
     pub fn process(&mut self, buffer: &[f32]) -> Result<Option<[f64; 128]>, String> {
@@ -37,19 +29,9 @@ impl Spectrum {
             return Ok(Some([0.; 128]));
         }
         self.silent = false;
-        let mut values: Vec<_> = buffer[..n]
-            .iter()
-            .map(|&x| Complex::new(f64::from(x), 0.))
-            .collect();
-        let fft: Arc<dyn rustfft::Fft<f64>> = self.planner.plan_fft_forward(n);
-        fft.process(&mut values);
-        self.history.push_back(
-            values
-                .iter()
-                .take(128)
-                .map(|x| x.norm() / (n as f64).sqrt())
-                .collect(),
-        );
+        let magnitudes = self.transform.magnitudes(&buffer[..n]);
+        self.history
+            .push_back(magnitudes.map(|magnitude| magnitude / (n as f64).sqrt()));
         if self.history.len() > 2 {
             self.history.pop_front();
         }

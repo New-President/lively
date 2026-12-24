@@ -14,7 +14,7 @@ use std::path::PathBuf;
 pub use depth::{DepthEstimator, DepthMap, preprocess};
 pub use midas::MiDaS;
 pub use model_store::{MODEL_ASSET, ModelStore, RELEASES_URL, model_asset_url};
-pub use wallpaper::{DepthWallpaper, create_depth_wallpaper};
+pub use wallpaper::{DepthWallpaper, create_depth_wallpaper, read_picture};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {

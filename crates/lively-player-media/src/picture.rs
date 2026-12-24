@@ -1,7 +1,7 @@
 //! Still pictures through the Windows Imaging Component. The calling thread
 //! must have COM initialised.
 
-use crate::geometry;
+use crate::geometry::{Layout, layout};
 use lively_models::WallpaperScaler;
 use std::path::Path;
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
@@ -146,13 +146,39 @@ fn first_frame(
         let Some(transform) = exif_transform(&frame) else {
             return Ok(source);
         };
+        transformed(factory, &source, transform)
+    }
+}
+
+fn transformed(
+    factory: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+    transform: WICBitmapTransformOptions,
+) -> windows::core::Result<IWICBitmapSource> {
+    // SAFETY: Valid interfaces from this factory.
+    unsafe {
         // Buffer before rotating so WIC can read pixels in a different order without decoding
         // the same scanline again for every pixel.
-        let cached = factory.CreateBitmapFromSource(&source, WICBitmapCacheOnDemand)?;
+        let cached = factory.CreateBitmapFromSource(source, WICBitmapCacheOnDemand)?;
         let rotated = factory.CreateBitmapFlipRotator()?;
         rotated.Initialize(&cached, transform)?;
         rotated.cast()
     }
+}
+
+/// The same picture after quarter turns clockwise.
+fn turned(
+    factory: &IWICImagingFactory,
+    source: IWICBitmapSource,
+    turns: usize,
+) -> windows::core::Result<IWICBitmapSource> {
+    let transform = match turns {
+        1 => WICBitmapTransformRotate90,
+        2 => WICBitmapTransformRotate180,
+        3 => WICBitmapTransformRotate270,
+        _ => return Ok(source),
+    };
+    transformed(factory, &source, transform)
 }
 
 fn size_of_source(source: &IWICBitmapSource) -> windows::core::Result<(i32, i32)> {
@@ -187,13 +213,25 @@ pub fn render(
     window: (i32, i32),
     background: [u8; 3],
 ) -> windows::core::Result<Bitmap> {
+    let place = |size| layout(scaler, size, window);
+    render_turned(path, 0, place, window, background)
+}
+
+/// Like [`render`], after quarter turns clockwise. `place` gets the size the picture has then.
+pub(crate) fn render_turned(
+    path: &Path,
+    turns: usize,
+    place: impl FnOnce((i32, i32)) -> Option<Layout>,
+    window: (i32, i32),
+    background: [u8; 3],
+) -> windows::core::Result<Bitmap> {
     let factory = factory()?;
-    let frame = first_frame(&factory, path)?;
+    let frame = turned(&factory, first_frame(&factory, path)?, turns)?;
     let size = size_of_source(&frame)?;
     let (width, height) = (window.0.max(1), window.1.max(1));
     let [red, green, blue] = background;
     let mut pixels = [blue, green, red, 255].repeat(width as usize * height as usize);
-    if let Some(layout) = geometry::layout(scaler, size, (width, height)) {
+    if let Some(layout) = place(size) {
         let part = layout.source;
         let target = layout.target;
         let rect = WICRect {
@@ -202,7 +240,7 @@ pub fn render(
             Width: part.width,
             Height: part.height,
         };
-        // SAFETY: The rectangle lies inside the frame (see `geometry::layout`).
+        // SAFETY: The rectangle lies inside the frame (see `Layout`).
         let clipped: IWICBitmapSource = unsafe {
             let clipper = factory.CreateBitmapClipper()?;
             clipper.Initialize(&frame, &rect)?;

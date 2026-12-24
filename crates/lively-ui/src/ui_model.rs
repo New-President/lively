@@ -172,16 +172,6 @@ pub fn nav_labels(resources: &lively_ui::Resources) -> slint::ModelRc<slint::Sha
     )
 }
 
-pub fn image(thumbnail: &lively_ui::thumbnails::Thumbnail) -> slint::Image {
-    slint::Image::from_rgba8(
-        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            &thumbnail.rgba,
-            thumbnail.width,
-            thumbnail.height,
-        ),
-    )
-}
-
 /// The icon of a setting (Segoe Fluent Icons).
 fn setting_icon(key: &str) -> &'static str {
     match key {
