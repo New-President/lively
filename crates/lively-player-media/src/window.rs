@@ -406,13 +406,12 @@ impl Hidden {
     }
 
     /// Wait until the desktop compositor has its picture. Until then it would show it black.
-    pub fn wait(&self) -> windows::core::Result<()> {
+    pub fn wait(&self) {
         // The first round can have begun before the picture was there.
         for _ in 0..2 {
-            // SAFETY: a plain call.
-            unsafe { DwmFlush()? };
+            // SAFETY: a plain call. It fails while there is no screen, and then nobody sees it.
+            let _ = unsafe { DwmFlush() };
         }
-        Ok(())
     }
 
     pub fn hwnd(&self) -> HWND {

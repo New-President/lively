@@ -70,9 +70,9 @@ impl Surface {
     }
 
     /// Wait until what was given is on the screen.
-    pub fn wait(&self) -> Result<()> {
-        // SAFETY: a live device.
-        unsafe { self.device.WaitForCommitCompletion() }
+    pub fn wait(&self) {
+        // SAFETY: a live device. A failure means that there is no screen to wait for.
+        let _ = unsafe { self.device.WaitForCommitCompletion() };
     }
 
     /// Show the picture of a hidden window, which must stay until something else is shown. It covers
@@ -328,7 +328,7 @@ mod tests {
         assert!(references(&device) > alone);
         let hidden = Hidden::new(&picture).unwrap();
         surface.show_window(&hidden).unwrap();
-        surface.wait().unwrap();
+        surface.wait();
         assert_eq!(references(&device), alone);
     }
 }

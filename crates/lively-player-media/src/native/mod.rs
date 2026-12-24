@@ -619,7 +619,7 @@ impl<'a> Player<'a> {
             let surface = self.surface.as_mut().ok_or(E_POINTER)?;
             let hidden = Hidden::new(&picture)?;
             if follows {
-                hidden.wait()?;
+                hidden.wait();
             }
             surface.show_window(&hidden)?;
             self.hidden = Some(hidden);
@@ -637,7 +637,7 @@ impl<'a> Player<'a> {
             (Some(surface), Some(chain)) => {
                 surface.show(&chain)?;
                 if let Some(hidden) = self.hidden.take() {
-                    surface.wait()?;
+                    surface.wait();
                     drop(hidden);
                 }
                 Ok(())
