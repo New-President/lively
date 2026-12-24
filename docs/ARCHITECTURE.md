@@ -92,7 +92,9 @@ original words even if local parsing rejects them, as in upstream. Exit codes:
 ### lively-core
 
 The main thread owns all state and the Win32 message loop. One other thread runs
-Tokio for the pipe server, the players and the watchdog.
+Tokio for the pipe server, the players and the watchdog. `child.rs` gives Tokio the pipes of the
+players as named pipes, because its own types for them keep a thread for each. Five seconds after a
+command or a change of a player, `memory.rs` gives back what only that needed.
 
 - Players run in jobs that end them with the core. The watchdog does not, because
   it must outlive a crash. Lively's own players share their job: when the core dies they
@@ -198,12 +200,14 @@ Lively's own player (`src/native/`):
   The desktop compositor can scale and convert as well, but needs about twice the processor and
   graphics card for it. A test keeps the compiled shader up to date.
 - **Start:** a graphics driver can need 0.3 seconds to load. `preview.rs` calculates
-  the first picture without it, as the shader would draw it. That picture stands until the card is
-  ready, and then the video starts. HDR, `deband`, `sharpen` and quarter turns wait for the card.
+  the first picture without it, as the shader would draw it. A layered window that nobody sees
+  hands it to the compositor, which needs no graphics device. That picture stands until the card is
+  ready, and then the video starts. After 100 pictures the player gives back the memory that only
+  the start needed. HDR, `deband`, `sharpen` and quarter turns wait for the card.
 - **Sound:** a thread and an audio stream exist only while sound can be heard. Windows gets two
   seconds in advance, so the thread wakes about once a second.
 - **Pause:** nothing runs. After ten seconds the player gives back the graphics card and the
-  decoder. The compositor keeps the last picture; playing again takes a few tenths of a second.
+  decoder. The compositor keeps the last picture, as at the start; playing again takes a few tenths of a second.
   Another size of the window or another property needs the decoder again for ten seconds.
 - **GIF:** each frame is decoded when it is due, by a small decoder of its own that shows the same
   as Windows' in half the time. The compositor gets the part that changed, without the graphics

@@ -12,7 +12,7 @@ use super::preview::{self, Decoded};
 use super::view::{Placed, View};
 use super::windows::Native;
 use crate::picture::Bitmap;
-use crate::window::{Event, Queue, VideoEvent};
+use crate::window::{Event, Queue, VideoEvent, give_back_memory};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -27,6 +27,8 @@ use windows::core::{HRESULT, Interface, Result};
 const LOST: i64 = SECOND / 2;
 /// After a pause of this length the graphics card and everything on it are given back.
 const REST: Duration = Duration::from_secs(10);
+/// After as many pictures everything has loaded that is only needed to start.
+const STEADY: u32 = 100;
 /// No card needs this long for a picture, but nothing may wait for ever.
 const DRAWN: Duration = Duration::from_secs(1);
 /// The video has subtitles, which are left to mpv.
@@ -36,9 +38,8 @@ pub const SUBTITLES: HRESULT = HRESULT(0xA004_0001_u32 as i32);
 pub struct Early {
     /// The file, opened by FFmpeg for its first picture.
     file: Receiver<Result<Foreign>>,
-    /// The software device, then the graphics card.
-    devices: Receiver<Result<ID3D11Device>>,
-    /// Set after each of them.
+    card: Receiver<Result<ID3D11Device>>,
+    /// Set when the card is there.
     wake: Arc<Handle>,
 }
 
@@ -46,24 +47,17 @@ impl Early {
     pub fn load(path: &str) -> Result<Self> {
         let path = path.to_owned();
         let (opened, file) = channel();
-        std::thread::spawn(move || {
-            let _ = opened.send(Foreign::open(&path, None));
-        });
-        let (sender, devices) = channel();
+        let (sender, card) = channel();
         let wake = Arc::new(Handle::event()?);
         let set = wake.clone();
         std::thread::spawn(move || {
-            // One after the other, because the second would keep the first waiting.
-            for video in [false, true] {
-                let _ = sender.send(device(video));
-                set.set();
-            }
+            // One after the other: Windows loads one library at a time, and the first picture
+            // only needs FFmpeg's.
+            let _ = opened.send(Foreign::open(&path, None));
+            let _ = sender.send(device(true));
+            set.set();
         });
-        Ok(Self {
-            file,
-            devices,
-            wake,
-        })
+        Ok(Self { file, card, wake })
     }
 }
 
@@ -135,7 +129,7 @@ impl Video {
     ) -> Result<Self> {
         let (commands, receiver) = channel();
         let (wake, coming, file) = match early {
-            Some(early) => (early.wake, Some(early.devices), Some(early.file)),
+            Some(early) => (early.wake, Some(early.card), Some(early.file)),
             None => (Arc::new(Handle::event()?), None, None),
         };
         let shown = Arc::new(Mutex::new(None));
@@ -194,8 +188,8 @@ impl Video {
         self.shown.lock().unwrap().clone()
     }
 
-    /// The picture to show without the graphics card, and what brings it to the compositor.
-    pub fn still(&self) -> Option<(Bitmap, ID3D11Device)> {
+    /// The picture to show without the graphics card.
+    pub fn still(&self) -> Option<Bitmap> {
         self.still.lock().unwrap().take()
     }
 
@@ -245,10 +239,12 @@ struct Card {
     context: ID3D11DeviceContext,
     filter: Option<Filter>,
     chain: Option<Chain>,
+    /// How many pictures it has shown.
+    shown: u32,
 }
 
 type Reader = Box<dyn Pictures>;
-type Still = Arc<Mutex<Option<(Bitmap, ID3D11Device)>>>;
+type Still = Arc<Mutex<Option<Bitmap>>>;
 
 struct Player {
     queue: Queue,
@@ -262,7 +258,7 @@ struct Player {
     look: Look,
     /// Missing while the video rests, as is the reader.
     card: Option<Card>,
-    /// The device without a graphics card, then the card, whose driver can need tenths of a second.
+    /// The graphics card, whose driver can need tenths of a second.
     coming: Option<Receiver<Result<ID3D11Device>>>,
     reader: Option<Reader>,
     /// The bytes and rows of the first picture in the memory of the reader, until the card is here.
@@ -335,13 +331,11 @@ impl Player {
             let placed = self.look.view.place(stream.size, stream.shape(), window);
             still = placed.and_then(|at| self.calculate(stream, &at, window));
         }
-        let coming = self.coming.as_ref().ok_or(E_POINTER)?;
-        let simple = coming.recv().map_err(|_| E_ABORT)?;
         if self.take_card(timeline)? {
             return Ok(Next::Seek(target));
         }
-        if let (Some(picture), Ok(device)) = (still, simple) {
-            *self.still.lock().unwrap() = Some((picture, device));
+        if let Some(picture) = still {
+            *self.still.lock().unwrap() = Some(picture);
             self.queue.push(Event::Video(VideoEvent::First));
         }
         while !self.take_card(timeline)? {
@@ -573,7 +567,7 @@ impl Player {
         // A copy would lose the brightness only a screen in HDR mode shows.
         if self.look.output == Output::Normal {
             let picture = self.card()?.still()?;
-            *self.still.lock().unwrap() = Some((picture, device(false)?));
+            *self.still.lock().unwrap() = Some(picture);
             if let Some(shown) = self.shown.lock().unwrap().as_mut() {
                 shown.chain = None;
             }
@@ -628,6 +622,7 @@ impl Card {
             device,
             filter: None,
             chain: None,
+            shown: 0,
         })
     }
 
@@ -670,7 +665,12 @@ impl Card {
         look: &Look,
     ) -> Result<()> {
         self.filter()?.hold(stream, &picture.pixels, memory)?;
-        self.refresh(stream, look)
+        self.refresh(stream, look)?;
+        self.shown = self.shown.saturating_add(1);
+        if self.shown == STEADY {
+            give_back_memory();
+        }
+        Ok(())
     }
 
     /// Draw the held picture.

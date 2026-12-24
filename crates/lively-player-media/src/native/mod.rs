@@ -19,7 +19,7 @@ mod view;
 mod windows;
 
 use crate::args::NativeArgs;
-use crate::window::{Event, HostWindow, VideoEvent};
+use crate::window::{Event, Hidden, HostWindow, VideoEvent};
 use crate::wmf::{common, console, report_load_error, scaler_of};
 use crate::{ipc, launch, picture, window};
 use ::windows::Win32::Foundation::{E_POINTER, HMODULE, HWND};
@@ -192,6 +192,8 @@ struct Player<'a> {
     paused: bool,
     /// The first picture is there.
     shown: bool,
+    /// Has the picture of a video while no graphics card is there.
+    hidden: Option<Hidden>,
     /// When the next frame of an animation is due.
     due: Instant,
 }
@@ -239,6 +241,7 @@ impl<'a> Player<'a> {
             sound_delay: 0,
             paused: false,
             shown: false,
+            hidden: None,
             due: Instant::now(),
         };
         player.apply_properties();
@@ -579,8 +582,9 @@ impl<'a> Player<'a> {
             }
             Event::Video(event) => match event {
                 VideoEvent::First => {
-                    self.shown = true;
-                    self.show_still()
+                    // Without it, the window is black until the graphics card is there.
+                    self.shown = self.show_still().is_ok();
+                    Ok(())
                 }
                 VideoEvent::Started => {
                     self.shown = true;
@@ -610,10 +614,11 @@ impl<'a> Player<'a> {
         let Content::Video { video, .. } = &self.content else {
             return Ok(());
         };
-        if let Some((picture, device)) = video.still() {
+        if let Some(picture) = video.still() {
             let surface = self.surface.as_mut().ok_or(E_POINTER)?;
-            surface.draw_with(&device)?;
-            surface.draw(&picture, None)?;
+            let hidden = Hidden::new(&picture)?;
+            surface.show_window(&hidden)?;
+            self.hidden = Some(hidden);
         }
         Ok(())
     }
@@ -625,7 +630,11 @@ impl<'a> Player<'a> {
         };
         let chain = video.shown().and_then(|shown| shown.chain);
         match (&mut self.surface, chain) {
-            (Some(surface), Some(chain)) => surface.show(&chain),
+            (Some(surface), Some(chain)) => {
+                surface.show(&chain)?;
+                self.hidden = None;
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

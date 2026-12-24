@@ -4,10 +4,12 @@
 
 use crate::ipc;
 use crate::native::clock::Handle;
+use crate::picture::Bitmap;
 use std::cell::{OnceCell, RefCell};
 use std::sync::mpsc;
 use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GdiFlush, HBRUSH, HDC,
     InvalidateRect, PAINTSTRUCT, UpdateWindow,
@@ -363,6 +365,56 @@ impl HostWindow {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+        }
+    }
+}
+
+/// A window that nobody sees. The desktop compositor has its picture, so DirectComposition can show
+/// it without a graphics device.
+pub struct Hidden(HWND);
+
+impl Hidden {
+    pub fn new(picture: &Bitmap) -> windows::core::Result<Self> {
+        // SAFETY: Windows' own window class, and a value of the size that is given. The window
+        // belongs to the new value.
+        unsafe {
+            let hidden = Self(CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP | WS_DISABLED,
+                -9999,
+                0,
+                picture.width,
+                picture.height,
+                None,
+                None,
+                None,
+                None,
+            )?);
+            let cloak = windows::core::BOOL::from(true);
+            DwmSetWindowAttribute(
+                hidden.0,
+                DWMWA_CLOAK,
+                (&raw const cloak).cast(),
+                size_of_val(&cloak) as u32,
+            )?;
+            picture.layer(hidden.0)?;
+            let _ = ShowWindow(hidden.0, SW_SHOWNOACTIVATE);
+            Ok(hidden)
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.0
+    }
+}
+
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        // SAFETY: owned by this value, which stays on the thread that made it.
+        unsafe {
+            let _ = DestroyWindow(self.0);
         }
     }
 }

@@ -4,13 +4,15 @@
 use crate::geometry::{Layout, layout};
 use lively_models::WallpaperScaler;
 use std::path::Path;
-use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Foundation::{COLORREF, GENERIC_READ, GENERIC_WRITE, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HDC, SRCCOPY, StretchDIBits,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, HDC, SRCCOPY, SelectObject, StretchDIBits,
 };
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt32};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::WindowsAndMessaging::{ULW_OPAQUE, UpdateLayeredWindow};
 use windows::core::{HSTRING, Interface, w};
 
 /// A top-down 32 bit BGRA image.
@@ -25,9 +27,8 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    /// Copy the image to the top left of a device context.
-    pub fn draw(&self, dc: HDC) {
-        let info = BITMAPINFO {
+    fn info(&self) -> BITMAPINFO {
+        BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: self.width,
@@ -38,7 +39,49 @@ impl Bitmap {
                 ..Default::default()
             },
             ..Default::default()
-        };
+        }
+    }
+
+    /// Make the image all that a layered window of this thread shows.
+    pub fn layer(&self, window: HWND) -> windows::core::Result<()> {
+        // SAFETY: the bitmap has the size of `pixels` and is filled before Windows reads it.
+        // Both objects are deleted here, which only needs them to be selected no more.
+        unsafe {
+            let context = CreateCompatibleDC(None);
+            let mut bits = std::ptr::null_mut();
+            let shown = CreateDIBSection(None, &self.info(), DIB_RGB_COLORS, &mut bits, None, 0)
+                .and_then(|bitmap| {
+                    let pixels = self.pixels.as_ptr();
+                    std::ptr::copy_nonoverlapping(pixels, bits.cast(), self.pixels.len());
+                    let old = SelectObject(context, bitmap.into());
+                    let size = SIZE {
+                        cx: self.width,
+                        cy: self.height,
+                    };
+                    let from = Some(&POINT { x: 0, y: 0 } as *const _);
+                    let shown = UpdateLayeredWindow(
+                        window,
+                        None,
+                        None,
+                        Some(&size),
+                        Some(context),
+                        from,
+                        COLORREF(0),
+                        None,
+                        ULW_OPAQUE,
+                    );
+                    SelectObject(context, old);
+                    let _ = DeleteObject(bitmap.into());
+                    shown
+                });
+            let _ = DeleteDC(context);
+            shown
+        }
+    }
+
+    /// Copy the image to the top left of a device context.
+    pub fn draw(&self, dc: HDC) {
+        let info = self.info();
         // SAFETY: `pixels` holds exactly the `width * height` 32 bit image that
         // `info` describes, and both live through the call.
         unsafe {
