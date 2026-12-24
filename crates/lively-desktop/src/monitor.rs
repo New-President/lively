@@ -149,13 +149,12 @@ impl PlaybackMonitor {
             _ => None,
         }
     }
-    /// Whether `watched` still names the window in front. Windows reports a window that another
-    /// program brings to the front before that window's own program has made it active. Until
-    /// then there is none in front, and Windows does not report again when there is.
-    pub fn is_settled(settings: &SettingsModel, watched: Watched) -> bool {
+    /// Whether the last pass saw the window in front as it will stay. A window can come to the
+    /// front before its program has shown it or given it a title. Until then it does not count,
+    /// and Windows does not report when it does.
+    pub fn is_settled(&self, settings: &SettingsModel, watched: Watched) -> bool {
         settings.process_monitor_algorithm != ProcessMonitorAlgorithm::foreground
-            // SAFETY: Read-only query; no handle ownership is transferred.
-            || (!unsafe { GetForegroundWindow() }.is_invalid()
+            || ((self.state.foreground_valid || self.state.foreground_desktop)
                 && Self::watched(settings) == Some(watched))
     }
     pub fn tick(

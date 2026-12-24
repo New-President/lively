@@ -117,7 +117,10 @@ struct Listener {
     message: u32,
     noise: u32,
 }
-thread_local! {static LISTENER: Cell<Option<Listener>> = const { Cell::new(None) };}
+thread_local! {
+    static LISTENER: Cell<Option<Listener>> = const { Cell::new(None) };
+    static REPORTED_FRONT: Cell<Option<HWND>> = const { Cell::new(None) };
+}
 
 unsafe extern "system" fn changed(
     _: HWINEVENTHOOK,
@@ -128,6 +131,9 @@ unsafe extern "system" fn changed(
     _: u32,
     _: u32,
 ) {
+    if event == EVENT_SYSTEM_FOREGROUND {
+        REPORTED_FRONT.set(Some(window));
+    }
     let Some(listener) = LISTENER.get() else {
         return; // already told
     };
@@ -202,6 +208,12 @@ pub struct WindowWatch {
 impl WindowWatch {
     pub fn register(target: HWND, message: u32, watched: Watched) -> windows::core::Result<Self> {
         Self::listen(target, message, &watched.hooks(), 0)
+    }
+
+    /// The last window that Windows reported to come to the front, once. It can still take a
+    /// moment until it is there.
+    pub fn take_reported_front() -> Option<HWND> {
+        REPORTED_FRONT.take()
     }
 
     fn listen(
@@ -351,6 +363,32 @@ mod tests {
         let _watch = listen(&target);
         drop(window);
         assert_eq!(told(quiet), 1, "a closed window is a change");
+    }
+
+    #[test]
+    fn the_window_that_comes_to_the_front_is_kept_until_asked_for() {
+        let report = |event, window: isize| {
+            // SAFETY: the callback only posts to a listener, and this thread has none.
+            unsafe {
+                changed(
+                    HWINEVENTHOOK::default(),
+                    event,
+                    HWND(window as _),
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+            }
+        };
+        report(EVENT_OBJECT_LOCATIONCHANGE, 1);
+        assert_eq!(WindowWatch::take_reported_front(), None);
+        report(EVENT_SYSTEM_FOREGROUND, 2);
+        report(EVENT_SYSTEM_FOREGROUND, 3);
+        report(EVENT_OBJECT_LOCATIONCHANGE, 4);
+        let last = WindowWatch::take_reported_front();
+        assert_eq!(last, Some(HWND(3 as _)), "also after the message was sent");
+        assert_eq!(WindowWatch::take_reported_front(), None);
     }
 
     #[test]

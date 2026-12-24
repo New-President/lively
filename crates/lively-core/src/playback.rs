@@ -7,7 +7,7 @@ use lively_desktop::{
     playback::Snapshot,
     session::{PowerNotifications, SessionNotifications},
 };
-use lively_models::{AppRules, ApplicationRulesModel, SettingsModel};
+use lively_models::{AppRules, ApplicationRulesModel, ProcessMonitorAlgorithm, SettingsModel};
 use std::time::Instant;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 pub const TIMER: usize = 0x4c52;
@@ -16,7 +16,7 @@ const WINDOW_CHANGED: u32 = WM_APP + 5;
 /// While nothing happens the rules are still looked at this often, in case Windows kept a
 /// change to itself.
 const QUIET_MS: u32 = 10_000;
-/// How often the rules are looked at soon again while no window is in front yet.
+/// How often the rules are looked at soon again while a window is still coming to the front.
 const MOST_UNSETTLED: u32 = 10;
 
 /// What the evaluation timer is set to.
@@ -72,8 +72,11 @@ pub struct Playback {
     timer: Option<Timer>,
     evaluated: Option<Instant>,
     watch: Option<WindowWatch>,
-    /// How often no window in front has been found since the last change.
+    /// How often the window in front was not ready yet since the last change.
     unsettled: u32,
+    /// Reported to come to the front, but not there yet. Windows reports it before the program
+    /// has made it active, and not again when it has.
+    coming: Option<HWND>,
     deferrer: Deferrer,
     _session: SessionNotifications,
     _power: Option<PowerNotifications>,
@@ -102,6 +105,7 @@ impl Playback {
             evaluated: None,
             watch: None,
             unsettled: 0,
+            coming: None,
             deferrer: Deferrer::default(),
             _session: session,
             _power: power,
@@ -276,11 +280,27 @@ impl Playback {
             };
             wallpapers.message(monitor, "", message)?;
         }
-        self.settle(watched.is_none_or(|watched| PlaybackMonitor::is_settled(settings, watched)))
+        // SAFETY: a read-only query.
+        let arrived = self.arrived(WindowWatch::take_reported_front(), unsafe {
+            GetForegroundWindow()
+        });
+        self.settle(watched.is_none_or(|watched| {
+            settings.process_monitor_algorithm != ProcessMonitorAlgorithm::foreground
+                || (arrived && self.monitor.is_settled(settings, watched))
+        }))
+    }
+    /// Whether the last window that was reported to come to the front is there.
+    fn arrived(&mut self, reported: Option<HWND>, front: HWND) -> bool {
+        self.coming = reported.or(self.coming).filter(|coming| *coming != front);
+        self.coming.is_none()
     }
     /// Look again soon, for some time, if the window in front is not known yet.
     fn settle(&mut self, settled: bool) -> anyhow::Result<()> {
-        if settled || self.timer != Some(Timer::Quiet) || self.unsettled == MOST_UNSETTLED {
+        if settled || self.timer != Some(Timer::Quiet) {
+            return Ok(());
+        }
+        if self.unsettled == MOST_UNSETTLED {
+            self.coming = None;
             return Ok(());
         }
         self.unsettled += 1;
@@ -674,6 +694,29 @@ mod tests {
     }
 
     // PAUSE-01: Windows tells of a new window before its program has made it active.
+    #[test]
+    fn a_reported_window_is_waited_for_until_it_is_in_front() {
+        let window = MessageWindow::create(false).unwrap();
+        let mut playback = Playback::new(window.handle(), &SettingsModel::default()).unwrap();
+        let [desktop, slow, other] = [1_isize, 2, 3].map(|handle| HWND(handle as _));
+        assert!(playback.arrived(None, desktop));
+        assert!(!playback.arrived(Some(slow), desktop), "still the old one");
+        assert!(!playback.arrived(None, desktop), "remembered");
+        assert!(playback.arrived(None, slow));
+        assert!(
+            playback.arrived(None, desktop),
+            "forgotten once it was there"
+        );
+        assert!(!playback.arrived(Some(slow), desktop));
+        assert!(playback.arrived(Some(other), other), "the last one counts");
+        // One that never comes is given up.
+        assert!(!playback.arrived(Some(slow), desktop));
+        playback.unsettled = MOST_UNSETTLED;
+        playback.timer = Some(Timer::Quiet);
+        playback.settle(false).unwrap();
+        assert!(playback.arrived(None, desktop));
+    }
+
     #[test]
     fn a_window_that_is_not_active_yet_is_looked_for_again() {
         let window = MessageWindow::create(false).unwrap();
