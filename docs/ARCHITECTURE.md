@@ -197,6 +197,8 @@ describes the protocol.
 - Wallpapers share an environment if data folder, browser flags and colour scheme
   match. Others get a subfolder, because WebView2 refuses mixed options.
 - `--process-per-site` lets copies of one wallpaper share a renderer.
+- On a temporary profile, local pages share a browser without a network process, component
+  downloads or a shader cache on disk. Websites and kept profiles never do.
 - A paused page is replaced by a still picture, then hidden, muted and suspended.
 - Never give WebView2 a `\\?\` path. The page loads, but its other files fail silently.
 - Only `http`, `https` and `mailto` links open outside the wallpaper. Upstream
@@ -276,6 +278,7 @@ repeat them, except to give a missing reason.
 | The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
 | The gallery address uses HTTPS. The server's name no longer exists (2026-12-22), so the gallery finds nothing in upstream either. | Sign-in tokens must not travel unencrypted. |
 | Web wallpapers get one frame of zeros when the sound stops. | Visualizers would otherwise stand still at the last values. |
+| The browser of local web wallpapers downloads no component updates while its profile is a temporary one. | Every start would download and unpack them again, only to throw them away. |
 | Forwarded keys carry their real extended-key bit. Upstream marks every key as extended. | Pages would get an empty `KeyboardEvent.code` for letters. |
 | A packaged app keeps temporary WebView2 data in its own `temp\CEF`, not in `%TEMP%`. | Windows 10 does not redirect `%TEMP%`, so uninstalling the package would leave it behind. |
 

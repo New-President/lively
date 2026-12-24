@@ -63,6 +63,10 @@ pub struct StartArgs {
     // Left out when off, so that a player built before this option accepts the request.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wallpaper_popups_in_view: bool,
+    /// The user data folder is thrown away when the program ends.
+    #[arg(long, num_args=0..=1, default_missing_value="true")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wallpaper_temporary_profile: bool,
 }
 impl Default for StartArgs {
     fn default() -> Self {
@@ -84,6 +88,14 @@ impl StartArgs {
         self.wallpaper_debug
             .as_deref()
             .is_some_and(|port| port.trim().parse::<i32>().is_ok())
+    }
+    /// The wallpaper's own browser switches and those its kind allows, for [`browser_arguments`].
+    pub fn flags(&self) -> String {
+        if self.wallpaper_type == "local" && self.wallpaper_temporary_profile {
+            format!("{LOCAL_PAGES} {}", self.browser_flags)
+        } else {
+            self.browser_flags.clone()
+        }
     }
     /// Whether pausing also pauses `<video>` and `<audio>`: on request, and always for YouTube.
     pub fn pauses_media(&self) -> bool {
@@ -379,8 +391,18 @@ pub fn console_entry(event: &serde_json::Value) -> (String, String) {
         text.unwrap_or_default(),
     )
 }
+/// What a browser that only shows wallpapers from the disk, with a profile that is thrown away,
+/// can do without. Websites keep Chromium's defaults, and a kept profile must stay with one set of
+/// switches. A runtime that does not know a switch ignores it.
+///
+/// - The network code runs in the browser process: one process less. Its own process has no sandbox
+///   on Windows, so the page gains no rights.
+/// - No component downloads: a new profile fetches and unpacks all of them again at every start.
+/// - No shader cache on disk: it would be thrown away with the profile.
+const LOCAL_PAGES: &str = "--enable-features=NetworkServiceInProcess2 --disable-component-update --disable-gpu-shader-disk-cache";
 pub fn browser_arguments(extra: &str) -> String {
     let mut disabled = vec!["HardwareMediaKeyHandling"];
+    let mut enabled = Vec::new();
     let mut rest = Vec::new();
     // Preserve quoted values while finding switches that Chromium must receive once.
     let mut quoted = false;
@@ -403,22 +425,37 @@ pub fn browser_arguments(extra: &str) -> String {
         tokens.push(&extra[start..]);
     }
     for token in tokens {
-        if let Some(features) = token.strip_prefix("--disable-features=") {
+        // Of a repeated switch Chromium only reads the last one.
+        let lists = [
+            ("--disable-features=", &mut disabled),
+            ("--enable-features=", &mut enabled),
+        ];
+        if let Some((features, list)) = lists
+            .into_iter()
+            .find_map(|(switch, list)| Some((token.strip_prefix(switch)?, list)))
+        {
             for feature in features
                 .trim_matches('"')
                 .split(',')
                 .filter(|s| !s.is_empty())
             {
-                if !disabled.contains(&feature) {
-                    disabled.push(feature);
+                if !list.contains(&feature) {
+                    list.push(feature);
                 }
             }
         } else if token != "--process-per-site" {
             rest.push(token)
         }
     }
+    let enabled = format!("--enable-features={}", enabled.join(","));
+    if !enabled.ends_with('=') {
+        rest.push(&enabled);
+    }
     format!(
-        "--autoplay-policy=no-user-gesture-required --process-per-site --disable-features={} {}",
+        // The third switch saves a second GPU process that Chromium starts two minutes after the
+        // browser, only to report what DirectX 12 can do.
+        "--autoplay-policy=no-user-gesture-required --process-per-site \
+         --disable-gpu-process-for-dx12-info-collection --disable-features={} {}",
         disabled.join(","),
         rest.join(" ")
     )
