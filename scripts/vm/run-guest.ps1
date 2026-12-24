@@ -67,9 +67,12 @@ function Start-GuestScript {
     }
 }
 function Wait-GuestDesktop {
-    param([string]$Failure)
+    param([string]$Failure, [int]$Crashes = [int]::MaxValue)
     $desktopDeadline = [DateTime]::UtcNow.AddMinutes(6)
     while (-not ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe')) {
+        # VMware notes the values of a blue screen in its log.
+        $crashed = @(Select-String -LiteralPath (Join-Path (Split-Path $Vmx) 'vmware.log') -SimpleMatch 'Synthetic MSR[0x40000100]' -ErrorAction SilentlyContinue).Count
+        if ($crashed -ge $Crashes) { throw "$Failure`: $crashed blue screens" }
         if ([DateTime]::UtcNow -gt $desktopDeadline) { throw $Failure }
         Start-Sleep -Seconds 5
     }
@@ -77,7 +80,6 @@ function Wait-GuestDesktop {
 }
 try {
     if (-not $Reuse) {
-        $null = Invoke-Vmrun revertToSnapshot, $Vmx, $Snapshot
         # The inputs go in as a CD: vmrun copies less than 1 MB/s.
         $inputs = Join-Path $OutputDirectory 'inputs'
         $null = New-Item -ItemType Directory -Path $inputs -Force
@@ -85,12 +87,22 @@ try {
         & (Join-Path $VMware 'mkisofs.exe') -quiet -J -r -V INPUT -o "$OutputDirectory\inputs.iso" $inputs
         if ($LASTEXITCODE -ne 0) { throw 'mkisofs failed' }
         Remove-Item -LiteralPath $inputs -Recurse
-        $config = (Get-Content -LiteralPath $Vmx) -notmatch '^sata0:2\.'
-        if ($Displays) { $config = @($config -notmatch '^svga\.numDisplays') + "svga.numDisplays = `"$Displays`"" }
-        $config + 'sata0:2.present = "TRUE"', 'sata0:2.deviceType = "cdrom-image"', "sata0:2.fileName = `"$OutputDirectory\inputs.iso`"" | Set-Content -LiteralPath $Vmx -Encoding utf8NoBOM
-        $null = Invoke-Vmrun start, $Vmx, nogui
-        # Interactive programs need the desktop session, which exists once Explorer runs.
-        Wait-GuestDesktop 'The guest did not reach its desktop'
+        # Now and then Windows crashes while it starts in this VM. After two blue screens it offers
+        # repairs and waits, so start again from the snapshot.
+        for ($try = 1; $true; $try++) {
+            $null = Invoke-Vmrun revertToSnapshot, $Vmx, $Snapshot
+            $config = (Get-Content -LiteralPath $Vmx) -notmatch '^sata0:2\.'
+            if ($Displays) { $config = @($config -notmatch '^svga\.numDisplays') + "svga.numDisplays = `"$Displays`"" }
+            $config + 'sata0:2.present = "TRUE"', 'sata0:2.deviceType = "cdrom-image"', "sata0:2.fileName = `"$OutputDirectory\inputs.iso`"" | Set-Content -LiteralPath $Vmx -Encoding utf8NoBOM
+            $null = Invoke-Vmrun start, $Vmx, nogui
+            # Interactive programs need the desktop session, which exists once Explorer runs.
+            try { Wait-GuestDesktop 'The guest did not reach its desktop' -Crashes 2; break }
+            catch {
+                if ($try -eq 3) { throw }
+                Write-Host "$_. Starting it again."
+                $null = Invoke-Vmrun stop, $Vmx, hard -AllowFailure
+            }
+        }
         foreach ($directory in 'C:\in', 'C:\out') { $null = Invoke-Vmrun createDirectoryInGuest, $Vmx, $directory -AllowFailure }
     } else {
         foreach ($name in $Script, 'guest-common.ps1') { $null = Invoke-Vmrun copyFileFromHostToGuest, $Vmx, (Join-Path $PSScriptRoot $name), "C:\in\$name" }

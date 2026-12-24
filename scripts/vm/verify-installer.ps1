@@ -153,7 +153,8 @@ static class P { static int Main(string[] a) { System.IO.File.WriteAllText(Syste
         if ($uninstall.ExitCode -ne 0) { throw "The uninstaller exited with $($uninstall.ExitCode)" }
         if (-not $core.HasExited) { throw 'The core still runs' }
         $null = Wait-Cond 'the players to end' { (Get-Players).Count -eq 0 } -Seconds 20
-        $null = Wait-Cond 'an empty app folder' { -not (Test-Path -LiteralPath $app) -or -not (Get-ChildItem -LiteralPath $app -Recurse -File) } -Seconds 20
+        $left = { @(Get-ChildItem -LiteralPath $app -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object FullName) }
+        try { $null = Wait-Cond 'an empty app folder' { -not (& $left).Count } -Seconds 20 } catch { throw "Files are left in the app folder: $((& $left) -join ', ')" }
         if (@(Get-Installed).Count) { throw "Still registered: $((Get-Installed) -join ',')" }
         if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties.Name -contains 'Lively') { throw 'The startup entry is still there' }
         if (-not (Test-Path (Join-Path $script:Mine 'index.html')) -or -not (Test-Path "$script:Data\Settings.json")) { throw 'User data is gone' }

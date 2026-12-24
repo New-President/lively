@@ -304,21 +304,25 @@ try {
         $picture = Join-Path $env:TEMP 'picture.png'
         $bmp = [Drawing.Bitmap]::new(640, 400); $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::FromArgb(200, 160, 20)); $g.Dispose(); $bmp.Save($picture); $bmp.Dispose()
         $text = foreach ($case in @('picture', $picture, 5, 'Lively.Player.Media'), @('video', $video, 5, 'Lively.Player.Media'), @('video (WMF)', $video, 0, 'Lively.Player.Media'), @('web page', $red, 5, 'Lively.Player.Web')) {
-            Stop-Lively
-            $null = Start-Lively @{ VideoPlayer = $case[2] }
-            $before = Get-Color 900 300
-            [Desk]::Watch([string[]]('mpv', 'Lively.Player.Media', 'Lively.Player.Web', 'msedgewebview2'))
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            Invoke-Cli @('setwp', '--file', $case[1])
-            $null = Wait-Cond "the $($case[0])" { @(Get-Wallpapers).Count -eq 1 -and -not (Test-Near (Get-Color 900 300) $before) } -Seconds 40
-            if (-not (Get-Process $case[3] -ErrorAction SilentlyContinue)) { throw "$($case[0]) is not shown by $($case[3])" }
-            Start-Sleep -Seconds 1
-            $rounds = [Desk]::Unwatch(); $rate = [int]($rounds / $clock.Elapsed.TotalSeconds); $gap = [int][Desk]::LongestGapMs
-            $all = [Desk]::All()
-            "$($case[0]), $rate looks a second, longest gap $gap ms:", $all, 'on the screen as its own window:', [Desk]::Seen() | Out-String | Add-Content (Join-Path $OutputDirectory 'player-windows.txt')
-            if ([Desk]::Seen().Count) { throw "$($case[0]) flashed: $([Desk]::Seen() -join '; ')" }
-            if (-not @($all | Where-Object { $_ -match '-\d{4}' }).Count -and $gap -gt 16) { throw "$($case[0]): never saw the window off screen, and did not look for $gap ms: $($all -join '; ')" }
-            if ($rate -lt 120) { throw "Only $rate looks a second, too few to catch one frame" }
+            # Windows sometimes gives the watching thread no time for a moment. If the window was not
+            # seen off screen either, that round shows nothing and is repeated.
+            for ($round = 1; $true; $round++) {
+                Stop-Lively
+                $null = Start-Lively @{ VideoPlayer = $case[2] }
+                $before = Get-Color 900 300
+                [Desk]::Watch([string[]]('mpv', 'Lively.Player.Media', 'Lively.Player.Web', 'msedgewebview2'))
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                Invoke-Cli @('setwp', '--file', $case[1])
+                $null = Wait-Cond "the $($case[0])" { @(Get-Wallpapers).Count -eq 1 -and -not (Test-Near (Get-Color 900 300) $before) } -Seconds 40
+                if (-not (Get-Process $case[3] -ErrorAction SilentlyContinue)) { throw "$($case[0]) is not shown by $($case[3])" }
+                Start-Sleep -Seconds 1
+                $rounds = [Desk]::Unwatch(); $rate = [int]($rounds / $clock.Elapsed.TotalSeconds); $gap = [int][Desk]::LongestGapMs
+                $all = [Desk]::All()
+                "$($case[0]), round $round, $rate looks a second, longest gap $gap ms:", $all, 'on the screen as its own window:', [Desk]::Seen() | Out-String | Add-Content (Join-Path $OutputDirectory 'player-windows.txt')
+                if ([Desk]::Seen().Count) { throw "$($case[0]) flashed: $([Desk]::Seen() -join '; ')" }
+                if ($rate -ge 120 -and (@($all | Where-Object { $_ -match '-\d{4}' }).Count -or $gap -le 16)) { break }
+                if ($round -eq 5) { throw "$($case[0]): five rounds show nothing. Last: $rate looks a second, longest gap $gap ms, $($all -join '; ')" }
+            }
             "$($case[0]): $rate looks a second, longest gap $gap ms"
         }
         "No player window was visible on the screen before it was on the desktop. $($text -join '; ')"

@@ -350,6 +350,9 @@ try {
     $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks
     if (-not (Test-Path -LiteralPath $resume)) {
         Invoke-HardwareTool "$env:windir\System32\bcdedit.exe" @('/set', '{current}', 'testsigning', 'on') 'enable-test-signing'
+        # Now and then Windows crashes while it starts in this VM. It must try again and not offer repairs.
+        Invoke-HardwareTool "$env:windir\System32\bcdedit.exe" @('/set', '{current}', 'recoveryenabled', 'no') 'no-repairs'
+        Invoke-HardwareTool "$env:windir\System32\bcdedit.exe" @('/set', '{current}', 'bootstatuspolicy', 'ignoreallfailures') 'ignore-failed-starts'
         Set-Content -LiteralPath $resume -Value $boot -Encoding ASCII
         Request-Host 'reboot'
         Invoke-HardwareTool "$env:windir\System32\shutdown.exe" @('/r', '/t', '5', '/f') 'restart-guest'
