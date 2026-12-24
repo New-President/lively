@@ -96,3 +96,38 @@ fn bundled_upstream_wallpaper_metadata_round_trips() {
     assert!(checked > 0, "no bundled LivelyInfo.json files found");
     println!("Round-tripped {checked} bundled wallpapers");
 }
+
+/// The listing of a folder answers as Windows does when it is asked about each path.
+#[test]
+fn a_listing_finds_the_same_files_as_windows() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = data.path();
+    std::fs::create_dir(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("sub/clip.gif"), "x").unwrap();
+    std::fs::write(folder.join("Thumbnail.JPG"), "x").unwrap();
+    std::fs::write(folder.join("Vorschau \u{fc}.gif"), "x").unwrap();
+    let files = lively_common::file_util::Listing::new(folder);
+    let names = [
+        "Thumbnail.JPG",
+        "thumbnail.jpg",
+        "THUMBN~1.JPG",
+        "thumbnail.jpg.",
+        "thumbnail.jpg ",
+        "Vorschau \u{fc}.gif",
+        "vorschau \u{dc}.gif",
+        "sub",
+        "sub/clip.gif",
+        "sub\\none.gif",
+        "none.gif",
+        "",
+    ];
+    for name in names {
+        let path = folder.join(name);
+        assert_eq!(files.is_file(&path), path.is_file(), "{name:?}");
+    }
+    assert!(files.is_file(&folder.join("thumbnail.jpg")));
+    let elsewhere = tempfile::NamedTempFile::new().unwrap();
+    assert!(files.is_file(elsewhere.path()));
+    let missing = lively_common::file_util::Listing::new(&folder.join("missing"));
+    assert!(!missing.is_file(&folder.join("missing/a")));
+}

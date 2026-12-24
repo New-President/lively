@@ -45,6 +45,58 @@ pub fn reject_link(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// What is directly in a folder, read once. Asking Windows about each file by its path opens the
+/// file, and virus scanners look at every open.
+pub struct Listing {
+    folder: PathBuf,
+    /// Lower-case names, and whether each is a plain file; `None`: ask Windows about the path.
+    names: Option<std::collections::HashMap<String, Option<bool>>>,
+}
+
+impl Listing {
+    /// Folders with more entries are not listed; a wallpaper can be a whole game.
+    const MOST: usize = 512;
+
+    pub fn new(folder: &Path) -> Self {
+        let names = || {
+            let mut names = std::collections::HashMap::new();
+            for item in fs::read_dir(folder).ok()? {
+                let item = item.ok()?;
+                let kind = item.file_type().ok()?;
+                // A link is what it leads to.
+                let file = (!kind.is_symlink()).then_some(kind.is_file());
+                names.insert(item.file_name().to_str()?.to_ascii_lowercase(), file);
+                if names.len() > Self::MOST {
+                    return None;
+                }
+            }
+            Some(names)
+        };
+        Self {
+            folder: folder.into(),
+            names: names(),
+        }
+    }
+
+    /// The same answer as `path.is_file()`.
+    pub fn is_file(&self, path: &Path) -> bool {
+        self.lookup(path).unwrap_or_else(|| path.is_file())
+    }
+
+    fn lookup(&self, path: &Path) -> Option<bool> {
+        let names = self.names.as_ref()?;
+        let name = path.strip_prefix(&self.folder).ok()?.to_str()?;
+        // Windows has further spellings for these: 8.3 names, dropped dots and spaces, streams.
+        if !name.is_ascii() || name.contains(['/', '\\', '~', ':']) || name.ends_with(['.', ' ']) {
+            return None;
+        }
+        match names.get(&name.to_ascii_lowercase()) {
+            Some(file) => *file,
+            None => Some(false),
+        }
+    }
+}
+
 /// Enumerate files in stable order, without following links.
 pub fn files(directory: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     reject_link(directory)?;
