@@ -618,19 +618,13 @@ def report_metric(run, state, fields):
     return total / scale, max(0, total - other) / scale, other / scale
 
 
-def pack_bytes(package, folder):
-    """Download size and unpacked size of the wallpapers that the rewrite fetches at its first start."""
-    packs = json.loads((package / "bundle/wallpapers/download.json").read_text(encoding="utf-8"))["packs"]
-    unpacked = 0
-    for pack in packs:
-        path = folder / f"{pack['version']}.zip"
-        require(path.stat().st_size == pack["size"] and fingerprint(path) == pack["sha256"], f"{path.name}: not the listed pack")
-        with zipfile.ZipFile(path) as archive:
-            unpacked += sum(entry.file_size for entry in archive.infolist())
-    return sum(pack["size"] for pack in packs), unpacked
+def offered(package):
+    """How many wallpapers the rewrite's library offers to download, and their size together."""
+    listed = json.loads((package / "bundle/wallpapers/download.json").read_text(encoding="utf-8"))["wallpapers"]
+    return len(listed), sum(wallpaper["size"] for wallpaper in listed)
 
 
-def results_page(sizes, downloads, runs=None):
+def results_page(sizes, offers, runs=None):
     """RESULTS.md. ``sizes`` are one run of each app; file sizes do not depend on the load of the PC."""
     original, rewrite = matched_runs(runs) if runs else (None, None)
     if runs:
@@ -663,20 +657,19 @@ def results_page(sizes, downloads, runs=None):
         lines.append(report_row(f"{label}, s", old, new, 2))
     mib = 2**20
     plugins = new_sizes["installedPlugins"] / mib
-    download, unpacked = downloads
+    count, download = offers
     for label, old, new, parts in (
             ("Installer, MiB", old_sizes["installer"], new_sizes["installer"], (None, None)),
-            ("Installer and the wallpapers fetched at the first start, MiB", old_sizes["installer"],
-             new_sizes["installer"] + download, (None, None)),
             ("Installed files, MiB", old_sizes["installed"], new_sizes["installed"],
              ([new_sizes["installed"] / mib - plugins], [plugins])),
-            ("App data after the first start, with those wallpapers, MiB", old_sizes["firstRunData"],
-             new_sizes["firstRunData"] + unpacked, (None, None))):
+            ("App data after the first start, MiB", old_sizes["firstRunData"], new_sizes["firstRunData"],
+             (None, None))):
         lines.append(report_row(label, [old / mib], [new / mib], 1, parts))
     lines += ["", "Power, GPU and video memory are measured from outside, because the Sandbox cannot see them: power for the whole",
               "PC, the other two for the whole Sandbox. The empty desktop is taken off, and no process split exists.", "",
-              "The network cannot be measured, because the Sandbox runs without one. The wallpapers that are fetched at the",
-              "first start are in the sizes."]
+              "The network cannot be measured, because the Sandbox runs without one.", "",
+              f"The original installs all its wallpapers. The rewrite installs three, and its library offers the other {count}:",
+              f"each is downloaded when it is asked for, {download / mib:.1f} MiB if all of them are."]
     if runs:
         rates = {key: [statistics.median(fps[key] for _, fps in group) for group in (original, rewrite)]
                  for key in ("web", "interface")}
@@ -762,8 +755,7 @@ def main():
     page = commands.add_parser("sandbox-report", help="write RESULTS.md")
     page.add_argument("--sizes", type=pathlib.Path, nargs=2, required=True, metavar=("ORIGINAL", "REWRITE"),
                       help="results.json of one run of each app; a smoke run is enough")
-    page.add_argument("--package", type=pathlib.Path, required=True, help="staged rewrite, for its download list")
-    page.add_argument("--packs", type=pathlib.Path, required=True, help="folder with the downloadable wallpaper packs")
+    page.add_argument("--package", type=pathlib.Path, required=True, help="staged rewrite, for its list of wallpapers to download")
     page.add_argument("--runs", type=pathlib.Path, nargs=6, help="results.json of a complete comparison")
     page.add_argument("--out", type=pathlib.Path, default=ROOT / "bench/RESULTS.md")
     args = parser.parse_args()
@@ -789,7 +781,7 @@ def main():
             sizes = load_runs(args.sizes)
             for (run, directory), app in zip(sizes, SMOKE_ORDER):
                 validate_sandbox(run, directory, app=app, smoke=run["smoke"])
-            args.out.write_text(results_page([run for run, _ in sizes], pack_bytes(args.package, args.packs),
+            args.out.write_text(results_page([run for run, _ in sizes], offered(args.package),
                                              load_runs(args.runs) if args.runs else None), encoding="utf-8", newline="\n")
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
         parser.exit(1, f"Rejected: {error}\n")

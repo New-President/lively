@@ -29,7 +29,7 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 | Wake-ups | Thread switches per second, the closest value Windows counts per process. |
 | Disk | Physical transfers from a kernel trace, and all file and pipe traffic of the processes. Windows writes much of the data later in its own name, so the trace alone would miss it. |
 | Times | From starting the command until the result is seen on the screen, or in the library folder for an import. The time of a command that does nothing is taken off, because people click. Both apps get the same command through a second `Lively.exe`. Compiled code looks for the result again and again; a look at the screen takes about 30 ms, the others a few. The library is filled when both cards show their pictures. |
-| Sizes | Setup program, installed files and everything written for the user, less the benchmark's own wallpapers. The wallpapers that the rewrite downloads at its first start are added from the staged list. |
+| Sizes | Setup program, installed files and everything written for the user, less the benchmark's own wallpapers. The wallpapers that the rewrite downloads when they are asked for are not in it; RESULTS.md names their size. |
 | Frames per second | Counted by the page and read from the screen, so that a slower picture cannot pass as a saving. |
 
 States: no wallpaper, web wallpaper playing and paused, video playing and paused, interface open over a
@@ -48,7 +48,7 @@ measured value. RESULTS.md is generated from the same files:
 
 ```powershell
 python bench/whole_app.py sandbox-report --sizes <original results.json> <rewrite results.json> `
-    --package <staged package> --packs <folder with 1.zip to 5.zip> [--runs <the six results.json>]
+    --package <staged package> [--runs <the six results.json>]
 ```
 
 ## On an installed app

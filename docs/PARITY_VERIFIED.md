@@ -131,7 +131,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | DISP-20 | `core/tests/rpc.rs`: `every_close_variant_closes_only_what_it_names`\* | |
 | DISP-21 | `scripts/sandbox-verify-part2.ps1`: `DISP-21` | |
 | FIRST-01 | `core/tests/startup.rs`: `first_run_shows_and_closes_splash_while_installing_bundle`\* | |
-| FIRST-02 | `core/src/initializer.rs`: `bundles_are_installed_once`; `core/src/packs.rs`: `missing_packs_are_fetched_in_order_and_only_once`; `core/tests/packs.rs`: `the_core_downloads_the_other_wallpapers_while_it_runs`* | Difference: packs 1 to 5 are downloaded. |
+| FIRST-02 | `core/src/initializer.rs`: `bundles_are_installed_once`; `ui/tests/offers.rs`: all; `ui/src/main.rs`: `an_offered_wallpaper_is_downloaded_by_its_button_or_a_click` | Difference: nine wallpapers are downloaded when they are asked for. |
 | FIRST-03 | `core/src/initializer.rs`: `bundles_are_installed_once` | |
 | FIRST-04 | `core/src/initializer.rs`: `default_properties_seed_profile_and_preserve_existing_until_update` | |
 | FIRST-05 | `core/src/state.rs`: `version_change_and_language` | |

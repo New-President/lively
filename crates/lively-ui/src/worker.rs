@@ -527,10 +527,7 @@ impl Ahead {
         if let Some(folder) = self.folder.take() {
             let culture = session.culture();
             // The window asks again after a failure and shows it.
-            if let Ok(paths) = session.paths()
-                && let Ok((entries, warnings)) =
-                    crate::library::scan(Path::new(&folder), &paths, &culture)
-            {
+            if let Ok((entries, warnings)) = session.library(&folder) {
                 let order = crate::LibraryViewModel {
                     entries,
                     ..Default::default()
@@ -746,6 +743,8 @@ struct Session {
     /// The last wire settings read, so fields unknown to the model survive.
     previous: settings::SettingsDataModel,
     host: Option<HostFacts>,
+    /// The core's folder, once the core has told it.
+    application: PathBuf,
     customisation: Option<crate::CustomiseViewModel>,
     music_restart_needed: bool,
     web_restart_needed: bool,
@@ -760,6 +759,7 @@ impl Session {
             host: options.host.take(),
             options,
             previous: Default::default(),
+            application: PathBuf::new(),
             customisation: None,
             music_restart_needed: false,
             web_restart_needed: false,
@@ -814,6 +814,19 @@ impl Session {
         crate::localization::metadata_culture(&self.previous.language)
     }
 
+    /// What is in the library folder, and what can still be downloaded.
+    fn library(&self, root: &str) -> Result<(Vec<crate::LibraryEntry>, Vec<String>), UiError> {
+        let paths = self.paths().map_err(ui_status)?;
+        let root = Path::new(root);
+        let (mut entries, mut warnings) = crate::library::scan(root, &paths, &self.culture())?;
+        let had = self.previous.wallpaper_bundle_version;
+        match crate::offers::list(&self.application, root, &paths, had) {
+            Ok(offers) => entries.extend(offers),
+            Err(error) => warnings.push(error.0),
+        }
+        Ok((entries, warnings))
+    }
+
     async fn read_settings(
         &mut self,
         clients: &mut Clients,
@@ -849,9 +862,10 @@ impl Session {
             match clients.desktop.get_core_stats(()).await {
                 Ok(stats) => {
                     let stats = stats.into_inner();
+                    self.application = stats.base_directory.into();
                     (
                         Some(stats.is_core_initialized),
-                        missing_players(Path::new(&stats.base_directory)),
+                        missing_players(&self.application),
                     )
                 }
                 // Without the core's folder nothing can be reported as missing.
@@ -1192,9 +1206,7 @@ impl Session {
             }
             Command::AddUrl { address } => self.add_url(clients, &address).await?,
             Command::Library { root } => {
-                let paths = self.paths()?;
-                let (entries, warnings) =
-                    crate::library::scan(Path::new(&root), &paths, &self.culture()).map_err(ui)?;
+                let (entries, warnings) = self.library(&root).map_err(ui)?;
                 Reply::Library { entries, warnings }
             }
             Command::CloseAll => {
@@ -1414,6 +1426,10 @@ impl Session {
                 wallpaper,
                 library_root,
             } => {
+                if let Some(folder) = crate::offers::folder_name(&wallpaper) {
+                    crate::offers::hide(&self.paths()?, folder).map_err(ui)?;
+                    return Ok(Reply::Deleted(wallpaper));
+                }
                 let root = Path::new(&library_root);
                 let folder = Path::new(&wallpaper);
                 // Refuse before closing anything.

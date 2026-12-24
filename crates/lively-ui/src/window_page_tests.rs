@@ -888,3 +888,116 @@ fn tiles_get_their_pictures_once() {
         shown.len() == 200 && shown[..60].iter().all(|picture| *picture != 0)
     });
 }
+
+// FIRST-02: the built-in wallpapers that are not in the package are tiles with a download button
+// behind the others. A click on the tile itself also puts the wallpaper on the desktop.
+#[cfg(windows)]
+#[test]
+fn an_offered_wallpaper_is_downloaded_by_its_button_or_a_click() {
+    use super::file_server::{FileServer, Options, wallpaper};
+    if !in_own_process("pages::an_offered_wallpaper_is_downloaded_by_its_button_or_a_click") {
+        return;
+    }
+    let (release, hold) = mpsc::channel();
+    let (file, sha256) = wallpaper("rain", 300_000);
+    let size = file.len();
+    let options = Options {
+        hold: Some(hold),
+        ..Default::default()
+    };
+    let server = FileServer::start(file, options);
+    let application = tempfile::tempdir().unwrap();
+    let bundle = application.path().join("bundle/wallpapers");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let listed = |folder: &str, title: &str, version: i32| {
+        std::fs::write(
+            bundle.join(format!("{folder}.jpg")),
+            super::mock_gallery::picture(),
+        )
+        .unwrap();
+        json!({
+            "folder": folder, "version": version, "title": title, "author": "Ana",
+            "description": "Wet", "website": "", "type": WEB, "url": server.url,
+            "size": size, "sha256": sha256,
+        })
+    };
+    let list = json!({ "wallpapers": [
+        listed("rain", "Amber rain", 1), listed("other", "Other", 2), listed("old", "Old", 0),
+    ]});
+    std::fs::write(bundle.join("download.json"), list.to_string()).unwrap();
+
+    let h = Harness::new(|settings| {
+        settings.control_panel_opened = true;
+        settings.wallpaper_bundle_version = 0;
+    });
+    h.rig.core().base_directory = application.path().to_string_lossy().into_owned();
+    item(&h, "Bay", "Yan", VIDEO);
+    h.app.send(Command::SettingsUi);
+    h.until("library", || titles(&h).len() == 3);
+    assert_eq!(
+        titles(&h),
+        ["Bay", "Amber rain", "Other"],
+        "offers come last"
+    );
+    let row = || h.window.get_tiles().row_data(0).unwrap();
+    assert_eq!(
+        row().offered.iter().collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    let note = format!("{} · Wet", window_library::size_text(size as u64));
+    assert_eq!(row().notes.row_data(1).unwrap(), note);
+    assert_eq!(row().kinds.row_data(1).unwrap(), "Website");
+
+    // The button only downloads.
+    h.click(516., 341.);
+    h.until("progress", || {
+        row().progress.row_data(1).unwrap().ends_with("/0.29 MB")
+    });
+    h.until("picture", || {
+        row().images.row_data(1).unwrap().size().width > 0
+    });
+    assert!(!row().active.row_data(1).unwrap());
+    assert!(
+        h.app.state().active_downloads(),
+        "closing the window asks first"
+    );
+    let quiet = h.rig.core().log.len();
+    drop(release);
+    let installed = h.rig.data.path().join("Library/wallpapers/rain/index.html");
+    h.until("installed", || titles(&h) == ["Bay", "Rain", "Other"]);
+    assert!(installed.is_file());
+    assert!(!row().offered.row_data(1).unwrap());
+    assert!(!h.app.state().active_downloads());
+    assert!(
+        !h.rig.core().log[quiet..]
+            .iter()
+            .any(|line| line.starts_with("set "))
+    );
+
+    // Asked for again after it was deleted; now a click on the tile.
+    std::fs::remove_dir_all(installed.parent().unwrap()).unwrap();
+    h.window.invoke_action("set".into(), "offer:none".into());
+    h.app.send(Command::Library {
+        root: h.app.state().library_root().unwrap(),
+    });
+    h.until("offered again", || titles(&h)[1] == "Amber rain");
+    h.click(430., 240.);
+    h.until("on the desktop", || {
+        let set = format!("set {}", installed.parent().unwrap().display()).replace('/', "\\");
+        let log = h.rig.core().log.clone();
+        log.iter()
+            .any(|line| line.replace('/', "\\").starts_with(&set))
+    });
+
+    // One that is not wanted.
+    h.window
+        .invoke_action("Delete".into(), "offer:other".into());
+    assert_eq!(h.window.get_page(), "Confirm delete");
+    h.window
+        .invoke_action("confirm-delete".into(), "offer:other".into());
+    h.until("gone", || !titles(&h).contains(&"Other".into()));
+    h.app.send(Command::Library {
+        root: h.app.state().library_root().unwrap(),
+    });
+    h.until("read again", || titles(&h) == ["Bay", "Rain"]);
+}

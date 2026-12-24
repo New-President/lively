@@ -65,8 +65,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           # What the programs carry with them, but do not contain. See docs/RUST_BUILD.md.
-          gh release download benchmark-inputs-1 -R $env:GITHUB_REPOSITORY -p runtime.zip
-          Expand-Archive runtime.zip runtime
+          gh release download benchmark-inputs-1 -R $env:GITHUB_REPOSITORY -p runtime-2.zip
+          Expand-Archive runtime-2.zip runtime
           $null = New-Item -ItemType Directory runtime/plugins
           ./scripts/package.ps1 -Profile release -Identity Upstream -TargetDirectory target -RuntimeDirectory runtime -OutputDirectory candidate/package
           & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /Q /DRelease "/DPackageDir=$PWD/candidate/package" "/O$PWD/candidate" installer/lively.iss

@@ -60,6 +60,7 @@ fn tiles(columns: usize) -> ModelRc<TileRow> {
             ids: cells(row, |i| i.to_string().into()),
             progress: cells(row, |_| Default::default()),
             customisable: cells(row, |i| i % 3 != 1),
+            offered: cells(row, |i| i > 9),
             subscribed: cells(row, |i| i == 1),
             active: cells(row, |i| i == 0),
         }

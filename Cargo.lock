@@ -3033,6 +3033,7 @@ dependencies = [
  "lively-models",
  "png",
  "reqwest",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",

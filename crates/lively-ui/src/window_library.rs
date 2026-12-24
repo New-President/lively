@@ -57,7 +57,8 @@ pub fn item_action(app: &App, ui: &MainWindow, action: &str, id: &str) -> bool {
     ui.set_selected_title(entry.title.clone().into());
     match action {
         "Delete" => {
-            ui.set_delete_external(entry.external);
+            // Neither has files of its own to delete.
+            ui.set_delete_external(entry.external || entry.offer.is_some());
             ui.set_page("Confirm delete".into());
         }
         "Share" => ui.set_page("Share".into()),
@@ -80,10 +81,11 @@ fn show_details(app: &App, ui: &MainWindow, entry: &lively_ui::LibraryEntry) {
             .map_or_else(|_| String::new(), |url| url.to_string())
             .into(),
     );
-    ui.set_details_size(Default::default());
+    let offered = entry.offer.as_ref().map(|offer| size_text(offer.size));
+    ui.set_details_size(offered.unwrap_or_default().into());
     ui.set_page("Details".into());
     // Only installed items have their files in the folder.
-    if !entry.external {
+    if !entry.external && entry.offer.is_none() {
         app.send(Command::FolderSize {
             folder: entry.id.clone(),
         });

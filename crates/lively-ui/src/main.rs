@@ -13,6 +13,7 @@ mod window_depth;
 mod window_events;
 mod window_gallery;
 mod window_library;
+mod window_offers;
 mod window_screensaver;
 
 use lively_ui::core_commands::{CoreCommand, read_commands};
@@ -30,6 +31,7 @@ const ARRANGEMENT_PER_SCREEN: i32 = 0;
 #[derive(Default)]
 struct State {
     gallery: window_gallery::GalleryState,
+    offers: window_offers::OfferState,
     depth: window_depth::DepthState,
     settings: lively_models::SettingsModel,
     resources: Option<lively_ui::Resources>,
@@ -167,6 +169,7 @@ impl State {
     /// Whether any wallpaper, depth-model, or app-update download is currently active (UI-17, LIB-56).
     fn active_downloads(&self) -> bool {
         window_gallery::is_downloading(self)
+            || window_offers::is_downloading(self)
             || window_depth::is_downloading(self)
             || self.update_downloading
     }
@@ -408,16 +411,6 @@ fn follow_core_commands(
         if command == CoreCommand::ReloadSettings {
             if let Some(app) = app {
                 app.send(Command::SettingsUi);
-            }
-            return window.upgrade_in_event_loop(|_| {}).is_ok();
-        }
-        if command == CoreCommand::ReloadLibrary {
-            if let Some(app) = app {
-                let root = app.state().library_root.clone();
-                // Without a root the library has not been read yet.
-                if let Some(root) = root {
-                    app.send(Command::Library { root });
-                }
             }
             return window.upgrade_in_event_loop(|_| {}).is_ok();
         }
@@ -1494,7 +1487,10 @@ fn perform(app: &App, action: &str, id: &str) {
     if window_depth::action(app, &ui, action) || window_depth::modal(&ui) {
         return;
     }
-    if window_gallery::action(app, action, id) || window_screensaver::action(app, &ui, action, id) {
+    if window_gallery::action(app, action, id)
+        || window_offers::action(app, &ui, action, id)
+        || window_screensaver::action(app, &ui, action, id)
+    {
         return;
     }
     if window_library::item_action(app, &ui, action, id) {
@@ -1614,6 +1610,7 @@ fn perform(app: &App, action: &str, id: &str) {
             state.close_return_page.clear();
             state.update_downloading = false;
             window_gallery::cancel_all(&mut state);
+            window_offers::cancel_all(&mut state);
             window_depth::cancel_download(&mut state);
             state.closing = true;
             drop(state);
@@ -2189,6 +2186,7 @@ fn load_thumbnails(app: &App, ui: &MainWindow, all: bool) {
 /// Upstream plays every visible preview; this UI plays the one under the
 /// pointer, which keeps the software renderer idle otherwise.
 fn tile_hover(app: &App, ui: &MainWindow, id: &str, hovered: bool) {
+    window_offers::hover(app, id, hovered);
     let mut state = app.state();
     if !hovered {
         if state.hover.as_deref() == Some(id) {
@@ -2525,10 +2523,7 @@ fn apply_core_command(ui: &MainWindow, command: CoreCommand) {
             ui.set_page(page.into());
             ui.invoke_navigate(page.into());
         }
-        CoreCommand::Download(percent) => {
-            ui.set_core_download(percent.map_or(-1, i32::from));
-        }
-        CoreCommand::ReloadSettings | CoreCommand::ReloadLibrary => {}
+        CoreCommand::ReloadSettings => {}
     }
 }
 
@@ -2836,7 +2831,13 @@ fn refresh_library(ui: &MainWindow, state: &State) {
         entries
             .chunks(state.columns.max(1))
             .map(|entries| TileRow {
-                notes: texts(entries, &|e| lively_ui::note(e).into()),
+                notes: texts(entries, &|e| match &e.offer {
+                    Some(offer) => {
+                        let size = window_library::size_text(offer.size);
+                        format!("{size} · {}", lively_ui::note(e)).into()
+                    }
+                    None => lively_ui::note(e).into(),
+                }),
                 kinds: texts(entries, &|e| kind(e).into()),
                 screens: texts(entries, &|e| window_events::screens(state, &e.id).into()),
                 images: ModelRc::new(VecModel::from(
@@ -2851,11 +2852,21 @@ fn refresh_library(ui: &MainWindow, state: &State) {
                 progress: ModelRc::new(VecModel::from(
                     entries
                         .iter()
-                        .map(|e| window_gallery::progress(state, &e.id).into())
+                        .map(|e| {
+                            window_offers::progress(state, &e.id)
+                                .unwrap_or_else(|| window_gallery::progress(state, &e.id))
+                                .into()
+                        })
                         .collect::<Vec<_>>(),
                 )),
                 customisable: ModelRc::new(VecModel::from(
                     entries.iter().map(|e| e.customisable).collect::<Vec<_>>(),
+                )),
+                offered: ModelRc::new(VecModel::from(
+                    entries
+                        .iter()
+                        .map(|e| e.offer.is_some())
+                        .collect::<Vec<_>>(),
                 )),
                 subscribed: ModelRc::new(VecModel::from(
                     entries
@@ -3158,9 +3169,7 @@ mod command_integration {
                         }
                         CoreCommand::LibraryPreview(_)
                         | CoreCommand::LibraryPreviewClosed(_)
-                        | CoreCommand::ReloadSettings
-                        | CoreCommand::ReloadLibrary
-                        | CoreCommand::Download(_) => {}
+                        | CoreCommand::ReloadSettings => {}
                         CoreCommand::Rect { width, height, .. } => {
                             assert_eq!(ui.window().size(), slint::PhysicalSize::new(width, height))
                         }
@@ -3334,6 +3343,9 @@ mod command_integration {
         false
     }
 
+    #[allow(dead_code)]
+    #[path = "../../tests/file_server/mod.rs"]
+    mod file_server;
     #[path = "../window_look_tests.rs"]
     mod look;
     #[path = "../../tests/mock_gallery/mod.rs"]
@@ -6246,10 +6258,6 @@ mod command_integration {
         h.until("busy shown", || h.window.get_core_busy());
         send("lm hidebusy\r\n");
         h.until("busy hidden", || !h.window.get_core_busy());
-        send("LM DOWNLOAD 101\nLM DOWNLOAD 35\n");
-        h.until("download shown", || h.window.get_core_download() == 35);
-        send("LM DOWNLOADEND\n");
-        h.until("download hidden", || h.window.get_core_download() == -1);
 
         h.window.set_page("Library".into());
         send("LM SHOWCUSTOMISEPANEL\n");

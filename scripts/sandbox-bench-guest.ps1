@@ -464,11 +464,11 @@ public static class BenchScreen {
     $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
     $settings.WallpaperDir = $library
     $settings | Add-Member -NotePropertyName IsUpdatedNotify -NotePropertyValue $false -Force
-    # The everyday state: every built-in wallpaper is there. The Sandbox has no network, so the
-    # rewrite would otherwise wait for its next attempt to download them.
+    # Both libraries show the same tiles: the rewrite would add those of the wallpapers that it
+    # offers to download.
     $packList = "$install\bundle\wallpapers\download.json"
     if (Test-Path -LiteralPath $packList) {
-        $newest = ((Get-Content -LiteralPath $packList -Raw | ConvertFrom-Json).packs.version | Measure-Object -Maximum).Maximum
+        $newest = ((Get-Content -LiteralPath $packList -Raw | ConvertFrom-Json).wallpapers.version | Measure-Object -Maximum).Maximum
         $settings | Add-Member -NotePropertyName WallpaperBundleVersion -NotePropertyValue ([int]$newest) -Force
     }
     Write-Settings $settings
