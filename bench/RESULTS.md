@@ -9,68 +9,68 @@ Other parts are WebView2, and mpv or VLC where a wallpaper uses them; this proje
 
 | Line | Original | Rewrite | % better | Our code | Other parts |
 |---|---:|---:|---:|---:|---:|
-| CPU, % of the PC: idle | 0.091 | 0.003 | 96.9 | 0.003 | 0.000 |
-| CPU, % of the PC: web wallpaper playing | 1.122 | 1.055 | 5.9 | 0.009 | 1.047 |
-| CPU, % of the PC: web wallpaper paused | 1.080 | 0.046 | 95.7 | 0.000 | 0.046 |
-| CPU, % of the PC: video playing | 0.623 | 0.216 | 65.3 | 0.216 | 0.000 |
-| CPU, % of the PC: video paused | 0.023 | 0.001 | 96.2 | 0.001 | 0.000 |
-| CPU, % of the PC: interface open | 1.516 | 0.966 | 36.3 | 0.008 | 0.957 |
-| CPU with the Windows compositor, % of the PC: web wallpaper playing | 1.122 | 1.055 | 5.9 | 0.009 | 1.047 |
-| CPU with the Windows compositor, % of the PC: video playing | 0.667 | 0.886 | -32.9 | 0.216 | 0.000 |
-| CPU with the Windows compositor, % of the PC: interface open | 1.516 | 0.966 | 36.3 | 0.008 | 0.957 |
-| Power, W: idle | -3.9 | 16.1 | — | — | — |
-| Power, W: web wallpaper playing | 15.2 | 19.6 | -28.5 | — | — |
-| Power, W: web wallpaper paused | 13.1 | 0.7 | 94.3 | — | — |
-| Power, W: video playing | 15.1 | 20.8 | -37.1 | — | — |
-| Power, W: video paused | -1.0 | 2.5 | — | — | — |
-| Power, W: interface open | 6.5 | 13.5 | -106.1 | — | — |
-| Memory, MiB: idle | 26.1 | 2.0 | 92.4 | 2.0 | 0.0 |
-| Memory, MiB: web wallpaper playing | 128.3 | 73.0 | 43.1 | 7.7 | 63.0 |
-| Memory, MiB: web wallpaper paused | 147.7 | 48.5 | 67.2 | 7.6 | 40.6 |
-| Memory, MiB: video playing | 86.5 | 19.4 | 77.5 | 19.4 | 0.0 |
-| Memory, MiB: video paused | 85.2 | 6.5 | 92.4 | 6.5 | 0.0 |
-| Memory, MiB: interface open | 209.1 | 47.9 | 77.1 | 16.1 | 31.8 |
-| GPU, %: web wallpaper playing | 18.19 | 17.84 | 1.9 | — | — |
-| GPU, %: web wallpaper paused | 17.93 | -0.03 | — | — | — |
-| GPU, %: video playing | 67.96 | 58.06 | 14.6 | — | — |
-| GPU, %: video paused | -0.01 | -0.03 | — | — | — |
-| GPU, %: interface open | 17.86 | 18.81 | -5.3 | — | — |
-| Video memory, MiB: web wallpaper playing | 49.3 | 45.7 | 7.4 | — | — |
-| Video memory, MiB: web wallpaper paused | 49.3 | 50.6 | -2.6 | — | — |
-| Video memory, MiB: video playing | 196.6 | 114.9 | 41.6 | — | — |
-| Video memory, MiB: video paused | 198.0 | 34.4 | 82.6 | — | — |
-| Video memory, MiB: interface open | 79.6 | 56.8 | 28.7 | — | — |
-| Thread switches per second (wake-ups): idle | 9.7 | 0.1 | 99.1 | 0.1 | 0.0 |
-| Thread switches per second (wake-ups): web wallpaper playing | 761.0 | 756.4 | 0.6 | 9.3 | 747.8 |
-| Thread switches per second (wake-ups): web wallpaper paused | 750.8 | 17.1 | 97.7 | 0.2 | 16.9 |
-| Thread switches per second (wake-ups): video playing | 635.0 | 123.8 | 80.5 | 123.8 | 0.0 |
-| Thread switches per second (wake-ups): video paused | 8.0 | 0.3 | 96.4 | 0.3 | 0.0 |
-| Thread switches per second (wake-ups): interface open | 784.8 | 758.9 | 3.3 | 9.0 | 749.9 |
-| Disk and pipe traffic, KiB/s: idle | 0.0 | 0.0 | -63.9 | 0.0 | 0.0 |
-| Disk and pipe traffic, KiB/s: web wallpaper playing | 47.0 | 47.3 | -0.6 | 0.8 | 46.6 |
+| CPU, % of the PC: idle | 0.100 | 0.003 | 97.5 | 0.003 | 0.000 |
+| CPU, % of the PC: web wallpaper playing | 1.197 | 1.030 | 14.0 | 0.009 | 1.022 |
+| CPU, % of the PC: web wallpaper paused | 1.084 | 0.051 | 95.3 | 0.000 | 0.050 |
+| CPU, % of the PC: video playing | 0.622 | 0.225 | 63.8 | 0.225 | 0.000 |
+| CPU, % of the PC: video paused | 0.023 | 0.001 | 96.3 | 0.001 | 0.000 |
+| CPU, % of the PC: interface open | 1.559 | 0.994 | 36.2 | 0.008 | 0.985 |
+| CPU with the Windows compositor, % of the PC: web wallpaper playing | 1.863 | 1.661 | 10.8 | 0.009 | 1.022 |
+| CPU with the Windows compositor, % of the PC: video playing | 1.121 | 0.669 | 40.3 | 0.225 | 0.000 |
+| CPU with the Windows compositor, % of the PC: interface open | 2.266 | 1.574 | 30.6 | 0.008 | 0.985 |
+| Power, W: idle | 1.1 | -4.7 | — | — | — |
+| Power, W: web wallpaper playing | 21.8 | 3.1 | 85.8 | — | — |
+| Power, W: web wallpaper paused | 14.4 | -12.6 | — | — | — |
+| Power, W: video playing | 19.9 | 6.5 | 67.1 | — | — |
+| Power, W: video paused | -2.6 | -11.8 | — | — | — |
+| Power, W: interface open | 13.3 | -0.2 | — | — | — |
+| Memory, MiB: idle | 26.6 | 2.0 | 92.4 | 2.0 | 0.0 |
+| Memory, MiB: web wallpaper playing | 128.4 | 70.8 | 44.9 | 7.6 | 62.9 |
+| Memory, MiB: web wallpaper paused | 148.5 | 51.3 | 65.5 | 7.9 | 42.9 |
+| Memory, MiB: video playing | 87.1 | 20.6 | 76.4 | 20.6 | 0.0 |
+| Memory, MiB: video paused | 85.3 | 6.5 | 92.4 | 6.5 | 0.0 |
+| Memory, MiB: interface open | 210.2 | 47.8 | 77.3 | 15.9 | 31.9 |
+| GPU, %: web wallpaper playing | 18.12 | 18.26 | -0.8 | — | — |
+| GPU, %: web wallpaper paused | 18.26 | -0.02 | — | — | — |
+| GPU, %: video playing | 68.70 | 34.14 | 50.3 | — | — |
+| GPU, %: video paused | -0.01 | -0.02 | — | — | — |
+| GPU, %: interface open | 18.10 | 18.71 | -3.4 | — | — |
+| Video memory, MiB: web wallpaper playing | 49.2 | 45.2 | 8.2 | — | — |
+| Video memory, MiB: web wallpaper paused | 49.2 | 50.1 | -1.7 | — | — |
+| Video memory, MiB: video playing | 196.6 | 64.6 | 67.2 | — | — |
+| Video memory, MiB: video paused | 198.0 | 12.4 | 93.7 | — | — |
+| Video memory, MiB: interface open | 85.2 | 56.3 | 33.9 | — | — |
+| Thread switches per second (wake-ups): idle | 9.9 | 0.2 | 98.0 | 0.2 | 0.0 |
+| Thread switches per second (wake-ups): web wallpaper playing | 767.7 | 745.8 | 2.9 | 8.6 | 737.1 |
+| Thread switches per second (wake-ups): web wallpaper paused | 743.6 | 16.8 | 97.7 | 0.5 | 16.3 |
+| Thread switches per second (wake-ups): video playing | 622.2 | 123.9 | 80.1 | 123.9 | 0.0 |
+| Thread switches per second (wake-ups): video paused | 7.9 | 0.2 | 97.1 | 0.2 | 0.0 |
+| Thread switches per second (wake-ups): interface open | 769.7 | 873.4 | -13.5 | 9.2 | 864.2 |
+| Disk and pipe traffic, KiB/s: idle | 0.0 | 0.0 | -61.2 | 0.0 | 0.0 |
+| Disk and pipe traffic, KiB/s: web wallpaper playing | 46.9 | 47.3 | -0.7 | 0.8 | 46.5 |
 | Disk and pipe traffic, KiB/s: web wallpaper paused | 46.4 | 1.3 | 97.3 | 0.0 | 1.3 |
 | Processes: idle | 1 | 1 | 0.0 | 1 | 0 |
 | Processes: web wallpaper playing | 9 | 7 | 22.2 | 2 | 5 |
 | Processes: video playing | 3 | 2 | 33.3 | 2 | 0 |
-| Processes: interface open | 10 | 8 | 20.5 | 3 | 5 |
-| Threads: idle | 26 | 8 | 69.1 | 8 | 0 |
-| Threads: web wallpaper playing | 196 | 134 | 31.8 | 21 | 113 |
-| Threads: video playing | 48 | 15 | 67.8 | 15 | 0 |
-| Threads: interface open | 217 | 151 | 30.5 | 33 | 118 |
-| Handles: idle | 605 | 220 | 63.5 | 220 | 0 |
-| Handles: web wallpaper playing | 4231 | 2754 | 34.9 | 501 | 2253 |
-| Handles: video playing | 1320 | 528 | 60.0 | 528 | 0 |
-| Handles: interface open | 5356 | 3126 | 41.6 | 806 | 2319 |
-| Start, s | 2.29 | 0.04 | 98.1 | — | — |
-| Open the interface, s | 1.46 | 0.11 | 92.2 | — | — |
-| Open the interface with a filled library, s | 2.13 | 0.22 | 89.7 | — | — |
-| Show a web wallpaper, s | 3.41 | 1.92 | 43.7 | — | — |
-| Switch to a video, s | 0.68 | 0.39 | 41.9 | — | — |
-| Import a picture, s | 0.27 | 0.21 | 22.6 | — | — |
-| Command line call, s | 0.34 | 0.05 | 84.2 | — | — |
-| Installer, MiB | 208.0 | 14.0 | 93.3 | — | — |
-| Installer and the wallpapers fetched at the first start, MiB | 208.0 | 44.2 | 78.8 | — | — |
-| Installed files, MiB | 396.3 | 39.2 | 90.1 | 39.2 | 0.0 |
+| Processes: interface open | 10 | 8 | 20.0 | 3 | 5 |
+| Threads: idle | 26 | 8 | 68.9 | 8 | 0 |
+| Threads: web wallpaper playing | 196 | 133 | 32.1 | 21 | 112 |
+| Threads: video playing | 48 | 15 | 67.9 | 15 | 0 |
+| Threads: interface open | 216 | 150 | 30.6 | 32 | 119 |
+| Handles: idle | 605 | 222 | 63.3 | 222 | 0 |
+| Handles: web wallpaper playing | 4234 | 2743 | 35.2 | 501 | 2242 |
+| Handles: video playing | 1320 | 534 | 59.5 | 534 | 0 |
+| Handles: interface open | 5376 | 3114 | 42.1 | 806 | 2308 |
+| Start, s | 2.13 | 0.03 | 98.4 | — | — |
+| Open the interface, s | 1.49 | 0.14 | 90.5 | — | — |
+| Open the interface with a filled library, s | 2.13 | 0.24 | 88.8 | — | — |
+| Show a web wallpaper, s | 3.24 | 1.93 | 40.7 | — | — |
+| Switch to a video, s | 0.79 | 0.32 | 59.7 | — | — |
+| Import a picture, s | 0.23 | 0.03 | 89.0 | — | — |
+| Command line call, s | 0.33 | 0.03 | 92.4 | — | — |
+| Installer, MiB | 208.0 | 13.9 | 93.3 | — | — |
+| Installer and the wallpapers fetched at the first start, MiB | 208.0 | 44.1 | 78.8 | — | — |
+| Installed files, MiB | 396.3 | 39.0 | 90.2 | 39.0 | 0.0 |
 | App data after the first start, with those wallpapers, MiB | 43.3 | 41.2 | 4.8 | — | — |
 
 Power, GPU and video memory are measured from outside, because the Sandbox cannot see them: power for the whole

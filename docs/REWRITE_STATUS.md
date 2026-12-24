@@ -21,11 +21,14 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- The performance goal, at least 90 % better than upstream in each measured value. The first
-  full comparison ran on 2026-12-24: [RESULTS.md](../bench/RESULTS.md). Met: idle, everything
-  paused except the memory of WebView2, start, opening the interface, installer, installed size.
-  Not met: a playing video or web wallpaper, switching, import, and most counts of threads,
-  handles and processes.
+- The performance goal, at least 90 % better than upstream in each measured value. The newest
+  full comparison ran on the evening of 2026-12-24: [RESULTS.md](../bench/RESULTS.md).
+  - Met: idle, everything paused except the memory and video memory of a web wallpaper, start,
+    opening the interface, commands, installer, installed size.
+  - Close: the interface with a filled library (89 %), importing a picture (89 %).
+  - Not met: a playing video (40 to 80 %), switching to a video (60 %), a playing web wallpaper
+    and showing it (WebView2 does nearly all of that work, for both apps), counts of threads,
+    handles and processes, and the wallpapers fetched at the first start.
 - A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Known limits
