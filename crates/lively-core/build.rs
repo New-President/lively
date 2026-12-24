@@ -27,6 +27,18 @@ fn pack_languages() {
     .expect("write");
 }
 
+/// The newer heap gives memory back that is no longer used, such as the megabytes that the counters
+/// of a web wallpaper need.
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
 /// The icon and the details that Explorer and Task Manager show, as in upstream's
 /// `ApplicationIcon`.
 fn main() {
@@ -38,7 +50,8 @@ fn main() {
         // Only loaded once something needs them: counters for wallpapers, dialogs and updates.
         println!("cargo:rustc-link-arg-bin=Lively=delayimp.lib");
         for dll in [
-            "comdlg32", "crypt32", "iphlpapi", "pdh", "propsys", "secur32", "setupapi",
+            "bcrypt", "cfgmgr32", "comdlg32", "crypt32", "iphlpapi", "pdh", "propsys", "secur32",
+            "ws2_32",
         ] {
             println!("cargo:rustc-link-arg-bin=Lively=/DELAYLOAD:{dll}.dll");
         }
@@ -48,6 +61,7 @@ fn main() {
             .set_icon(icon)
             .set("ProductName", "Lively Wallpaper")
             .set("FileDescription", "Lively Wallpaper")
+            .set_manifest(MANIFEST)
             .compile()
             .expect("compile the icon and version resource");
     }

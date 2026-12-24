@@ -2,6 +2,7 @@
 
 use super::view::Placed;
 use crate::picture::Bitmap;
+use crate::window::Hidden;
 use windows::Win32::Foundation::{E_POINTER, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::*;
@@ -64,6 +65,26 @@ impl Surface {
         unsafe {
             self.draw_with(&chain.GetDevice()?)?;
             self.visual.SetContent(chain)?;
+            self.device.Commit()
+        }
+    }
+
+    /// Wait until what was given is on the screen.
+    pub fn wait(&self) {
+        // SAFETY: a live device. A failure means that there is no screen to wait for.
+        let _ = unsafe { self.device.WaitForCommitCompletion() };
+    }
+
+    /// Show the picture of a hidden window, which must stay until something else is shown. It covers
+    /// everything, and nothing of the last graphics device is kept.
+    pub fn show_window(&mut self, hidden: &Hidden) -> Result<()> {
+        // SAFETY: live objects. Removing fails if it is not there.
+        unsafe {
+            let content = self.device.CreateSurfaceFromHwnd(hidden.hwnd())?;
+            self.visual.SetContent(&content)?;
+            let _ = self.root.RemoveVisual(&self.black);
+            self.black.SetContent(None)?;
+            (self.factory, self.picture) = (None, None);
             self.device.Commit()
         }
     }
@@ -224,4 +245,90 @@ unsafe fn copy(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::HostWindow;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+
+    /// Two points of a window as `0x00BBGGRR`.
+    fn points(window: HWND, size: (i32, i32)) -> [u32; 2] {
+        // SAFETY: the objects are made, used and released here.
+        unsafe {
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, size.0, size.1);
+            let old = SelectObject(memory, bitmap.into());
+            // 2 = PW_RENDERFULLCONTENT.
+            let _ = PrintWindow(window, memory, PRINT_WINDOW_FLAGS(2));
+            let _ = GdiFlush();
+            let points = [(0, 0), (size.0 - 1, size.1 - 1)].map(|(x, y)| GetPixel(memory, x, y).0);
+            SelectObject(memory, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+            points
+        }
+    }
+
+    #[test]
+    fn a_picture_is_shown_without_a_graphics_device() {
+        let size = (320, 200);
+        let host = HostWindow::composed("still", size, false).unwrap();
+        host.show();
+        let mut surface = Surface::new(host.hwnd()).unwrap();
+        // Transparent zeros must not matter.
+        let mut pixels = [50, 100, 200, 0].repeat((size.0 * size.1) as usize);
+        pixels[..4].copy_from_slice(&[10, 20, 30, 0]);
+        let picture = Bitmap {
+            width: size.0,
+            height: size.1,
+            pixels,
+        };
+        let hidden = Hidden::new(&picture).unwrap();
+        surface.show_window(&hidden).unwrap();
+        let expected = [0x0A_141E, 0x32_64C8];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while points(host.hwnd(), size) != expected && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(points(host.hwnd(), size), expected);
+    }
+
+    fn references(device: &ID3D11Device) -> u32 {
+        type Count = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
+        let raw = device.as_raw();
+        // SAFETY: every COM object begins with its functions, of which the second adds a
+        // reference and the third takes one away.
+        unsafe {
+            let functions = *raw.cast::<*const [Count; 3]>();
+            ((*functions)[1])(raw);
+            ((*functions)[2])(raw)
+        }
+    }
+
+    #[test]
+    fn a_hidden_picture_keeps_no_graphics_device() {
+        let host = HostWindow::composed("still", (320, 200), false).unwrap();
+        host.show();
+        let mut surface = Surface::new(host.hwnd()).unwrap();
+        let picture = Bitmap {
+            width: 64,
+            height: 64,
+            pixels: vec![255; 64 * 64 * 4],
+        };
+        let device = crate::native::device(false).unwrap();
+        let alone = references(&device);
+        surface.black(Some((320, 200))).unwrap();
+        surface.draw_with(&device).unwrap();
+        surface.draw(&picture, None).unwrap();
+        assert!(references(&device) > alone);
+        let hidden = Hidden::new(&picture).unwrap();
+        surface.show_window(&hidden).unwrap();
+        surface.wait();
+        assert_eq!(references(&device), alone);
+    }
 }

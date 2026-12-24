@@ -585,6 +585,35 @@ fn details_follow_the_options_of_mpv() {
     player.close();
 }
 
+/// The memory of a process that is loaded now, in bytes.
+fn resident(pid: u32) -> usize {
+    use windows::Win32::System::ProcessStatus::*;
+    use windows::Win32::System::Threading::*;
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = size_of_val(&counters) as u32;
+    // SAFETY: the handle is closed below, and the structure has the size that is given.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
+        GetProcessMemoryInfo(process, &mut counters, size).unwrap();
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+    }
+    counters.WorkingSetSize
+}
+
+#[test]
+fn a_running_video_keeps_only_the_memory_it_still_uses() {
+    let media = Media::new();
+    let player = Player::start(&media.video(60, Pattern::Ring), &[]);
+    std::thread::sleep(Duration::from_secs(1));
+    let started = resident(player.process.pid());
+    // It happens after 100 pictures, which are 3.4 seconds.
+    std::thread::sleep(Duration::from_secs(4));
+    let running = resident(player.process.pid());
+    println!("{} KB, then {} KB", started / 1024, running / 1024);
+    assert!(running * 10 < started * 8, "{started}, then {running}");
+    player.close();
+}
+
 #[test]
 fn a_long_pause_gives_the_decoder_back() {
     let media = Media::new();

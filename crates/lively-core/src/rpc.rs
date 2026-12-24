@@ -49,6 +49,11 @@ impl Drop for Subscription {
 }
 impl Bridge {
     pub fn player_event(&self, event: serde_json::Value) {
+        // A player has come or gone, or its wallpaper is there (2). Pages report other things
+        // every second.
+        if event.pointer("/msg/Type").is_none_or(|kind| kind == 2) {
+            crate::memory::used();
+        }
         let (reply, _) = oneshot::channel();
         if let Ok(payload) = serde_json::to_vec(&event) {
             let _ = self.dispatch(Call {
@@ -79,6 +84,7 @@ impl Bridge {
         method: &'static str,
         payload: A,
     ) -> Result<Response<B>, Status> {
+        crate::memory::used();
         let (reply, result) = oneshot::channel();
         self.dispatch(Call {
             method,

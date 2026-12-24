@@ -75,6 +75,11 @@ unsafe extern "system" {
     ) -> u32;
     fn PdhCloseQuery(query: isize) -> u32;
 }
+const HKEY_PERFORMANCE_DATA: isize = 0x8000_0004_u32 as i32 as isize;
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegCloseKey(key: isize) -> i32;
+}
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
@@ -217,9 +222,12 @@ impl Query {
 impl Drop for Query {
     fn drop(&mut self) {
         if self.handle != 0 {
-            // SAFETY: this is the sole owner and closes exactly once.
+            // SAFETY: this is the sole owner and closes exactly once. The predefined key can be
+            // closed at any time. Without that, Windows keeps every provider of counters open, which
+            // is about a hundred handles; it opens them again for the next query.
             unsafe {
                 PdhCloseQuery(self.handle);
+                RegCloseKey(HKEY_PERFORMANCE_DATA);
             }
         }
     }
@@ -307,6 +315,42 @@ impl HardwareSampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a process of its own, because other tests open handles as well.
+    #[test]
+    fn a_closed_query_leaves_no_handles_behind() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHandleCount(process: isize, count: *mut u32) -> i32;
+        }
+        const CHILD: &str = "LIVELY_TEST_COUNTERS";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "hardware::tests::a_closed_query_leaves_no_handles_behind";
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{child:?}");
+            return;
+        }
+        let handles = || {
+            let mut count = 0;
+            // SAFETY: -1 is this process, and the output is writable.
+            assert_ne!(unsafe { GetProcessHandleCount(-1, &mut count) }, 0);
+            i64::from(count)
+        };
+        // The libraries of the counters stay loaded.
+        drop(Query::new(Some("*")).unwrap());
+        let before = handles();
+        let query = Query::new(Some("*")).unwrap();
+        let open = handles();
+        drop(query);
+        let after = handles();
+        println!("{before} handles, {open} with a query, {after} later");
+        assert!(open > before + 20, "{before}, {open}");
+        assert!(after <= before + 5, "{before}, {open}, {after}");
+    }
 
     #[test]
     fn a_missing_network_card_leaves_the_other_readings() {
