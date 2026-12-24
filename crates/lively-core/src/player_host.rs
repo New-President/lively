@@ -1,5 +1,8 @@
 //! One asynchronous stdin/stdout actor for the shared web player. Run on the IPC runtime.
-use crate::{child::Windowless, session_end};
+use crate::{
+    child::{Pipe, Windowless, pipe},
+    session_end,
+};
 use lively_common::platform::orphan;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +13,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdout},
+    process::Child,
     sync::mpsc,
     time::Instant,
 };
@@ -203,11 +206,12 @@ const STABLE_RUN: Duration = Duration::from_secs(60);
 /// The web player's exit code when WebView2 is not installed.
 const RUNTIME_MISSING: i32 = 2;
 
-type Output = Lines<BufReader<ChildStdout>>;
+type Output = Lines<BufReader<Pipe>>;
 
 struct Process {
     child: Child,
     job: Job,
+    input: Option<Pipe>,
     output: Output,
     started: Instant,
 }
@@ -321,17 +325,16 @@ impl WebHost {
             let _ = child.start_kill();
             return Err(error);
         }
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("missing player stdout"))?;
+        let input = pipe(child.stdin.take().map(|end| end.into_owned_handle()))?;
+        let output = pipe(child.stdout.take().map(|end| end.into_owned_handle()))?;
         if let Some(pid) = child.id() {
             (self.emit)(json!({"player_started":pid,"cleans_up":true}));
         }
         Ok(Process {
             child,
             job,
-            output: BufReader::new(stdout).lines(),
+            input: Some(input),
+            output: BufReader::new(output).lines(),
             started: Instant::now(),
         })
     }
@@ -341,7 +344,7 @@ impl WebHost {
         let mut bytes = serde_json::to_vec(envelope)?;
         bytes.push(b'\n');
         if let Some(process) = self.process.as_mut()
-            && let Some(input) = process.child.stdin.as_mut()
+            && let Some(input) = process.input.as_mut()
             && input.write_all(&bytes).await.is_err()
         {
             let _ = process.child.start_kill();
@@ -360,7 +363,7 @@ impl WebHost {
             return;
         };
         let pid = process.child.id();
-        drop(process.child.stdin.take());
+        drop(process.input.take());
         let drained = async {
             while let Ok(Some(_)) = process.output.next_line().await {}
             let _ = process.child.wait().await;

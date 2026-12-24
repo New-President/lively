@@ -4,7 +4,7 @@
 //! Every actor ends with exactly one `{"id","closed":true}` once its process tree is gone. A
 //! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
 use crate::{
-    child::Windowless,
+    child::{Pipe, Windowless, pipe},
     mpv_download,
     player_host::{Job, core_for_players},
     session_end,
@@ -504,10 +504,7 @@ fn dispatch_non_protocol(
     false
 }
 
-async fn write_line(
-    input: &mut tokio::process::ChildStdin,
-    command: &IpcMessage,
-) -> anyhow::Result<()> {
+async fn write_line(input: &mut Pipe, command: &IpcMessage) -> anyhow::Result<()> {
     let mut bytes = serde_json::to_vec(command)?;
     bytes.push(b'\n');
     input.write_all(&bytes).await?;
@@ -559,11 +556,11 @@ async fn process(
         .id()
         .ok_or_else(|| anyhow::anyhow!("player PID missing"))?;
     let _registration = Registration::new(id, pid, options.protocol, emit);
-    let mut input = child.stdin.take();
-    let mut output = child
-        .stdout
-        .take()
-        .map(|stdout| BufReader::new(stdout).lines());
+    let mut input = Some(pipe(child.stdin.take().map(|end| end.into_owned_handle()))?);
+    let mut output = match child.stdout.take() {
+        Some(end) => Some(BufReader::new(pipe(Some(end.into_owned_handle()))?).lines()),
+        None => None,
+    };
     let deadline = Instant::now() + options.timeout;
     let mut ready = false;
     let mut probe = Instant::now();
@@ -790,8 +787,8 @@ async fn process(
 /// upstream does: they may answer a close request with a dialog.
 async fn close_process(
     child: &mut tokio::process::Child,
-    input: Option<tokio::process::ChildStdin>,
-    output: &mut Option<tokio::io::Lines<BufReader<tokio::process::ChildStdout>>>,
+    input: Option<Pipe>,
+    output: &mut Option<tokio::io::Lines<BufReader<Pipe>>>,
     options: &ProcessLaunch,
 ) -> anyhow::Result<End> {
     if !options.protocol {

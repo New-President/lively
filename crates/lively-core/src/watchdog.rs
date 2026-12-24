@@ -1,10 +1,10 @@
 //! Lazy acknowledged helper actor, polled by the existing IPC runtime.
-use crate::child::Windowless;
+use crate::child::{Pipe, Windowless, pipe};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout},
+    process::Child,
     sync::{mpsc, oneshot},
     time::Instant,
 };
@@ -59,8 +59,8 @@ impl Drop for Watchdog {
 }
 struct Connection {
     child: Child,
-    input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
+    input: Pipe,
+    output: Lines<BufReader<Pipe>>,
 }
 impl Connection {
     async fn request(&mut self, line: &str) -> anyhow::Result<()> {
@@ -126,17 +126,9 @@ impl Worker {
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(false)
             .spawn()?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("watchdog stdin missing"))?;
-        let output = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("watchdog stdout missing"))?,
-        )
-        .lines();
+        let input = pipe(child.stdin.take().map(|end| end.into_owned_handle()))?;
+        let output = pipe(child.stdout.take().map(|end| end.into_owned_handle()))?;
+        let output = BufReader::new(output).lines();
         let mut connection = Connection {
             child,
             input,

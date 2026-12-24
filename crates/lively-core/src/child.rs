@@ -1,6 +1,11 @@
 //! Children that need no console start without one. A console-subsystem child of this
 //! windowless process would otherwise get a `conhost.exe` of its own.
-use std::os::windows::process::CommandExt;
+use std::io;
+use std::os::windows::{
+    io::{IntoRawHandle, OwnedHandle},
+    process::CommandExt,
+};
+use tokio::net::windows::named_pipe::NamedPipeServer;
 
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -21,6 +26,18 @@ impl Windowless for tokio::process::Command {
         tests::record();
         self.creation_flags(CREATE_NO_WINDOW)
     }
+}
+
+/// This program's end of a child's standard input or output, without the thread that tokio keeps
+/// for a `ChildStdin` or a `ChildStdout`.
+pub(crate) type Pipe = NamedPipeServer;
+
+/// `end` comes from `into_owned_handle`. The standard library makes the pipes of its children
+/// ready for this: the parent's end does not wait. If that changes, this fails.
+pub(crate) fn pipe(end: Option<io::Result<OwnedHandle>>) -> anyhow::Result<Pipe> {
+    let end = end.ok_or_else(|| anyhow::anyhow!("a pipe to the child is missing"))??;
+    // SAFETY: the handle has no other owner.
+    Ok(unsafe { NamedPipeServer::from_raw_handle(end.into_raw_handle()) }?)
 }
 
 #[cfg(test)]
