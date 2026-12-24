@@ -18,7 +18,7 @@ on:
         description: How many at the same time
         default: "2"
       ignored:
-        description: Also the tests that need the web player
+        description: Also the tests that need the other programs of the app
         type: boolean
         default: false
 
@@ -47,8 +47,8 @@ jobs:
           if (-not $program) { throw 'The test did not build' }
           $arguments = @()
           if ($env:IGNORED -eq 'true') {
-            cargo build --locked -p lively-player-web --bins
-            if ($LASTEXITCODE) { throw 'The web player did not build' }
+            cargo build --locked -p lively-core -p lively-cli -p lively-player-web --bins
+            if ($LASTEXITCODE) { throw 'The programs did not build' }
             $env:LIVELY_WEB_PLAYER = Join-Path $PWD 'target/debug/lively-player-web.exe'
             $arguments = , '--include-ignored'
           }

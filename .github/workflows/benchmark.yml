@@ -1,0 +1,77 @@
+# Measures the original and the rewrite on several rented computers at once. They have no graphics
+# card and are not quiet, so the figures show which change helps; bench/RESULTS.md needs the real run.
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Number of a finished Candidate run; empty builds this branch
+        default: ""
+      machines:
+        description: On how many computers, as a list
+        default: "[1, 2, 3, 4]"
+      repeats:
+        description: Rounds on each computer
+        default: "3"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  candidate:
+    if: ${{ !inputs.candidate }}
+    uses: ./.github/workflows/candidate.yml
+
+  measure:
+    needs: candidate
+    if: ${{ !cancelled() && (inputs.candidate || needs.candidate.result == 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.machines) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: candidate
+          run-id: ${{ inputs.candidate || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Measure
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACHINE: ${{ matrix.machine }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download v2.2.1.0 -R rocksdanister/lively -p lively_setup_x86_full_v2210.exe
+          gh release download benchmark-inputs-1 -R $env:GITHUB_REPOSITORY -p bench.mp4
+          $out = New-Item -ItemType Directory "results/$env:MACHINE"
+          ./scripts/bench-on-ci.ps1 -UpstreamInstaller lively_setup_x86_full_v2210.exe -RewriteInstaller candidate/lively_installer.exe `
+            -RewritePackage candidate/package -Video bench.mp4 -OutputDirectory $out -Repeats $env:REPEATS -RewriteFirst:([int]$env:MACHINE % 2 -eq 0)
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.machine }}
+          path: results
+          retention-days: 30
+
+  compare:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - run: |
+          python bench/whole_app.py machines-compare results | tee table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"

@@ -1,12 +1,14 @@
 import copy
+import json
 import pathlib
+import shutil
 import tempfile
 import unittest
 
 from isolated import write_solid_png
 from whole_app import (
     Invalid, SANDBOX_METRICS, SANDBOX_ORDER, SANDBOX_SIZES, SANDBOX_STATES, SANDBOX_TIMES,
-    add_host_values, report_metric, report_row, results_page, sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
+    add_host_values, machines_compare, report_metric, report_row, results_page, sandbox_compare, sandbox_frame_rate, sandbox_row, validate_sandbox,
 )
 
 
@@ -113,6 +115,24 @@ class SandboxResultsTests(unittest.TestCase):
             validate_sandbox(runs[0][0], self.directory)
         with self.assertRaisesRegex(Invalid, "exactly 6"):
             results_page([run for run, _ in runs], (0, 0), runs)
+
+    def test_rented_computers_are_compared_one_by_one(self):
+        for machine in ("1", "2"):
+            for index, app in ((1, "upstream"), (2, "rewrite")):
+                if (machine, app) == ("2", "rewrite"):
+                    continue
+                place = self.directory / "all" / machine / app
+                place.mkdir(parents=True)
+                for picture in self.directory.glob("*.png"):
+                    shutil.copy(picture, place)
+                run = sample_run(index)
+                run["smoke"] = True
+                (place / "results.json").write_text(json.dumps(run), encoding="utf-8-sig")
+        table = machines_compare(self.directory / "all")
+        self.assertIn("Both apps on 1 rented computers", table)
+        self.assertIn("| Start, s | 1.100 | 1.100 | 0.0 | 0.0 to 0.0 |", table)
+        self.assertIn("- Computer 2, rewrite: FileNotFoundError", table)
+        self.assertNotIn("Power", table)
 
     def test_paused_video_must_stand_still_in_the_rewrite(self):
         run = sample_run(2)

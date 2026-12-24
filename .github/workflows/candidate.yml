@@ -1,9 +1,10 @@
-# Builds the programs of a release on several computers at once and keeps them for two weeks.
-# scripts/package.ps1 makes a package of them, for the checks in scripts/vm and the benchmark.
+# Builds the programs of a release on several computers at once, makes the package and the installer
+# of them, and keeps all for two weeks: for the checks in scripts/vm and for the benchmark.
 name: Candidate
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: never
@@ -43,5 +44,36 @@ jobs:
           path: |
             target/release/*.exe
             target/release/examples/sandbox_rpc.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  installer:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: candidate-*
+          path: target
+          merge-multiple: true
+      - name: Package and installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # What the programs carry with them, but do not contain. See docs/RUST_BUILD.md.
+          gh release download benchmark-inputs-1 -R $env:GITHUB_REPOSITORY -p runtime.zip
+          Expand-Archive runtime.zip runtime
+          $null = New-Item -ItemType Directory runtime/plugins
+          ./scripts/package.ps1 -Profile release -Identity Upstream -TargetDirectory target -RuntimeDirectory runtime -OutputDirectory candidate/package
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /Q /DRelease "/DPackageDir=$PWD/candidate/package" "/O$PWD/candidate" installer/lively.iss
+          if ($LASTEXITCODE) { throw 'The installer did not build' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: candidate
           if-no-files-found: error
           retention-days: 14

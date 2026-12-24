@@ -12,8 +12,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $work = 'C:\LivelyBench'
 $out = Join-Path $work 'out'
-if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ne "$work\inputs" -or
-    !(Test-Path -LiteralPath $out -PathType Container)) { throw 'Run through sandbox-bench-run.ps1 inside Windows Sandbox.' }
+# The script installs and removes Lively. Only a throw-away computer may run it.
+$rented = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+if (($env:USERNAME -ne 'WDAGUtilityAccount' -and !$rented) -or $PSScriptRoot -ne "$work\inputs" -or
+    !(Test-Path -LiteralPath $out -PathType Container)) { throw 'Run through sandbox-bench-run.ps1 inside Windows Sandbox, or through bench-on-ci.ps1.' }
 . "$PSScriptRoot\sandbox-common.ps1"
 $install = "$work\App"
 $data = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'

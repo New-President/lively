@@ -686,6 +686,49 @@ def results_page(sizes, downloads, runs=None):
     return "\n".join(lines) + "\n"
 
 
+def machines_compare(folder):
+    """Compare both apps on each rented computer of .github/workflows/benchmark.yml.
+
+    The computers differ, so each one gives its own percentage and the table shows their median.
+    """
+    machines, notes = [], []
+    for place in sorted(path for path in folder.iterdir() if path.is_dir()):
+        pair = {}
+        for app in SMOKE_ORDER:
+            try:
+                run = json.loads((place / app / "results.json").read_text(encoding="utf-8-sig"))
+                validate_sandbox(run, place / app, app=app, smoke=True)
+                pair[app] = run
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                notes.append(f"- Computer {place.name}, {app}: {type(error).__name__}: {error}")
+        if len(pair) == 2:
+            machines.append((pair["upstream"], pair["rewrite"]))
+    require(machines, "no computer measured both apps:\n" + "\n".join(notes))
+
+    def row(label, value, decimals):
+        old, new = ([value(pair[side]) for pair in machines] for side in (0, 1))
+        if None in old + new:
+            return None
+        better = [better_percent(a, b) for a, b in zip(old, new)]
+        better = [value for value in better if value is not None]
+        cells = f"{statistics.median(old):.{decimals}f} | {statistics.median(new):.{decimals}f}"
+        spread = f"{statistics.median(better):.1f} | {min(better):.1f} to {max(better):.1f}" if better else "— | —"
+        return f"| {label} | {cells} | {spread} |"
+
+    lines = [f"Both apps on {len(machines)} rented computers without a graphics card. These figures show which change",
+             "helps. They are no results: see bench/RESULTS.md.", "",
+             "| | Original | Rewrite | % better | Range |", "|---|---:|---:|---:|---:|"]
+    rows = []
+    for heading, metric, decimals, states in REPORT_METRICS:
+        if metric not in HOST_METRICS:
+            rows += [row(f"{heading} · {SANDBOX_STATES[state]}",
+                         lambda run, state=state, metric=metric: report_metric(run, state, metric)[0], decimals)
+                     for state in states]
+    rows += [row(f"{label}, s", lambda run, key=key: sandbox_time(run, key), 3) for key, label in REPORT_TIMES.items()]
+    rows += [row(f"{label}, MiB", lambda run, key=key: run["sizes"][key] / 2**20, 1) for key, label in SANDBOX_SIZES.items()]
+    return "\n".join(lines + [line for line in rows if line] + ([""] + notes if notes else []))
+
+
 def load_runs(paths):
     return [(add_host_values(json.loads(path.read_text(encoding="utf-8-sig")), path.parent), path.parent) for path in paths]
 
@@ -714,6 +757,8 @@ def main():
     sandbox_suite.add_argument("reports", type=pathlib.Path, nargs="+")
     for command in (sandbox_run, sandbox_suite):
         command.add_argument("--smoke", action="store_true", help="short trial runs, which are never results")
+    machines = commands.add_parser("machines-compare", help="summarize the runs on rented computers")
+    machines.add_argument("folder", type=pathlib.Path)
     page = commands.add_parser("sandbox-report", help="write RESULTS.md")
     page.add_argument("--sizes", type=pathlib.Path, nargs=2, required=True, metavar=("ORIGINAL", "REWRITE"),
                       help="results.json of one run of each app; a smoke run is enough")
@@ -738,6 +783,8 @@ def main():
             print(f"Accepted Sandbox run {args.index} ({args.app})")
         elif args.command == "sandbox-compare":
             print(sandbox_compare(load_runs(args.reports), args.smoke))
+        elif args.command == "machines-compare":
+            print(machines_compare(args.folder))
         else:
             sizes = load_runs(args.sizes)
             for (run, directory), app in zip(sizes, SMOKE_ORDER):

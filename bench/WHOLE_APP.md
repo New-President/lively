@@ -209,3 +209,14 @@ processes are still errors.
 ```powershell
 python -m unittest discover -s bench -p "test_*.py" -v
 ```
+
+## On GitHub's computers
+
+`.github/workflows/benchmark.yml` runs the same guest script on several rented computers at once:
+`gh workflow run benchmark.yml --ref <branch>`. It builds the branch first; `-f candidate=<run>`
+takes the installer of a finished Candidate run instead. Each computer measures both apps, and the
+summary of the run shows the median percentage.
+
+Use it to find out whether a change helps while this PC does something else. The computers have no
+graphics card, so they draw with the processor and say nothing about GPU, video memory and power, and
+the CPU of a playing wallpaper is higher for both apps. `RESULTS.md` only takes runs of this PC.
