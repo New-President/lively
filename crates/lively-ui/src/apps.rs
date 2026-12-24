@@ -123,13 +123,7 @@ mod tests {
         let app = from_path(&notepad).unwrap();
         assert_eq!(app.name, "notepad");
         let icon = app.icon.expect("notepad has an icon");
-        assert!(
-            icon.rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[3] != 0)
-        );
+        assert!(icon.to_rgba().pixels().any(|pixel| pixel[3] != 0));
         for app in running().unwrap() {
             assert!(!app.name.is_empty() && app.path.is_absolute());
         }

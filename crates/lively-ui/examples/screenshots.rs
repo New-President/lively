@@ -76,7 +76,7 @@ fn theme_picture() -> Result<slint::Image, Box<dyn std::error::Error>> {
     });
     image.write_to(file.as_file_mut(), image::ImageFormat::Png)?;
     let picture = lively_ui::thumbnails::backdrop(file.path()).map_err(|error| error.0)?;
-    Ok(ui_model::image(&picture))
+    Ok(picture.image())
 }
 
 /// What a display shows: a diagonal blend of two colours.

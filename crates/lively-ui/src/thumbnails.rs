@@ -1,17 +1,79 @@
 //! Bounded tile previews and backgrounds. Decode/resize run on the worker.
 use crate::UiError;
+use slint::{Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
     time::SystemTime,
 };
 
+/// A small picture. Its copies, and the images the window shows, share the same pixels.
 #[derive(Debug, Clone)]
 pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<[u8]>,
+    pixels: Pixels,
+}
+
+#[derive(Debug, Clone)]
+enum Pixels {
+    /// Without transparency nothing is blended when it is drawn, and it needs less memory.
+    Opaque(SharedPixelBuffer<Rgb8Pixel>),
+    Transparent(SharedPixelBuffer<Rgba8Pixel>),
+}
+
+impl Thumbnail {
+    pub fn new(picture: image::DynamicImage) -> Self {
+        let (width, height) = (picture.width(), picture.height());
+        let opaque = !picture.color().has_alpha()
+            || picture
+                .as_rgba8()
+                .is_some_and(|picture| picture.pixels().all(|pixel| pixel[3] == 255));
+        let pixels = if opaque {
+            let rgb = picture.into_rgb8();
+            Pixels::Opaque(SharedPixelBuffer::clone_from_slice(&rgb, width, height))
+        } else {
+            let rgba = picture.into_rgba8();
+            Pixels::Transparent(SharedPixelBuffer::clone_from_slice(&rgba, width, height))
+        };
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    pub fn to_rgba(&self) -> image::RgbaImage {
+        let bytes = match &self.pixels {
+            Pixels::Opaque(pixels) => pixels
+                .as_slice()
+                .iter()
+                .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, 255])
+                .collect(),
+            Pixels::Transparent(pixels) => pixels.as_bytes().to_vec(),
+        };
+        image::RgbaImage::from_raw(self.width, self.height, bytes)
+            .expect("the pixels fill the picture")
+    }
+
+    pub fn image(&self) -> slint::Image {
+        match &self.pixels {
+            Pixels::Opaque(pixels) => slint::Image::from_rgb8(pixels.clone()),
+            Pixels::Transparent(pixels) => slint::Image::from_rgba8(pixels.clone()),
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match &self.pixels {
+            Pixels::Opaque(pixels) => pixels.as_bytes(),
+            Pixels::Transparent(pixels) => pixels.as_bytes(),
+        }
+    }
+
+    /// Whether both are copies of one picture, not only alike.
+    pub fn is_same(&self, other: &Self) -> bool {
+        std::ptr::eq(self.bytes(), other.bytes())
+    }
 }
 struct Entry {
     modified: Option<SystemTime>,
@@ -58,10 +120,10 @@ impl ThumbnailCache {
             return Ok(entry.thumbnail.clone());
         }
         if let Some(stale) = self.entries.remove(path) {
-            self.used -= stale.thumbnail.rgba.len();
+            self.used -= stale.thumbnail.bytes().len();
         }
         let thumbnail = decode(path, 320, 180)?;
-        while self.used + thumbnail.rgba.len() > self.budget && !self.entries.is_empty() {
+        while self.used + thumbnail.bytes().len() > self.budget && !self.entries.is_empty() {
             let oldest = self
                 .entries
                 .iter()
@@ -73,11 +135,11 @@ impl ThumbnailCache {
                 .remove(&oldest)
                 .expect("selected cache entry exists")
                 .thumbnail
-                .rgba
+                .bytes()
                 .len();
         }
-        if thumbnail.rgba.len() <= self.budget {
-            self.used += thumbnail.rgba.len();
+        if thumbnail.bytes().len() <= self.budget {
+            self.used += thumbnail.bytes().len();
             self.entries.insert(
                 path.to_path_buf(),
                 Entry {
@@ -132,17 +194,16 @@ impl BackdropCache {
 /// The picture behind the window (THEME-15): blurred here, once, so that the page over it
 /// needs no work per frame. A blurred picture needs few pixels, which keeps it small too.
 pub fn backdrop(path: &Path) -> Result<Thumbnail, UiError> {
-    let mut picture = decode(path, 640, 400)?;
-    let (width, height) = (picture.width as usize, picture.height as usize);
-    let mut pixels = picture.rgba.to_vec();
+    let mut picture = decode(path, 640, 400)?.to_rgba();
+    let (width, height) = (picture.width() as usize, picture.height() as usize);
+    let pixels: &mut [u8] = &mut picture;
     let radius = (width.max(height) / 50).max(1);
     // Three box blurs look like a Gaussian one.
     for _ in 0..3 {
-        box_blur(&mut pixels, height, width, width, 1, radius);
-        box_blur(&mut pixels, width, 1, height, width, radius);
+        box_blur(pixels, height, width, width, 1, radius);
+        box_blur(pixels, width, 1, height, width, radius);
     }
-    picture.rgba = pixels.into();
-    Ok(picture)
+    Ok(Thumbnail::new(picture.into()))
 }
 
 /// Average every pixel with `radius` neighbours on both sides, along `lines` lines of `length`
@@ -184,21 +245,12 @@ fn box_blur(
 
 /// Decode a still picture no larger than `width` x `height`, keeping its shape.
 pub fn decode(path: &Path, width: u32, height: u32) -> Result<Thumbnail, UiError> {
-    let error = |e: &dyn std::fmt::Display| UiError(e.to_string());
-    let mut reader = image::ImageReader::open(path)
-        .map_err(|e| error(&e))?
-        .with_guessed_format()
-        .map_err(|e| error(&e))?;
-    reader.limits(limits());
-    let decoded = reader.decode().map_err(|e| error(&e))?;
-    let rgba = decoded
-        .thumbnail(decoded.width().min(width), decoded.height().min(height))
-        .to_rgba8();
-    Ok(Thumbnail {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw().into(),
-    })
+    let (decoded, _) =
+        lively_ml::read_picture(path, limits()).map_err(|error| UiError(error.to_string()))?;
+    Ok(Thumbnail::new(decoded.thumbnail(
+        decoded.width().min(width),
+        decoded.height().min(height),
+    )))
 }
 
 #[derive(Debug, Clone)]
@@ -226,10 +278,8 @@ pub fn animation(path: &Path) -> Result<Vec<Frame>, UiError> {
         let (numerator, denominator) = frame.delay().numer_denom_ms();
         let milliseconds = u64::from(numerator / denominator.max(1));
         let full = image::DynamicImage::ImageRgba8(frame.into_buffer());
-        let rgba = full
-            .thumbnail(full.width().min(240), full.height().min(135))
-            .to_rgba8();
-        used += rgba.as_raw().len();
+        let image = Thumbnail::new(full.thumbnail(full.width().min(240), full.height().min(135)));
+        used += image.bytes().len();
         if used > ANIMATION_BUDGET {
             break;
         }
@@ -240,11 +290,7 @@ pub fn animation(path: &Path) -> Result<Vec<Frame>, UiError> {
             } else {
                 milliseconds
             }),
-            image: Thumbnail {
-                width: rgba.width(),
-                height: rgba.height(),
-                rgba: rgba.into_raw().into(),
-            },
+            image,
         });
     }
     Ok(frames)

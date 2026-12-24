@@ -803,3 +803,90 @@ fn the_caption_buttons_are_the_windows_own() {
         assert_eq!(hit(left + width + 10.), HTCAPTION);
     });
 }
+
+/// The pictures on the tiles, by the address of their pixels; 0 for a tile without one.
+fn pictures(h: &Harness) -> Vec<usize> {
+    let address = |image: slint::Image| {
+        image
+            .to_rgb8()
+            .map_or(0, |pixels| pixels.as_bytes().as_ptr() as usize)
+    };
+    let rows = h.window.get_tiles();
+    rows.iter()
+        .flat_map(|row| row.images.iter().map(address).collect::<Vec<_>>())
+        .collect()
+}
+
+// Only tiles in view have pictures, however many fit into the window, and scrolling leaves the
+// pictures alone that stay in view.
+#[cfg(windows)]
+#[test]
+fn tiles_get_their_pictures_once() {
+    if !in_own_process("pages::tiles_get_their_pictures_once") {
+        return;
+    }
+    let h = Harness::new(|settings| settings.control_panel_opened = true);
+    for index in 0..200 {
+        let folder = item(&h, &format!("Item {index:03}"), "Ann", WEB);
+        let folder = Path::new(&folder);
+        image::RgbImage::from_pixel(32, 18, image::Rgb([index as u8, 90, 200]))
+            .save(folder.join("t.png"))
+            .unwrap();
+        let info = json!({ "Title": format!("Item {index:03}"), "Type": WEB,
+            "FileName": "index.html", "Thumbnail": "t.png" });
+        std::fs::write(folder.join("LivelyInfo.json"), info.to_string()).unwrap();
+    }
+    let paint = |width: u32, height: u32| {
+        h.software.set_size(slint::PhysicalSize::new(width, height));
+        h.window.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        h.window.window().request_redraw();
+        h.software.draw_if_needed(|renderer| {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            renderer.render(&mut pixels, width as usize);
+        });
+    };
+    let scroll = |delta_y: f32| {
+        let position = slint::LogicalPosition::new(400., 500.);
+        let event = WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.,
+            delta_y,
+        };
+        h.window.window().dispatch_event(event);
+    };
+    paint(875, 875);
+    h.app.send(Command::SettingsUi);
+    h.until("library", || titles(&h).len() == 200);
+    h.until("pictures", || {
+        paint(875, 875);
+        pictures(&h)[..12].iter().all(|picture| *picture != 0)
+    });
+    let before = pictures(&h);
+    assert_eq!(before[100], 0, "far below the window");
+
+    // One row further: its pictures come, the others stay the same.
+    scroll(-250.);
+    h.until("next row", || {
+        paint(875, 875);
+        pictures(&h)[..18].iter().filter(|p| **p != 0).count() >= 15
+    });
+    let after = pictures(&h);
+    assert_eq!(after[3..12], before[3..12]);
+
+    // The end of the library: what scrolled away is let go.
+    scroll(-100_000.);
+    h.until("last row", || {
+        paint(875, 875);
+        let pictures = pictures(&h);
+        pictures[199] != 0 && pictures[0] == 0
+    });
+
+    // A large window shows far more tiles.
+    scroll(100_000.);
+    h.until("large window", || {
+        paint(2400, 1400);
+        let shown = pictures(&h);
+        shown.len() == 200 && shown[..60].iter().all(|picture| *picture != 0)
+    });
+}

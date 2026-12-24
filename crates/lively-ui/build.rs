@@ -1,9 +1,24 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && std::env::var("PROFILE").as_deref() == Ok("release")
-    {
-        // Fold duplicated code reached through the generated Slint bindings.
-        println!("cargo:rustc-link-arg-bin=lively-ui=/OPT:ICF=8");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        if std::env::var("PROFILE").as_deref() == Ok("release") {
+            // Fold duplicated code reached through the generated Slint bindings.
+            println!("cargo:rustc-link-arg-bin=lively-ui=/OPT:ICF=8");
+        }
+        // Only loaded once something needs them: video thumbnails, file dialogs, screen readers
+        // and downloads. Windows N has no Media Foundation, and the window opens there too.
+        println!("cargo:rustc-link-arg-bin=lively-ui=delayimp.lib");
+        for dll in [
+            "comdlg32",
+            "crypt32",
+            "d3d11",
+            "mfplat",
+            "mfreadwrite",
+            "propsys",
+            "secur32",
+            "uiautomationcore",
+        ] {
+            println!("cargo:rustc-link-arg-bin=lively-ui=/DELAYLOAD:{dll}.dll");
+        }
     }
     let icon = "../lively-shell/assets/appicon.ico";
     println!("cargo:rerun-if-changed={icon}");

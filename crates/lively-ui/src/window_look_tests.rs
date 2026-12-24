@@ -706,7 +706,7 @@ fn text_is_readable_over_the_blurred_picture() {
     let h = Harness::new(|_| {});
     h.window.set_page("About".into());
     h.window.set_has_background(true);
-    h.window.set_background_picture(ui_model::image(&blurred));
+    h.window.set_background_picture(blurred.image());
     for (theme, text) in [(1, 0.0), (2, 255.0)] {
         h.window.set_theme(theme);
         let picture = h.draw();

@@ -63,7 +63,7 @@ pub fn open(app: &App, ui: &MainWindow, picture: PathBuf) {
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 ui.set_depth_busy(false);
                 match result {
-                    Ok(picture) => ui.set_depth_picture(ui_model::image(&picture)),
+                    Ok(picture) => ui.set_depth_picture(picture.image()),
                     Err(error) => ui.set_depth_error(error.0.into()),
                 }
             });
@@ -309,7 +309,7 @@ fn run(app: &App, ui: &MainWindow) {
                 .upgrade_in_event_loop(move |ui| match result {
                     Err(error) => fail(&app, &ui, &error),
                     Ok(prepared) => {
-                        ui.set_depth_picture(ui_model::image(&prepared.preview));
+                        ui.set_depth_picture(prepared.preview.image());
                         ui.set_depth_status(app.state().text("TextCompleted").into());
                         slint::Timer::single_shot(Duration::from_millis(1500), move || {
                             let Some(ui) = app.window.upgrade() else {

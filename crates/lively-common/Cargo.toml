@@ -21,7 +21,8 @@ indexmap = { version = "2", features = ["serde"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 url = "2"
 sha1 = "0.10"
-ureq = { version = "3", default-features = false, features = ["native-tls"] }
+# Windows' own certificates are used (`network.rs`), so the crate's copy stays out.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 image-webp = "0.2"
 jpeg-encoder = "0.6"
 

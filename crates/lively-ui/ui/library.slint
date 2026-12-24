@@ -83,8 +83,6 @@ component Tile inherits Rectangle {
             MenuItem { title: root.text.delete; icon: @image-url("icons/bin.svg"); enabled: !root.picking; activated => { root.action("Delete"); } }
         }
         Rectangle {
-            border-radius: 8px;
-            background: area.has-hover ? Look.hover : Look.card;
             accessible-role: list-item;
             accessible-label: root.title;
             accessible-description: root.kind + (root.screens == "" ? "" : ", " + root.text.active-wallpapers + ": " + root.screens);
@@ -110,6 +108,14 @@ component Tile inherits Rectangle {
                 mouse-cursor: pointer;
                 changed has-hover => { root.hover(self.has-hover); }
                 clicked => { root.action("set"); }
+            }
+            // Only below the picture: under it, the blended card would be drawn for nothing.
+            Rectangle {
+                y: frame.height;
+                height: 56px;
+                border-bottom-left-radius: 8px;
+                border-bottom-right-radius: 8px;
+                background: area.has-hover ? Look.hover : Look.card;
             }
             frame := Rectangle {
                 x: 0px;
@@ -237,6 +243,12 @@ export component LibraryPage inherits Rectangle {
     // One more whenever that tile takes the keys back.
     in property <int> focus-tile;
     property <int> current;
+    // The tiles in view, in whole rows: scrolling within a row needs no other pictures.
+    property <int> first-tile: max(0, floor(-list.content-y / root.row-height)) * root.columns;
+    property <int> shown-tiles: (ceil(list.height / root.row-height) + 1) * root.columns;
+    init => { root.thumbnail-range(root.first-tile, root.shown-tiles); }
+    changed first-tile => { root.thumbnail-range(root.first-tile, root.shown-tiles); }
+    changed shown-tiles => { root.thumbnail-range(root.first-tile, root.shown-tiles); }
 
     function move(columns: int, rows: int) {
         root.wanted = clamp(root.current + columns + rows * root.columns, 0, max(0, root.count - 1));
@@ -284,7 +296,6 @@ export component LibraryPage inherits Rectangle {
             vertical-stretch: 1;
             list := ListView {
                 horizontal-scrollbar-policy: always-off;
-                changed content-y => { root.thumbnail-range(max(0, floor(-self.content-y / root.row-height)) * root.columns, (ceil(self.height / root.row-height) + 1) * root.columns); }
                 for row[line] in root.tiles: Rectangle {
                     height: root.row-height;
                     for title[index] in row.titles: Tile {

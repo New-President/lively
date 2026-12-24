@@ -1,7 +1,9 @@
 //! The library folder: what the tiles, the context menu and About show, and
 //! deleting an item.
 use crate::{LibraryEntry, UiError};
-use lively_common::{CommonPaths, factories::WallpaperLibraryFactory, localization};
+use lively_common::{
+    CommonPaths, factories::WallpaperLibraryFactory, file_util::Listing, localization,
+};
 use std::path::{Path, PathBuf};
 
 fn factory(paths: &CommonPaths) -> WallpaperLibraryFactory {
@@ -14,12 +16,19 @@ fn factory(paths: &CommonPaths) -> WallpaperLibraryFactory {
 /// wallpaper ships a translation. The stored file is not changed.
 pub fn entry(paths: &CommonPaths, folder: &Path, culture: &str) -> Result<LibraryEntry, UiError> {
     let fail = |error: lively_common::Error| UiError(error.to_string());
-    let model = factory(paths).create_from_directory(folder).map_err(fail)?;
+    let files = Listing::new(folder);
+    let model = factory(paths)
+        .create_from_listing(folder, &files)
+        .map_err(fail)?;
     let info = model.lively_info.clone().unwrap_or_default();
-    let translated =
-        localization::load_localized_info(&folder.join("LivelyInfo.loc.json"), culture)
+    let translations = folder.join("LivelyInfo.loc.json");
+    let translated = if files.is_file(&translations) {
+        localization::load_localized_info(&translations, culture)
             .map_err(fail)?
-            .unwrap_or_default();
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let pick = |translated: Option<String>, stored: Option<String>| {
         translated.or(stored).unwrap_or_default()
     };
@@ -69,13 +78,16 @@ pub fn scan(
         };
         for folder in folders {
             let folder = match folder {
-                Ok(folder) => folder.path(),
+                Ok(folder) => folder,
                 Err(error) => {
                     skipped.push(format!("{}: {error}", source.display()));
                     continue;
                 }
             };
-            if !folder.is_dir() {
+            let kind = folder.file_type();
+            let folder = folder.path();
+            // Only a link must be followed to know what it is.
+            if !kind.is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && folder.is_dir()) {
                 continue;
             }
             match entry(paths, &folder, culture) {
