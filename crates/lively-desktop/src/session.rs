@@ -1,6 +1,10 @@
 //! Read initial lock state once; follow WM_WTSSESSION_CHANGE thereafter.
 use windows::{
-    Win32::{Foundation::HWND, System::RemoteDesktop::*},
+    Win32::{
+        Foundation::{HANDLE, HWND},
+        System::{Power::*, RemoteDesktop::*, SystemServices::GUID_POWER_SAVING_STATUS},
+        UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
+    },
     core::PWSTR,
 };
 struct SessionBuffer(PWSTR);
@@ -56,6 +60,30 @@ impl Drop for SessionNotifications {
         // SAFETY: Balances this guard's registration without destroying the borrowed window.
         unsafe {
             let _ = WTSUnRegisterSessionNotification(self.0);
+        }
+    }
+}
+/// Has Windows send `WM_POWERBROADCAST` when the battery saver goes on or off. The change
+/// between battery and mains reaches every top-level window without this.
+pub struct PowerNotifications(HPOWERNOTIFY);
+impl PowerNotifications {
+    pub fn register(window: HWND) -> windows::core::Result<Self> {
+        // SAFETY: the core's borrowed message window receives them until this guard drops.
+        unsafe {
+            RegisterPowerSettingNotification(
+                HANDLE(window.0),
+                &GUID_POWER_SAVING_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+        }
+        .map(Self)
+    }
+}
+impl Drop for PowerNotifications {
+    fn drop(&mut self) {
+        // SAFETY: balances this guard's registration.
+        unsafe {
+            let _ = UnregisterPowerSettingNotification(self.0);
         }
     }
 }

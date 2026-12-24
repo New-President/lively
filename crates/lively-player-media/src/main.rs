@@ -3,11 +3,18 @@
 
 #[cfg(windows)]
 fn main() {
+    use lively_common::platform::orphan;
     use lively_models::ConsoleMessageType;
     use lively_player_media::{args, ipc, launch, native, vlc, wmf};
 
     lively_common::platform::system::refuse_foreign_dlls();
     ipc::report_panics();
+    if let Err(error) = orphan::follow_core() {
+        ipc::send_to_parent(&ipc::console(
+            ConsoleMessageType::error,
+            format!("cannot follow the core: {error}"),
+        ));
+    }
 
     let arguments = std::env::args_os()
         .skip(1)
@@ -24,6 +31,7 @@ fn main() {
             launch::EXIT_INVALID_ARGUMENTS
         }
     };
+    orphan::finish();
     std::process::exit(code);
 }
 

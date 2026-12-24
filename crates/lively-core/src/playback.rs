@@ -1,13 +1,32 @@
-//! The sole recurring core timer drives lively-desktop's cheap-first playback monitor.
+//! Drives lively-desktop's playback monitor. The rules are looked at when something happened
+//! that can change them, at most once per `ProcessTimerInterval`, instead of all the time.
 use lively_desktop::{
     contract::{PlaybackCommand, Target},
+    events::WindowWatch,
     monitor::PlaybackMonitor,
     playback::Snapshot,
-    session::SessionNotifications,
+    session::{PowerNotifications, SessionNotifications},
 };
 use lively_models::{AppRules, ApplicationRulesModel, SettingsModel};
+use std::time::Instant;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 pub const TIMER: usize = 0x4c52;
+/// Posted once when a window changed; see [`WindowWatch`].
+const WINDOW_CHANGED: u32 = WM_APP + 5;
+/// While nothing happens the rules are still looked at this often, in case Windows kept a
+/// change to itself.
+const QUIET_MS: u32 = 10_000;
+
+/// What the evaluation timer is set to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Timer {
+    /// Something happened: look at the rules soon.
+    Soon,
+    /// Changes cannot be noticed: look every period.
+    Always,
+    /// Nothing happened since the last look, and a change will be told.
+    Quiet,
+}
 
 pub fn session_changed(state: &mut Snapshot, reason: usize) {
     lively_desktop::session::apply_change(state, reason);
@@ -48,13 +67,19 @@ pub struct Playback {
     pub monitor: PlaybackMonitor,
     window: HWND,
     period: u32,
-    interval: Option<u32>,
+    timer: Option<Timer>,
+    evaluated: Option<Instant>,
+    watch: Option<WindowWatch>,
     deferrer: Deferrer,
     _session: SessionNotifications,
+    _power: Option<PowerNotifications>,
 }
 impl Playback {
     pub fn new(window: HWND, settings: &SettingsModel) -> anyhow::Result<Self> {
         let session = SessionNotifications::register(window)?;
+        let power = PowerNotifications::register(window)
+            .inspect_err(|error| tracing::warn!(%error, "cannot follow the battery saver"))
+            .ok();
         let mut monitor = PlaybackMonitor::new()?;
         if !monitor.state.locked {
             // SAFETY: queries a borrowed HWND without changing focus.
@@ -69,46 +94,78 @@ impl Playback {
             monitor,
             window,
             period: settings.process_timer_interval.max(1) as u32,
-            interval: None,
+            timer: None,
+            evaluated: None,
+            watch: None,
             deferrer: Deferrer::default(),
             _session: session,
+            _power: power,
         })
     }
     pub fn rules(&mut self, rules: &[ApplicationRulesModel]) {
         self.monitor.set_app_rules(process_rules(rules));
         self.monitor.invalidate();
     }
-    pub fn reconcile(&mut self, active: bool, manual_pause: bool) -> anyhow::Result<()> {
+    /// After every message of the core. `happened` unless the message was the evaluation timer
+    /// or mouse movement: whatever it was, it may have changed what the rules say.
+    pub fn reconcile(
+        &mut self,
+        active: bool,
+        manual_pause: bool,
+        happened: bool,
+    ) -> anyhow::Result<()> {
         self.monitor.state.manual_pause = manual_pause;
         if self.deferrer.is_open() {
             // The timer comes back when the last deferral closes.
             return Ok(());
         }
-        self.set_timer(active.then_some(self.period))
-    }
-    fn set_timer(&mut self, interval: Option<u32>) -> anyhow::Result<()> {
-        if self.interval != interval {
-            // SAFETY: timer is owned by this main-thread guard and targets the live message window.
-            unsafe {
-                if self.interval.is_some() {
-                    KillTimer(Some(self.window), TIMER)?;
-                }
-                if let Some(interval) = interval
-                    && SetTimer(Some(self.window), TIMER, interval, None) == 0
-                {
-                    self.interval = None;
-                    return Err(std::io::Error::last_os_error().into());
-                }
-            }
-            self.interval = interval;
+        if !active {
+            self.set_timer(None)
+        } else if self.timer.is_none() || (happened && self.timer == Some(Timer::Quiet)) {
+            self.set_timer(Some(Timer::Soon))
+        } else {
+            Ok(())
         }
+    }
+    fn set_timer(&mut self, timer: Option<Timer>) -> anyhow::Result<()> {
+        if self.timer == timer {
+            return Ok(());
+        }
+        if timer != Some(Timer::Quiet) {
+            self.watch = None;
+        }
+        // SAFETY: timer is owned by this main-thread guard and targets the live message window.
+        unsafe {
+            if self.timer.take().is_some() {
+                KillTimer(Some(self.window), TIMER)?;
+            }
+            let (interval, tolerance) = match timer {
+                None => return Ok(()),
+                // At once after a quiet time, but never more often than the setting says.
+                Some(Timer::Soon) => (
+                    self.evaluated
+                        .map_or(self.period, |last| {
+                            let since = last.elapsed().as_millis().min(u128::from(u32::MAX));
+                            self.period.saturating_sub(since as u32)
+                        })
+                        .max(self.period / 10),
+                    TIMERV_DEFAULT_COALESCING,
+                ),
+                Some(Timer::Always) => (self.period, TIMERV_DEFAULT_COALESCING),
+                Some(Timer::Quiet) => (self.period.max(QUIET_MS), QUIET_MS / 5),
+            };
+            if SetCoalescableTimer(Some(self.window), TIMER, interval, None, tolerance) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        self.timer = timer;
         Ok(())
     }
     /// DISP-11, upstream `DeferPlayback`: stop the timer and unpause every wallpaper while the
     /// displays are being reconfigured. Pair with [`Self::end_deferral`], or use
     /// [`Self::deferred`], which closes on every path. A failure here leaves nothing open.
     pub fn defer(&mut self, wallpapers: &mut crate::wallpapers::Wallpapers) -> anyhow::Result<()> {
-        let first = self.deferrer.begin(self.interval.is_some());
+        let first = self.deferrer.begin(self.timer.is_some());
         self.monitor.state.deferrals = self.monitor.state.deferrals.saturating_add(1);
         if first {
             let opened = self
@@ -128,7 +185,7 @@ impl Playback {
         self.monitor.state.deferrals = self.monitor.state.deferrals.saturating_sub(1);
         self.monitor.invalidate();
         if self.deferrer.end() {
-            self.set_timer(Some(self.period))?;
+            self.set_timer(Some(Timer::Soon))?;
         }
         Ok(())
     }
@@ -168,6 +225,21 @@ impl Playback {
         settings: &SettingsModel,
         wallpapers: &mut crate::wallpapers::Wallpapers,
     ) -> anyhow::Result<()> {
+        // Listen first, so that nothing is missed while looking.
+        self.watch = None;
+        if self.timer.is_some() {
+            self.watch = PlaybackMonitor::watched(settings).and_then(|watched| {
+                WindowWatch::register(self.window, WINDOW_CHANGED, watched)
+                    .inspect_err(|error| tracing::debug!(%error, "cannot follow the windows"))
+                    .ok()
+            });
+            self.set_timer(Some(if self.watch.is_some() {
+                Timer::Quiet
+            } else {
+                Timer::Always
+            }))?;
+        }
+        self.evaluated = Some(Instant::now());
         for command in self
             .monitor
             .tick(settings)
@@ -208,7 +280,7 @@ fn process_rules(rules: &[ApplicationRulesModel]) -> Vec<(String, AppRules)> {
 }
 impl Drop for Playback {
     fn drop(&mut self) {
-        if self.interval.is_some() {
+        if self.timer.is_some() {
             // SAFETY: balances this guard's timer registration on its creating thread.
             unsafe {
                 let _ = KillTimer(Some(self.window), TIMER);
@@ -267,21 +339,21 @@ mod tests {
         let mut playback = Playback::new(window.handle(), &settings).unwrap();
         let (web, _web_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut wallpapers = crate::wallpapers::Wallpapers::new(vec![], Box::new(NoLayer), web);
-        playback.reconcile(true, false).unwrap();
-        assert_eq!(playback.interval, Some(50));
+        playback.reconcile(true, false, true).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Soon));
         playback.defer(&mut wallpapers).unwrap();
-        assert_eq!(playback.interval, None);
+        assert_eq!(playback.timer, None);
         assert_eq!(playback.monitor.state.deferrals, 1);
-        playback.reconcile(true, false).unwrap();
-        assert_eq!(playback.interval, None, "reconcile must not restart it");
+        playback.reconcile(true, false, true).unwrap();
+        assert_eq!(playback.timer, None, "reconcile must not restart it");
         assert_eq!(ticks(Duration::from_millis(300)), 0, "deferred core ticked");
         playback.end_deferral().unwrap();
         assert_eq!(playback.monitor.state.deferrals, 0);
-        assert_eq!(playback.interval, Some(50));
-        playback.reconcile(false, false).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Soon));
+        playback.reconcile(false, false, true).unwrap();
         playback.defer(&mut wallpapers).unwrap();
         playback.end_deferral().unwrap();
-        assert_eq!(playback.interval, None, "an idle core stays idle");
+        assert_eq!(playback.timer, None, "an idle core stays idle");
     }
 
     #[test]
@@ -305,15 +377,15 @@ mod tests {
                 web,
             )),
         };
-        playback.reconcile(true, false).unwrap();
-        assert_eq!(playback.interval, Some(50));
+        playback.reconcile(true, false, true).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Soon));
 
         // The body sees the deferral open, and an error leaves it closed.
         let failure = playback.deferred(
             &mut host,
             |host| host.wallpapers.as_mut(),
             |playback, _| {
-                assert_eq!(playback.interval, None, "deferred while the body runs");
+                assert_eq!(playback.timer, None, "deferred while the body runs");
                 assert_eq!(playback.monitor.state.deferrals, 1);
                 Err::<(), _>(anyhow::anyhow!("display layout failed"))
             },
@@ -321,7 +393,7 @@ mod tests {
         assert_eq!(failure.unwrap_err().to_string(), "display layout failed");
         assert_eq!(playback.monitor.state.deferrals, 0);
         assert!(!playback.deferrer.is_open());
-        assert_eq!(playback.interval, Some(50), "evaluation came back");
+        assert_eq!(playback.timer, Some(Timer::Soon), "evaluation came back");
         assert!(
             ticks(Duration::from_millis(300)) > 0,
             "the timer runs again"
@@ -333,7 +405,7 @@ mod tests {
             .unwrap();
         assert_eq!(value, 7);
         assert_eq!(playback.monitor.state.deferrals, 0);
-        assert_eq!(playback.interval, Some(50));
+        assert_eq!(playback.timer, Some(Timer::Soon));
 
         // Without wallpapers nothing is deferred and the timer is untouched.
         host.wallpapers = None;
@@ -342,13 +414,13 @@ mod tests {
                 &mut host,
                 |host| host.wallpapers.as_mut(),
                 |playback, _| {
-                    assert_eq!(playback.interval, Some(50));
+                    assert_eq!(playback.timer, Some(Timer::Soon));
                     assert_eq!(playback.monitor.state.deferrals, 0);
                     Ok(())
                 },
             )
             .unwrap();
-        assert_eq!(playback.interval, Some(50));
+        assert_eq!(playback.timer, Some(Timer::Soon));
     }
 
     struct NoLayer;
@@ -477,35 +549,87 @@ mod tests {
         count
     }
 
+    fn no_wallpapers() -> crate::wallpapers::Wallpapers {
+        let (web, _) = tokio::sync::mpsc::unbounded_channel();
+        crate::wallpapers::Wallpapers::new(vec![], Box::new(NoLayer), web)
+    }
+
     #[test]
     // PAUSE-01: the period comes from ProcessTimerInterval; no timer while idle or stopped.
     fn timer_period_follows_the_settings_and_only_runs_while_needed() {
         let window = MessageWindow::create(false).unwrap();
+        // Fullscreen games are not reported by Windows, so this rule looks all the time.
         let mut settings = SettingsModel {
             process_timer_interval: 50,
+            process_monitor_algorithm: lively_models::ProcessMonitorAlgorithm::gamemode,
             ..Default::default()
         };
+        let mut wallpapers = no_wallpapers();
         let mut playback = Playback::new(window.handle(), &settings).unwrap();
         assert_eq!(SettingsModel::default().process_timer_interval, 500);
-        playback.reconcile(false, false).unwrap();
-        assert_eq!(playback.interval, None);
+        playback.reconcile(false, false, true).unwrap();
+        assert_eq!(playback.timer, None);
         assert_eq!(ticks(Duration::from_millis(300)), 0, "idle core ticked");
-        playback.reconcile(true, false).unwrap();
-        assert_eq!(playback.interval, Some(50));
+        playback.reconcile(true, false, true).unwrap();
+        playback.tick(&settings, &mut wallpapers).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Always));
         let fast = ticks(Duration::from_millis(1000));
         assert!((10..=21).contains(&fast), "{fast} ticks at 50 ms");
         settings.process_timer_interval = 250;
-        playback.reconcile(true, false).unwrap();
-        assert_eq!(playback.interval, Some(50));
+        playback.reconcile(true, false, true).unwrap();
+        assert_eq!(
+            playback.period, 50,
+            "the setting is read once, at the start"
+        );
         drop(playback);
         let mut playback = Playback::new(window.handle(), &settings).unwrap();
-        playback.reconcile(true, false).unwrap();
-        assert_eq!(playback.interval, Some(250));
+        playback.reconcile(true, false, true).unwrap();
+        playback.tick(&settings, &mut wallpapers).unwrap();
         let slow = ticks(Duration::from_millis(1000));
         assert!((2..=5).contains(&slow), "{slow} ticks at 250 ms");
-        playback.reconcile(false, false).unwrap();
+        playback.reconcile(false, false, true).unwrap();
         assert_eq!(ticks(Duration::from_millis(400)), 0, "stopped core ticked");
-        playback.reconcile(true, true).unwrap();
+        playback.reconcile(true, true, true).unwrap();
         assert!(playback.monitor.state.manual_pause);
+    }
+
+    #[test]
+    // PAUSE-01: the rules that follow windows are looked at once after something happened and
+    // then not again until the next thing happens, however often it does.
+    fn the_rules_rest_until_something_happens() {
+        let window = MessageWindow::create(false).unwrap();
+        let settings = SettingsModel {
+            process_timer_interval: 200,
+            process_monitor_algorithm: lively_models::ProcessMonitorAlgorithm::foreground,
+            ..Default::default()
+        };
+        let mut wallpapers = no_wallpapers();
+        let mut playback = Playback::new(window.handle(), &settings).unwrap();
+        playback.reconcile(true, false, true).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Soon));
+        assert_eq!(ticks(Duration::from_millis(300)), 1);
+        playback.tick(&settings, &mut wallpapers).unwrap();
+        playback.reconcile(true, false, false).unwrap();
+        assert_eq!(playback.timer, Some(Timer::Quiet));
+        assert!(playback.watch.is_some());
+        assert_eq!(ticks(Duration::from_millis(700)), 0, "nothing happened");
+        // Many events within one period lead to one look, and not before the period is over.
+        for _ in 0..50 {
+            playback.reconcile(true, false, true).unwrap();
+        }
+        assert_eq!(playback.timer, Some(Timer::Soon));
+        assert!(playback.watch.is_none(), "nothing more to listen for");
+        let began = Instant::now();
+        while ticks(Duration::from_millis(5)) == 0 {
+            assert!(began.elapsed() < Duration::from_secs(2), "no look");
+        }
+        assert!(
+            began.elapsed() < Duration::from_millis(150),
+            "after a rest it is quick"
+        );
+        playback.tick(&settings, &mut wallpapers).unwrap();
+        playback.reconcile(true, false, true).unwrap();
+        assert_eq!(ticks(Duration::from_millis(120)), 0, "never more often");
+        assert!(ticks(Duration::from_millis(250)) >= 1);
     }
 }

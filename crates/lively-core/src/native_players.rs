@@ -3,7 +3,13 @@
 //!
 //! Every actor ends with exactly one `{"id","closed":true}` once its process tree is gone. A
 //! `fault` field says that closing did not go cleanly; `gave_up` says nobody asked for the end.
-use crate::{child::Windowless, mpv_download, player_host::Job, session_end};
+use crate::{
+    child::Windowless,
+    mpv_download,
+    player_host::{Job, core_for_players},
+    session_end,
+};
+use lively_common::platform::orphan;
 use lively_models::{IpcMessage, LivelyCloseCmd};
 use lively_player_media::mpv::{MpvEvent, MpvOptions, MpvPlayer, PlaybackPosType};
 use lively_sysinfo::mixer::ProgramVolume;
@@ -438,8 +444,9 @@ struct Registration {
 }
 
 impl Registration {
-    fn new(id: &str, pid: u32, emit: &Emit) -> Self {
-        (emit)(json!({"id":id,"player_started":pid}));
+    /// `cleans_up`: the player follows the core itself, so nothing else has to.
+    fn new(id: &str, pid: u32, cleans_up: bool, emit: &Emit) -> Self {
+        (emit)(json!({"id":id,"player_started":pid,"cleans_up":cleans_up}));
         Self {
             id: id.into(),
             pid,
@@ -511,6 +518,9 @@ fn process_command(options: &ProcessLaunch) -> tokio::process::Command {
     if options.windowless {
         command.windowless();
     }
+    if options.protocol {
+        command.env(orphan::VARIABLE, core_for_players());
+    }
     command
 }
 
@@ -530,10 +540,13 @@ async fn process(
     let job = Job::new()?;
     let mut child = process_command(options).spawn()?;
     job.assign(&child)?;
+    if options.protocol {
+        job.share(&child)?;
+    }
     let pid = child
         .id()
         .ok_or_else(|| anyhow::anyhow!("player PID missing"))?;
-    let _registration = Registration::new(id, pid, emit);
+    let _registration = Registration::new(id, pid, options.protocol, emit);
     let mut input = child.stdin.take();
     let mut output = child
         .stdout
@@ -905,7 +918,7 @@ async fn mpv(
     )?);
     let job = Job::new()?;
     job.assign_pinned_pid(player.pid())?;
-    let _registration = Registration::new(id, player.pid(), emit);
+    let _registration = Registration::new(id, player.pid(), false, emit);
     let waiting = player.clone();
     let ready = blocking(move || Ok(waiting.wait_ready()?));
     tokio::pin!(ready);

@@ -29,6 +29,7 @@ use ::windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIO
 use ::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use ::windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use ::windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 use ::windows::core::{Error, Interface, Result};
 use colour::{BT709, Colour};
 use filter::{Detail, Output};
@@ -721,5 +722,10 @@ pub fn run(options: NativeArgs) -> ! {
         }
     }
     // Before the window and the video are taken apart, which can wait for the driver as well.
+    // SAFETY: the window of this thread.
+    unsafe {
+        let _ = ShowWindow(host.hwnd(), SW_HIDE);
+    }
+    lively_common::platform::orphan::finish();
     leave(code)
 }

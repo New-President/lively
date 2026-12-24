@@ -53,7 +53,18 @@ function Send-SignIn {
 $tool = 'C:\Program Files\VMware\VMware Tools\rpctool.exe'
 $powershell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 function Start-GuestScript {
-    $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-noWait', '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1'
+    # Around a reboot Explorer can be listed while the user is not signed in yet; vmrun then starts nothing.
+    $signedIn = [DateTime]::UtcNow.AddMinutes(3)
+    while ($true) {
+        try {
+            $null = Invoke-Vmrun runProgramInGuest, $Vmx, '-noWait', '-activeWindow', '-interactive', $powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\in\run.ps1'
+            return
+        } catch {
+            if ("$_" -notmatch 'must be logged in interactively' -or [DateTime]::UtcNow -gt $signedIn) { throw }
+            Write-Host 'The guest user is not signed in yet'
+            Start-Sleep -Seconds 5
+        }
+    }
 }
 function Wait-GuestDesktop {
     param([string]$Failure)
@@ -130,7 +141,7 @@ try {
                     Wait-GuestDesktop 'The guest did not return to its desktop after reboot'
                     $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.request, '-'
                     Start-GuestScript
-                    $answered = $request
+                    $answered = '-'
                     continue guestRequests
                 }
                 'picture' { $null = Invoke-Vmrun captureScreen, $Vmx, (Join-Path $OutputDirectory "$detail.png") -AllowFailure }

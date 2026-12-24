@@ -9,7 +9,7 @@ To build, test or contribute, see [RUST_BUILD.md](RUST_BUILD.md).
 | Process | Crate | Lifetime |
 |---|---|---|
 | `Lively.exe` | lively-core | always |
-| `Lively.Watchdog.exe` | lively-watchdog | always, blocked on a pipe read |
+| `Lively.Watchdog.exe` | lively-watchdog | only while mpv, VLC or a program is the wallpaper, blocked on a pipe read |
 | `Lively.Player.Web.exe` | lively-player-web | only while a web wallpaper is set; one process hosts all of them |
 | `Lively.Player.Media.exe` | lively-player-media | only for videos, GIFs and pictures; one process for each |
 | `mpv.exe` | third party, GPL, downloaded | only for wallpapers that need it, controlled over its JSON pipe |
@@ -95,7 +95,9 @@ The main thread owns all state and the Win32 message loop. One other thread runs
 Tokio for the pipe server, the players and the watchdog.
 
 - Players run in jobs that end them with the core. The watchdog does not, because
-  it must outlive a crash.
+  it must outlive a crash. Lively's own players share their job: when the core dies they
+  repaint the desktop and end, and Windows ends one that hangs after three seconds
+  (`lively-common/src/platform/orphan.rs`). So they need no watchdog.
 - At session end (`WM_ENDSESSION`), the core asks for an early shutdown order (`0x300`)
   and waits up to 4 seconds for players to close before answering Windows.
 - A crashed player is restarted at most three times, with growing delays. Web
@@ -265,7 +267,8 @@ events; nothing polls.
 
 ### lively-watchdog
 
-Ends leftover players and restores the desktop after the core dies. It keeps
+Ends leftover programs of others (mpv, VLC, program wallpapers) and restores the desktop
+after the core dies. It keeps
 process handles, because a process id can be reused. It ends only a UI that this
 core started; upstream ends any process with that name. `LIVELY_WATCHDOG_ACK=1`
 makes it answer each command, for tests.
@@ -290,7 +293,9 @@ repeat them, except to give a missing reason.
 | Core, interface and players refuse DLLs that other programs load through window hooks. | Overlays of audio and graphics tools are such DLLs. That of Nahimic ended the interface now and then with a stack overflow. Programs that Lively starts are not affected. |
 | Saving a file waits up to a second while another program has it open. | A virus scanner that reads a settings file at that moment would otherwise lose the change. |
 | Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
-| A new `ProcessTimerInterval` applies at once. Upstream reads it only at start. | No restart is needed. |
+| The core looks at the pause rules when Windows reports a changed window, and at most once per `ProcessTimerInterval`. Upstream looks twice a second all the time. | Nothing wakes the core while nothing changes, and a wallpaper pauses sooner. Every ten seconds the core looks anyway. |
+| The watchdog runs only for wallpapers that are programs of others. Upstream starts it with the first wallpaper. | Lively's own players clean up after a crash themselves, which saves a process. |
+| The core listens to the mouse and the keyboard only while a wallpaper runs that reacts to them. Upstream always does. | Moving the mouse costs nothing while a video or a picture is shown. |
 | The chosen idle delay is stored in minutes. Upstream stores the position in the list. | In upstream, a choice of 10 minutes became 5. |
 | The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
 | The gallery address uses HTTPS. The server's name no longer exists (2026-12-22), so the gallery finds nothing in upstream either. | Sign-in tokens must not travel unencrypted. |

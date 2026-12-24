@@ -204,6 +204,7 @@ function Invoke-HardwareTool {
         RedirectStandardOutput = $stdout; RedirectStandardError = $stderr
     }
     $process = Start-Process @start
+    $null = $process.Handle # without this Windows PowerShell never learns the exit code
     try {
         if (-not $process.WaitForExit($Seconds * 1000)) {
             $process.Kill()
@@ -360,9 +361,8 @@ try {
     $package = Join-Path $env:TEMP ('Hardware-Package-' + [Guid]::NewGuid().ToString('N'))
     Expand-Archive -LiteralPath $archive -DestinationPath $package
     $cert = Join-Path $package 'lively-vm-hardware.cer'
-    foreach ($store in 'Root', 'TrustedPublisher') {
-        $null = Import-Certificate -FilePath $cert -CertStoreLocation "Cert:\LocalMachine\$store"
-    }
+    $null = Import-Certificate -FilePath (Join-Path $package 'lively-vm-authority.cer') -CertStoreLocation 'Cert:\LocalMachine\Root'
+    $null = Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher'
     $signer = ([Security.Cryptography.X509Certificates.X509Certificate2]::new($cert)).Thumbprint
     foreach ($name in 'simbatt', 'SimpleAudioSample') {
         foreach ($ext in 'sys', 'cat') {
@@ -479,6 +479,9 @@ try {
         if ($script:Results | Where-Object status -eq 'FAIL') {
             Get-Content -LiteralPath "$env:windir\inf\setupapi.dev.log" -Tail 200 -ErrorAction SilentlyContinue |
                 Set-Content -LiteralPath (Join-Path $OutputDirectory 'setupapi-tail.log')
+            # Kernel-PnP and the driver frameworks say here why a driver did not start.
+            Get-WinEvent -LogName System -MaxEvents 200 -ErrorAction SilentlyContinue |
+                Format-List TimeCreated, ProviderName, Id, Message | Out-File -LiteralPath (Join-Path $OutputDirectory 'system-events.log') -Width 400
         }
         Write-GuestResults
     }

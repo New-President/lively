@@ -86,7 +86,18 @@ impl Queue {
     pub fn read_stdin(&self) {
         let queue = self.clone();
         std::thread::spawn(move || {
+            let mut closing = false;
             ipc::read_messages(std::io::stdin().lock(), |input| {
+                match &input {
+                    ipc::Input::Message(message) => {
+                        closing |=
+                            matches!(**message, lively_models::IpcMessage::LivelyCloseCmd(_));
+                    }
+                    ipc::Input::Closed if !closing => {
+                        lively_common::platform::orphan::input_ended();
+                    }
+                    _ => {}
+                }
                 queue.push(Event::Input(input));
                 true
             });

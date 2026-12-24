@@ -197,22 +197,38 @@ All `scripts/run-sandbox-tests.ps1` parameters: `-PackageDirectory`, `-Installer
 
 ### Disposable VM checks
 
-The 8 remaining automated parity rows require disposable Windows 10 VMs under VMware Workstation (see [AUTOMATED_CHECKS.md](AUTOMATED_CHECKS.md)). Create a VM with a `clean` snapshot and run a guest script. `-Files` takes one string with commas between the paths:
+The scripts in `scripts/vm/` check what Windows Sandbox cannot show: Windows 10, several displays,
+locking, signing out, an MSIX package, Remote Desktop, a battery and more sound outputs. They need
+VMware Workstation and run without a person. `new-vm.ps1` creates a Windows 10 VM with a snapshot
+named `clean`, and `run-guest.ps1` returns to that snapshot, runs one script and collects its
+results. `-Files` takes one string with commas between the paths:
 
 ```powershell
-# Create a disposable Windows 10 VM with a 'clean' snapshot
 pwsh -File scripts/vm/new-vm.ps1 -Iso '<win10.iso>' -Directory '<vm-dir>'
-
-# Run clean-setup checks (INST-13, SCR2-09)
-pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-clean-setup.ps1 -Files '<out>\lively_installer.exe,<staged-dir>\Lively.scr,<dir>\sample.mp4' -OutputDirectory '<out-dir>'
-
-# Run MSIX checks (WEB-26, SCR2-08, PKG-02, PKG-03, PKG-05, PKG-08)
-pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-msix.ps1 -Files '<dir>\lively.msix,<dir>\lively-test.cer,<dir>\lively-test.pfx,<dir>\upstream.exe,<dir>\webview-offline.exe,<staged-dir>\Livelycu.exe,<staged-dir>\Lively.scr,installer\AppxManifest.xml,<dir>\sdk.zip' -OutputDirectory '<out-dir>'
+pwsh -File scripts/vm/run-guest.ps1 -Vmx '<vm-dir>\<vm>.vmx' -Script verify-desktop.ps1 -Files '<dir>\lively_installer.exe,<dir>\sandbox_rpc.exe,<dir>\sample.mp4,<dir>\Lively.scr' -OutputDirectory '<out-dir>'
 ```
+
+| Script | What it checks |
+|---|---|
+| `verify-clean-setup.ps1` | Setup and one wallpaper of each kind on Windows 10 1903 with nothing preinstalled |
+| `verify-installer.ps1` | Upgrades from the original and from an earlier rewrite, uninstalling while the app runs |
+| `verify-setup.ps1` | Setup's pages, languages and the question after uninstalling, beside the original's Setup |
+| `verify-msix.ps1` | The MSIX package: upgrade, paths, start with Windows |
+| `verify-interface.ps1` | The interface with real clicks and keys (`-Displays 3`) |
+| `verify-desktop.ps1` | Tray, player start, grid overlay, mixed scaling, screensaver |
+| `verify-win10.ps1` | Desktop layer, taskbar and input on two displays |
+| `verify-session.ps1` | Taskbar themes, locking and unlocking |
+| `verify-signout.ps1` | Signing out with a video running |
+| `verify-online.ps1` | Program volume, Shadertoy, YouTube and media keys (`-Displays 1`, needs internet) |
+| `verify-remote.ps1` | A real Remote Desktop connection; build its client from `scripts/vm/rdp-client/` |
+| `verify-hardware.ps1` | A virtual battery and virtual sound outputs; build the drivers with `new-virtual-hardware.ps1` |
+
+The head of each script names its input files. With Microsoft's offline WebView2 installer among
+them as `webview-offline.exe`, Setup downloads nothing.
 
 Optional `scripts/vm/run-guest.ps1` parameters: `-Only`, `-Snapshot` (default `clean`), `-KeepRunning`, `-Reuse`, `-Displays` (default `0`), `-Minutes` (default `45`), and `-VMware`. Optional `scripts/vm/new-vm.ps1` parameters: `-MemoryMB` (default `4096`) and `-VMware`.
 
-For the 49 manual checks, see [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
+What only a person can judge is in [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Benchmarks
 

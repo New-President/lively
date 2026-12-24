@@ -1,6 +1,8 @@
 //! One asynchronous stdin/stdout actor for the shared web player. Run on the IPC runtime.
 use crate::{child::Windowless, session_end};
+use lively_common::platform::orphan;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -13,6 +15,13 @@ use tokio::{
     time::Instant,
 };
 use windows::Win32::{Foundation::*, System::JobObjects::*};
+
+/// Whether the wallpapers of this core are on the desktop, which its players repaint if the core
+/// dies.
+pub static ON_DESKTOP: AtomicBool = AtomicBool::new(false);
+pub(crate) fn core_for_players() -> String {
+    orphan::value(ON_DESKTOP.load(Ordering::Relaxed))
+}
 
 pub(crate) struct Job(HANDLE);
 impl Job {
@@ -42,6 +51,29 @@ impl Job {
                         .ok_or_else(|| anyhow::anyhow!("player process handle missing"))?
                         as *mut _,
                 ),
+            )?;
+        }
+        Ok(())
+    }
+    /// Let one of our own players live on for a moment if the core dies, so that it can repaint
+    /// the desktop; see `lively_common::platform::orphan`. Without this the job ends it at once.
+    /// What the player leaves behind still ends with it.
+    pub(crate) fn share(&self, child: &Child) -> anyhow::Result<()> {
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let player = child
+            .raw_handle()
+            .ok_or_else(|| anyhow::anyhow!("player process handle missing"))?;
+        let mut shared = HANDLE::default();
+        // SAFETY: both handles are live. The copy belongs to the player and closes when it ends.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.0,
+                HANDLE(player as *mut _),
+                &mut shared,
+                4, // JOB_OBJECT_QUERY: any access keeps the job
+                false,
+                DUPLICATE_HANDLE_OPTIONS(0),
             )?;
         }
         Ok(())
@@ -151,8 +183,9 @@ impl Job {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        // SAFETY: this guard owns the job; close kills its complete process tree.
+        // SAFETY: this guard owns the job. A player may hold it too, so closing is not enough.
         unsafe {
+            let _ = TerminateJobObject(self.0, 1);
             let _ = CloseHandle(self.0);
         }
     }
@@ -265,7 +298,9 @@ impl WebHost {
         if let Some(path) = &self.browser_log {
             command.arg("--browser-log").arg(path);
         }
-        command.windowless();
+        command
+            .windowless()
+            .env(orphan::VARIABLE, core_for_players());
         command
     }
 
@@ -282,7 +317,7 @@ impl WebHost {
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        if let Err(error) = job.assign(&child) {
+        if let Err(error) = job.assign(&child).and_then(|()| job.share(&child)) {
             let _ = child.start_kill();
             return Err(error);
         }
@@ -291,7 +326,7 @@ impl WebHost {
             .take()
             .ok_or_else(|| anyhow::anyhow!("missing player stdout"))?;
         if let Some(pid) = child.id() {
-            (self.emit)(json!({"player_started":pid}));
+            (self.emit)(json!({"player_started":pid,"cleans_up":true}));
         }
         Ok(Process {
             child,

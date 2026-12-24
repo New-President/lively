@@ -96,7 +96,11 @@ unsafe extern "system" fn procedure(
                 let taskbar = TASKBAR_CREATED.load(Ordering::Relaxed);
                 if matches!(
                     message,
-                    WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_WTSSESSION_CHANGE
+                    WM_DISPLAYCHANGE
+                        | WM_SETTINGCHANGE
+                        | WM_DPICHANGED
+                        | WM_WTSSESSION_CHANGE
+                        | WM_POWERBROADCAST
                 ) || (taskbar != 0 && message == taskbar)
                 {
                     let _ = PostMessageW(
