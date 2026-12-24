@@ -108,6 +108,7 @@ impl Video {
             counts: counts.clone(),
             look,
             card: None,
+            coming: None,
             reader: None,
             hardware: source.hardware,
             subtitles_by_mpv: source.subtitles_by_mpv,
@@ -212,6 +213,8 @@ struct Player {
     look: Look,
     /// Missing while the video rests, as is the reader.
     card: Option<Card>,
+    /// The device without a graphics card, then the card, whose driver can need tenths of a second.
+    coming: Option<Receiver<Result<ID3D11Device>>>,
     reader: Option<Reader>,
     /// The graphics card may decode.
     hardware: bool,
@@ -236,8 +239,23 @@ impl Player {
 
     /// FFmpeg reads the file, or Windows where its library is missing.
     fn open(&mut self, path: &str) -> Result<Arc<Timeline>> {
-        let card = Card::new()?;
-        let decoder = card.decoder().filter(|_| self.hardware);
+        // An address is not opened twice, so that waits for the card.
+        if path.contains("://") {
+            self.card = Some(Card::new(device(true)?)?);
+        } else {
+            let (sender, coming) = channel();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                // One after the other, because the second would keep the first waiting.
+                for video in [false, true] {
+                    let _ = sender.send(device(video));
+                    wake.set();
+                }
+            });
+            self.coming = Some(coming);
+        }
+        let decoder = self.card.as_ref().and_then(Card::decoder);
+        let decoder = decoder.filter(|_| self.hardware);
         let open = |media: Box<dyn Media>| {
             let timeline = Timeline::new(media);
             let reader = timeline.pictures()?;
@@ -254,8 +272,52 @@ impl Player {
         if self.subtitles_by_mpv && timeline.kind().subtitles {
             return Err(SUBTITLES.into());
         }
-        (self.card, self.reader) = (Some(card), Some(reader));
+        self.reader = Some(reader);
         Ok(timeline)
+    }
+
+    /// Play without the card until its driver is loaded.
+    fn begin(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
+        if let Some(coming) = &self.coming {
+            let simple = coming.recv().map_err(|_| E_ABORT)?;
+            if !self.take_card(timeline)? {
+                self.card = Some(Card::new(simple?)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the card has come, which everything goes through from now on.
+    fn take_card(&mut self, timeline: &Timeline) -> Result<bool> {
+        let Some(device) = self
+            .coming
+            .as_ref()
+            .and_then(|coming| coming.try_recv().ok())
+        else {
+            return Ok(false);
+        };
+        self.coming = None;
+        let card = Card::new(device?)?;
+        timeline.device(card.decoder().filter(|_| self.hardware))?;
+        (self.card, self.reader) = (Some(card), Some(timeline.pictures()?));
+        Ok(true)
+    }
+
+    /// Go on where the clock is, which does not stop for this.
+    fn catch_up(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
+        let now = self.clock.get().now();
+        let place = now - self.base;
+        if place > SECOND
+            && let Some(reader) = &mut self.reader
+        {
+            reader.seek(place + timeline.origin())?;
+        }
+        loop {
+            let picture = self.decode(timeline)?;
+            if picture.start + picture.duration > now {
+                return self.show(timeline, &picture);
+            }
+        }
     }
 
     fn run(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
@@ -265,6 +327,7 @@ impl Player {
         if matches!(next_place, Next::Close) {
             return Ok(());
         }
+        self.begin(timeline)?;
         self.go(timeline, 0)?;
         if let Next::Seek(target) = next_place {
             self.go(timeline, target)?;
@@ -278,6 +341,10 @@ impl Player {
                     continue;
                 }
                 Next::Nothing => {}
+            }
+            if self.take_card(timeline)? {
+                next = None;
+                self.catch_up(timeline)?;
             }
             let clock = self.clock.get();
             if clock.stands() {
@@ -396,7 +463,7 @@ impl Player {
     fn go(&mut self, timeline: &Arc<Timeline>, target: i64) -> Result<()> {
         let first = self.shown.lock().unwrap().is_none();
         if self.card.is_none() {
-            let card = Card::new()?;
+            let card = Card::new(device(true)?)?;
             timeline.device(card.decoder().filter(|_| self.hardware))?;
             self.card = Some(card);
             self.still.lock().unwrap().take();
@@ -477,8 +544,7 @@ impl Player {
 }
 
 impl Card {
-    fn new() -> Result<Self> {
-        let device = device(true)?;
+    fn new(device: ID3D11Device) -> Result<Self> {
         Ok(Self {
             // SAFETY: a live device.
             context: unsafe { device.GetImmediateContext()? },
