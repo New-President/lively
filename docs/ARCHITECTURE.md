@@ -197,8 +197,9 @@ Lively's own player (`src/native/`):
   and the size (`scale.rs` tells it which points to read), colours, HDR, `deband` and `sharpen`.
   The desktop compositor can scale and convert as well, but needs about twice the processor and
   graphics card for it. A test keeps the compiled shader up to date.
-- **Start:** a graphics driver can need 0.3 seconds to load. Until then the video plays on the
-  processor and through Windows' software renderer, and changes over while it plays.
+- **Start:** a graphics driver can need 0.3 seconds to load. `preview.rs` calculates
+  the first picture without it, as the shader would draw it. That picture stands until the card is
+  ready, and then the video starts. HDR, `deband`, `sharpen` and quarter turns wait for the card.
 - **Sound:** a thread and an audio stream exist only while sound can be heard. Windows gets two
   seconds in advance, so the thread wakes about once a second.
 - **Pause:** nothing runs. After ten seconds the player gives back the graphics card and the

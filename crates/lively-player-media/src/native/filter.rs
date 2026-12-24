@@ -109,7 +109,7 @@ struct Settings {
 }
 
 /// Rows give encoded red, green and blue from what the textures hold and one.
-fn colours(stream: &Stream, colour: &Colour) -> [[f64; 4]; 3] {
+pub fn colours(stream: &Stream, colour: &Colour) -> [[f64; 4]; 3] {
     let matrix = colour.matrix(stream.luma);
     if stream.format == Format::Bgra {
         return matrix;

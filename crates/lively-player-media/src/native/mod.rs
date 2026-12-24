@@ -9,6 +9,7 @@ mod foreign;
 mod gif;
 mod hdr;
 mod media;
+mod preview;
 mod scale;
 mod sound;
 mod stretch;
@@ -69,7 +70,15 @@ fn device(video: bool) -> Result<ID3D11Device> {
         ),
         // Some cards draw but cannot decode, as those of virtual machines.
         (D3D_DRIVER_TYPE_HARDWARE, quiet),
-        (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0)),
+        // Its helpers draw a video fast where no card does it, but stay as long as the player.
+        (
+            D3D_DRIVER_TYPE_WARP,
+            if video {
+                D3D11_CREATE_DEVICE_FLAG(0)
+            } else {
+                quiet
+            },
+        ),
     ];
     // What the shader for the pictures needs. VMware's card in Windows 10 has only 9.3.
     let levels = [
@@ -251,7 +260,10 @@ impl<'a> Player<'a> {
             *sound = None;
         } else if let Some(sound) = sound {
             sound.volume(volume);
-        } else if let Some(shown) = video.shown().filter(|_| !self.paused) {
+        } else if let Some(shown) = video.shown()
+            && !self.paused
+            && video.clock.get().started
+        {
             let clock = video.clock.clone();
             *sound = Some(Sound::new(shown.timeline, clock, volume, self.sound_delay)?);
         }
@@ -566,6 +578,10 @@ impl<'a> Player<'a> {
                 self.next_frame()
             }
             Event::Video(event) => match event {
+                VideoEvent::First => {
+                    self.shown = true;
+                    self.show_still()
+                }
                 VideoEvent::Started => {
                     self.shown = true;
                     self.show()?;
@@ -576,15 +592,10 @@ impl<'a> Player<'a> {
                 VideoEvent::Sought => self.restart_sound(),
                 VideoEvent::Round => self.check_screen(),
                 VideoEvent::Rests => {
-                    let Content::Video { video, sound } = &mut self.content else {
-                        return Ok(());
-                    };
-                    *sound = None;
-                    if let Some(picture) = video.still() {
-                        let surface = self.surface.as_mut().ok_or(E_POINTER)?;
-                        surface.draw_with(&device(false)?)?;
-                        surface.draw(&picture, None)?;
+                    if let Content::Video { sound, .. } = &mut self.content {
+                        *sound = None;
                     }
+                    self.show_still()?;
                     window::give_back_memory();
                     Ok(())
                 }
@@ -592,6 +603,19 @@ impl<'a> Player<'a> {
             },
             _ => Ok(()),
         }
+    }
+
+    /// Give the compositor the picture of a video that needs no graphics card now.
+    fn show_still(&mut self) -> Result<()> {
+        let Content::Video { video, .. } = &self.content else {
+            return Ok(());
+        };
+        if let Some((picture, device)) = video.still() {
+            let surface = self.surface.as_mut().ok_or(E_POINTER)?;
+            surface.draw_with(&device)?;
+            surface.draw(&picture, None)?;
+        }
+        Ok(())
     }
 
     /// Give the compositor what the video is drawn into.

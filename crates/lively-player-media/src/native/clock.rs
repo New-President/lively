@@ -4,12 +4,14 @@ use super::media::SECOND;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice2;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
 };
-use windows::core::{PCWSTR, Result};
+use windows::core::{Interface, PCWSTR, Result};
 
 /// Now, in 100 ns as Windows' sound streams report it.
 fn now() -> i64 {
@@ -29,7 +31,7 @@ pub struct Clock {
     /// When it was `time`, or nothing while it stands.
     since: Option<i64>,
     /// The first picture has been shown, so the clock may run.
-    started: bool,
+    pub started: bool,
     paused: bool,
     pub speed: f64,
 }
@@ -129,6 +131,12 @@ impl Handle {
         unsafe {
             let _ = SetEvent(self.0);
         }
+    }
+
+    /// Set it when a graphics card has done all it has been told until now.
+    pub fn set_by(&self, device: &ID3D11Device) -> Result<()> {
+        // SAFETY: a live event, which the system keeps for itself as long as it needs it.
+        unsafe { device.cast::<IDXGIDevice2>()?.EnqueueSetEvent(self.0) }
     }
 
     /// Precise to half a millisecond, without making the whole computer tick faster.

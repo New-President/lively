@@ -27,7 +27,9 @@ const CLASS: PCWSTR = w!("LivelyPlayerMedia");
 /// What the thread of a video tells.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VideoEvent {
-    /// The first picture is there.
+    /// The first picture is there, but stands until the graphics card is ready.
+    First,
+    /// The first picture is there, and the others follow.
     Started,
     /// The picture of the new place is there.
     Sought,

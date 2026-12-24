@@ -1235,3 +1235,18 @@ fn given_files_close_at_any_time() {
         );
     }
 }
+
+/// The first picture is calculated, and the video takes its place when the graphics card is ready.
+#[test]
+fn nothing_is_dark_between_the_first_picture_and_the_video() {
+    let media = Media::new();
+    let path = media.video(60, Pattern::Ring);
+    for graphics in ["", "software"] {
+        let graphics = [("LIVELY_PLAYER_GRAPHICS", graphics)];
+        let player = Player::spawn_with(&path, &["--stretch", "3"], &graphics);
+        player.until(320, 180, |p| p[0] > 24);
+        let seen = player.changes(Duration::from_millis(1500));
+        assert!(seen.iter().all(|(_, level)| *level > 24), "{seen:?}");
+        player.close();
+    }
+}

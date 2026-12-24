@@ -7,7 +7,8 @@ use super::colour::Colour;
 use super::device;
 use super::filter::{Detail, Filter, Output, describe, read};
 use super::foreign::Foreign;
-use super::media::{Media, Picture, Pictures, SECOND, Stream, Timeline};
+use super::media::{Media, Picture, Pictures, Pixels, SECOND, Stream, Timeline};
+use super::preview::{self, Decoded};
 use super::view::{Placed, View};
 use super::windows::Native;
 use crate::picture::Bitmap;
@@ -26,6 +27,8 @@ use windows::core::{HRESULT, Interface, Result};
 const LOST: i64 = SECOND / 2;
 /// After a pause of this length the graphics card and everything on it are given back.
 const REST: Duration = Duration::from_secs(10);
+/// No card needs this long for a picture, but nothing may wait for ever.
+const DRAWN: Duration = Duration::from_secs(1);
 /// The video has subtitles, which are left to mpv.
 pub const SUBTITLES: HRESULT = HRESULT(0xA004_0001_u32 as i32);
 
@@ -75,7 +78,7 @@ pub struct Video {
     wake: Arc<Handle>,
     pub clock: SharedClock,
     shown: Arc<Mutex<Option<Shown>>>,
-    still: Arc<Mutex<Option<Bitmap>>>,
+    still: Still,
     counts: Arc<[AtomicU32; 2]>,
 }
 
@@ -110,6 +113,7 @@ impl Video {
             card: None,
             coming: None,
             reader: None,
+            first: None,
             hardware: source.hardware,
             subtitles_by_mpv: source.subtitles_by_mpv,
             base: 0,
@@ -146,8 +150,8 @@ impl Video {
         self.shown.lock().unwrap().clone()
     }
 
-    /// The picture to show while the video rests.
-    pub fn still(&self) -> Option<Bitmap> {
+    /// The picture to show without the graphics card, and what brings it to the compositor.
+    pub fn still(&self) -> Option<(Bitmap, ID3D11Device)> {
         self.still.lock().unwrap().take()
     }
 
@@ -200,6 +204,7 @@ struct Card {
 }
 
 type Reader = Box<dyn Pictures>;
+type Still = Arc<Mutex<Option<(Bitmap, ID3D11Device)>>>;
 
 struct Player {
     queue: Queue,
@@ -208,7 +213,7 @@ struct Player {
     timer: Handle,
     clock: SharedClock,
     shown: Arc<Mutex<Option<Shown>>>,
-    still: Arc<Mutex<Option<Bitmap>>>,
+    still: Still,
     counts: Arc<[AtomicU32; 2]>,
     look: Look,
     /// Missing while the video rests, as is the reader.
@@ -216,6 +221,8 @@ struct Player {
     /// The device without a graphics card, then the card, whose driver can need tenths of a second.
     coming: Option<Receiver<Result<ID3D11Device>>>,
     reader: Option<Reader>,
+    /// The bytes and rows of the first picture in the memory of the reader, until the card is here.
+    first: Option<(usize, usize)>,
     /// The graphics card may decode.
     hardware: bool,
     subtitles_by_mpv: bool,
@@ -276,15 +283,49 @@ impl Player {
         Ok(timeline)
     }
 
-    /// Play without the card until its driver is loaded.
-    fn begin(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
-        if let Some(coming) = &self.coming {
-            let simple = coming.recv().map_err(|_| E_ABORT)?;
-            if !self.take_card(timeline)? {
-                self.card = Some(Card::new(simple?)?);
+    /// Show the first picture without the card, and let it stand until the card has come.
+    /// Returns where to go on then.
+    fn preview(&mut self, timeline: &Arc<Timeline>, mut target: i64) -> Result<Next> {
+        let coming = self.coming.as_ref().ok_or(E_POINTER)?;
+        let simple = coming.recv().map_err(|_| E_ABORT)?;
+        if self.take_card(timeline)? {
+            return Ok(Next::Seek(target));
+        }
+        // What goes wrong here goes wrong with the card as well, or does not matter.
+        if let (Ok(device), Ok(picture)) = (simple, self.decode(timeline))
+            && let Pixels::Memory { stride, rows } = picture.pixels
+        {
+            self.first = Some((stride, rows));
+            let window = (self.look.window.0.max(1), self.look.window.1.max(1));
+            let stream = timeline.kind();
+            let placed = self.look.view.place(stream.size, stream.shape(), window);
+            if let Some(picture) = placed.and_then(|at| self.calculate(stream, &at, window)) {
+                *self.still.lock().unwrap() = Some((picture, device));
+                self.queue.push(Event::Video(VideoEvent::First));
             }
         }
-        Ok(())
+        while !self.take_card(timeline)? {
+            wait(&[&self.wake], None);
+            match self.listen(timeline)? {
+                Next::Close => return Ok(Next::Close),
+                Next::Seek(place) => target = place,
+                Next::Nothing => {}
+            }
+        }
+        self.first = None;
+        Ok(Next::Seek(target))
+    }
+
+    fn calculate(&self, stream: &Stream, placed: &Placed, window: (i32, i32)) -> Option<Bitmap> {
+        let (stride, rows) = self.first?;
+        let memory = self.reader.as_ref()?.memory();
+        let decoded = Decoded {
+            memory,
+            stride,
+            rows,
+        };
+        let look = (&self.look.colour, &self.look.detail);
+        preview::calculate(stream, decoded, look, placed, window)
     }
 
     /// Whether the card has come, which everything goes through from now on.
@@ -303,33 +344,22 @@ impl Player {
         Ok(true)
     }
 
-    /// Go on where the clock is, which does not stop for this.
-    fn catch_up(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
-        let now = self.clock.get().now();
-        let place = now - self.base;
-        if place > SECOND
-            && let Some(reader) = &mut self.reader
-        {
-            reader.seek(place + timeline.origin())?;
-        }
-        loop {
-            let picture = self.decode(timeline)?;
-            if picture.start + picture.duration > now {
-                return self.show(timeline, &picture);
-            }
-        }
-    }
-
     fn run(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
         let mut next: Option<Picture> = None;
         // What was set while the file was opened belongs to the first picture as well.
-        let next_place = self.listen(timeline)?;
-        if matches!(next_place, Next::Close) {
-            return Ok(());
+        let mut target = match self.listen(timeline)? {
+            Next::Close => return Ok(()),
+            Next::Seek(target) => target,
+            Next::Nothing => 0,
+        };
+        if self.coming.is_some() {
+            match self.preview(timeline, target)? {
+                Next::Seek(place) => target = place,
+                _ => return Ok(()),
+            }
         }
-        self.begin(timeline)?;
         self.go(timeline, 0)?;
-        if let Next::Seek(target) = next_place {
+        if target != 0 {
             self.go(timeline, target)?;
         }
         loop {
@@ -341,10 +371,6 @@ impl Player {
                     continue;
                 }
                 Next::Nothing => {}
-            }
-            if self.take_card(timeline)? {
-                next = None;
-                self.catch_up(timeline)?;
             }
             let clock = self.clock.get();
             if clock.stands() {
@@ -397,6 +423,13 @@ impl Player {
                 if self.shown.lock().unwrap().is_none() {
                     continue;
                 }
+            }
+            if let Command::Screenshot(reply) = &command
+                && let stream = timeline.kind()
+                && let Some(picture) = self.calculate(stream, &Placed::WHOLE, stream.size)
+            {
+                let _ = reply.send(Ok(picture));
+                continue;
             }
             let holds = self.card.as_ref().is_some_and(Card::holds);
             if !holds && matches!(command, Command::Look(_) | Command::Screenshot(_)) {
@@ -461,7 +494,7 @@ impl Player {
 
     /// Show the picture at a position of the file and let the clock go on from there.
     fn go(&mut self, timeline: &Arc<Timeline>, target: i64) -> Result<()> {
-        let first = self.shown.lock().unwrap().is_none();
+        let first = !self.clock.get().started;
         if self.card.is_none() {
             let card = Card::new(device(true)?)?;
             timeline.device(card.decoder().filter(|_| self.hardware))?;
@@ -501,7 +534,7 @@ impl Player {
         // A copy would lose the brightness only a screen in HDR mode shows.
         if self.look.output == Output::Normal {
             let picture = self.card()?.still()?;
-            *self.still.lock().unwrap() = Some(picture);
+            *self.still.lock().unwrap() = Some((picture, device(false)?));
             if let Some(shown) = self.shown.lock().unwrap().as_mut() {
                 shown.chain = None;
             }
@@ -526,8 +559,13 @@ impl Player {
 
     /// Tell the window's thread of a new swap chain.
     fn tell(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
-        let chain = self.card()?.chain.as_mut().ok_or(E_POINTER)?;
+        let card = self.card()?;
+        let chain = card.chain.as_mut().ok_or(E_POINTER)?;
         if !std::mem::replace(&mut chain.known, true) {
+            // The window would be black until the picture is drawn.
+            let drawn = Handle::event()?;
+            drawn.set_by(&card.device)?;
+            wait(&[&drawn], Some(DRAWN));
             let chain = Some(chain.chain.clone());
             let timeline = timeline.clone();
             let old = self
