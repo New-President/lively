@@ -190,14 +190,18 @@ impl Player {
     }
 }
 
-/// Process tree below `root`, with command lines. Windows PowerShell is always present.
+/// Process tree below `root`, with command lines. Windows PowerShell is always present. A process
+/// older than `root` is a stranger: its own parent is gone and `root` has got that number.
 fn descendants(root: u32) -> Vec<(u32, String)> {
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress")
+        .arg("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,@{n='Created';e={if($_.CreationDate){$_.CreationDate.ToFileTimeUtc()}else{0}}} | ConvertTo-Json -Compress")
         .output()
         .unwrap();
-    let all: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let mut all: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let created = |process: &Value| process["Created"].as_u64().unwrap();
+    let since = created(all.iter().find(|p| p["ProcessId"] == root).unwrap());
+    all.retain(|process| created(process) >= since);
     let mut owned = vec![root];
     let mut index = 0;
     while index < owned.len() {
@@ -1635,6 +1639,7 @@ fn closing_input_leaves_no_process() {
     player.create("b", &page, json!({"wallpaper_user_data":profile}));
     let children = player.descendants();
     assert!(!children.is_empty());
+    let listed = std::time::SystemTime::now();
     drop(player.input.take());
     // Real parallel runs delivered browser exits at 25.797 and 33.238 seconds.
     // The old 30-second deadline killed a correctly closing host. Allow teardown to
@@ -1676,10 +1681,9 @@ fn closing_input_leaves_no_process() {
             .collect::<Vec<_>>()
     );
     loop {
-        // SAFETY: opening with no access only tests whether the process still runs.
         let alive: Vec<_> = children
             .iter()
-            .filter(|(pid, _)| unsafe { running(*pid) })
+            .filter(|(pid, _)| running(*pid, listed))
             .collect();
         if alive.is_empty() {
             break;
@@ -1688,21 +1692,33 @@ fn closing_input_leaves_no_process() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
-/// # Safety
-/// Safe for any number; a reused process id could only report a false survivor.
-unsafe fn running(pid: u32) -> bool {
-    windows::core::link!("kernel32.dll" "system" fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize);
-    windows::core::link!("kernel32.dll" "system" fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32);
-    windows::core::link!("kernel32.dll" "system" fn CloseHandle(handle: isize) -> i32);
-    // SAFETY: the handle is used only here and closed again; SYNCHRONIZE access.
+/// Whether the process that had this number at the time `listed` still runs. Windows soon gives
+/// the number of an ended process to another one.
+fn running(pid: u32, listed: std::time::SystemTime) -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::{FILETIME, HANDLE, WAIT_TIMEOUT},
+        System::Threading::*,
+    };
+    let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+    // SAFETY: only queries; the handle is owned below and the times are writable.
     unsafe {
-        let handle = OpenProcess(0x0010_0000, 0, pid);
-        if handle == 0 {
+        let Ok(process) = OpenProcess(access, false, pid) else {
             return false;
-        }
-        let waiting = WaitForSingleObject(handle, 0) == 258;
-        CloseHandle(handle);
-        waiting
+        };
+        let process = OwnedHandle::from_raw_handle(process.0);
+        let handle = HANDLE(process.as_raw_handle());
+        let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+        let [exited, kernel, user] = &mut other;
+        GetProcessTimes(handle, &mut created, exited, kernel, user).unwrap();
+        let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        let listed = listed
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            / 100
+            + 116_444_736_000_000_000;
+        u128::from(created) <= listed && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
     }
 }
 
