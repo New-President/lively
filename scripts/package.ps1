@@ -67,7 +67,7 @@ if ($Plan) {
 }
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
-$required = @($files.Source) + @((Join-Path $repo 'LICENSE'), (Join-Path $repo 'docs/RUST_BUILD.md'), (Join-Path $repo 'docs/REWRITE_STATUS.md'))
+$required = @($files.Source) + @(Join-Path $repo 'LICENSE')
 $runtimeRequired = @('lively-ffmpeg.dll')
 if ($IncludeMpv) { $runtimeRequired += 'plugins/mpv/mpv.exe' }
 if ($IncludeVlc) { $runtimeRequired += @('plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'libvlc/win-x64/plugins') }
@@ -115,8 +115,6 @@ if ($Profile -eq 'release') {
     }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $OutputDirectory 'LICENSE')
-Copy-Item -LiteralPath (Join-Path $repo 'docs/RUST_BUILD.md') -Destination (Join-Path $OutputDirectory 'RUST_BUILD.md')
-Copy-Item -LiteralPath (Join-Path $repo 'docs/REWRITE_STATUS.md') -Destination (Join-Path $OutputDirectory 'REWRITE_STATUS.md')
 if ($RuntimeDirectory) {
     Get-ChildItem -LiteralPath $RuntimeDirectory |
         Where-Object Name -NotIn 'libvlc', 'plugins' |
@@ -184,8 +182,6 @@ $manifest = [ordered]@{
     binaryInputs = @($files | ForEach-Object {
         [ordered]@{ name = [IO.Path]::GetFileName($_.Destination); source = [IO.Path]::GetFileName($_.Source) }
     })
-    status = 'Development package; feature parity and the performance target remain under validation.'
-    limitationsFile = 'REWRITE_STATUS.md'
     requirements = @('Windows x64', 'Evergreen WebView2 Runtime for web wallpapers') + @(if ($Profile -eq 'debug') {
         'Microsoft Visual C++ x64 runtime for dynamically linked native components'
     })

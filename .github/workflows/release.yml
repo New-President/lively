@@ -1,170 +1,48 @@
+# Publishes the installer of a candidate: the very file that was checked, not one built again.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release tag to create or publish (e.g. v3.0.0-alpha.1)'
+      candidate:
+        description: 'Number of the finished Candidate run, from its address'
         required: true
         type: string
-      target_ref:
-        description: 'Branch or commit SHA to release (defaults to lively-rs)'
-        required: false
-        type: string
-        default: 'lively-rs'
-      prerelease:
-        description: 'Mark the GitHub Release as a prerelease'
-        required: false
+      draft:
+        description: 'Save it as a draft'
         type: boolean
         default: true
-      draft:
-        description: 'Save the GitHub Release as a draft'
-        required: false
-        type: boolean
-        default: false
-      identity:
-        description: 'Package identity for scripts/package.ps1'
-        required: false
-        type: choice
-        default: 'Rust'
-        options:
-          - Rust
-          - Upstream
-      runtime_dir:
-        description: 'Optional runner path to external runtimes and bundles (required MSVC DLLs are staged app-local)'
-        required: false
-        type: string
-        default: ''
-
-env:
-  CARGO_TERM_COLOR: always
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
-  build-and-release:
+  publish:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CANDIDATE: ${{ inputs.candidate }}
+      DRAFT: ${{ inputs.draft }}
     steps:
-      - name: Checkout target ref
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.target_ref }}
           fetch-depth: 0
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Strict Clippy check
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Workspace tests
-        run: cargo test --workspace --locked --no-fail-fast
-
-      - name: Packaging tests
-        run: python -m unittest discover -s installer/tests -p "test_*.py"
-
-      - name: Build release binaries
-        env:
-          LIVELY_UPDATE_REPO: ${{ github.repository }}
-          LIVELY_UPDATE_REPO_BETA: ${{ github.repository }}
-        run: pwsh -NoProfile -File scripts/build-release.ps1
-
-      - name: The screensaver stub stays a few kilobytes
-        shell: pwsh
-        run: |
-          $size = (Get-Item target\release\lively-screensaver.exe).Length
-          if ($size -gt 32KB) { throw "Lively.scr is $size bytes" }
-
-      - name: Stage package (with runtimes) or binary fallback
+      - name: Publish
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pkgDir = Join-Path $PWD 'dist\lively-rs-release'
-          if (-not [string]::IsNullOrWhiteSpace('${{ inputs.runtime_dir }}')) {
-            pwsh -File scripts/package.ps1 `
-              -Profile release `
-              -Identity '${{ inputs.identity }}' `
-              -RuntimeDirectory '${{ inputs.runtime_dir }}' `
-              -OutputDirectory $pkgDir
-          } else {
-            New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
-            $bins = @(
-              @{ Src = 'target\release\Lively.exe'; Dst = 'Lively.exe' }
-              @{ Src = 'target\release\lively-ui.exe'; Dst = 'Lively.UI.exe' }
-              @{ Src = 'target\release\lively-player-web.exe'; Dst = 'Lively.Player.Web.exe' }
-              @{ Src = 'target\release\Lively_Player_Media.exe'; Dst = 'Lively.Player.Media.exe' }
-              @{ Src = 'target\release\Livelycu.exe'; Dst = 'Livelycu.exe' }
-              @{ Src = 'target\release\lively-watchdog.exe'; Dst = 'Lively.Watchdog.exe' }
-              @{ Src = 'target\release\lively-screensaver.exe'; Dst = 'Lively.scr' }
-            )
-            foreach ($b in $bins) {
-              if (Test-Path -LiteralPath $b.Src) {
-                Copy-Item -LiteralPath $b.Src -Destination (Join-Path $pkgDir $b.Dst) -Force
-              }
-            }
-            Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $pkgDir 'LICENSE') -Force
-            Copy-Item -LiteralPath 'docs\RUST_BUILD.md' -Destination (Join-Path $pkgDir 'RUST_BUILD.md') -Force
-            Copy-Item -LiteralPath 'docs\REWRITE_STATUS.md' -Destination (Join-Path $pkgDir 'REWRITE_STATUS.md') -Force
-          }
-          $zipPath = Join-Path $PWD "dist\lively-rs-${{ inputs.tag }}-windows-x64.zip"
-          Compress-Archive -Path (Join-Path $pkgDir '*') -DestinationPath $zipPath -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $zipPath)" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii
-          if (Test-Path -LiteralPath 'target\release\Lively.exe') {
-            Copy-Item -LiteralPath 'target\release\Lively.exe' -Destination (Join-Path $PWD 'dist\Lively.exe') -Force
-          }
-
-      - name: Generate full changelog notes
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
-          $notesFile = Join-Path $PWD 'dist\RELEASE_NOTES.md'
-          $prevTag = ''
-          try {
-            $prevTag = (git describe --tags --abbrev=0 "$RELEASE_TAG^" 2>$null).Trim()
-          } catch {
-            $prevTag = ''
-          }
-          $range = if ($prevTag) { "$prevTag..HEAD" } else { 'HEAD' }
-          $header = "# Lively Wallpaper (Rust) $RELEASE_TAG`n`n"
-          if ($prevTag) {
-            $header += "Changes since ``$prevTag`` (``$range``):`n`n"
-          } else {
-            $header += "Full commit history (``HEAD``):`n`n"
-          }
-          $commits = git log $range --pretty=format:'- `%h` %s (%an)'
-          $body = $header + ($commits -join "`n") + "`n"
-          Set-Content -LiteralPath $notesFile -Value $body -Encoding utf8
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "${{ inputs.tag }}"
-          $notes = "dist\RELEASE_NOTES.md"
-          $assets = Get-ChildItem -Path "dist" -File | Where-Object { $_.Name -ne "RELEASE_NOTES.md" } | ForEach-Object { $_.FullName }
-          gh release view "$tag" >$null 2>&1
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload "$tag" $assets --clobber
-            gh release edit "$tag" --notes-file "$notes" --draft=${{ inputs.draft }} --prerelease=${{ inputs.prerelease }}
-          } else {
-            $args = @("release", "create", "$tag", "--title", "Lively $tag", "--notes-file", "$notes")
-            if (${{ inputs.draft }}) { $args += "--draft" }
-            if (${{ inputs.prerelease }}) { $args += "--prerelease" }
-            $args += $assets
-            gh @args
-          }
+          $PSNativeCommandUseErrorActionPreference = $true
+          $run = gh run view $env:CANDIDATE --json name,conclusion,headSha | ConvertFrom-Json
+          if ($run.name -ne 'Candidate' -or $run.conclusion -ne 'success') { throw 'This is not a finished candidate.' }
+          # Only what is on this branch, and only with the version that the programs carry: the
+          # update check compares it with the tag.
+          git merge-base --is-ancestor $run.headSha HEAD
+          $version = [regex]::Match((git show "$($run.headSha):Cargo.toml" | Out-String), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          if (!$version) { throw 'The candidate has no release version.' }
+          gh run download $env:CANDIDATE --name installer --dir candidate
+          Get-FileHash candidate/lively_installer.exe -Algorithm SHA256 | Format-List
+          $options = $env:DRAFT -eq 'true' ? @('--draft') : @()
+          gh release create "v$version" candidate/lively_installer.exe --target $run.headSha --title "Lively Wallpaper $version" --notes-file docs/RELEASE_NOTES.md @options

@@ -31,11 +31,11 @@ The script also shortens the source paths in the programs. Plain Cargo works too
 Optional build-time settings for release builds:
 
 - Set `LIVELY_UPDATE_REPO` (and optionally `LIVELY_UPDATE_REPO_BETA`) to `owner/repo` before the release build if you want the updater to check a fork's GitHub Releases. Without these variables, the updater makes no network requests.
-- `target\release\lively-screensaver.exe` (`Lively.scr`) has no Rust runtime and stays under 32 KB (checked by `.github/workflows/release.yml`).
+- `target\release\lively-screensaver.exe` (`Lively.scr`) has no Rust runtime and stays under 32 KB (checked by `.github/workflows/candidate.yml`).
 
 ## Stage a package
 
-`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies `LICENSE`, `installer/THIRD_PARTY.md`, `docs/RUST_BUILD.md`, and `docs/REWRITE_STATUS.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
+`scripts/package.ps1` never builds. It checks that all seven compiled binaries exist, maps Cargo names to runtime filenames (`Lively.exe`, `Lively.UI.exe`, `Lively.Player.Web.exe`, `Lively.Player.Media.exe`, `Livelycu.exe`, `Lively.Watchdog.exe`, `Lively.scr`), copies `LICENSE` and `installer/THIRD_PARTY.md`, and writes SHA-256 hashes to `package.json`. It fails on missing inputs and refuses an existing output directory.
 
 ### Runtime directory layout
 
@@ -97,7 +97,7 @@ ISCC.exe /DSideBySide /DPackageDir='<staged-dir>' /O'<output-dir>' installer\liv
 ISCC.exe /DRelease /DPackageDir='<staged-dir>' /O'<output-dir>' installer\lively.iss
 ```
 
-Pass `/DAppVersion='<version>'` to override the default version (`3.0.0-alpha.1`). Both modes output `lively_installer.exe` in `<output-dir>`.
+Pass `/DAppVersion='<version>'` to override the default version (`3.0.0`). Both modes output `lively_installer.exe` in `<output-dir>`.
 
 ## Build the MSIX
 

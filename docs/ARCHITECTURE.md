@@ -342,6 +342,8 @@ Reasons for differences named above:
 
 - **Own data folder, pipe and Run value:** the rewrite and an installed upstream can run side
   by side.
+- **Links to the source code, and the publisher and links of the installer:** they lead to this project, so that
+  its bugs are not reported to upstream. Wiki and discussions stay upstream's.
 - **Own update repository:** a build of this project must never install upstream over itself.
 - **`.mp4` instead of `.webm`:** Windows can encode H.264, so ffmpeg is not needed.
 - **`cef` runs on WebView2:** one web engine and one host process serve all pages.

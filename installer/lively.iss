@@ -27,7 +27,7 @@
   #endif
 #endif
 #ifndef AppVersion
-  #define AppVersion "3.0.0-alpha.1"
+  #define AppVersion "3.0.0"
 #endif
 #ifdef Release
   #define MyAppName "Lively Wallpaper"
@@ -39,8 +39,8 @@
   #define RunValue "LivelyRust"
 #endif
 #define MyAppVersion AppVersion
-#define MyAppPublisher "rocksdanister"
-#define MyAppURL "https://github.com/rocksdanister/lively"
+#define MyAppPublisher "New-President"
+#define MyAppURL "https://github.com/New-President/lively"
 #define MyAppExeName "Lively.exe"
 
 [CustomMessages]

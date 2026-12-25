@@ -7264,10 +7264,14 @@ mod command_integration {
             "https://livelywallpaper.net",
             "https://github.com/rocksdanister/lively/wiki",
             "https://github.com/rocksdanister/lively/discussions",
-            "https://github.com/rocksdanister/lively",
+            "https://github.com/New-President/lively",
             "https://github.com/rocksdanister/lively/wiki/Common-Problems",
         ];
         for url in help_urls {
+            assert!(
+                include_str!("../ui/main.slint").contains(&format!("\"link:{url}\"")),
+                "no link to {url}"
+            );
             h.window.invoke_activate(format!("link:{url}").into());
         }
 
