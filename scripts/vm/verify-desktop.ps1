@@ -467,6 +467,41 @@ try {
         "Tiles of 100 pixels over both work areas; exactly the 4 tiles below a window turned red, on the first and then the second display, seen after $($times -join ' and ') ms with an interval of 500 ms. The click went through. Tile edge $($line -join ','), inside $($inside -join ',')"
     }
 
+    Invoke-Check 'PAUSE-15' {
+        Set-PlainDisplays '0 0 1280 800', '1280 0 1280 800'
+        # Its colour is another one each second.
+        $clip = Join-Path $env:TEMP 'clip.avi'; New-Clip $clip
+        $null = Start-Lively @{ WallpaperArrangement = 2; DisplayPauseSettings = 0; AppFullscreenPause = 0; ProcessTimerInterval = 500 }
+        Invoke-Cli @('app', '--showIcons', 'false')
+        Invoke-Cli @('setwp', '--file', $clip)
+        # The green part, at the right edge of both displays.
+        $both = { foreach ($x in 1270, 2550) { (Get-Color $x 300)[1] } }
+        $clipColour = { param($x) $c = Get-Color $x 300; [Math]::Abs($c[2] - 200) -lt 12 -and [Math]::Abs($c[0] - 60) -lt 12 }
+        $null = Wait-Cond 'the clip on both displays' { (& $clipColour 1270) -and (& $clipColour 2550) } -Seconds 40
+        Start-Sleep -Seconds 2
+        # A window over the second display. It leaves a strip that shows whether the copy stands.
+        $form = [Windows.Forms.Form]@{ Text = 'cover'; FormBorderStyle = 'None'; StartPosition = 'Manual'; ShowInTaskbar = $false; BackColor = 'White'; TopMost = $true }
+        $form.Show(); $null = [Desk]::MoveWindow($form.Handle, 1280, 0, 1260, 800, $true); [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Seconds 3
+        # Longer than the ten seconds after which a paused player gives everything back.
+        $seen = @(foreach ($i in 1..26) { [Windows.Forms.Application]::DoEvents(); , @(& $both); Start-Sleep -Milliseconds 480 })
+        Save-Screen 'duplicate-one-covered'
+        $form.Close(); [Windows.Forms.Application]::DoEvents()
+        $free = @($seen | ForEach-Object { $_[0] } | Sort-Object -Unique).Count; $covered = @($seen | ForEach-Object { $_[1] } | Sort-Object -Unique).Count
+        if ($free -lt 8) { throw "The copy on the free display showed only $free pictures in 13 seconds" }
+        if ($covered -ne 1) { throw "The covered copy showed $covered pictures, it did not pause" }
+        $stood = $seen[0][1]
+        $null = Wait-Cond 'the covered copy to go on' { [Math]::Abs((& $both)[1] - $stood) -gt 5 } -Seconds 10
+        Start-Sleep -Seconds 1
+        $after = @(foreach ($i in 1..30) { , @(& $both); Start-Sleep -Milliseconds 170 })
+        Save-Screen 'duplicate-together'
+        $same = @($after | Where-Object { [Math]::Abs($_[0] - $_[1]) -lt 6 }).Count
+        # Only a look at the moment of a change may find two pictures.
+        if ($same -lt 22) { throw "The copies show different pictures: $(($after | ForEach-Object { $_ -join '/' }) -join ' ')" }
+        Invoke-Cli @('app', '--showIcons', 'true')
+        "One of two displays covered for 16 seconds: its copy stood, the other one showed $free pictures. After that both were at the same picture in $same of 30 looks"
+    }
+
     # The rows with two displays at different scaling.
     function Set-MixedScale {
         Set-Displays '0 0 1280 800', '1280 0 1920 1200'
