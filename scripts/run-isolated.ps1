@@ -5,12 +5,15 @@ Runs a staged Rust core in ordinary windows with a fresh profile and private pip
 .DESCRIPTION
 No desktop attachment. The profile is retained for inspection after the run.
 Use -ShowUi to also open the packaged UI. -Plan starts nothing and writes nothing.
+-Desktop shows the wallpapers on the real desktop, behind its icons, and the tray icon. Quit there;
+no other Lively may run. The Startup setting still registers nothing.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
     [string]$DataDirectory,
     [switch]$ShowUi,
+    [switch]$Desktop,
     [switch]$Plan
 )
 $ErrorActionPreference = 'Stop'
@@ -28,7 +31,7 @@ if ($DataDirectory.Equals($installedData, [StringComparison]::OrdinalIgnoreCase)
 $pipe = "\\.\pipe\Lively.Rust.Dev.$runId"
 $corePath = Join-Path $PackageDirectory 'Lively.exe'
 $uiPath = Join-Path $PackageDirectory 'Lively.UI.exe'
-$coreArgs = @('--no-desktop', '--data-dir', $DataDirectory, '--ipc-pipe', $pipe)
+$coreArgs = @(if (-not $Desktop) { '--no-desktop' }) + @('--data-dir', $DataDirectory, '--ipc-pipe', $pipe)
 if ($Plan) {
     [pscustomobject]@{ Core = $corePath; Arguments = $coreArgs; DataDirectory = $DataDirectory; Pipe = $pipe; ShowUi = [bool]$ShowUi }
     return
@@ -49,6 +52,8 @@ function New-RunProcess([string]$Executable, [string[]]$Arguments) {
     $start.Environment['LIVELY_DATA_DIR'] = $DataDirectory
     $start.Environment['LIVELY_WEB_PLAYER'] = Join-Path $PackageDirectory 'Lively.Player.Web.exe'
     $start.Environment['LIVELY_UI_TEST_PIPE'] = $pipe
+    # The core opens the UI that it is told of at its first start, and again from the tray icon.
+    if ($Desktop -and $ShowUi) { $start.Environment['LIVELY_UI'] = $uiPath }
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     if (-not $process.Start()) { throw "Could not start $Executable" }
@@ -60,8 +65,8 @@ try {
     $core = New-RunProcess $corePath $coreArgs
     Write-Output "Isolated profile: $DataDirectory"
     Write-Output "Pipe: $pipe"
-    Write-Output "Core PID: $($core.Id). Stop with Ctrl+C or the core's shutdown command."
-    if ($ShowUi) {
+    Write-Output "Core PID: $($core.Id). $(if ($Desktop) { 'Quit it by its tray icon.' } else { "Stop with Ctrl+C or the core's shutdown command." })"
+    if ($ShowUi -and -not $Desktop) {
         $ready = [IO.Pipes.NamedPipeClientStream]::new('.', $pipe.Substring('\\.\pipe\'.Length), [IO.Pipes.PipeDirection]::InOut)
         try { $ready.Connect(10000) } finally { $ready.Dispose() }
         $ui = New-RunProcess $uiPath @()

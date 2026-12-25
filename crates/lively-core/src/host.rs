@@ -419,7 +419,8 @@ pub fn run() -> anyhow::Result<()> {
         // one is up on every display, not when the old ones close.
         let mut untold_change = false;
         let mut closes: Vec<PendingClose> = Vec::new();
-        let mut glue = if private_profile {
+        // Without the desktop there is nothing to show a tray icon for.
+        let mut glue = if no_desktop {
             None
         } else {
             let layer = real_layer.clone();

@@ -314,6 +314,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | LOOK-13 | `ui/src/window_page_tests.rs`: `an_empty_library_offers_a_start` | |
 | LOOK-14 | `ui/src/window_page_tests.rs`: `the_top_bar_fits_the_smallest_window`, `the_settings_fit_the_smallest_window_in_every_language` | |
 | LOOK-15 | `ui/src/window_page_tests.rs`: `settings_use_the_whole_width` | |
+| LOOK-16 | `ui/src/window_page_tests.rs`: `a_setting_and_its_details_share_a_card` | |
 | LVLC-01 | `player-media/tests/native_players.rs`: `libvlc_real_playback_loops_properties_snapshot_reload_pause_and_close`\*, `libvlc_volume_and_mute_reach_the_native_audio_session`\* | |
 | LVLC-02 | `player-media/tests/native_players.rs`: `libvlc_property_messages_change_what_is_shown`\* | |
 | LVLC-03 | `player-media/tests/native_players.rs`: `libvlc_without_hardware_decoding_leaves_the_filters_off`\* | |

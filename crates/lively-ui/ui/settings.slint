@@ -73,19 +73,31 @@ component ThemeTile inherits Pressable {
     Text { x: 6px; y: 73px; width: 112px; text: root.text; font-size: Look.small; overflow: elide; horizontal-alignment: center; accessible-role: none; }
 }
 
-export component SettingCard inherits Card {
+export component SettingCard inherits Rectangle {
     in property <SettingRow> setting;
+    // A setting and the ones that refine it share one card. Each row draws its part of the card:
+    // the outline goes on beyond the edge that touches the next row, and is cut off there.
+    property <bool> above: root.setting.nested;
+    in property <bool> below;
     in property <bool> busy;
     // In a narrow window, lists and sliders leave more room for long words.
     in property <bool> narrow;
     callback edit(string, string);
     callback activate(string);
     property <bool> usable: root.setting.enabled && !root.busy;
-    opacity: root.setting.enabled || root.setting.kind == 3 ? 1 : (root.setting.key == "SelectedAudioOutputDisplay" ? 0.25 : 0.55);
+    clip: root.above || root.below;
+    Card {
+        x: 0px;
+        y: root.above ? -12px : 0px;
+        width: root.width;
+        height: root.height - self.y + (root.below ? 12px : 0px);
+    }
+    if root.above: Rectangle { x: 1px; y: 0px; width: root.width - 2px; height: 1px; background: Look.stroke; }
     VerticalLayout {
+        opacity: root.setting.enabled || root.setting.kind == 3 ? 1 : (root.setting.key == "SelectedAudioOutputDisplay" ? 0.25 : 0.55);
         HorizontalLayout {
             padding: 12px;
-            padding-left: root.setting.nested ? 46px : 16px;
+            padding-left: root.setting.nested ? 48px : 16px;
             spacing: 14px;
             // A plain number here would replace the height that longer texts need.
             min-height: max(root.setting.nested ? 48px : 62px, self.preferred-height);
@@ -189,7 +201,7 @@ export component SettingCard inherits Card {
             property <int> per-line: max(1, floor((self.width - 80px) / 130px));
             height: ceil((root.setting.items.length + 1) / self.per-line) * 104px + 8px;
             for item[i] in root.setting.items: ThemeTile {
-                x: 40px + mod(i, parent.per-line) * 130px;
+                x: 42px + mod(i, parent.per-line) * 130px;
                 y: floor(i / parent.per-line) * 104px;
                 text: item;
                 picture: root.setting.pictures[i];
@@ -199,7 +211,7 @@ export component SettingCard inherits Card {
                 clicked => { if !self.checked { root.edit(root.setting.key, "" + i); } }
             }
             Pressable {
-                x: 46px + mod(root.setting.items.length, parent.per-line) * 130px;
+                x: 48px + mod(root.setting.items.length, parent.per-line) * 130px;
                 y: 6px + floor(root.setting.items.length / parent.per-line) * 104px;
                 width: 112px;
                 height: 63px;
@@ -236,7 +248,7 @@ export component SettingList inherits ScrollView {
         // Nothing fits what was searched for.
         if root.rows.length == 0: Text { text: "–"; font-size: 20px; opacity: 0.6; }
         for row[i] in root.rows: VerticalLayout {
-            padding-top: row.kind == 7 ? (i == 0 ? 0px : 18px) : row.nested ? 1px : 4px;
+            padding-top: row.kind == 7 ? (i == 0 ? 0px : 18px) : row.nested ? 0px : 4px;
             if row.kind == 7: VerticalLayout {
                 padding-bottom: 4px;
                 Text { text: row.label; font-weight: 600; wrap: word-wrap; }
@@ -245,6 +257,7 @@ export component SettingList inherits ScrollView {
                 setting: row;
                 busy: root.busy;
                 narrow: root.narrow;
+                below: i + 1 < root.rows.length && root.rows[i + 1].nested;
                 edit(key, value) => { root.edit(key, value); }
                 activate(key) => { root.activate(key); }
             }

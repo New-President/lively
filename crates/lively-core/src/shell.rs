@@ -1,5 +1,5 @@
 //! Connects `lively-shell`: tray menu, session end, update schedule and taskbar theme.
-//! A private profile (`--no-desktop` or an explicit data directory) has none of them.
+//! With `--no-desktop` there are none of them.
 use crate::state::State;
 use lively_models::{AppTheme, AppUpdateStatus, TaskbarTheme, WallpaperArrangement};
 use lively_shell::{Shell, ShellConfig, ShellEvent, native::system, taskbar, tray, tray::Action};

@@ -124,6 +124,8 @@ Do not launch a development build against your live `%LOCALAPPDATA%\Lively Wallp
 pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi
 ```
 
+To try it as it will be, add `-Desktop`: the wallpapers are behind the icons of the real desktop, and the tray icon is there. Close every other Lively first, and leave this one by its tray icon.
+
 Optional parameters: `-DataDirectory '<new-dir>'` (must not exist yet and must be outside `%LOCALAPPDATA%\Lively Wallpaper`) and `-Plan` (prints the launch configuration without starting processes or creating folders). The script prints the profile path and pipe name, leaves the profile on disk for inspection, and stops its UI and core processes when the core exits or on Ctrl+C.
 
 To reopen only the UI against that running isolated core from a second PowerShell window, set the printed values and start `Lively.UI.exe`:

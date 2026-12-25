@@ -1,5 +1,5 @@
 //! The parts of the window that upstream does not have or that work better here (LOOK-01
-//! to LOOK-15), used with real clicks and keys. Included by the tests of the window binary.
+//! to LOOK-16), used with real clicks and keys. Included by the tests of the window binary.
 use super::*;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
@@ -412,6 +412,42 @@ fn settings_use_the_whole_width() {
         assert!(differ(width - 30), "{page}: the cards end too early");
         assert!(!differ(width - 10), "{page}: no margin");
     }
+}
+
+// LOOK-16: a setting and the ones that refine it are one card, without a gap between them.
+#[cfg(windows)]
+#[test]
+fn a_setting_and_its_details_share_a_card() {
+    if !in_own_process("pages::a_setting_and_its_details_share_a_card") {
+        return;
+    }
+    let h = Harness::new(|_| {});
+    h.window.set_theme(1);
+    h.window.set_page("Performance".into());
+    let draw = |nested: &[bool]| {
+        let row = |nested| SettingRow {
+            kind: 6,
+            label: "Title".into(),
+            enabled: true,
+            nested,
+            ..Default::default()
+        };
+        let rows: Vec<_> = nested.iter().copied().map(row).collect();
+        h.window
+            .set_settings(slint::ModelRc::new(slint::VecModel::from(rows)));
+        let page = h.draw();
+        // Below the title, beside the texts; and the outline at the left.
+        let count = |x: usize| {
+            let free = page.at(x, 860);
+            (165..860)
+                .filter(|&y| page.at(x, y) != free && page.at(x, y - 1) == free)
+                .count()
+        };
+        (count(800), count(240))
+    };
+    assert_eq!(draw(&[false, false, false]), (3, 3));
+    assert_eq!(draw(&[false, true, true]), (1, 1));
+    assert_eq!(draw(&[false, true, false]), (2, 2));
 }
 
 // LOOK-07: the search box of the settings looks through all their pages, and a card found there

@@ -212,9 +212,13 @@ fn setting_icon(key: &str) -> &'static str {
     }
 }
 
-/// Settings that only refine the card above them.
+/// Settings that only refine the one above them, and links and notices about it.
 fn nested(key: &str) -> bool {
     [
+        // The notice about the desktop's icons.
+        "",
+        "wallpapers:restart-web",
+        "wallpapers:restart-music",
         "theme:colors",
         "theme:show",
         "theme:delete",
@@ -228,6 +232,7 @@ fn nested(key: &str) -> bool {
         "WebDebugPort",
     ]
     .contains(&key)
+        || key.starts_with("link:")
 }
 
 /// The kind of the card that shows its choices as pictures.
@@ -295,7 +300,7 @@ pub fn setting_rows(
                 };
                 SettingRow {
                     icon: setting_icon(&row.key).into(),
-                    nested: query.is_empty() && nested(&row.key),
+                    nested: query.is_empty() && row.kind != Kind::Header && nested(&row.key),
                     segmented: row.kind == Kind::Choice
                         && row.choices.len() <= 3
                         // What fits beside a long word in the smallest window; each choice also

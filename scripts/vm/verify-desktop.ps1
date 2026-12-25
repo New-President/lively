@@ -212,6 +212,37 @@ try {
     Add-Content -LiteralPath (Join-Path $moving 'index.html') -Value '<script>setInterval(()=>document.body.style.background=(window.n=!window.n)?"rgb(20,160,60)":"rgb(200,30,200)",250)</script>'
     $video = Join-Path $InputDirectory 'sample.mp4'
 
+    # A core with its own data folder, as run-isolated.ps1 -Desktop starts it: not a row of PARITY.md.
+    Invoke-Check 'SEPARATE' {
+        Set-Displays '0 0 1280 800'
+        Stop-Lively
+        $data = Join-Path $env:TEMP 'separate'; Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
+        # Only wallpapers of its own library can be shown.
+        $own = Join-Path $data 'Library\wallpapers\red'; $null = New-Item -ItemType Directory -Force (Split-Path $own); Copy-Item $red $own -Recurse
+        $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        $before = (Get-ItemProperty $run | ConvertTo-Json)
+        Clear-Events
+        $env:LIVELY_UI = Join-Path (Split-Path $script:Core) 'Lively.UI.exe'
+        try { $core = Start-Process $script:Core -PassThru -ArgumentList '--data-dir', $data, '--ipc-pipe', '\\.\pipe\Lively.Test.Separate', 'setwp', '--file', $own } finally { $env:LIVELY_UI = $null }
+        $null = $core.Handle # keeps the exit code
+        $null = Wait-Cond 'its interface' { Get-Ui } -Seconds 40
+        $null = Wait-Cond 'the wallpaper behind the icons' { @(Get-Wallpapers).Count -eq 1 } -Seconds 40
+        $icon = Wait-Cond 'the tray icon' { $r = [Desk]::IconRect((Get-Shell), 1); if ($r.Right -gt $r.Left) { "$r" } } -Seconds 15
+        Save-Screen 'separate'
+        [Guest]::PostMessageW((Get-Ui), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        $null = Wait-Cond 'the interface to close' { -not (Get-Ui) } -Seconds 15
+        [Guest]::PostMessageW((Get-Shell), 0x8150, [IntPtr]1, [IntPtr]0x0203) | Out-Null
+        $null = Wait-Cond 'the interface to open from the tray' { Get-Ui } -Seconds 30
+        $null = Open-TrayMenu 700 400
+        # The last entry: Exit.
+        foreach ($key in 0x26, 0x0D) { [Guest]::Press($key, $false, $false); [Guest]::Press($key, $false, $true); Start-Sleep -Milliseconds 200 }
+        if (-not $core.WaitForExit(20000)) { throw 'It did not exit' }
+        if ($core.ExitCode) { throw "It exited with $($core.ExitCode)" }
+        if (@(Get-Process -Name 'Lively', 'Lively.*' -ErrorAction SilentlyContinue).Count) { throw 'A program of Lively still runs' }
+        if ((Get-ItemProperty $run | ConvertTo-Json) -ne $before) { throw 'The startup entries changed' }
+        "Wallpaper behind the icons, tray icon at $icon; the interface closed, opened again from the tray, and Exit ended every program; startup entries unchanged"
+    }
+
     Invoke-Check 'TRAY-22' {
         Set-Displays '0 0 1280 800'
         $personal = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'

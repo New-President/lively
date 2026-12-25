@@ -71,10 +71,10 @@ the behaviour the rewrite should have and the defect is listed under
 | TASK | Taskbar theming | 15 |
 | L10N | Localisation | 9 |
 | UI | Windows, pages and dialogs | 68 |
-| LOOK | Interface improvements | 15 |
+| LOOK | Interface improvements | 16 |
 | PKG | Packaged (MSIX) build | 10 |
 | INST | Installer | 16 |
-| | **Total** | **804** |
+| | **Total** | **805** |
 
 ## Startup, single instance, lifecycle and crash handling (START)
 
@@ -1080,6 +1080,7 @@ promotion parts of the Store version are left out.
 | LOOK-13 | An empty library offers to add a wallpaper. | An empty page: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` | lively-ui | UI test: click the button of the empty library. | verified |
 | LOOK-14 | In the smallest window (700 wide) every button of the top bar and every card of the settings stays inside, in every language. | `Lively.UI.WinUI/Views/MainWindow.xaml:21` | lively-ui | UI test: 700 pixels wide; click the last button in German, Greek and Russian; every settings page in all 47 languages. | verified |
 | LOOK-15 | The settings use the whole width of the window, and texts are larger than upstream's (15 pixels instead of 14). | `Lively.UI.WinUI/Views/Pages/Settings/SettingsGeneralView.xaml` | lively-ui | UI test: a window 1920 wide; the cards of each settings page reach its right edge. | verified |
+| LOOK-16 | A setting, the ones that refine it and the notices about it are one card. | `Lively.UI.WinUI/Views/Pages/Settings/SettingsGeneralView.xaml` | lively-ui | UI test: count the cards of the General page. | verified |
 
 ## Packaged (MSIX) build (PKG)
 

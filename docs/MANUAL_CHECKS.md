@@ -4,10 +4,11 @@ Every row in [PARITY.md](PARITY.md) is proven by a test or a script. The scripts
 windows, sound levels and process ends, but they cannot say whether something looks or feels right.
 This short tour is for that. Nothing in PARITY.md waits for it.
 
-Use a spare account or a test machine, or run an isolated copy beside an installed Lively:
+Use a spare account or a test machine, or run a copy with its own data. Close an installed Lively
+first; quit the copy by its tray icon:
 
 ```powershell
-pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi
+pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi -Desktop
 ```
 
 ## 1. Interface (5 minutes)

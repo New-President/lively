@@ -134,7 +134,8 @@ command or a change of a player, `memory.rs` gives back what only that needed. T
 Developer switches: `--no-desktop` opens ordinary windows and leaves the tray,
 taskbar and startup entry alone. `--data-dir` and `--ipc-pipe` choose the profile
 and pipe. `--no-desktop` alone still uses the default data folder, so always add
-`--data-dir`. `--virtual-displays <json>` and `--persistent-web-profile` need
+`--data-dir`. A core with its own `--data-dir` on the real desktop has a tray icon, but registers
+no startup entry and shows no message boxes. `--virtual-displays <json>` and `--persistent-web-profile` need
 `--no-desktop`.
 
 Where the settings say mpv (their default, shown as "Lively"), Lively's own player shows videos,
@@ -317,7 +318,7 @@ repeat them, except to give a missing reason.
 | A video that has been paused for ten seconds is closed and opened again later. | A covered wallpaper then needs neither the graphics card nor its memory. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
-| The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-15` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
+| The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-16` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
 | Updates, Help, About and the themes are in the list of the settings, not in the navigation and an overflow menu. The update badge is on the settings button. | One place instead of three. The top bar keeps what is used daily. |
 | The window draws its own caption buttons from Windows 11 on. Windows still handles the presses, so snap layouts work. | The search box and the buttons share one bar of 48 pixels, and the buttons follow the app's theme. |
 | Subscription and promotion parts of the Store version are left out. | Everything in the app is free. |

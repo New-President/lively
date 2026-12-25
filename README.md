@@ -159,7 +159,7 @@ cargo test --workspace --locked
 - [Architecture](docs/ARCHITECTURE.md): how the programs work together, and what differs from the original
 - [Build guide](docs/RUST_BUILD.md): building, packaging and testing
 - [State of the rewrite](docs/REWRITE_STATUS.md): what is done, what is open, and known limits
-- [Parity](docs/PARITY.md) and [evidence](docs/PARITY_VERIFIED.md): all 803 behaviours of the original that apply here, and the check of each
+- [Parity](docs/PARITY.md) and [evidence](docs/PARITY_VERIFIED.md): all 804 behaviours of the original that apply here, and the check of each
 - [Results](bench/RESULTS.md): every measured value
 - [Sizes](installer/SIZE_REPORT.md) and [third-party notices](installer/THIRD_PARTY.md): what is in the installer
 - [Contributing](CONTRIBUTING.md): how to help
