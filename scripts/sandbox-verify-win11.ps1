@@ -1,6 +1,8 @@
 <#
 .SYNOPSIS
 What only Windows 11 shows: the own title bar (UI-02), Mica (THEME-14) and the desktop layer (DESK-01).
+Also the now-playing feed used again after a pause (NP-01), because Windows 10 and the PC itself keep
+the DLL loaded that is unloaded here.
 .DESCRIPTION
 Runs inside Windows Sandbox only (see run-sandbox-tests.ps1), which has the host's Windows version.
 Uses the staged package as a person does: real mouse input, and the colours on the screen.
@@ -247,6 +249,29 @@ try {
         if ($over -lt 8) { throw "The icon was over the picture in $over of 8 looks" }
         $holder = $null; $null = [Guest]::WallpaperWorker([ref]$holder)
         "$($colors.Count) colours of the video in 8 looks with the icon in front each time; icons live in $(if ($holder) { $holder } else { 'an unknown window' }), Windows $([Environment]::OSVersion.Version)"
+    }
+    # Once the last wallpaper with this feed was gone for 20 s, the next one ended the app.
+    Invoke-Check 'NP-01' {
+        $runtime = @(Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe")[0]
+        if (-not $runtime) { throw 'The guest has no WebView2 runtime' }
+        $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = $runtime.DirectoryName
+        $pages = foreach ($page in @('first', 'rgb(200,30,30)', '--system-nowplaying'), @('other', 'rgb(30,160,30)', ''), @('second', 'rgb(30,60,200)', '--system-nowplaying')) {
+            $dir = New-PageWallpaper $page[0] $page[1]
+            $info = Get-Content -LiteralPath "$dir\LivelyInfo.json" -Raw | ConvertFrom-Json
+            $info.Arguments = $page[2]
+            [IO.File]::WriteAllText("$dir\LivelyInfo.json", ($info | ConvertTo-Json))
+            [IO.File]::WriteAllText("$dir\index.html", "<!doctype html><body style='margin:0;background:$($page[1])'>")
+            [pscustomobject]@{ Name = $page[0]; Dir = $dir; Color = [int[]]($page[1] -replace '[^0-9,]' -split ',') }
+        }
+        $app = Start-Lively @{}; $null = $app.Handle
+        foreach ($page in $pages) {
+            try { Invoke-Cli @('setwp', '--file', $page.Dir) } catch { Write-Host "first try: $_"; if (-not $app.HasExited) { Invoke-Cli @('setwp', '--file', $page.Dir) } }
+            try { $null = Wait-Cond "the page '$($page.Name)'" { $app.HasExited -or (Test-Near (Get-Color 700 400) $page.Color) } -Seconds 40 } catch { throw "$_. The colour is $((Get-Color 700 400) -join ',')" }
+            # Windows unloads the DLL about 20 s after the last use.
+            Start-Sleep -Seconds $(if ($page.Name -eq 'other') { 45 } else { 5 })
+            if ($app.HasExited) { throw ("The app ended with 0x{0:X8} at the page '{1}'" -f $app.ExitCode, $page.Name) }
+        }
+        'A second wallpaper with the feed runs 45 s after the first one was replaced'
     }
 } catch {
     Save-Screen 'fatal'

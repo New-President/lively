@@ -73,7 +73,7 @@ $scriptMeta = @{
     'sandbox-verify-win11.ps1' = @{
         NeedsRpc       = $false
         NeedsInstaller = $false
-        Rows           = @('UI-02','THEME-14','DESK-01')
+        Rows           = @('UI-02','THEME-14','DESK-01','NP-01')
     }
     'sandbox-verify-gsmtc.ps1' = @{
         NeedsRpc       = $true

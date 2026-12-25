@@ -121,6 +121,16 @@ use windows::{
     },
     Storage::Streams::DataReader,
 };
+/// Keeps COM's multithreaded apartment until the process ends, which every thread here then uses.
+/// The `windows` crate remembers the class factories for good. If COM shut down after the last use,
+/// it would unload their DLL, and the next use would crash.
+fn keep_com() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        // SAFETY: takes no pointers. Never given back, see above.
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+    });
+}
 /// Timeout for one-shot media playback checks (`SystemIdleUtil.IsSmtcPlayingAsync`, 5 s).
 pub const MEDIA_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -155,7 +165,7 @@ fn any_session_playing_with(
 /// [`MEDIA_QUERY_TIMEOUT`] (5 seconds) before failing (`SystemIdleUtil.IsSmtcPlayingAsync`).
 pub fn any_session_playing() -> Result<bool, String> {
     any_session_playing_with(MEDIA_QUERY_TIMEOUT, || {
-        let _apartment = crate::audio::ComApartment::new().map_err(|e| e.to_string())?;
+        keep_com();
         let manager = Manager::RequestAsync()
             .map_err(|e| e.to_string())?
             .join()
@@ -178,7 +188,7 @@ pub fn any_session_playing() -> Result<bool, String> {
 pub fn source() -> EventSource<Result<Option<NowPlaying>, String>> {
     EventSource::new(|stop, emit| {
         let result = (|| -> windows::core::Result<()> {
-            let _apartment = crate::audio::ComApartment::new()?;
+            keep_com();
             let manager = Manager::RequestAsync()?.join()?;
             let (tx, rx) = std::sync::mpsc::channel();
             let changed = tx.clone();
