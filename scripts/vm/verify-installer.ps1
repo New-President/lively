@@ -4,6 +4,7 @@ INST-05 and INST-15: upgrade from the original and from an earlier rewrite, and 
 .DESCRIPTION
 Runs inside the disposable VM only (see run-guest.ps1). Needs lively_installer.exe and upstream.exe
 (the original's 2.2.1.0 installer). With webview-offline.exe among the inputs Setup downloads nothing.
+With previous.exe, the installer of the last release, the upgrade from that is checked too.
 #>
 param([Parameter(Mandatory)][string]$InputDirectory, [Parameter(Mandatory)][string]$OutputDirectory, [string[]]$Only = @())
 . (Join-Path $PSScriptRoot 'guest-common.ps1')
@@ -113,6 +114,24 @@ try {
         $null = Assert-RewriteOnly
         Assert-UserData
         $lines += 'over itself: the same'
+
+        if (Test-Path -LiteralPath (Join-Path $InputDirectory 'previous.exe')) {
+            $new = (Get-Item -LiteralPath $script:Core).VersionInfo.ProductVersion
+            Start-Process -FilePath (Get-Uninstaller 'user') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+            Invoke-Setup 'previous.exe'
+            $null = Assert-RewriteOnly
+            $previous = (Get-Item -LiteralPath $script:Core).VersionInfo.ProductVersion
+            if ($previous -eq $new) { throw "previous.exe is $previous too" }
+            $null = Assert-Usable
+            Stop-Lively # Setup waits for the app to close, as it does when it updates itself
+            Invoke-Setup 'lively_installer.exe'
+            $null = Assert-RewriteOnly
+            $now = (Get-Item -LiteralPath $script:Core).VersionInfo.ProductVersion
+            if ($now -ne $new) { throw "Still $now after the upgrade to $new" }
+            $null = Assert-Usable
+            Stop-Lively
+            $lines += "from $previous to ${now}: the same"
+        }
 
         Start-Process -FilePath (Get-Uninstaller 'user') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
         Invoke-Setup 'upstream.exe' '/ALLUSERS'
