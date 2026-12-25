@@ -194,8 +194,17 @@ impl Player {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    /// The processes of the player. Now and then Windows lists one that is starting or ending
+    /// without its command line, so then it is asked again.
     fn descendants(&self) -> Vec<(u32, String)> {
-        descendants(self.child.id())
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let processes = descendants(self.child.id());
+            let complete = processes.iter().all(|(_, line)| !line.is_empty());
+            if complete || Instant::now() > deadline {
+                return processes;
+            }
+        }
     }
 }
 
@@ -1365,11 +1374,11 @@ fn browser_disables_hardware_media_keys_with_extra_features() {
     let mut player = Player::new();
     let page = player.file("index.html", "<!doctype html><p>wallpaper</p>");
     player.create("a", &page, json!({}));
-    let browser = player
-        .descendants()
-        .into_iter()
+    let processes = player.descendants();
+    let browser = processes
+        .iter()
         .find(|(_, line)| line.contains("msedgewebview2.exe") && !line.contains("--type="))
-        .expect("WebView2 browser process");
+        .unwrap_or_else(|| panic!("no WebView2 browser process in {processes:?}"));
     let flags = browser
         .1
         .split_whitespace()
