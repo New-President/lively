@@ -160,10 +160,12 @@ function Open-TrayMenu {
     [Guest]::PostMessageW((Get-Shell), 0x8150, [IntPtr]1, [IntPtr]0x0205) | Out-Null
     return Wait-Menu
 }
-function Wait-Menu { Wait-Cond 'the tray menu' { $h = [Guest]::FindWindowW('#32768', $null); if ($h -ne [IntPtr]::Zero -and [Guest]::IsWindowVisible($h)) { $h } } -Seconds 10 -PollMs 50 }
+# Lively's own open menu. Another program's icon may have been hit, and its menu can stay open.
+function Get-Menu { @([Guest]::TopLevel(@(Get-Process Lively)[0].Id, '#32768') | Where-Object { [Guest]::IsWindowVisible($_) }) | Select-Object -First 1 }
+function Wait-Menu { param([int]$Seconds = 10) Wait-Cond 'the tray menu' { Get-Menu } -Seconds $Seconds -PollMs 50 }
 function Close-Menu {
     [Guest]::Press(0x1B, $false, $false); [Guest]::Press(0x1B, $false, $true)
-    $null = Wait-Cond 'the menu to close' { $h = [Guest]::FindWindowW('#32768', $null); $h -eq [IntPtr]::Zero -or -not [Guest]::IsWindowVisible($h) } -Seconds 5 -PollMs 50
+    $null = Wait-Cond 'the menu to close' { -not (Get-Menu) } -Seconds 5 -PollMs 50
 }
 # The most common colour of a window: its background.
 function Get-Background {
@@ -245,7 +247,7 @@ try {
         function Test-Placement {
             param([string]$What, [int]$X, [int]$Y)
             Start-Sleep -Milliseconds 300
-            $m = [Desk]::RectOf([Guest]::FindWindowW('#32768', $null))
+            $m = [Desk]::RectOf((Get-Menu))
             $s = @([Guest]::Displays() | ForEach-Object Bounds | Where-Object { $X -ge $_.Left -and $X -lt $_.Right -and $Y -ge $_.Top -and $Y -lt $_.Bottom })[0]
             $left = $X -lt ($s.Left + $s.Right) / 2; $top = $Y -lt ($s.Top + $s.Bottom) / 2
             $near = 12
@@ -268,18 +270,25 @@ try {
                 Stop-Lively
                 Set-Taskbar $edge[1]
                 $null = Start-Lively
-                # The icons move until Explorer has put all of them there.
-                $script:IconAt = ''
-                $icon = Wait-Cond "Lively's icon with the taskbar at the $($edge[0])" {
-                    $bar = [Desk]::RectOf([Guest]::FindWindowW('Shell_TrayWnd', $null)); $r = [Desk]::IconRect((Get-Shell), 1)
-                    if ($r.Right -gt $r.Left -and $r.Left -ge $bar.Left -and $r.Right -le $bar.Right -and $r.Top -ge $bar.Top -and $r.Bottom -le $bar.Bottom) {
-                        $last = $script:IconAt; $script:IconAt = "$r"
-                        if ($last -eq "$r") { $r }
+                # The icons move until Explorer has put all of them there, sometimes just before the click.
+                foreach ($try in 1..5) {
+                    $script:IconAt = ''; $script:Same = 0
+                    $icon = Wait-Cond "Lively's icon with the taskbar at the $($edge[0])" {
+                        $bar = [Desk]::RectOf([Guest]::FindWindowW('Shell_TrayWnd', $null)); $r = [Desk]::IconRect((Get-Shell), 1)
+                        if ($r.Right -gt $r.Left -and $r.Left -ge $bar.Left -and $r.Right -le $bar.Right -and $r.Top -ge $bar.Top -and $r.Bottom -le $bar.Bottom) {
+                            if ($script:IconAt -eq "$r") { $script:Same++ } else { $script:IconAt = "$r"; $script:Same = 0 }
+                            if ($script:Same -ge 3) { $r }
+                        }
+                    } -Seconds 40 -PollMs 1000
+                    $x = [int](($icon.Left + $icon.Right) / 2); $y = [int](($icon.Top + $icon.Bottom) / 2)
+                    [Guest]::RightClickAt($x, $y)
+                    try { $null = Wait-Menu 5; break } catch {
+                        $now = [Desk]::IconRect((Get-Shell), 1)
+                        Write-Host "Taskbar $($edge[0]), click $try at $x,$y`: no menu; the icon is at $now"
+                        # Only a click that missed the icon is repeated.
+                        if ("$now" -eq "$icon" -or $try -eq 5) { throw }
                     }
-                } -Seconds 30 -PollMs 1000
-                $x = [int](($icon.Left + $icon.Right) / 2); $y = [int](($icon.Top + $icon.Bottom) / 2)
-                [Guest]::RightClickAt($x, $y)
-                $null = Wait-Menu
+                }
                 Test-Placement "taskbar $($edge[0])" $x $y
             }
         } finally {
