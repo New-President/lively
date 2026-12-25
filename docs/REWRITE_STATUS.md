@@ -23,8 +23,13 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- The performance goal, at least 90 % better than upstream in each measured value. The newest
-  full comparison ran on the morning of 2026-12-25: [RESULTS.md](../bench/RESULTS.md).
+- Nothing in the code. A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
+
+## Performance
+
+- The goal was at least 90 % better than upstream in each measured value. The newest full
+  comparison ran on the morning of 2026-12-25: [RESULTS.md](../bench/RESULTS.md). The owner has
+  seen it and accepted the lines below 90 %.
   - Met: processor time, memory and wake-ups while idle; processor time and wake-ups while
     paused; start, opening the interface, a filled library, commands, installer, installed size,
     app data.
@@ -37,7 +42,6 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
     while a web wallpaper is paused, because it keeps drawing. No saving was found in the other
     states, and with a playing web wallpaper the rewrite drew 38 W against 34 W. The cause of
     that is unknown; three runs per app are too few to call it certain.
-- A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
 
 ## Known limits
 
@@ -58,7 +62,6 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Next steps
 
-1. Bring every value in RESULTS.md to at least 90 % better, the worst first.
-2. Run all scripts in `scripts/vm/` on the build that will be released.
-3. Do the tour in MANUAL_CHECKS.md.
-4. Remove `src/`.
+1. Do the tour in MANUAL_CHECKS.md and fix what it shows.
+2. Remove `src/`, the C# source. It stays on the `old-lively` branch.
+3. Run all scripts in `scripts/vm/` on the build that will be released, then release it.
