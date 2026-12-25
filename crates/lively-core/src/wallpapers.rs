@@ -801,8 +801,14 @@ impl Wallpapers {
                     .and_then(Value::as_i64)
                     .ok_or_else(|| anyhow::anyhow!("player omitted window handle"))?;
                 if running.backend == Backend::Application {
-                    lively_common::platform::borderless_style(HWND(handle as *mut _))?;
-                    lively_common::platform::remove_from_taskbar(HWND(handle as *mut _))?;
+                    for style in [
+                        lively_common::platform::borderless_style,
+                        lively_common::platform::remove_from_taskbar,
+                    ] {
+                        if let Err(error) = style(HWND(handle as *mut _)) {
+                            return running.gone_or(id, HWND(handle as *mut _), error.into());
+                        }
+                    }
                 }
                 running.window = Some(HWND(handle as *mut _));
                 running.input.set(InputTarget::default());
@@ -815,7 +821,7 @@ impl Wallpapers {
                     .lively_info
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
-                self.layer.attach(
+                if let Err(error) = self.layer.attach(
                     WallpaperSurface {
                         id: running.id,
                         window: HWND(handle as *mut _),
@@ -826,7 +832,9 @@ impl Wallpapers {
                         pid: None,
                     },
                     arrangement,
-                )?;
+                ) {
+                    return running.gone_or(id, HWND(handle as *mut _), error.into());
+                }
                 // DESK-20: the page may not handle the resize that attaching causes, so a web
                 // wallpaper reloads once it has its final window (`WinDesktopCore.cs:327`),
                 // unless attaching changed nothing the page can see or Duplicate sync will
@@ -1384,6 +1392,23 @@ pub(crate) fn split_arguments(arguments: &str) -> anyhow::Result<Vec<String>> {
         Ok(result?)
     }
 }
+impl Running {
+    /// A native player can be gone again before its window is handled: it could not load the
+    /// file, or it crashed. That is no failure of the window. The manager either starts the next
+    /// player (mpv after Lively's own one) or reports the real reason.
+    fn gone_or(&mut self, id: &str, window: HWND, error: anyhow::Error) -> anyhow::Result<bool> {
+        // SAFETY: a query of any handle value.
+        if self.backend == Backend::Web || unsafe { IsWindow(Some(window)) }.as_bool() {
+            return Err(error);
+        }
+        tracing::debug!(
+            wallpaper = id,
+            "the player closed before its window was attached: {error}"
+        );
+        self.window = None;
+        Ok(false)
+    }
+}
 /// Ordinary windows at the bottom of the z-order. Does not discover or message Explorer.
 pub struct WindowLayer;
 impl DesktopLayer for WindowLayer {
@@ -1835,6 +1860,74 @@ mod tests {
         assert!(!reloads(2, "--scale 1.25", (400, 300)));
         assert!(reloads(2, "--scale 1.25", (200, 300)));
         let _ = HWND::default();
+    }
+    #[test]
+    // PLAY-03: the window of a player that has ended by the time it is handled does not fail the
+    // wallpaper, so mpv can take over or the player's own reason is reported.
+    fn a_window_that_is_gone_again_leaves_the_verdict_to_the_player() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let vlc = root.path().join("vlc.exe");
+        std::fs::write(&vlc, "stand-in").unwrap();
+        let _env = crate::native_factory::TestEnvGuard::set(&[("LIVELY_VLC", &vlc)]);
+        for (kind, file, survives) in [(1, "index.html", false), (7, "clip.mp4", true)] {
+            let folder = root.path().join(file).with_extension("");
+            std::fs::create_dir(&folder).unwrap();
+            lively_common::JsonStorage::store(
+                folder.join("LivelyInfo.json"),
+                &json!({"Type":kind,"FileName":file}),
+            )
+            .unwrap();
+            std::fs::write(folder.join(file), "media").unwrap();
+            let settings = SettingsModel {
+                wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+                video_player: LivelyMediaPlayer::vlc,
+                ..Default::default()
+            };
+            let (web, _web) = tokio::sync::mpsc::unbounded_channel();
+            let (native, _native) = tokio::sync::mpsc::unbounded_channel();
+            let mut wallpapers = Wallpapers::new(vec![display(1)], Box::new(WindowLayer), web);
+            wallpapers.native_sender = Some(native);
+            wallpapers
+                .set(&paths, &settings, &folder, "test-1", true)
+                .unwrap();
+            // SAFETY: a hidden window of the test's own, gone before the core hears of it.
+            let gone = unsafe {
+                let window = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    8,
+                    8,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                DestroyWindow(window).unwrap();
+                window.0 as i64
+            };
+            let result = wallpapers.event(
+                json!({"id":"1","msg":{"Type":0,"Hwnd":gone}}),
+                settings.wallpaper_arrangement,
+            );
+            assert_eq!(result.is_ok(), survives, "{file}: {result:?}");
+            if survives {
+                assert!(!result.unwrap() && wallpapers.running["1"].window.is_none());
+                // What the player says next is what the caller hears.
+                let error = wallpapers
+                    .event(
+                        json!({"id":"1","msg":{"Type":1,"Category":1,"Message":"PlayerLoadFailed: x"}}),
+                        settings.wallpaper_arrangement,
+                    )
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "PlayerLoadFailed: x");
+            }
+        }
     }
     #[test]
     // Duplicate web wallpapers reload once together at sync rather than reloading at attach and
