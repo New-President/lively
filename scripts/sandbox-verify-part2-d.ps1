@@ -314,7 +314,7 @@ try {
                     if (-not [string]::IsNullOrWhiteSpace($t)) {
                         $script:lastUia = "hwnd=$w class=$([Part2DWin32]::ClassName($w)) texts=$t"
                     }
-                    if ($t -match 'Library' -and $t -match 'General' -and $t -match 'Performance' -and $t -match 'English Fixture Title') {
+                    if ($t -match 'Library' -and $t -match 'Gallery' -and $t -match 'Settings' -and $t -match 'English Fixture Title') {
                         $script:set03Hwnd = $w
                         return $t
                     }
@@ -333,7 +333,7 @@ try {
             $deTexts = Wait-Cond 'live German UI labels and wallpaper metadata (same PID)' {
                 $t = (Get-LivelyUiaTexts -Hwnd $uiHwnd) -join ' | '
                 $script:lastUia = $t
-                if ($t -match 'Bibliothek' -and $t -match 'Allgemein' -and $t -match 'Leistung' -and $t -match 'Deutscher Fixture Titel') { return $t }
+                if ($t -match 'Bibliothek' -and $t -match 'Galerie' -and $t -match 'Einstellungen' -and $t -match 'Deutscher Fixture Titel') { return $t }
                 return $null
             } -Seconds 15
         } catch {
@@ -353,7 +353,7 @@ try {
             $enTexts2 = Wait-Cond 'live English UI labels and wallpaper metadata restored (same PID)' {
                 $t = (Get-LivelyUiaTexts -Hwnd $uiHwnd) -join ' | '
                 $script:lastUia = $t
-                if ($t -match 'Library' -and $t -match 'General' -and $t -match 'Performance' -and $t -match 'English Fixture Title') { return $t }
+                if ($t -match 'Library' -and $t -match 'Gallery' -and $t -match 'Settings' -and $t -match 'English Fixture Title') { return $t }
                 return $null
             } -Seconds 15
         } catch {
@@ -367,7 +367,7 @@ try {
         }
         $savedLang = (Get-Content -LiteralPath (Join-Path $dataDir 'Settings.json') -Raw | ConvertFrom-Json).Language
         if ($savedLang -ne 'en-US') { throw "Settings.json Language=$savedLang, expected en-US" }
-        return "Live language switch (same Lively.UI PID=$uiPid) updated UI labels (Library/General/Performance <-> Bibliothek/Allgemein/Leistung), wallpaper metadata (English Fixture Title <-> Deutscher Fixture Titel), and tray HMENU without restarting UI"
+        return "Live language switch (same Lively.UI PID=$uiPid) updated UI labels (Library/Gallery/Settings <-> Bibliothek/Galerie/Einstellungen), wallpaper metadata (English Fixture Title <-> Deutscher Fixture Titel), and tray HMENU without restarting UI"
     }
 
     # 3. THEME-03: Switching Light/Dark with UI open restarts Lively.UI.exe with a new PID

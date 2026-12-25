@@ -61,6 +61,7 @@ fn main() -> anyhow::Result<()> {
                     "arrangement" => &mut s.wallpaper_arrangement,
                     "input" => &mut s.input_forward,
                     "screensaver-type" => &mut s.screensaver_type,
+                    "picture-player" => &mut s.picture_player,
                     other => anyhow::bail!("unknown setting: {other}"),
                 } = value;
                 client.set_settings(s).await?;

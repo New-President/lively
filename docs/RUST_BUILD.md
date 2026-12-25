@@ -181,13 +181,14 @@ Additional opt-in suites and their environment variables are listed in [ARCHITEC
 `scripts/run-sandbox-tests.ps1` maps a staged package read-only into Windows Sandbox, runs a guest verification script, verifies candidate SHA-256 hashes, and prints a pass/fail summary:
 
 ```powershell
-# Default Sandbox suite (sandbox-verify.ps1)
-pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>'
+# Default Sandbox suite (sandbox-verify.ps1); sandbox_rpc.exe comes from: cargo build -p lively-core --example sandbox_rpc --locked
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -RpcToolPath 'target\debug\examples\sandbox_rpc.exe'
 
 # Installer checks inside Sandbox
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -InstallerPath '<installer-path>' -VerifyScript sandbox-verify-part2-c.ps1
 
-# Script requiring sandbox_rpc.exe (build first with: cargo build -p lively-core --example sandbox_rpc --locked)
+# Language, theme and tray. sandbox-verify-part2-d2.ps1 also needs two files beside sandbox_rpc.exe: a short video
+# sample_lib29.mp4, and Lively.TestUpdater.exe, which is the core built with --features test-loopback-updater
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -RpcToolPath 'target\debug\examples\sandbox_rpc.exe' -VerifyScript sandbox-verify-part2-d.ps1
 
 # System media sessions; gsmtc_publisher.exe must be beside sandbox_rpc.exe (cargo build -p lively-sysinfo --example gsmtc_publisher --locked)

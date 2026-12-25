@@ -11,6 +11,7 @@ Refuses to run on a normal host machine unless -AllowNonSandbox is passed explic
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
+    [Parameter(Mandatory)][string]$RpcToolPath,
     [string]$InstallerPath,
     [switch]$AllowNonSandbox
 )
@@ -683,17 +684,16 @@ try {
         "Orderly shutdown exit code=$($core2.ExitCode)"
     }
 
-    # Use the same packaged core with the separate WinAPI picture backend.
+    # Use the same packaged core with the separate WinAPI picture backend. Like the original, the
+    # core puts the default picture player back at every start, so it is chosen while it runs.
     if (-not (Get-Process -Name Lively -ErrorAction SilentlyContinue)) {
-        $settingsPath = Join-Path $dataDir 'Settings.json'
-        $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
-        $settings.PicturePlayer = 1
-        $settings | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $settingsPath -Encoding utf8
         $layoutPath = Join-Path $dataDir 'WallpaperLayout.json'
         Set-Content -LiteralPath $layoutPath -Value '[]' -Encoding utf8
         $pictureCore = Start-Process -FilePath $coreExe -WorkingDirectory $workPkg -PassThru
         try {
             $null = Wait-GuestCondition 'WinAPI picture core' { Test-GuestCoreReady }
+            $reply = & { $ErrorActionPreference = 'Continue'; & $RpcToolPath set-number picture-player 1 2>&1 }
+            if ($LASTEXITCODE -ne 0) { throw "Choosing the WinAPI picture player failed: $reply" }
             Invoke-Check 'PIC-01' {
                 if ([SandboxWin32]::PictureForOnlyMonitor() -eq $pngPath) { throw 'Fixture was already the desktop background' }
                 Invoke-GuestCli @('setwp', '--file', $fixtureDir, '--monitor', '1')
@@ -740,7 +740,7 @@ try {
         completedAt      = [DateTimeOffset]::UtcNow.ToString('o')
         user             = $env:USERNAME
         osVersion        = [Environment]::OSVersion.VersionString
-        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory -InstallerPath $InstallerPath)
+        candidate_hashes = (Get-LivelyCandidateHashes -PackageDirectory $PackageDirectory -InstallerPath $InstallerPath -RpcToolPath $RpcToolPath)
         results          = $results
     }
     Write-LivelySandboxCompletion -OutputDirectory $OutputDirectory -Summary $payload

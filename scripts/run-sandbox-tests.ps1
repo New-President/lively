@@ -41,7 +41,7 @@ $ExpectedRows = @($ExpectedRows | ForEach-Object { $_ -split ',' } | ForEach-Obj
 # Per-script required inputs and default expected row IDs
 $scriptMeta = @{
     'sandbox-verify.ps1' = @{
-        NeedsRpc       = $false
+        NeedsRpc       = $true
         NeedsInstaller = $false
         Rows           = @()
     }
@@ -68,6 +68,7 @@ $scriptMeta = @{
     'sandbox-verify-part2-d2.ps1' = @{
         NeedsRpc       = $true
         NeedsInstaller = $false
+        Beside         = @('Lively.TestUpdater.exe', 'sample_lib29.mp4')
         Rows           = @('START-15','TRAY-17','UI-56','LIB-14','PIC-03','LIB-29')
     }
     'sandbox-verify-win11.ps1' = @{
@@ -79,6 +80,7 @@ $scriptMeta = @{
         NeedsRpc       = $true
         NeedsInstaller = $true
         NeedsWebView2  = $true
+        Beside         = @('gsmtc_publisher.exe')
         Rows           = @('NP-01','NP-03','SCR-05')
     }
 }
@@ -272,8 +274,10 @@ if ($InstallerPath -and -not (Test-Path -LiteralPath $InstallerPath -PathType Le
 if ($RpcToolPath -and -not (Test-Path -LiteralPath $RpcToolPath -PathType Leaf)) {
     throw "RpcToolPath does not exist: $RpcToolPath"
 }
-if ($VerifyScript -eq 'sandbox-verify-gsmtc.ps1' -and -not (Test-Path -LiteralPath (Join-Path $rpcDir 'gsmtc_publisher.exe') -PathType Leaf)) {
-    throw "gsmtc_publisher.exe must be beside $RpcToolPath."
+if ($meta -and $meta['Beside']) {
+    foreach ($file in $meta['Beside']) {
+        if (-not (Test-Path -LiteralPath (Join-Path $rpcDir $file) -PathType Leaf)) { throw "$file must be beside $RpcToolPath." }
+    }
 }
 if (-not $sandboxAvailable) {
     throw "WindowsSandbox.exe / wsb.exe not found. Enable Windows Sandbox or run inside a disposable VM with -AllowNonSandbox."
