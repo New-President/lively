@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedSender;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
@@ -24,6 +25,8 @@ pub struct Running {
     /// A wallpaper that had loaded lost its player, upstream's `IsExited`.
     pub(crate) exited: bool,
     pub paused: bool,
+    /// What [`Together`] showed when this copy was paused.
+    pub(crate) paused_at: Option<Duration>,
     pub hardware: bool,
     pub audio: bool,
     pub now_playing: bool,
@@ -130,6 +133,26 @@ impl Running {
         if self.muted { 0 } else { volume }
     }
 }
+/// The copies of the duplicate layout show the same picture at the same time. This is how long at
+/// least one of them has played, so a copy that was paused alone knows how far the others went.
+#[derive(Default)]
+struct Together {
+    /// Copies follow each other only in the duplicate layout.
+    on: bool,
+    played: Duration,
+    /// Since when one plays.
+    since: Option<Instant>,
+}
+impl Together {
+    fn played(&self, now: Instant) -> Duration {
+        let since = self.since.map(|since| now.saturating_duration_since(since));
+        self.played + since.unwrap_or_default()
+    }
+    fn update(&mut self, now: Instant, one_plays: bool) {
+        self.played = self.played(now);
+        self.since = one_plays.then_some(now);
+    }
+}
 /// A wallpaper that was told to close and has not been confirmed gone.
 struct Closing {
     surface: WallpaperId,
@@ -158,6 +181,7 @@ pub struct Wallpapers {
     results: Vec<(String, Result<(), String>)>,
     /// Duplicate instances still have to be started from the same position.
     sync_pending: bool,
+    together: Together,
     next: u64,
     no_desktop: bool,
     /// The fresh browser profile of this engine, made when a web wallpaper first needs one.
@@ -190,6 +214,7 @@ impl Wallpapers {
             requested: Default::default(),
             results: Default::default(),
             sync_pending: false,
+            together: Default::default(),
             next: 0,
             no_desktop: true,
             temp_profile: None,
@@ -472,6 +497,7 @@ impl Wallpapers {
                     ready: backend == Backend::PictureApi,
                     exited: false,
                     paused: false,
+                    paused_at: None,
                     hardware: backend == Backend::Web && options.wallpaper_system_information,
                     audio: backend == Backend::Web
                         && (options.wallpaper_audio || info.kind == WallpaperType::webaudio),
@@ -486,8 +512,10 @@ impl Wallpapers {
                 },
             );
         }
-        self.sync_pending = settings.wallpaper_arrangement == WallpaperArrangement::duplicate
-            && self.running.len() > 1;
+        self.together.on = settings.wallpaper_arrangement == WallpaperArrangement::duplicate;
+        self.together
+            .update(Instant::now(), self.running.values().any(|r| !r.paused));
+        self.sync_pending = self.together.on && self.running.len() > 1;
         Ok(())
     }
     /// Tell one wallpaper to close. It leaves the running list at once; its window stays
@@ -591,8 +619,16 @@ impl Wallpapers {
         std::mem::take(&mut self.results)
     }
     /// Seek in percent. Web and libVLC wallpapers can only start over.
-    pub fn seek(&self, ids: &[String], position: f32, relative: bool) -> anyhow::Result<()> {
+    pub fn seek(&mut self, ids: &[String], position: f32, relative: bool) -> anyhow::Result<()> {
+        let played = self.together.played(Instant::now());
         for id in ids {
+            // A place in the file is the same one for every copy from now on.
+            if !relative
+                && let Some(running) = self.running.get_mut(id)
+                && running.paused
+            {
+                running.paused_at = Some(played);
+            }
             let Some(running) = self.running.get(id) else {
                 continue;
             };
@@ -659,6 +695,8 @@ impl Wallpapers {
         let sender = self.sender.clone();
         let native = self.native_sender.clone();
         let mut persisted = std::collections::BTreeSet::new();
+        let now = Instant::now();
+        let played = self.together.played(now);
         for (id, running) in &mut self.running {
             if (monitor.is_empty() || running.display.device_id.as_deref() == Some(monitor))
                 && (folder.is_empty()
@@ -667,13 +705,26 @@ impl Wallpapers {
                 if persisted.insert(running.property.clone()) {
                     persist_property(Path::new(&running.property), &msg)?;
                 }
+                let mut msg = msg.clone();
                 match msg["Type"].as_i64() {
-                    Some(7) => running.paused = true,
-                    Some(8) => running.paused = false,
+                    Some(7) => {
+                        if !std::mem::replace(&mut running.paused, true) {
+                            running.paused_at = Some(played);
+                        }
+                    }
+                    Some(8) => {
+                        running.paused = false;
+                        let behind = running
+                            .paused_at
+                            .take()
+                            .map_or(0, |at| played.saturating_sub(at).as_millis() as u64);
+                        if self.together.on && behind > 0 {
+                            msg["Behind"] = behind.into();
+                        }
+                    }
                     Some(9) => running.volume = msg["Volume"].as_i64().unwrap_or(0) as i32,
                     _ => {}
                 }
-                let mut msg = msg.clone();
                 if msg["Type"].as_i64() == Some(9) {
                     msg["Volume"] = running.audible(running.volume).into();
                 }
@@ -683,6 +734,8 @@ impl Wallpapers {
                 dispatch(&sender, native.as_ref(), running.backend, id, msg)?;
             }
         }
+        let one_plays = self.running.values().any(|r| !r.paused);
+        self.together.update(now, one_plays);
         Ok(())
     }
     pub fn event(
@@ -2515,6 +2568,37 @@ mod tests {
         wallpapers.message("test-1", "", json!({"Type":7})).unwrap();
         assert!(wallpapers.running["1"].paused);
         assert!(!wallpapers.running["2"].paused);
+        // PAUSE-15: the copy that was paused alone is told how far the other one went.
+        while receiver.try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_millis(30));
+        wallpapers.message("test-1", "", json!({"Type":8})).unwrap();
+        let resumed = receiver.try_recv().unwrap();
+        assert_eq!(resumed["id"], "1");
+        assert!(resumed["msg"]["Behind"].as_u64().unwrap() >= 30);
+        // What nobody missed does not count: here both rest for 60 ms.
+        let started = Instant::now();
+        wallpapers.message("test-1", "", json!({"Type":7})).unwrap();
+        wallpapers.message("test-2", "", json!({"Type":7})).unwrap();
+        let alone = started.elapsed().as_millis() as u64;
+        std::thread::sleep(Duration::from_millis(60));
+        while receiver.try_recv().is_ok() {}
+        wallpapers.message("", "", json!({"Type":8})).unwrap();
+        let behind = |value: Value| value["msg"]["Behind"].as_u64().unwrap_or(0);
+        assert!(behind(receiver.try_recv().unwrap()) <= alone);
+        assert_eq!(behind(receiver.try_recv().unwrap()), 0);
+        // A place both were sent to is the same one, whoever is paused.
+        wallpapers.message("test-1", "", json!({"Type":7})).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let sought = Instant::now();
+        wallpapers
+            .seek(&["1".into(), "2".into()], 0.0, false)
+            .unwrap();
+        while receiver.try_recv().is_ok() {}
+        wallpapers.message("test-1", "", json!({"Type":8})).unwrap();
+        let since = sought.elapsed().as_millis() as u64;
+        assert!(behind(receiver.try_recv().unwrap()) <= since);
+        wallpapers.message("test-1", "", json!({"Type":7})).unwrap();
+        while receiver.try_recv().is_ok() {}
         let layouts = wallpapers.layouts();
         lively_common::JsonStorage::store(&paths.wallpaper_layout_path, &layouts).unwrap();
         let loaded: Vec<WallpaperLayoutModel> =

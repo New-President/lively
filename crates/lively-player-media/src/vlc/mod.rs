@@ -14,6 +14,7 @@ use properties::Action;
 use serde_json::{Value, json};
 use std::ffi::{CString, c_char, c_void};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
 const DARK: [u8; 3] = [30, 30, 30];
@@ -232,6 +233,23 @@ impl Session {
         }
     }
 
+    /// Play again where another copy is that went on for `behind` meanwhile.
+    fn resume(&self, behind: Duration) {
+        if !behind.is_zero() {
+            // SAFETY: Live player; the calls read and write scalars.
+            unsafe {
+                let length = (self.library.player_get_length)(self.player) as f64;
+                let position = (self.library.player_get_time)(self.player).max(0) as f64;
+                let speed = f64::from((self.library.player_get_rate)(self.player));
+                let behind = behind.as_secs_f64() * 1000.0;
+                if let Some(target) = ipc::later(position, behind, speed, length) {
+                    (self.library.player_set_position)(self.player, (target / length) as f32);
+                }
+            }
+        }
+        self.play();
+    }
+
     fn pause(&self) {
         // SAFETY: Live player.
         unsafe { (self.library.player_set_pause)(self.player, 1) }
@@ -370,7 +388,7 @@ impl Session {
                 self.set_property(&name(&m.name), &json!(m.value), window);
             }
             IpcMessage::LivelySuspendCmd(_) => self.pause(),
-            IpcMessage::LivelyResumeCmd(_) => self.play(),
+            IpcMessage::LivelyResumeCmd(m) => self.resume(ipc::behind(m)),
             IpcMessage::LivelyCloseCmd(_) => return false,
             IpcMessage::LivelyVolumeCmd(m) => self.set_volume(m.volume),
             IpcMessage::LivelyButton(m) if m.is_default => {

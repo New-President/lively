@@ -316,6 +316,8 @@ repeat them, except to give a missing reason.
 | Three built-in wallpapers come with the installer. The library offers the other nine and downloads each one when it is asked for. | The installer is about 32 MB smaller, nobody stores wallpapers they never use, and an update never carries wallpapers again that the user has. |
 | Lively's own player shows videos, GIFs and pictures. mpv is downloaded when a wallpaper needs it. | It starts faster and needs less memory and processor time, and the installer is about 18 MB smaller. |
 | A video that has been paused for ten seconds is closed and opened again later. | A covered wallpaper then needs neither the graphics card nor its memory. |
+| In the duplicate layout, "per display" pauses only the covered copy. Upstream pauses all copies. | The setting does what it says, and the screen in use keeps its wallpaper. A video or an animated picture that was paused goes on where the other copies are, so all show the same again. Web pages just go on. |
+| The first time the window closes, a large notice in the middle says for one second where Lively is. Upstream plays an animation of four seconds. | It cannot be missed and does not hold anybody up. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
 | The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-16` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |

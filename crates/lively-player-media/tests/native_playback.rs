@@ -294,6 +294,42 @@ fn seeks_go_to_a_place_and_by_a_distance() {
 }
 
 #[test]
+// PAUSE-15: over the end of the file, and it stands again at once.
+fn a_copy_goes_on_where_the_others_are() {
+    let media = Media::new();
+    let mut player = Player::start(&media.video(290, Pattern::Ring), &["--stretch", "3"]);
+    player.send(suspend(true));
+    player.send(seek(35.0, false));
+    let pixel = player.until(320, 180, |p| p[0].abs_diff(shade(11)) <= 4);
+    assert!(pixel[0].abs_diff(shade(11)) <= 4, "{pixel:?}");
+    // 3.38 + 8.7 seconds is 2.42 in the second round: frame 72.
+    player.send(follow(Duration::from_millis(8700)));
+    player.send(suspend(true));
+    let wanted = shade(12)..=shade(16);
+    let pixel = player.until(320, 180, |p| wanted.contains(&p[0]) && p[0] != shade(11));
+    assert!(wanted.contains(&pixel[0]), "{pixel:?}, not {wanted:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(player.pixel(320, 180), pixel);
+    player.close();
+}
+
+#[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+// PAUSE-15: both copies show the same again, also after the card was given back.
+fn two_copies_stay_together() {
+    let media = Media::new();
+    let path = media.video(290, Pattern::Ring);
+    let mut players = [(); 2].map(|()| Player::start(&path, &["--stretch", "3"]));
+    for player in &mut players {
+        player.send(seek(0.0, false));
+    }
+    let windows = [0, 1].map(|i| players[i].window);
+    let apart = one_follows(&mut players[1].process, windows, &[1300, 13_700]);
+    assert!(apart.iter().all(|frames| *frames < 3.5), "{apart:?}");
+    players.into_iter().for_each(Player::close);
+}
+
+#[test]
 #[ignore = "measures time from outside; run it alone on a quiet PC"]
 fn pause_rests_and_speed_changes_the_rate() {
     let media = Media::new();

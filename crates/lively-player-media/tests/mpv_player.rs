@@ -265,6 +265,28 @@ fn commands_reach_mpv_and_close_quits() {
     assert!(!unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(window)) }.as_bool());
 }
 
+/// The fake says 1 for the place, the length and the speed. 2.5 seconds later it is 0.5.
+fn a_copy_that_was_paused_alone_catches_up() {
+    let fake = Fake::new();
+    let player = fake.start(fake.options(WallpaperType::video, &[]));
+    let mut seen = 0;
+    fake.since(&player, &mut seen);
+    player.resume(Duration::from_millis(2500)).unwrap();
+    player.resume(Duration::ZERO).unwrap();
+    assert_eq!(
+        fake.since(&player, &mut seen),
+        [
+            json!(["get_property", "time-pos"]),
+            json!(["get_property", "duration"]),
+            json!(["get_property", "speed"]),
+            json!(["seek", 0.5, "absolute+exact"]),
+            set("pause", false),
+            set("pause", false),
+        ]
+    );
+    assert_eq!(player.close(Duration::from_secs(5)), Some(0));
+}
+
 fn every_player_has_its_own_pipe() {
     let (first, second) = (Fake::new(), Fake::new());
     let a = first.start(first.options(WallpaperType::video, &[]));
@@ -379,7 +401,11 @@ fn main() {
             filter = Some(argument.as_str());
         }
     }
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 7] = [
+        (
+            "a_copy_that_was_paused_alone_catches_up",
+            a_copy_that_was_paused_alone_catches_up,
+        ),
         (
             "commands_reach_mpv_and_close_quits",
             commands_reach_mpv_and_close_quits,

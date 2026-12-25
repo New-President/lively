@@ -2,9 +2,10 @@
 
 use lively_models::{
     ConsoleMessageType, IpcMessage, LivelyMessageConsole, LivelyMessageHwnd,
-    LivelyMessageScreenshot, LivelyMessageWallpaperLoaded,
+    LivelyMessageScreenshot, LivelyMessageWallpaperLoaded, LivelyResumeCmd,
 };
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 /// What arrived from the core.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +71,20 @@ pub fn report_panics() {
             format!("Unhandled error: {info}"),
         ));
     }));
+}
+
+/// How long another copy of the wallpaper went on while this one was paused. The core adds it to
+/// the message when the same wallpaper is on several displays.
+pub fn behind(message: &LivelyResumeCmd) -> Duration {
+    let behind = message.extra.get("Behind").and_then(|value| value.as_u64());
+    Duration::from_millis(behind.unwrap_or(0))
+}
+
+/// Where a player is after `behind` of its wall time, in the unit of `length`. Nothing for a
+/// file without a length.
+pub fn later(position: f64, behind: f64, speed: f64, length: f64) -> Option<f64> {
+    let target = (position + behind * speed).rem_euclid(length);
+    (length > 0.0 && target.is_finite()).then_some(target)
 }
 
 /// A `msg_console` message.

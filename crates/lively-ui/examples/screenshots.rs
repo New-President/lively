@@ -279,6 +279,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Windows' own title bar, before Windows 11.
         ("Library", 875, 760, "-native"),
         ("Library", 875, 760, "-empty"),
+        // The first close.
+        ("Library", 1100, 760, "-closing"),
+        ("Library", 700, 700, "-closing-small"),
         ("Library", 875, 760, "-search"),
         ("Library", 875, 760, "-drop"),
         ("Library", 1600, 900, "-wide"),
@@ -403,6 +406,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window.set_details_website("https://example.com/wallpaper".into());
             window.set_details_size("12.40 MB".into());
             window.set_delete_external(suffix == "-external");
+            if suffix.starts_with("-closing") {
+                window.set_closing_notice(resources.get("MinimizedTray.Text").into());
+            }
             if suffix.starts_with("-bars") {
                 window.set_error_message(
                     "The wallpaper player could not be started.\n\nException:\nWallpaperPluginException"

@@ -162,6 +162,46 @@ fn libvlc_real_playback_loops_properties_snapshot_reload_pause_and_close() {
 
 #[test]
 #[ignore = "Requires libVLC 3 runtime; set LIVELY_TEST_LIBVLC_DIR and run --ignored"]
+// PAUSE-15.
+fn libvlc_copy_goes_on_where_the_other_is() {
+    dpi_aware();
+    let native = std::env::var_os("LIVELY_TEST_LIBVLC_DIR").expect("LIVELY_TEST_LIBVLC_DIR");
+    let folder = tempfile::tempdir().unwrap();
+    let video = folder.path().join("video.mp4");
+    // libVLC tells its place only now and then and needs a moment to go to another, so the
+    // pictures are slow here: thirty of them are six seconds.
+    write_video(&video, 320, 240, 5, 200, Pattern::Ring);
+    let launch = launch::LibVlcLaunch {
+        path: video.to_str().unwrap(),
+        property_path: None,
+        hardware_decoding: true,
+        theme: AppTheme::Dark,
+        width: 640,
+        height: 360,
+        libvlc_dir: Some(Path::new(&native)),
+    };
+    let mut players = [(); 2].map(|()| {
+        PlayerProcess::start(
+            Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media")),
+            &launch::libvlc_player_args(&launch),
+            Some(folder.path()),
+        )
+    });
+    let windows = [0, 1].map(|i| players[i].window());
+    for (player, window) in players.iter_mut().zip(windows) {
+        assert!(player.loaded(), "{:?}", player.seen);
+        place(window, -9999, 0, 640, 360);
+    }
+    let apart = one_follows(&mut players[1], windows, &[1300, 11_700]);
+    assert!(apart.iter().all(|frames| *frames < 6.0), "{apart:?}");
+    for player in &mut players {
+        player.send(&IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+        assert_eq!(player.exit_code(Duration::from_secs(15)), Some(0));
+    }
+}
+
+#[test]
+#[ignore = "Requires libVLC 3 runtime; set LIVELY_TEST_LIBVLC_DIR and run --ignored"]
 fn libvlc_corrupt_file_reports_failed_load_and_exit_87() {
     let native = std::env::var_os("LIVELY_TEST_LIBVLC_DIR").expect("LIVELY_TEST_LIBVLC_DIR");
     let folder = tempfile::tempdir().unwrap();
@@ -246,6 +286,16 @@ fn mpv_real_playback_pipe_pause_seek_volume_properties_screenshot_and_quit() {
     assert_eq!(player.property("pause").unwrap(), false);
     std::thread::sleep(Duration::from_millis(200));
     assert!(player.property("time-pos").unwrap().as_f64().unwrap() > 0.5);
+    // PAUSE-15: it goes on where a copy is that was not paused, over the end of the file.
+    player.pause().unwrap();
+    let place = || player.property("time-pos").unwrap().as_f64().unwrap();
+    let length = player.property("duration").unwrap().as_f64().unwrap();
+    let before = place();
+    player.resume(Duration::from_millis(5300)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let ahead = (place() - before - 5.3 * 1.25).rem_euclid(length);
+    println!("{ahead:.3} s after the place to go to");
+    assert!(ahead < 0.6, "{ahead}");
     let snapshot = player.screenshot(&folder.path().join("capture")).unwrap();
     assert_eq!(&std::fs::read(snapshot).unwrap()[..2], b"\xff\xd8");
     assert_eq!(player.close(Duration::from_secs(5)), Some(0));

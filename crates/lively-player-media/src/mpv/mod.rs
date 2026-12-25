@@ -315,6 +315,24 @@ impl MpvPlayer {
         self.send(commands::pause(false))
     }
 
+    /// Resume where another copy is that went on for `behind` meanwhile.
+    pub fn resume(&self, behind: Duration) -> Result<(), MpvError> {
+        if !behind.is_zero() && self.options.wallpaper_type != WallpaperType::picture {
+            let number = |name| self.property(name).ok()?.as_f64();
+            let target = number("time-pos")
+                .zip(number("duration"))
+                .zip(number("speed"))
+                .and_then(|((position, length), speed)| {
+                    crate::ipc::later(position, behind.as_secs_f64(), speed, length)
+                });
+            // A stream has no place to go to.
+            if let Some(target) = target {
+                self.send(commands::seek_time(target))?;
+            }
+        }
+        self.play()
+    }
+
     /// Volume, 0 to 100.
     pub fn set_volume(&self, volume: i32) -> Result<(), MpvError> {
         self.send(commands::volume(volume))

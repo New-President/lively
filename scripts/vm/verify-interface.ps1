@@ -452,8 +452,11 @@ try {
                 "$way ($words)"
             }
             # The program does log a click when no eye-dropper is open.
-            [Guest]::ClickAt(1204, 424); Start-Sleep -Milliseconds 500
-            if (-not @(Get-Content $log | Where-Object { $_ }).Count) { throw 'The other program does not log clicks at all' }
+            [Guest]::ClickAt(1204, 424)
+            $null = Wait-Cond 'the click in the log of the other program' { @(Get-Content $log) -contains 'mouse Left' } -Seconds 20
+            Start-Sleep -Milliseconds 500
+            $got = @(Get-Content $log | Where-Object { $_ -like 'mouse*' })
+            if ($got.Count -ne 2) { throw "One click without an eye-dropper gave the other program: $($got -join ', ')" }
         } finally { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
         "Right click and a key cancelled, a left click gave #0CC864; the other program got none of the clicks. The text rgb(r, g, b) is in the pictures eyedropper-*. $($text -join '; ')"
     }

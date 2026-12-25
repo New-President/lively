@@ -2,7 +2,7 @@
 //! the player process and window inspection. Used by the tests.
 #![allow(dead_code)]
 
-use lively_models::IpcMessage;
+use lively_models::{IpcMessage, LivelyResumeCmd, LivelySuspendCmd};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -25,6 +25,43 @@ pub const RING: u8 = 235;
 /// Luma of the centre of frame `index`.
 pub fn level(index: u32) -> u8 {
     40 + (index % 30) as u8 * 6
+}
+
+/// Play again where a copy is that went on meanwhile.
+pub fn follow(behind: Duration) -> IpcMessage {
+    let mut command = LivelyResumeCmd::default();
+    let behind = behind.as_millis() as u64;
+    command.extra.insert("Behind".into(), behind.into());
+    IpcMessage::LivelyResumeCmd(command)
+}
+
+/// Pause the second of two copies for these times in milliseconds, and tell how many frames of a
+/// [`Pattern::Ring`] they are apart at most: when they started, and after each pause.
+pub fn one_follows(second: &mut PlayerProcess, windows: [HWND; 2], pauses: &[u64]) -> Vec<f64> {
+    let apart = || {
+        // The levels start over every 30 frames.
+        let step = f64::from(level(1) - level(0)) * 255.0 / 219.0;
+        let mut worst: f64 = 0.0;
+        for _ in 0..40 {
+            let levels = windows.map(|window| f64::from(capture(window).pixel(320, 180)[0]));
+            let frames = (levels[0] - levels[1]).abs() / step;
+            worst = worst.max(frames.min(30.0 - frames));
+            std::thread::sleep(Duration::from_millis(37));
+        }
+        worst
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let mut seen = vec![apart()];
+    for pause in pauses {
+        let since = Instant::now();
+        second.send(&IpcMessage::LivelySuspendCmd(LivelySuspendCmd::default()));
+        std::thread::sleep(Duration::from_millis(*pause));
+        second.send(&follow(since.elapsed()));
+        std::thread::sleep(Duration::from_millis(700));
+        seen.push(apart());
+    }
+    println!("frames apart: {seen:.1?}");
+    seen
 }
 
 /// What the generated frames look like.

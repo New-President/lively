@@ -81,6 +81,40 @@ component Toast inherits Rectangle {
     }
 }
 
+// The first time the window closes, this says where Lively is from then on. It is there for a
+// moment only, so it is large and in the middle.
+component ClosingNotice inherits Rectangle {
+    in property <string> text;
+    background: Look.dark ? #00000099 : #00000073;
+    TouchArea { scroll-event(event) => { accept } }
+    Rectangle {
+        width: min(600px, root.width - 48px);
+        height: content.preferred-height;
+        border-radius: 12px;
+        background: Palette.accent-background;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000059;
+        content := VerticalLayout {
+            padding: 32px;
+            spacing: 20px;
+            HorizontalLayout {
+                alignment: center;
+                Image { source: @image-url("lively.svg"); width: 72px; height: 72px; }
+            }
+            Text {
+                text: root.text;
+                color: Palette.accent-foreground;
+                font-size: 24px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                accessible-live-region: assertive;
+            }
+        }
+    }
+}
+
 // Asks before the other release is installed, and shows that it is being fetched.
 component ReleaseDialog inherits Rectangle {
     in property <string> question;
@@ -170,6 +204,8 @@ export component MainWindow inherits Window {
     in-out property <int> display-index;
     // Shown for a while, then empty again.
     in-out property <string> notification;
+    // Where Lively goes, while the window closes for the first time.
+    in property <string> closing-notice;
     in property <bool> core-busy: false;
     // The other release channel: the question before the switch, and the switch itself.
     in property <string> release-question;
@@ -1023,4 +1059,5 @@ export component MainWindow inherits Window {
         text: root.text;
         activate(key) => { root.activate(key); }
     }
+    if root.closing-notice != "": ClosingNotice { text: root.closing-notice; }
 }

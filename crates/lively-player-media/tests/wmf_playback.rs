@@ -116,6 +116,29 @@ fn video_first_frame_two_loops_pause_resume_volume_malformed_ipc_and_clean_shutd
 }
 
 #[test]
+#[ignore = "measures time from outside; run it alone on a quiet PC"]
+// PAUSE-15.
+fn a_copy_goes_on_where_the_other_is() {
+    dpi_aware();
+    let folder = tempfile::tempdir().unwrap();
+    let video = folder.path().join("video.mp4");
+    write_video(&video, 320, 240, 30, 290, Pattern::Ring);
+    let mut players = [(); 2].map(|()| start(&video, WallpaperScaler::fill));
+    let windows = [0, 1].map(|i| players[i].window());
+    for (player, window) in players.iter_mut().zip(windows) {
+        place(window, -9999, 0, 640, 360);
+        assert!(player.loaded(), "{:?}", player.seen);
+    }
+    let apart = one_follows(&mut players[1], windows, &[1300, 11_700]);
+    // This player has no way to start two copies at the same moment.
+    let change = |i: usize| (apart[i] - apart[0]).abs();
+    assert!(change(1) < 4.0 && change(2) < 4.0, "{apart:?}");
+    for (player, window) in players.iter_mut().zip(windows) {
+        close(player, window);
+    }
+}
+
+#[test]
 // DISP-05 (automated part) and PLAY-13: the player process is per-monitor v2 DPI
 // aware, and it neither ends by itself at logoff and shutdown nor holds them up.
 fn player_is_per_monitor_dpi_aware_and_leaves_the_session_end_to_the_core() {

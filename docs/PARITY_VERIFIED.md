@@ -368,7 +368,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | PAUSE-12 | `desktop/src/tests.rs`: `fullscreen_focus_table` | |
 | PAUSE-13 | `desktop/src/tests.rs`: `span_and_duplicate_pause_in_all_and_grid` | |
 | PAUSE-14 | `desktop/src/tests.rs`: `all_display_pause_follows_the_affected_secondary` | |
-| PAUSE-15 | `desktop/src/tests.rs`: `span_and_duplicate_pause_in_all_and_grid` | |
+| PAUSE-15 | `desktop/src/tests.rs`: `span_and_duplicate_pause_in_all_and_grid`; `core/src/wallpapers.rs`: `duplicate_instances_attach_message_close_and_layout_restore`; `player-media/tests/native_playback.rs`: `a_copy_goes_on_where_the_others_are`, `two_copies_stay_together`\* | |
 | PAUSE-16 | `desktop/src/tests.rs`: `span_and_duplicate_pause_in_all_and_grid` | |
 | PAUSE-17 | `common/tests/compatibility.rs`: `single_window_coverage_and_exclusion_list` | |
 | PAUSE-18 | `desktop/src/tests.rs`: `grid_threshold_boundaries`; `common/tests/coverage.rs`: `grid_matches_brute_force_randomized_and_boundary_cases` | |

@@ -48,7 +48,7 @@ use sound::Sound;
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use surface::Surface;
 use video::{Early, Look, Source, Video};
 use view::View;
@@ -196,6 +196,8 @@ struct Player<'a> {
     hidden: Option<Hidden>,
     /// When the next frame of an animation is due.
     due: Instant,
+    /// How long a paused animation has to show its frame yet.
+    left: Duration,
 }
 
 impl<'a> Player<'a> {
@@ -243,6 +245,7 @@ impl<'a> Player<'a> {
             shown: false,
             hidden: None,
             due: Instant::now(),
+            left: Duration::ZERO,
         };
         player.apply_properties();
         match &player.content {
@@ -368,27 +371,53 @@ impl<'a> Player<'a> {
         surface.draw(&canvas, changed)
     }
 
-    fn pause(&mut self, paused: bool) -> Result<()> {
-        if paused == self.paused {
+    fn pause(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.paused, true) {
             return Ok(());
         }
-        self.paused = paused;
         match &mut self.content {
             Content::Video { video, sound } => {
-                video.pause(paused);
+                video.pause();
                 if let Some(sound) = sound {
-                    sound.pause(paused);
+                    sound.pause(true);
                 }
                 self.apply_sound()
             }
-            Content::Animation(gif) => {
-                if !paused && gif.is_animated() {
-                    self.due = Instant::now();
-                    self.host.tick_at(self.due)?;
-                }
+            Content::Animation(_) => {
+                let left = self.due.saturating_duration_since(Instant::now());
+                self.left = left.mul_f64(self.speed);
                 Ok(())
             }
             Content::Picture => Ok(()),
+        }
+    }
+
+    /// Play again. `behind`: how long another copy of this wallpaper went on meanwhile. This one
+    /// goes on where that one is.
+    fn resume(&mut self, behind: Duration) -> Result<()> {
+        if !std::mem::replace(&mut self.paused, false) {
+            return Ok(());
+        }
+        match &mut self.content {
+            Content::Video { video, sound } => {
+                video.resume(behind);
+                if !behind.is_zero() {
+                    // It comes back when the picture has arrived.
+                    *sound = None;
+                    return Ok(());
+                }
+                if let Some(sound) = sound {
+                    sound.pause(false);
+                }
+                self.apply_sound()
+            }
+            Content::Animation(gif) if gif.is_animated() => {
+                let left = gif.skip(behind.mul_f64(self.speed), self.left)?;
+                self.draw_frame(true)?;
+                self.due = Instant::now() + left.div_f64(self.speed);
+                self.host.tick_at(self.due)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -407,7 +436,9 @@ impl<'a> Player<'a> {
                 let delay = gif.seek(from + share)?;
                 let animated = gif.is_animated();
                 self.draw_frame(true)?;
-                if animated && !self.paused {
+                if self.paused {
+                    self.left = delay;
+                } else if animated {
                     self.due = Instant::now() + delay.div_f64(self.speed);
                     self.host.tick_at(self.due)?;
                 }
@@ -436,7 +467,8 @@ impl<'a> Player<'a> {
                 self.mute = number != 0.0;
                 self.apply_sound()
             }
-            "pause" => self.pause(number != 0.0),
+            "pause" if number != 0.0 => self.pause(),
+            "pause" => self.resume(Duration::ZERO),
             "volume" => {
                 self.volume = number as i32;
                 self.apply_sound()
@@ -526,8 +558,8 @@ impl<'a> Player<'a> {
     fn message(&mut self, message: &IpcMessage) -> Result<()> {
         let name = |name: &Option<String>| name.clone().unwrap_or_default();
         match message {
-            IpcMessage::LivelySuspendCmd(_) => self.pause(true),
-            IpcMessage::LivelyResumeCmd(_) => self.pause(false),
+            IpcMessage::LivelySuspendCmd(_) => self.pause(),
+            IpcMessage::LivelyResumeCmd(m) => self.resume(ipc::behind(m)),
             IpcMessage::LivelyVolumeCmd(m) => {
                 self.volume = m.volume;
                 self.apply_sound()

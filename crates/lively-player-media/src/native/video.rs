@@ -16,7 +16,7 @@ use crate::window::{Event, Queue, VideoEvent, give_back_memory};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_ABORT, E_POINTER};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -87,6 +87,8 @@ enum Command {
         share: f64,
         relative: bool,
     },
+    /// Go on where another copy is that was not paused for this long.
+    Follow(Duration),
     Look(Look),
     Screenshot(Sender<Result<Bitmap>>),
 }
@@ -156,6 +158,7 @@ impl Video {
             subtitles_by_mpv: source.subtitles_by_mpv,
             base: 0,
             last: 0,
+            following: None,
         };
         std::thread::Builder::new()
             .name("video".into())
@@ -193,9 +196,19 @@ impl Video {
         self.still.lock().unwrap().take()
     }
 
-    pub fn pause(&self, paused: bool) {
-        self.clock.pause(paused);
+    pub fn pause(&self) {
+        self.clock.pause(true);
         self.send(Command::Wake);
+    }
+
+    /// Play again. `behind`: how long another copy went on meanwhile.
+    pub fn resume(&self, behind: Duration) {
+        self.clock.pause(false);
+        self.send(if behind.is_zero() {
+            Command::Wake
+        } else {
+            Command::Follow(behind)
+        });
     }
 
     pub fn speed(&self, speed: f64) {
@@ -270,6 +283,8 @@ struct Player {
     base: i64,
     /// The time of the picture on the screen. The clock can be past the next one already.
     last: i64,
+    /// Since when the other copies go on from the place this one has yet to reach.
+    following: Option<Instant>,
 }
 
 /// Why the thread goes on.
@@ -392,7 +407,7 @@ impl Player {
             }
         }
         self.go(timeline, 0)?;
-        if target != 0 {
+        if target != 0 || self.following.is_some() {
             self.go(timeline, target)?;
         }
         loop {
@@ -482,6 +497,15 @@ impl Player {
                     let length = timeline.period()?;
                     let target = from + (share * length as f64).round() as i64;
                     seek = Some(target.clamp(0, length - 1));
+                    // The core sends all copies to the start at the same moment.
+                    let start = share == 0.0 && !relative;
+                    self.following = start.then(Instant::now);
+                }
+                Command::Follow(behind) => {
+                    let from = seek.unwrap_or_else(|| place(&self.clock));
+                    let target = from + self.clock.get().length(behind);
+                    seek = Some(target.rem_euclid(timeline.period()?));
+                    self.following = Some(Instant::now());
                 }
                 Command::Look(look) => {
                     self.card()?.refresh(kind, &look)?;
@@ -537,6 +561,15 @@ impl Player {
         if self.reader.is_none() {
             self.reader = Some(timeline.pictures()?);
         }
+        let mut target = target;
+        if !first && let Some(since) = &mut self.following {
+            // The card may have taken a while to come back.
+            let passed = std::mem::replace(since, Instant::now()).elapsed();
+            let clock = self.clock.get();
+            if !clock.stands() {
+                target = timeline.local(target + clock.length(passed));
+            }
+        }
         self.base = 0;
         if !first && let Some(reader) = &mut self.reader {
             reader.seek(if target == 0 {
@@ -553,6 +586,10 @@ impl Player {
         };
         self.show(timeline, &picture)?;
         self.clock.set(picture.start);
+        if !first && let Some(since) = self.following.take() {
+            // Pictures that are late now are left out.
+            self.clock.catch_up(since.elapsed());
+        }
         self.queue.push(Event::Video(if first {
             VideoEvent::Started
         } else {

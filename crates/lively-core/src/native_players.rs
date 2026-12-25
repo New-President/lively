@@ -882,7 +882,13 @@ async fn mpv_command(player: &Arc<MpvPlayer>, input: Input, emit: &Emit, id: &st
                 return;
             }
             IpcMessage::LivelySuspendCmd(_) => player.pause(),
-            IpcMessage::LivelyResumeCmd(_) => player.play(),
+            IpcMessage::LivelyResumeCmd(command) => {
+                let (player, behind) = (player.clone(), lively_player_media::ipc::behind(&command));
+                return match blocking(move || Ok(player.resume(behind)?)).await {
+                    Ok(()) => {}
+                    Err(failure) => error(emit, id, format!("mpv command failed: {failure}")),
+                };
+            }
             IpcMessage::LivelyVolumeCmd(volume) => player.set_volume(volume.volume),
             IpcMessage::LivelyReloadCmd(_) => player.seek(0.0, PlaybackPosType::AbsolutePercent),
             other => player.send_message(&other),

@@ -135,6 +135,8 @@ library! {
     player_stop = libvlc_media_player_stop(*mut c_void);
     player_set_position = libvlc_media_player_set_position(*mut c_void, c_float);
     player_get_time = libvlc_media_player_get_time(*mut c_void) -> i64;
+    player_get_length = libvlc_media_player_get_length(*mut c_void) -> i64;
+    player_get_rate = libvlc_media_player_get_rate(*mut c_void) -> c_float;
     player_set_rate = libvlc_media_player_set_rate(*mut c_void, c_float) -> c_int;
     player_event_manager = libvlc_media_player_event_manager(*mut c_void) -> *mut c_void;
     event_attach = libvlc_event_attach(*mut c_void, c_int, Callback, *mut c_void) -> c_int;

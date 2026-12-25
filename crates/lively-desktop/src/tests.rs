@@ -195,7 +195,7 @@ fn screensaver_and_deferral() {
 }
 #[test]
 // PAUSE-15, PAUSE-16.
-fn span_duplicate_pause() {
+fn a_covered_display_pauses_all_but_span() {
     for arrangement in [
         WallpaperArrangement::per,
         WallpaperArrangement::span,
@@ -215,6 +215,7 @@ fn span_duplicate_pause() {
 #[test]
 // PAUSE-15, PAUSE-16: all and grid, per-display setting, one of two displays covered.
 fn span_and_duplicate_pause_in_all_and_grid() {
+    // A copy of the duplicate layout pauses alone, as the setting says; upstream pauses all.
     for algorithm in [ProcessMonitorAlgorithm::all, ProcessMonitorAlgorithm::grid] {
         for arrangement in [
             WallpaperArrangement::per,
@@ -241,13 +242,7 @@ fn span_and_duplicate_pause_in_all_and_grid() {
                         _ => None,
                     })
                     .collect();
-                let any = covered.0 || covered.1;
                 match arrangement {
-                    WallpaperArrangement::duplicate => assert_eq!(
-                        paused,
-                        if any { vec![Target::All] } else { vec![] },
-                        "{algorithm:?} duplicate {covered:?}"
-                    ),
                     WallpaperArrangement::span => assert_eq!(
                         paused,
                         if covered.0 && covered.1 {

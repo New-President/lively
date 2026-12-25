@@ -8,6 +8,7 @@ use crate::window::{Event, HostWindow, Queue};
 use crate::{geometry, ipc};
 use lively_models::{ConsoleMessageType, IpcMessage, WallpaperScaler};
 use std::path::Path;
+use std::time::Duration;
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -176,6 +177,28 @@ impl Player {
         }
     }
 
+    /// Play again where another copy is that went on for `behind` meanwhile.
+    fn resume(&self, behind: Duration) -> windows::core::Result<()> {
+        // SAFETY: Live player; every PROPVARIANT holds a scalar in 100ns.
+        unsafe {
+            if !behind.is_zero() {
+                let position = self.player.GetPosition(&MFP_POSITIONTYPE_100NS)?;
+                let length = self.player.GetDuration(&MFP_POSITIONTYPE_100NS)?;
+                let target = ipc::later(
+                    i64::try_from(&position)? as f64,
+                    behind.as_secs_f64() * 1e7,
+                    f64::from(self.player.GetRate()?),
+                    i64::try_from(&length)? as f64,
+                );
+                if let Some(target) = target {
+                    self.player
+                        .SetPosition(&MFP_POSITIONTYPE_100NS, &PROPVARIANT::from(target as i64))?;
+                }
+            }
+            self.player.Play()
+        }
+    }
+
     fn restart(&self) -> windows::core::Result<()> {
         // SAFETY: Live player; PROPVARIANT owns a scalar 100ns position.
         unsafe {
@@ -226,11 +249,10 @@ pub(super) fn run_video(host: &HostWindow, options: &WmfArgs) {
                         Ok(())
                     }
                 }
-                IpcMessage::LivelyResumeCmd(_) => {
+                IpcMessage::LivelyResumeCmd(m) => {
                     paused = false;
                     if ready {
-                        // SAFETY: As above.
-                        unsafe { player.player.Play() }
+                        player.resume(ipc::behind(m))
                     } else {
                         Ok(())
                     }

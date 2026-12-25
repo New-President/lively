@@ -47,6 +47,11 @@ impl Clock {
         self.time + self.since.map_or(0, passed)
     }
 
+    /// How far it goes in a time.
+    pub fn length(&self, passed: Duration) -> i64 {
+        (passed.as_secs_f64() * SECOND as f64 * self.speed) as i64
+    }
+
     pub fn stands(&self) -> bool {
         self.since.is_none()
     }
@@ -84,6 +89,14 @@ impl SharedClock {
         clock.time = clock.now();
         clock.paused = paused;
         clock.since = (clock.started && !paused).then(now);
+    }
+
+    /// Bringing the picture took this long, and the time goes on as if it had not.
+    pub fn catch_up(&self, passed: Duration) {
+        let mut clock = self.0.lock().unwrap();
+        if clock.since.is_some() {
+            clock.time += clock.length(passed);
+        }
     }
 
     pub fn speed(&self, speed: f64) {

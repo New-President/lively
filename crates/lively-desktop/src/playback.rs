@@ -158,10 +158,10 @@ pub fn evaluate(settings: &SettingsModel, state: &Snapshot) -> Vec<PlaybackComma
         .iter()
         .map(|d| fullscreen && ((focus && d.has_windows) || d.covered))
         .collect();
-    let all = settings.display_pause_settings == DisplayPause::all
-        || settings.wallpaper_arrangement == WallpaperArrangement::duplicate;
     let mut commands = Vec::new();
-    if all {
+    // Upstream takes "per display" for "all" in the duplicate layout. Here a copy that nobody can
+    // see pauses alone, and catches up with the others when it is seen again (PAUSE-15).
+    if settings.display_pause_settings == DisplayPause::all {
         commands.push(playback(pauses.iter().any(|p| *p), Target::All));
     } else if settings.wallpaper_arrangement == WallpaperArrangement::span {
         commands.push(playback(pauses.iter().all(|p| *p), Target::All));

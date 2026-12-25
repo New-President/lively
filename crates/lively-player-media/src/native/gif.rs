@@ -212,6 +212,18 @@ impl Gif {
         }
     }
 
+    /// Go on by a time, over the end if need be. The picture that is shown stays for `left` more.
+    /// Returns how long the new one does.
+    pub fn skip(&mut self, by: Duration, left: Duration) -> Result<Duration> {
+        let total: Duration = self.frames.iter().map(|frame| frame.delay).sum();
+        let (mut by, mut left) = (by.as_nanos() % total.as_nanos().max(1), left);
+        while by >= left.as_nanos() {
+            by -= left.as_nanos();
+            left = self.advance()?;
+        }
+        Ok(left - Duration::from_nanos(by as u64))
+    }
+
     /// The share of the whole length that has been shown.
     pub fn position(&self) -> f64 {
         let length = |frames: &[Frame]| -> f64 {
@@ -522,6 +534,34 @@ mod tests {
     fn colour(number: u8) -> [u8; 4] {
         let [blue, green, red, _] = (u32::from(number) * 0x01_0203).to_le_bytes();
         [blue, green, red, 255]
+    }
+
+    #[test]
+    fn a_skip_lands_where_the_time_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.gif");
+        write(&path, &numbers());
+        let ms = Duration::from_millis;
+        // The left time of the first frame, how far to go, the frame there and its left time.
+        for (left, by, frame, rest) in [
+            (100, 0, 0, 100),
+            (40, 39, 0, 1),
+            (40, 40, 1, 200),
+            (40, 250, 2, 290),
+            (40, 600, 0, 40),
+            (100, 600 * 1000 + 350, 2, 250),
+            (0, 0, 1, 200),
+        ] {
+            let mut gif = Gif::open(&path).unwrap();
+            gif.frames.extend(Gif::open(&path).unwrap().frames);
+            gif.frames.extend(Gif::open(&path).unwrap().frames);
+            for (frame, delay) in gif.frames.iter_mut().zip([100, 200, 300]) {
+                frame.delay = ms(delay);
+            }
+            gif.advance().unwrap();
+            let shown = gif.skip(ms(by), ms(left)).unwrap();
+            assert_eq!(((gif.next + 2) % 3, shown), (frame, ms(rest)), "{by}");
+        }
     }
 
     #[test]

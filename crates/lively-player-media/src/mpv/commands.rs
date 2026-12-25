@@ -62,6 +62,11 @@ pub fn seek(position: f32, kind: PlaybackPosType) -> Command {
     vec!["seek".into(), json!(number), mode.into()]
 }
 
+/// Go to a time in seconds, not to the key frame near it.
+pub fn seek_time(seconds: f64) -> Command {
+    vec!["seek".into(), json!(seconds), "absolute+exact".into()]
+}
+
 /// `screenshot-to-file`; mpv replies once the file is written.
 pub fn screenshot_to_file(path: &Path) -> Command {
     vec![

@@ -2153,16 +2153,17 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
         CLOSER.with(|timer| {
             timer.start(
                 slint::TimerMode::SingleShot,
-                std::time::Duration::from_secs(4),
+                std::time::Duration::from_secs(1),
                 move || {
                     if let Some(ui) = window.upgrade() {
                         let _ = ui.hide();
+                        ui.set_closing_notice("".into());
                     }
                 },
             );
         });
         if let Some(ui) = app.window.upgrade() {
-            ui.set_notification(hint.into());
+            ui.set_closing_notice(hint.into());
         }
         return slint::CloseRequestResponse::KeepWindowShown;
     }
@@ -6022,9 +6023,11 @@ mod command_integration {
             .window()
             .dispatch_event(slint::platform::WindowEvent::CloseRequested);
         assert!(window.window().is_visible());
+        assert_eq!(
+            window.get_closing_notice(),
+            german.get("MinimizedTray.Text")
+        );
         until("first run cleared", &|| !rig.stored().is_first_run);
-        until("idle", &|| !window.get_settings_busy());
-        assert_eq!(window.get_notification(), german.get("MinimizedTray.Text"));
         until("window hidden", &|| !window.window().is_visible());
 
         // The update notice is shown until the window is closed.
@@ -7116,8 +7119,8 @@ mod command_integration {
         assert_eq!(edits(), 3);
     }
 
-    // SET-08 (interface half): on the first run the first close keeps the window open for four
-    // seconds with the tray-icon explanation, stores that the first run is over, and then hides;
+    // SET-08 (interface half): on the first run the first close keeps the window open for one
+    // second with the tray-icon explanation, stores that the first run is over, and then hides;
     // later closes hide at once.
     #[cfg(windows)]
     #[test]
@@ -7147,12 +7150,12 @@ mod command_integration {
             h.window.window().is_visible(),
             "the first close keeps the window"
         );
-        assert_eq!(h.window.get_notification(), hint);
+        assert_eq!(h.window.get_closing_notice(), hint);
         h.until("first run stored", || !h.rig.stored().is_first_run);
         h.until("hidden", || !h.window.window().is_visible());
         assert!(
-            started.elapsed() >= std::time::Duration::from_millis(3500),
-            "the explanation stays for four seconds, not {:?}",
+            started.elapsed() >= std::time::Duration::from_millis(900),
+            "the explanation stays for one second, not {:?}",
             started.elapsed()
         );
 
