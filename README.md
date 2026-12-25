@@ -13,6 +13,7 @@
   <a href="https://github.com/New-President/lively/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/New-President/lively/ci.yml?branch=lively-rs&style=flat-square&label=tests" alt="State of the tests"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/Rust-2024-b7410e?style=flat-square" alt="Rust 2024">
+  <a href="https://github.com/New-President/lively/releases/latest"><img src="https://img.shields.io/github/v/release/New-President/lively?style=flat-square&label=download" alt="Newest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3da639?style=flat-square" alt="GPL-3.0"></a>
 </p>
 
@@ -105,15 +106,15 @@ happens inside Microsoft's WebView2, which both apps use. All values, also the f
 
 ## Install
 
-> [!NOTE]
-> There is no release to download yet. The app is complete, and the last checks by hand are still open.
-> Until then you can [build](#build) the installer yourself.
+**[Download the installer](https://github.com/New-President/lively/releases/latest/download/lively_installer.exe)**
+(14 MiB) and run it. It is not signed, so Windows may warn you: choose *More info*, then *Run anyway*.
+What is new is on the page of the [release](https://github.com/New-President/lively/releases/latest).
 
 You need Windows 10 version 1903 or later, 64-bit. Nothing else has to be installed first: no .NET, no Windows
 App SDK. Setup only fetches Microsoft's WebView2 if your PC does not have it.
 
 - **Coming from the original?** Setup replaces it and keeps your wallpapers and settings.
-- **Want to try it first?** The side-by-side edition installs next to the original with its own settings and leaves the original alone.
+- **Want to try it first?** You can [build](#build) a side-by-side edition. It installs next to the original with its own settings and leaves the original alone.
 - **Uninstalling** asks before it deletes your wallpapers and settings. The default is to keep them.
 
 Existing settings, layouts, `.zip` wallpapers, `Livelycu` commands and the wallpaper API work as before.

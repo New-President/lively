@@ -99,6 +99,13 @@ ISCC.exe /DRelease /DPackageDir='<staged-dir>' /O'<output-dir>' installer\lively
 
 Pass `/DAppVersion='<version>'` to override the default version (`3.0.0`). Both modes output `lively_installer.exe` in `<output-dir>`.
 
+## Publish a release
+
+1. Set the version in `Cargo.toml` and `installer/lively.iss` to three numbers. The update check compares it with the
+   release's tag and cannot read words such as "beta". Rewrite [RELEASE_NOTES.md](RELEASE_NOTES.md).
+2. `gh workflow run candidate.yml` builds the programs, the package and the installer.
+3. `gh workflow run release.yml -f candidate=<run> -f draft=false` publishes that very installer with the notes and the tag.
+
 ## Build the MSIX
 
 `scripts/package-msix.ps1` packs a release staged with `scripts/package.ps1 -Profile release -Identity Upstream` using `installer/AppxManifest.xml`, icons from `installer/assets/msix`, and the Windows SDK's `makeappx.exe` (plus `signtool.exe` when signing). It does not install or register packages or certificates.

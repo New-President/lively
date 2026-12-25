@@ -24,9 +24,11 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
   reported is fixed. Touch and pen were not tried: there was no such screen.
 - The C# source was removed from this branch. It is on `old-lively`.
 
+- Version 3.0.0 is [released](https://github.com/New-President/lively/releases/latest).
+
 ## Open
 
-- New pictures for the README, the last full run of all checks, and the release.
+- The last full run of all checks on the released build. Builds of the days before passed them.
 
 ## Performance
 
@@ -65,9 +67,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Next steps
 
-1. Take the pictures of the README again: they show the interface before its last changes.
-2. Run all scripts in `scripts/vm/`, all Sandbox scripts and the tests that are ignored by default
-   on the build that will be released, then release it.
-3. After the release: decode a video once when several monitors show it, Windows' power-saving
+1. Run all scripts in `scripts/vm/`, all Sandbox scripts and the tests that are ignored by default
+   on the released build. If one finds a fault in the app, fix it and release 3.0.1.
+2. Decode a video once when several monitors show it, Windows' power-saving
    hint for the player, a safer mode after repeated crashes of a graphics driver, and a fade
    between wallpapers that can be turned off.

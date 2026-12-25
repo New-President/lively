@@ -1,15 +1,15 @@
 # Size of the installer
 
-Release build of 2026-12-25 against Lively Wallpaper 2.2.1.0. All values are bytes, read from the files themselves.
+Version 3.0.0, built on 2026-12-26, against Lively Wallpaper 2.2.1.0. All values are bytes, read from the files themselves.
 The installed files are the package plus the 4,421,536 bytes that a real setup added to it.
 
 | | Original | Rewrite | % better |
 |---|---:|---:|---:|
-| Installer | 218,063,717 | 14,641,163 | 93.3 |
-| Installed files | 415,600,140 | 40,927,963 | 90.2 |
+| Installer | 218,063,717 | 14,652,163 | 93.3 |
+| Installed files | 415,600,140 | 40,993,678 | 90.1 |
 
 The goal is 90 %: at most 21,806,371 for the installer and 41,560,014 for the installed files. Both are met, the
-installed files by 632,051 bytes.
+installed files by 566,336 bytes.
 
 ## What it consists of
 
@@ -18,17 +18,17 @@ installer compresses everything as one block, so the parts do not add up exactly
 
 | Part | Installed | In the installer |
 |---|---:|---:|
-| `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,283,584 | 6,099,055 |
+| `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,354,240 | 6,110,578 |
 | `lively-ffmpeg.dll`, the video decoders | 8,035,328 | 2,533,892 |
-| `Lively.exe`, the core | 5,222,912 | 1,971,984 |
+| `Lively.exe`, the core | 5,230,592 | 1,975,955 |
 | WebView2 setup program, only run where WebView2 is missing | — | 1,872,508 |
-| `Lively.Player.Web.exe` | 1,504,768 | 625,882 |
+| `Lively.Player.Web.exe` | 1,504,768 | 625,701 |
 | Themes | 1,369,818 | 1,369,459 |
-| `Lively.Player.Media.exe` | 971,264 | 417,208 |
+| `Lively.Player.Media.exe` | 978,944 | 420,035 |
 | Three wallpapers, and the list and pictures of the nine that can be downloaded | 923,420 | 916,853 |
-| `Livelycu.exe`, the command line | 733,184 | 300,642 |
-| `Lively.Watchdog.exe` | 277,504 | 120,113 |
-| Licences, documents, screen saver, the download list for mpv | 184,645 | 39,427 |
+| `Livelycu.exe`, the command line | 732,672 | 300,640 |
+| `Lively.Watchdog.exe` | 277,504 | 120,144 |
+| Licences, screen saver, the download list for mpv | 164,856 | 37,069 |
 
 Setup's own program and uninstall data are the rest: 4,421,536 installed.
 
