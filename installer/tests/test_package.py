@@ -1,4 +1,4 @@
-import ctypes,hashlib,json,lzma,os,re,shutil,struct,subprocess,tempfile,tomllib,unittest,zlib
+import ctypes,hashlib,importlib.util,json,lzma,os,re,shutil,struct,subprocess,tempfile,unittest,zlib
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 SCRIPT=ROOT/'scripts/package.ps1'
@@ -383,12 +383,12 @@ class Installer(unittest.TestCase):
   self.assertIn('"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"',src)
   self.assertIn('key.push("_is1")',src)
   self.assertIn('(RUST_APP_ID, "}"),',src);self.assertIn('(APP_ID, "}"),',src)
- def test_third_party_lists_every_locked_crate(self):
-  lock=tomllib.loads((ROOT/'Cargo.lock').read_text(encoding='utf-8'))
-  # A changed copy in third_party still has its authors and their licence.
-  copied=lambda name:(ROOT/'third_party'/name/'LICENSE').is_file()
-  locked={f"{p['name']} {p['version']}" for p in lock['package'] if p.get('source') or copied(p['name'])}
-  table=(ROOT/'installer/THIRD_PARTY.md').read_text(encoding='utf-8').split('## Locked Rust dependency candidates')[1]
-  listed=set(re.findall(r'^\| ([A-Za-z0-9_-]+ [0-9][^ |]*) \|',table,re.M))
-  self.assertEqual(sorted(locked-listed),[],'not listed');self.assertEqual(sorted(listed-locked),[],'no longer locked')
+ def test_the_licence_of_every_library_is_shipped(self):
+  spec=importlib.util.spec_from_file_location('licences',ROOT/'scripts/third-party-licenses.py')
+  script=importlib.util.module_from_spec(spec);spec.loader.exec_module(script)
+  linked={' '.join(key) for key in script.linked()}
+  heads=script.OUTPUT.read_text(encoding='utf-8').split(script.RULE+'\n')[1::2]
+  listed={line for head in heads for line in head.splitlines()}
+  self.assertGreater(len(linked),100)
+  self.assertEqual(sorted(linked^listed),[],'run scripts/third-party-licenses.py')
 if __name__=='__main__':unittest.main(verbosity=2)

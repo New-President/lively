@@ -64,7 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          # What the programs carry with them, but do not contain. See docs/RUST_BUILD.md.
+          # What the programs carry with them, but do not contain. See docs/BUILD.md.
           gh release download benchmark-inputs-1 -R $env:GITHUB_REPOSITORY -p runtime-2.zip
           Expand-Archive runtime-2.zip runtime
           $null = New-Item -ItemType Directory runtime/plugins

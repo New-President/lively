@@ -7482,8 +7482,8 @@ mod command_integration {
         let about_urls = [
             "https://livelywallpaper.net",
             "https://livelywallpaper.net/attribution/",
-            "https://github.com/rocksdanister/lively/blob/core-separation/LICENSE",
-            "https://github.com/rocksdanister/lively/blob/core-separation/PRIVACY.md",
+            "https://github.com/New-President/lively/blob/lively-rs/LICENSE",
+            "https://github.com/New-President/lively/blob/lively-rs/PRIVACY.md",
         ];
         for url in about_urls {
             h.window.invoke_activate(format!("link:{url}").into());

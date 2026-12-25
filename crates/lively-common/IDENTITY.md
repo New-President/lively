@@ -27,6 +27,3 @@ keeps its temp cache inside itself (`<data>\temp`); the default uses the OS temp
 `CommonPaths::new` keeps upstream's cache layout for fixtures, and
 `SettingsModel::default().wallpaper_dir` is below the Rust folder (`lively-models`
 `RUST_DATA_FOLDER`).
-
-Tests: `tests/identity.rs` (10, fixtures only) and the models test
-`default_wallpaper_dir_is_the_rust_product_folder_never_upstream`.

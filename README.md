@@ -122,7 +122,7 @@ The online gallery is empty in both apps, because the server of the original no 
 
 ## Build
 
-You need Rust, the Visual Studio C++ build tools and PowerShell 7. [docs/RUST_BUILD.md](docs/RUST_BUILD.md) has the
+You need Rust, the Visual Studio C++ build tools and PowerShell 7. [docs/BUILD.md](docs/BUILD.md) has the
 details, the runtime files, the installer and the checks in virtual machines.
 
 ```powershell
@@ -158,12 +158,14 @@ cargo test --workspace --locked
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md): how the programs work together, and what differs from the original
-- [Build guide](docs/RUST_BUILD.md): building, packaging and testing
-- [State of the rewrite](docs/REWRITE_STATUS.md): what is done, what is open, and known limits
-- [Parity](docs/PARITY.md) and [evidence](docs/PARITY_VERIFIED.md): all 804 behaviours of the original that apply here, and the check of each
+- [Build guide](docs/BUILD.md): programs, package, installer and releases
+- [Test guide](docs/TESTING.md): all tests and checks, also in virtual machines
+- [State of the rewrite](docs/REWRITE_STATUS.md): known limits, speed and ideas
+- [Parity](docs/PARITY.md): 804 behaviours of the original, and the check of each
 - [Results](bench/RESULTS.md): every measured value
 - [Sizes](installer/SIZE_REPORT.md) and [third-party notices](installer/THIRD_PARTY.md): what is in the installer
 - [Contributing](CONTRIBUTING.md): how to help
+- [Privacy](PRIVACY.md): what the app looks at, and when it uses the internet
 
 ## Credits
 

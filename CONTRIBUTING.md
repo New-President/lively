@@ -1,34 +1,26 @@
-# Contributing to `lively-rs`
+# Contributing
 
-Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RUST_BUILD.md](docs/RUST_BUILD.md) before making changes.
+[docs/BUILD.md](docs/BUILD.md) says how to build Lively, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how it works and
+[docs/TESTING.md](docs/TESTING.md) how to test it.
 
-## Reference and parity
+## Behaviour
 
-- The C# source on the `old-lively` branch defines upstream Lively Wallpaper 2.2.1.0 behaviour. Read it before you change how a feature behaves.
-- Port behaviour, not bugs. When you differ from upstream on purpose, state why in the pull request and record it in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#differences-from-upstream).
-- Check [docs/PARITY.md](docs/PARITY.md) and [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md) for open work. When a row becomes `verified`, add its evidence line to [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md).
+- The original's C# source on the branch `old-lively` decides how a feature behaves. Read it before you change one.
+- Do not copy its faults. If you differ from it on purpose, add the reason to
+  [ARCHITECTURE.md](docs/ARCHITECTURE.md#differences-from-upstream).
+- When you add or change a behaviour, update its row in [PARITY.md](docs/PARITY.md) and name the test that proves it.
 
-## Code and safety rules
+## Code
 
-- Root `Cargo.toml` enforces `unsafe_op_in_unsafe_fn = "deny"`, `unused_must_use = "deny"`, and `clippy::undocumented_unsafe_blocks = "warn"`. Every `unsafe` block needs a `// SAFETY:` comment, and Win32 handles must be closed by `Drop`.
-- Do not leave stubs, silent fallbacks, or tests that assert nothing. Leave out what does not work and state it clearly.
-- Keep shared dependency versions in the root `Cargo.toml`. When `Cargo.lock` changes, update `installer/THIRD_PARTY.md` so `installer/tests/test_package.py` stays green.
-- Keep new dependencies out of `crates/lively-screensaver`: `Lively.scr` has no Rust runtime and must stay at or under 32 KB.
+- Every `unsafe` block needs a `// SAFETY:` comment. Windows handles are closed by `Drop`.
+- No stubs, no silent fallbacks, no tests that prove nothing.
+- Versions of shared dependencies are in the `Cargo.toml` at the root. After a change of `Cargo.lock`, run
+  `python scripts/third-party-licenses.py`.
+- No new dependencies in `crates/lively-screensaver`: `Lively.scr` has no Rust runtime and must stay below 32 KB.
 
-## Test isolation
+## Tests
 
-- Tests must never touch an installed Lively, `%LOCALAPPDATA%\Lively Wallpaper`, the Windows Run keys, or the live desktop wallpaper. Use temporary directories and private named pipes.
-- Mark tests that spawn external processes, require extra runtimes/hardware, or modify the real desktop with `#[ignore = "<reason>"]`.
-- Do not build or run tests while a benchmark is running on the same PC.
-
-## Before opening a pull request
-
-Run the same checks that `.github/workflows/ci.yml` executes:
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-python -m unittest discover -s bench -p "test_*.py" -v
-python -m unittest discover -s installer/tests -p "test_*.py" -v
-```
+- A test never touches an installed Lively, its data, the startup entries of Windows or the real desktop. It uses temporary
+  folders and pipes of its own.
+- A test that needs more is marked `#[ignore = "<reason>"]`.
+- Before a pull request, run the [checks of every change](docs/TESTING.md#every-change).

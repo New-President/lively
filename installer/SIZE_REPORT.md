@@ -21,7 +21,6 @@ installer compresses everything as one block, so the parts do not add up exactly
 | `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,354,240 | 6,110,578 |
 | `lively-ffmpeg.dll`, the video decoders | 8,035,328 | 2,533,892 |
 | `Lively.exe`, the core | 5,230,592 | 1,975,955 |
-| WebView2 setup program, only run where WebView2 is missing | — | 1,872,508 |
 | `Lively.Player.Web.exe` | 1,504,768 | 625,701 |
 | Themes | 1,369,818 | 1,369,459 |
 | `Lively.Player.Media.exe` | 978,944 | 420,035 |
@@ -45,6 +44,7 @@ Setup's own program and uninstall data are the rest: 4,421,536 installed.
 | Draw the icons without all of SVG; share one JPEG decoder; build in only the image encoders in use; build each program on its own with shorter source paths | together −2.1 MB in the interface and −0.5 MB in the core |
 | Fetch the Microsoft DLLs together with mpv, the only program that needs them | −0.9 MB |
 | Build the video decoders without unused tables and names; the same decoders | −0.5 MB |
+| Let Setup download Microsoft's WebView2 setup program only where WebView2 is missing | −1.9 MB in the installer |
 
 Compiling everything for small size had been measured before and dropped, because scrolling the library took more
 processor time. With the hot code excepted and the interface's own waste removed, scrolling takes half the cycles it
@@ -57,11 +57,10 @@ processor time.
 |---|---:|---|
 | One library for the code that the programs share | up to −2.2 MB | All programs must be rebuilt around it, and start and memory must not suffer. |
 | Only the operators that today's depth model uses | −1.5 MB | A later model with other operators would not run. |
-| Fetch each theme when it is wanted, like the wallpapers | −1.4 MB | A theme needs a connection once. Not decided. |
+| Fetch each theme when it is wanted, like the wallpapers | −1.4 MB | A theme needs a connection once. |
 | Only the texts that the interface shows in its language files | −0.5 MB | Some names are put together while running, so a text could go missing unnoticed. |
-| Let setup download the WebView2 setup program where WebView2 is missing | 0 (−1.9 MB in the installer) | That program needs the internet anyway. Not decided. |
 
 ## Reproduce
 
-[RUST_BUILD.md](../docs/RUST_BUILD.md) builds the package and the installer. A new measurement of the
+[BUILD.md](../docs/BUILD.md) builds the package and the installer. A new measurement of the
 two totals comes from `sizes` in the `results.json` of a [Sandbox run](../bench/WHOLE_APP.md).

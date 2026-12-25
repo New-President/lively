@@ -1,8 +1,9 @@
 # Lively in Rust: architecture
 
-`crates/` replaces the C# code of Lively Wallpaper 2.2.1.0, which is the reference for behaviour.
-That code is on the branch [`old-lively`](https://github.com/New-President/lively/tree/old-lively).
-To build, test or contribute, see [RUST_BUILD.md](RUST_BUILD.md).
+How the programs work together, what each crate does, and where the app differs from upstream. "Upstream" is Lively
+Wallpaper 2.2.1.0, whose C# source is on the branch
+[`old-lively`](https://github.com/New-President/lively/tree/old-lively). See [BUILD.md](BUILD.md) to build the app
+and [TESTING.md](TESTING.md) to test it.
 
 ## Processes
 
@@ -25,9 +26,9 @@ on stdin.
 
 ## Performance rules
 
-Target: at least 90% less than the upstream baseline in `bench/results/`, on the
-same wallpaper, monitors and settings. Most of upstream's cost comes from each web
-player running its own hardware sampler, which rebuilds every GPU counter each second.
+The app should need at least 90 % less than upstream for the same wallpapers and settings
+([RESULTS.md](../bench/RESULTS.md)). Most of upstream's cost comes from each web player
+running its own hardware sampler, which rebuilds every GPU counter each second.
 
 1. The core owns the only sampler. It keeps one PDH query open and collects once
    a second. Players never sample.
@@ -39,8 +40,6 @@ player running its own hardware sampler, which rebuilds every GPU counter each s
    rules), do the cheap check first and skip work when nothing changed.
 5. Anything that changes the picture, such as a frame cap, is off by default and
    is measured separately.
-
-Measure as [WHOLE_APP.md](../bench/WHOLE_APP.md) says.
 
 ## Compatibility
 
@@ -258,7 +257,7 @@ describes the protocol.
 ### lively-screensaver
 
 `Lively.scr`. It has its own entry point and does not use the Rust runtime, which
-keeps the file at about 15 KB. Keep new dependencies out of it.
+keeps the file at about 11 KB. Keep new dependencies out of it.
 
 ### lively-shell
 
@@ -307,9 +306,8 @@ makes it answer each command, for tests.
 
 ## Differences from upstream
 
-The rewrite differs from upstream on purpose in these points. The crate sections above and the
-table "Upstream bugs not to copy" in [PARITY.md](PARITY.md) name more. This section does not
-repeat them, except to give a missing reason.
+The rewrite differs from upstream on purpose in these points. Faults of upstream that it does not repeat are in
+[PARITY.md](PARITY.md#upstream-bugs-not-to-copy).
 
 | Difference | Reason |
 |---|---|
@@ -337,18 +335,12 @@ repeat them, except to give a missing reason.
 | The browser of local web wallpapers downloads no component updates while its profile is a temporary one. | Every start would download and unpack them again, only to throw them away. |
 | Forwarded keys carry their real extended-key bit. Upstream marks every key as extended. | Pages would get an empty `KeyboardEvent.code` for letters. |
 | A packaged app keeps temporary WebView2 data in its own `temp\CEF`, not in `%TEMP%`. | Windows 10 does not redirect `%TEMP%`, so uninstalling the package would leave it behind. |
-
-Reasons for differences named above:
-
-- **Own data folder, pipe and Run value:** the rewrite and an installed upstream can run side
-  by side.
-- **Links to the source code, and the publisher and links of the installer:** they lead to this project, so that
-  its bugs are not reported to upstream. Wiki and discussions stay upstream's.
-- **Own update repository:** a build of this project must never install upstream over itself.
-- **`.mp4` instead of `.webm`:** Windows can encode H.264, so ffmpeg is not needed.
-- **`cef` runs on WebView2:** one web engine and one host process serve all pages.
-- **Network adapter:** .NET orders the adapters differently at each start, so upstream may
-  show an idle one.
+| The app has its own data folder, pipe and Run value by default. | The rewrite and an installed upstream can run side by side. |
+| The link to the source code, and the publisher and links of the installer, lead to this project. | Its bugs must not be reported to upstream. Wiki and discussions stay upstream's. |
+| Updates come from this project's repository. | A build of this project must never install upstream over itself. |
+| Animated WebP becomes `.mp4`. Upstream makes `.webm`. | Windows can encode H.264, so no ffmpeg program is needed. |
+| `WebBrowser=cef` runs on WebView2. | One web engine and one host process serve all pages. |
+| The network reading uses the adapter with the best route. | .NET orders the adapters differently at each start, so upstream may show an idle one. |
 
 ## Environment variables
 
@@ -360,28 +352,9 @@ Reasons for differences named above:
 | `LIVELY_MPV_DOWNLOAD` | another `download.json` for mpv |
 | `LIVELY_MEDIA_CONVERT_FORCE_CPU` | `1` converts animated pictures without the GPU |
 | `LIVELY_UI_TEST_PIPE` | pipe the UI connects to; the core sets it for its own UI |
+| `LIVELY_PLAYER_GRAPHICS` | `software` keeps Lively's own player off the graphics card |
 | `LIVELY_UPDATE_LOOPBACK_URL` | local update server; needs the feature `test-loopback-updater` |
 
 `LIVELY_WEB_TEST_*` are fault switches that work only in debug builds of the web player.
 So do `LIVELY_TEST_BUNDLE_DIR`, `LIVELY_TEST_SPLASH` and `LIVELY_PREVIEW_TIMEOUT_MS` in
 the core and `LIVELY_CHANGELOG_URL` in the UI.
-
-## Opt-in tests
-
-Tests that start processes, open windows or need extra files are `#[ignore]`, with
-the reason in the attribute. Build the helpers first, then name the test file:
-
-```powershell
-cargo build --workspace --bins --examples --locked
-cargo test -p lively-core --test rpc -- --ignored --test-threads=1
-```
-
-| Tests | Needs |
-|---|---|
-| lively-core `web_real`, `web_e2e`, `web_close`, `web_input` | `LIVELY_WEB_PLAYER` and the WebView2 runtime |
-| lively-core `native_media` | the media player, `LIVELY_MPV`, `LIVELY_LIBVLC_DIR` |
-| lively-player-media `native_players` | `LIVELY_TEST_MPV_EXE`, `LIVELY_TEST_LIBVLC_DIR` |
-| lively-ml `inference` | `LIVELY_MIDAS_MODEL`; files from `tests/fetch-midas-reference.ps1` |
-| lively-common `upstream_metadata` | `LIVELY_UPSTREAM_DATA_SAMPLES`, `LIVELY_UPSTREAM_WALLPAPER_BUNDLES` |
-| lively-sysinfo `hardware`, `audio` | a GPU, a network connection, an audio output; plays a quiet tone |
-| lively-desktop `supervised_create_real_workerw` | a throwaway Windows session, because it changes the real desktop layer |

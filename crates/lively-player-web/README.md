@@ -89,36 +89,24 @@ it is Chromium's own:
   list. Windows does this itself when memory is short. A memory pressure message
   (`Memory.simulatePressureNotification`) frees no video memory either.
 
-## Optional experiments
+## Options
 
-All picture-changing options default off:
+Everything that changes the picture is off by default.
 
-* `fps` / `--fps`: 1..240; wraps requestAnimationFrame at document creation. This
-  changes animation smoothness. It does not cap CSS animations, video playback,
-  timers, worker animation or the Chromium compositor itself.
-* `show` / `--show`: ordinary nonactivating bottom-of-z-order benchmark window;
-  `window_x` / `--window-x` sets its horizontal position. Production starts offscreen.
-* `browser_flags` / `--browser-flags`: additional Chromium arguments for controlled
-  experiments; unsupported flags may be silently ignored by Chromium.
-  Defaults always include `--autoplay-policy=no-user-gesture-required`,
-  `--process-per-site`, `--disable-gpu-process-for-dx12-info-collection` (a second GPU process
-  two minutes after the start, only for statistics) and
-  `--disable-features=HardwareMediaKeyHandling`.
-  `--process-per-site` shares one renderer process across views of the same wallpaper
-  origin (such as Duplicate mode across displays) while keeping distinct wallpapers in
-  separate renderers and preserving independent pause, resume, and screenshot behavior.
-  Quoted user values are retained, duplicate `--process-per-site` tokens are removed,
-  and `--disable-features` and `--enable-features` lists are merged.
-* `{"id":"left","visible":false}` hides just this controller, without suspension;
-  `true` shows it. Core coverage policy is responsible for calling this only when
-  an opaque window fully covers the monitor.
-* `{"id":"left","state":true}` returns `msg:{"state":{"paused","visible","muted",
-  "memoryTarget","devTools","contextMenus","acceleratorKeys"}}`, read only,
-  for tests and diagnosis. `memoryTarget` is `"low"`, `"normal"`, or `null` on
-  runtimes without the memory-target API.
-* `{"id":"left","devtools":"SystemInfo.getInfo","params":{}}` forwards a CDP
-  method and returns `msg:{"devtools":method,"result":<JSON>}`. Unsupported domains
-  report console errors. This is a trusted core diagnostic interface.
+* `fps` (`--fps`, 1 to 240) slows down `requestAnimationFrame`. It does not reach CSS animations, videos or timers.
+* `show` (`--show`) opens an ordinary window behind all others, for measurements; `window_x` places it.
+* `browser_flags` (`--browser-flags`) adds switches for Chromium, which ignores those it does not know. Always set are
+  `--autoplay-policy=no-user-gesture-required`, `--process-per-site` (copies of one wallpaper share a renderer),
+  `--disable-gpu-process-for-dx12-info-collection` (a second GPU process, only for statistics) and
+  `--disable-features=HardwareMediaKeyHandling`. Lists of features are joined, not replaced.
+* `{"id":"left","visible":false}` hides a wallpaper without suspending it; `true` shows it. The core uses it while a
+  window covers the whole screen.
+* `{"id":"left","state":true}` answers with `paused`, `visible`, `muted`, `memoryTarget` and the browser's settings.
+* `{"id":"left","devtools":"SystemInfo.getInfo","params":{}}` calls a method of Chromium's debugging protocol.
+
+The last two are for tests and for finding faults.
+
+## Pause
 
 Pause (`Type` 7) first pauses page media (when asked to, and always for YouTube) and
 delivers the playback event. A still picture of the page then takes its place, and the
@@ -130,8 +118,6 @@ independent: neither undoes the other. No debugger attaches to any Chromium proc
 Covered pages receive a Low memory target without suspension; uncover restores
 Normal. Successful suspension already sets Low. If suspension is refused, the
 host requests Low explicitly; resume restores Normal unless the page stays covered.
-CPU/GPU claims require a quiet measured run; implementation alone is not evidence of
-zero resource use.
 
 A screenshot requested during pause temporarily wakes/shows that controller, then
 hides and suspends it again before replying. Logical pause, queued properties and
@@ -146,5 +132,5 @@ profiles and ordinary windows that do not take the focus.
 * `costs.py`: what a page costs in each process, for several players or switches in turn. Needs
   no other program and shows built-in pages and unpacked wallpaper packs.
 
-Whole-app results are in [bench/RESULTS.md](../../bench/RESULTS.md). Design decisions
-are in [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#lively-player-web).
+[RESULTS.md](../../bench/RESULTS.md) has the values of the whole app, and
+[ARCHITECTURE.md](../../docs/ARCHITECTURE.md#lively-player-web) the design.

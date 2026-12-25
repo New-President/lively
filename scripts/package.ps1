@@ -6,7 +6,7 @@ Stages already built Rust executables with their runtime filenames.
 Never builds. Takes a release build unless -Profile debug is given.
 Creates a new directory without replacing an older package.
 -Plan shows the source paths without writing any files. The package manifest records
-input filenames and file hashes. It does not certify feature parity.
+input filenames and file hashes.
 -Identity Rust (default) is a separate product: the app uses its own "Lively Wallpaper Rust"
 data folder, temp cache and Run value. -Identity Upstream is a deliberate replacement of an
 installed upstream Lively: the package carries Lively.identity beside Lively.exe, which makes
@@ -24,20 +24,16 @@ ship app-local MSVC CRT dependencies for the supplied native payload.
 param(
     [ValidateSet('debug', 'release')][string]$Profile = 'release',
     [string]$TargetDirectory,
-    [string]$CoreExecutable,
     [string]$OutputDirectory,
-    [switch]$NoBuild, # Accepted for old command lines; the script never builds.
     [string]$RuntimeDirectory,
     [ValidateSet('Rust', 'Upstream')][string]$Identity = 'Rust',
     [switch]$IncludeVlc,
     [switch]$IncludeMpv,
-    [switch]$UseAgentTargets,
     [switch]$Plan
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path -Parent $PSScriptRoot
-if ($CoreExecutable) { $CoreExecutable = [IO.Path]::GetFullPath($CoreExecutable) }
 if (-not $TargetDirectory) { $TargetDirectory = Join-Path $repo 'target' }
 $TargetDirectory = [IO.Path]::GetFullPath($TargetDirectory)
 if (-not $OutputDirectory) {
@@ -46,18 +42,17 @@ if (-not $OutputDirectory) {
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $binaries = @(
-    @{ Crate = 'lively-core'; Source = 'Lively.exe'; Name = 'Lively.exe' }
-    @{ Crate = 'lively-ui'; Source = 'lively-ui.exe'; Name = 'Lively.UI.exe' }
-    @{ Crate = 'lively-player-web'; Source = 'lively-player-web.exe'; Name = 'Lively.Player.Web.exe' }
-    @{ Crate = 'lively-player-media'; Source = 'Lively_Player_Media.exe'; Name = 'Lively.Player.Media.exe' }
-    @{ Crate = 'lively-cli'; Source = 'Livelycu.exe'; Name = 'Livelycu.exe' }
-    @{ Crate = 'lively-cli'; Source = 'lively-watchdog.exe'; Name = 'Lively.Watchdog.exe' }
-    @{ Crate = 'lively-cli'; Source = 'lively-screensaver.exe'; Name = 'Lively.scr' }
+    @{ Source = 'Lively.exe'; Name = 'Lively.exe' }
+    @{ Source = 'lively-ui.exe'; Name = 'Lively.UI.exe' }
+    @{ Source = 'lively-player-web.exe'; Name = 'Lively.Player.Web.exe' }
+    @{ Source = 'Lively_Player_Media.exe'; Name = 'Lively.Player.Media.exe' }
+    @{ Source = 'Livelycu.exe'; Name = 'Livelycu.exe' }
+    @{ Source = 'lively-watchdog.exe'; Name = 'Lively.Watchdog.exe' }
+    @{ Source = 'lively-screensaver.exe'; Name = 'Lively.scr' }
 )
 $files = foreach ($binary in $binaries) {
-    $target = if ($UseAgentTargets) { Join-Path $repo "target-$($binary.Crate)" } else { $TargetDirectory }
     [pscustomobject]@{
-        Source = if ($CoreExecutable -and $binary.Name -eq 'Lively.exe') { $CoreExecutable } else { Join-Path $target "$Profile/$($binary.Source)" }
+        Source = Join-Path $TargetDirectory "$Profile/$($binary.Source)"
         Destination = Join-Path $OutputDirectory $binary.Name
     }
 }
@@ -67,7 +62,7 @@ if ($Plan) {
 }
 if (Test-Path -LiteralPath $OutputDirectory) { throw "Output already exists: $OutputDirectory. Choose a new directory." }
 # Check every input before creating the package, so missing binaries fail visibly.
-$required = @($files.Source) + @(Join-Path $repo 'LICENSE')
+$required = @($files.Source) + @('LICENSE', 'installer/THIRD_PARTY.md', 'installer/THIRD_PARTY_LICENSES.txt' | ForEach-Object { Join-Path $repo $_ })
 $runtimeRequired = @('lively-ffmpeg.dll')
 if ($IncludeMpv) { $runtimeRequired += 'plugins/mpv/mpv.exe' }
 if ($IncludeVlc) { $runtimeRequired += @('plugins/vlc/vlc.exe', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll', 'libvlc/win-x64/plugins') }
@@ -149,7 +144,7 @@ if ($RuntimeDirectory) {
             }
     }
 }
-Copy-Item -LiteralPath (Join-Path $repo 'installer/THIRD_PARTY.md') -Destination $OutputDirectory
+Copy-Item -LiteralPath (Join-Path $repo 'installer/THIRD_PARTY.md'), (Join-Path $repo 'installer/THIRD_PARTY_LICENSES.txt') -Destination $OutputDirectory
 if ($Profile -eq 'release') {
     . (Join-Path $repo 'installer/AppLocalCrt.ps1')
     $payload = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | ForEach-Object {
