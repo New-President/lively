@@ -23,7 +23,9 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Open
 
-- Nothing in the code. A person has not used the finished app yet: [MANUAL_CHECKS.md](MANUAL_CHECKS.md).
+- The owner is going through [MANUAL_CHECKS.md](MANUAL_CHECKS.md). What they report is fixed as it comes.
+- Removing the C# source, new pictures for the README, the last full run of all checks and the
+  release.
 
 ## Performance
 

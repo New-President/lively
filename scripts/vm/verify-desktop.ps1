@@ -220,7 +220,8 @@ try {
         # Only wallpapers of its own library can be shown.
         $own = Join-Path $data 'Library\wallpapers\red'; $null = New-Item -ItemType Directory -Force (Split-Path $own); Copy-Item $red $own -Recurse
         $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-        $before = (Get-ItemProperty $run | ConvertTo-Json)
+        $entries = { $key = Get-Item $run; @($key.GetValueNames() | ForEach-Object { "$_ = $($key.GetValue($_))" }) }
+        $before = & $entries
         Clear-Events
         $env:LIVELY_UI = Join-Path (Split-Path $script:Core) 'Lively.UI.exe'
         try { $core = Start-Process $script:Core -PassThru -ArgumentList '--data-dir', $data, '--ipc-pipe', '\\.\pipe\Lively.Test.Separate', 'setwp', '--file', $own } finally { $env:LIVELY_UI = $null }
@@ -241,8 +242,10 @@ try {
         if (-not $core.WaitForExit(20000)) { throw 'It did not exit' }
         if ($core.ExitCode) { throw "It exited with $($core.ExitCode)" }
         if (@(Get-Process -Name 'Lively', 'Lively.*' -ErrorAction SilentlyContinue).Count) { throw 'A program of Lively still runs' }
-        if ((Get-ItemProperty $run | ConvertTo-Json) -ne $before) { throw 'The startup entries changed' }
-        "Wallpaper seen behind the icons, tray icon at $icon; the interface closed, opened again from the tray, and Exit ended every program; startup entries unchanged"
+        # Windows' own programs may add or remove theirs meanwhile.
+        $changed = @(Compare-Object @($before) @(& $entries) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+        if (@($changed | Where-Object { $_ -match 'lively' }).Count) { throw "The startup entries changed: $($changed -join '; ')" }
+        "Wallpaper seen behind the icons, tray icon at $icon; the interface closed, opened again from the tray, and Exit ended every program; no startup entry of Lively changed$(if ($changed) { ", others did: $($changed -join '; ')" })"
     }
 
     Invoke-Check 'TRAY-22' {
