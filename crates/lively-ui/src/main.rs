@@ -1909,7 +1909,7 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
             opener,
         ) {
             Ok(view) => *guard = Some(view),
-            Err(error) => tracing::warn!("The list of changes cannot be shown: {error}"),
+            Err(error) => tracing::warn!("The list of changes cannot be shown: {}", error.0),
         }
     });
     place_changelog(ui);
