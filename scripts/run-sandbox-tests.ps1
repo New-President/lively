@@ -205,6 +205,13 @@ $extraFolders  </MappedFolders>
 "@
 }
 
+# A script refuses to start with a parameter it does not know, and nobody sees that inside the Sandbox.
+$knows = (Get-Command $verifyScriptPath).Parameters
+if (-not $knows.ContainsKey('InstallerPath')) { $InstallerPath = '' }
+if (-not $knows.ContainsKey('WebView2Path')) { $WebView2Path = '' }
+if (-not $knows.ContainsKey('RpcToolPath')) { $RpcToolPath = '' }
+if ($Only -and -not $knows.ContainsKey('Only')) { throw "$VerifyScript has no -Only." }
+
 $installerDir  = if ($InstallerPath) { Split-Path -Parent $InstallerPath } else { '' }
 $installerLeaf = if ($InstallerPath) { Split-Path -Leaf $InstallerPath } else { '' }
 $rpcDir        = if ($RpcToolPath)   { Split-Path -Parent $RpcToolPath } else { '' }
@@ -265,6 +272,9 @@ if ($InstallerPath -and -not (Test-Path -LiteralPath $InstallerPath -PathType Le
 if ($RpcToolPath -and -not (Test-Path -LiteralPath $RpcToolPath -PathType Leaf)) {
     throw "RpcToolPath does not exist: $RpcToolPath"
 }
+if ($VerifyScript -eq 'sandbox-verify-gsmtc.ps1' -and -not (Test-Path -LiteralPath (Join-Path $rpcDir 'gsmtc_publisher.exe') -PathType Leaf)) {
+    throw "gsmtc_publisher.exe must be beside $RpcToolPath."
+}
 if (-not $sandboxAvailable) {
     throw "WindowsSandbox.exe / wsb.exe not found. Enable Windows Sandbox or run inside a disposable VM with -AllowNonSandbox."
 }
@@ -290,6 +300,15 @@ try {
 
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while (-not (Test-Path -LiteralPath $doneMarker -PathType Leaf)) {
+        $log = Join-Path $OutputDirectory 'transcript.log'
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            # The marker is written before the transcript ends.
+            if ((Get-Content -LiteralPath $log -Tail 3) -match '^End time: ' -and -not (Test-Path -LiteralPath $doneMarker -PathType Leaf)) {
+                throw "$VerifyScript stopped without a result. Check $log."
+            }
+        } elseif ([DateTime]::UtcNow -ge $deadline.AddSeconds(180 - $TimeoutSeconds)) {
+            throw "$VerifyScript did not start within 180 s."
+        }
         if ([DateTime]::UtcNow -ge $deadline) {
             throw "Timed out after ${TimeoutSeconds}s waiting for $doneMarker. Check $OutputDirectory\transcript.log."
         }

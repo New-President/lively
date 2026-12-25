@@ -190,6 +190,9 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -Insta
 # Script requiring sandbox_rpc.exe (build first with: cargo build -p lively-core --example sandbox_rpc --locked)
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -RpcToolPath 'target\debug\examples\sandbox_rpc.exe' -VerifyScript sandbox-verify-part2-d.ps1
 
+# System media sessions; gsmtc_publisher.exe must be beside sandbox_rpc.exe (cargo build -p lively-sysinfo --example gsmtc_publisher --locked)
+pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -InstallerPath '<installer>' -RpcToolPath 'target\debug\examples\sandbox_rpc.exe' -WebView2Path '<fixed-runtime-dir>' -VerifyScript sandbox-verify-gsmtc.ps1
+
 # Preview the generated .wsb manifest without starting Sandbox
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -Plan
 ```
