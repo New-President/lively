@@ -348,7 +348,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | MPV-19 | `player-media/tests/mpv_player.rs`: `a_gif_screenshot_comes_from_the_file` | |
 | MPV-20 | `player-media/tests/mpv_player.rs`: `start_failures_are_told_apart` | |
 | MPV-21 | `core/src/wallpapers.rs`: `mpv_wallpapers_receive_no_forwarded_input` | |
-| NP-01 | `scripts/sandbox-verify-gsmtc.ps1`: `NP-01` | |
+| NP-01 | `scripts/sandbox-verify-gsmtc.ps1`: `NP-01`; again after a pause, `scripts/sandbox-verify-win11.ps1`: `NP-01` | |
 | NP-02 | `sysinfo/src/now_playing.rs`: `untitled_and_unchanged_tracks_are_not_reported` | |
 | NP-03 | `scripts/sandbox-verify-gsmtc.ps1`: `NP-03` | |
 | NP-04 | `sysinfo/src/now_playing.rs`: `windows_10_artwork_with_a_transparent_corner_is_cropped` | |
