@@ -393,7 +393,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.tray_widget {
         save_window_bounds(&window, app.data_root.as_deref());
     }
-    cancel_release(&app);
+    stop_release(&app);
     window_library::finish_before_exit(&app);
     drop(events);
     drop(worker);
@@ -588,7 +588,13 @@ fn connect(window: &MainWindow, app: &App) {
     let handle = app.clone();
     window.on_music_remove(move |index| remove_music_rule(&handle, index));
     let handle = app.clone();
-    window.on_edit(move |key, input| handle.edit(&key, input.as_str()));
+    window.on_edit(move |key, input| {
+        if key == lively_ui::settings_controls::RELEASE_CHANNEL {
+            ask_release(&handle, input.as_str());
+        } else {
+            handle.edit(&key, input.as_str());
+        }
+    });
     let handle = app.clone();
     window.on_activate(move |key| activate(&handle, &key));
     let handle = app.clone();
@@ -1248,7 +1254,7 @@ fn activate(app: &App, key: &str) {
             Ok(())
         }
         "release:cancel" => {
-            cancel_release(app);
+            cancel_release(app, &ui);
             Ok(())
         }
         "rules:open" | "rules:refresh" => {
@@ -1356,9 +1362,43 @@ fn activate(app: &App, key: &str) {
     }
 }
 
-fn cancel_release(app: &App) {
+/// Another release channel was chosen. That installs another build, so ask first.
+fn ask_release(app: &App, choice: &str) {
+    let Some(ui) = app.window.upgrade() else {
+        return;
+    };
+    let state = app.state();
+    let current = if state.context.beta_build { "1" } else { "0" };
+    if !state.ready || state.closing || state.context.packaged || choice == current {
+        return;
+    }
+    let texts = lively_ui::settings_controls::other_release(&state.context);
+    ui.set_release_text(state.text(&format!("{texts}.Description")).into());
+    ui.set_release_question(state.text(&format!("{texts}.Header")).into());
+    #[cfg(windows)]
+    show_changelog(false);
+}
+
+/// The switch was refused, stopped or has failed: this build and its channel stay.
+fn release_stays(ui: &MainWindow, state: &State) {
+    ui.set_release_question("".into());
+    ui.set_release_switching(false);
+    refresh_settings(ui, state, ui.get_page().as_str());
+    #[cfg(windows)]
+    show_changelog(true);
+}
+
+/// Gives up a running switch; its answer then closes the dialog.
+fn stop_release(app: &App) {
     if let Some(cancel) = app.state().release_cancel.take() {
         let _ = cancel.send(());
+    }
+}
+
+fn cancel_release(app: &App, ui: &MainWindow) {
+    stop_release(app);
+    if !ui.get_release_switching() {
+        release_stays(ui, &app.state());
     }
 }
 
@@ -1378,8 +1418,10 @@ fn switch_release(app: &App, ui: &MainWindow) {
         move |result| {
             let window = handle.window.clone();
             let _ = window.upgrade_in_event_loop(move |ui| {
-                handle.state().release_cancel = None;
-                ui.set_release_switching(false);
+                let mut state = handle.state();
+                state.release_cancel = None;
+                release_stays(&ui, &state);
+                drop(state);
                 if let Err(error) = result {
                     ui.set_notification(error.0.into());
                 }
@@ -1387,8 +1429,10 @@ fn switch_release(app: &App, ui: &MainWindow) {
         },
     );
     if let Err(error) = sent {
-        app.state().release_cancel = None;
-        ui.set_release_switching(false);
+        let mut state = app.state();
+        state.release_cancel = None;
+        release_stays(ui, &state);
+        drop(state);
         ui.set_notification(error.0.into());
     }
 }
@@ -1880,6 +1924,16 @@ fn place_changelog(ui: &MainWindow) {
                 .get()
                 .map(|value| (value * scale).round() as i32);
             let _ = view.set_bounds(left, top, width.max(1), height.max(1));
+        }
+    });
+}
+
+/// The changelog is a window of its own above the page, so it would cover a dialog.
+#[cfg(windows)]
+fn show_changelog(visible: bool) {
+    CHANGELOG_VIEW.with(|slot| {
+        if let Some(view) = slot.borrow().as_ref() {
+            let _ = view.set_visible(visible);
         }
     });
 }
@@ -4633,7 +4687,8 @@ mod command_integration {
         let h = Harness::new(|_| {});
         h.app.send(Command::SettingsUi);
         h.until("settings", || h.app.state().ready);
-        h.window.set_page("System".into());
+        h.window.set_page("Updates".into());
+        h.window.invoke_navigate("Updates".into());
         let requests = || {
             h.rig
                 .core()
@@ -4644,7 +4699,25 @@ mod command_integration {
                 .collect::<Vec<_>>()
         };
 
+        // Another choice asks first; Cancel puts the list back.
+        let channel = || h.window.get_settings().row_data(0).unwrap();
+        assert_eq!(
+            (channel().key.as_str(), channel().index),
+            ("ReleaseChannel", 0)
+        );
+        h.window.invoke_edit("ReleaseChannel".into(), "0".into());
+        assert_eq!(h.window.get_release_question(), "", "nothing to switch");
+        h.window.invoke_edit("ReleaseChannel".into(), "1".into());
+        assert_eq!(h.window.get_release_question(), "Join the Beta release");
+        assert!(!h.window.get_release_text().is_empty());
+        assert!(h.window.invoke_dialog_open());
+        h.window.invoke_activate("release:cancel".into());
+        assert!(!h.window.invoke_dialog_open());
+        assert_eq!(channel().index, 0);
+        assert!(requests().is_empty());
+
         h.app.state().context.beta_build = false;
+        h.window.invoke_edit("ReleaseChannel".into(), "1".into());
         h.window.invoke_activate("release:switch".into());
         assert!(h.window.get_release_switching());
         assert!(h.window.invoke_dialog_open());
@@ -4672,8 +4745,11 @@ mod command_integration {
         h.window.invoke_activate("release:switch".into());
         h.until("switch failure", || !h.window.get_release_switching());
         assert!(h.window.get_notification().contains("fake update failure"));
+        assert!(!h.window.invoke_dialog_open());
 
         h.app.state().context.packaged = true;
+        h.window.invoke_edit("ReleaseChannel".into(), "0".into());
+        assert_eq!(h.window.get_release_question(), "");
         h.window.invoke_activate("release:switch".into());
         assert!(!h.window.get_release_switching());
         assert_eq!(requests().len(), 3);

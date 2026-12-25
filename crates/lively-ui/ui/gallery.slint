@@ -51,11 +51,11 @@ component RowView inherits Card {
             alignment: center;
             spacing: 2px;
             Text { text: root.item.title; overflow: elide; font-weight: 600; }
-            Text { text: root.item.description; overflow: elide; font-size: 12px; opacity: 0.75; }
+            Text { text: root.item.description; overflow: elide; font-size: Look.small; opacity: 0.75; }
             if root.item.downloading: HorizontalLayout {
                 spacing: 8px;
                 VerticalLayout { horizontal-stretch: 1; alignment: center; ProgressLine { fraction: root.item.progress; } }
-                Text { text: root.item.progress-text; font-size: 12px; }
+                Text { text: root.item.progress-text; font-size: Look.small; }
             }
         }
         VerticalLayout {
@@ -107,8 +107,8 @@ export component GalleryPage inherits VerticalLayout {
         spacing: 12px;
         if root.avatar.width == 0: Glyph { text: "\u{E719}"; font-size: 40px; opacity: 0.5; }
         if root.avatar.width > 0: HorizontalLayout { alignment: center; Picture { source: root.avatar; side: 96px; } }
-        if !root.login-enabled: Text { text: root.text.coming-soon; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
-        if root.login-enabled: Text { text: root.message; font-size: 18px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
+        if !root.login-enabled: Text { text: root.text.coming-soon; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+        if root.login-enabled: Text { text: root.message; font-size: 20px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
         if root.login-enabled: HorizontalLayout {
             alignment: center;
             spacing: 8px;
@@ -138,8 +138,8 @@ export component GalleryPage inherits VerticalLayout {
                 }
             }
         }
-        if root.end-reached: Text { text: root.text.end-of-items; horizontal-alignment: center; font-size: 12px; opacity: 0.75; }
-        Text { text: root.count-text; horizontal-alignment: end; font-size: 12px; opacity: 0.75; }
+        if root.end-reached: Text { text: root.text.end-of-items; horizontal-alignment: center; font-size: Look.small; opacity: 0.75; }
+        Text { text: root.count-text; horizontal-alignment: end; font-size: Look.small; opacity: 0.75; }
     }
 
     if root.signed-in && root.view == "manage": ListView {
@@ -157,7 +157,7 @@ export component GalleryPage inherits VerticalLayout {
         spacing: 12px;
         padding-top: 24px;
         HorizontalLayout { alignment: center; Picture { source: root.avatar; side: 96px; } }
-        Text { text: root.user-name; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+        Text { text: root.user-name; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
         HorizontalLayout {
             alignment: center;
             spacing: 8px;
@@ -183,7 +183,7 @@ export component GalleryPage inherits VerticalLayout {
         VerticalLayout {
             padding: 12px;
             spacing: 8px;
-            Text { text: root.text.welcome-back; font-size: 18px; font-weight: 600; }
+            Text { text: root.text.welcome-back; font-size: 20px; font-weight: 600; }
             Text { text: root.text.restore-wallpapers; wrap: word-wrap; }
             HorizontalLayout {
                 spacing: 8px;
@@ -202,7 +202,7 @@ export component GalleryPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
                         Text { text: row.title; overflow: elide; }
-                        Text { text: row.description; overflow: elide; font-size: 12px; opacity: 0.75; }
+                        Text { text: row.description; overflow: elide; font-size: Look.small; opacity: 0.75; }
                     }
                 }
             }

@@ -35,17 +35,27 @@ fn row(settings: &SettingsModel, context: &Context, key: &str) -> Option<Control
 }
 
 #[test]
-fn release_channel_row_targets_the_other_branch_and_is_hidden_in_store() {
+fn the_release_channel_is_on_the_updates_page_and_hidden_in_store() {
     let settings = SettingsModel::default();
     let mut machine = context();
-    let beta = row(&settings, &machine, "release:switch").unwrap();
-    assert_eq!(beta.label, "Join the Beta release");
-    assert!(!beta.description.is_empty());
-    machine.beta_build = true;
-    let stable = row(&settings, &machine, "release:switch").unwrap();
-    assert_eq!(stable.label, "Switch to Stable release");
+    let english = resources("en-US");
+    for (beta, about_the_other) in [
+        (false, "Beta: Get early features"),
+        (true, "Stable: Return to the regular"),
+    ] {
+        machine.beta_build = beta;
+        let rows = controls(&settings, "Updates", &english, &machine);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Release channel");
+        assert_eq!(rows[0].index, i32::from(beta));
+        let labels: Vec<_> = rows[0].choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Stable", "Beta"]);
+        assert!(rows[0].description.starts_with(about_the_other));
+        // It installs another build and is never written to the settings.
+        assert!(edit(&settings, "ReleaseChannel", "1", &english, &machine).is_err());
+    }
     machine.packaged = true;
-    assert!(row(&settings, &machine, "release:switch").is_none());
+    assert!(row(&settings, &machine, "ReleaseChannel").is_none());
 }
 
 // L10N-01: every label, description and button resolves to upstream text.

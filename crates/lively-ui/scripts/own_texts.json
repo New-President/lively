@@ -6,7 +6,10 @@
   "TextMinimize.Text": "Minimaliseer",
   "TextMaximize.Text": "Maksimaliseer",
   "TextRestoreWindow.Text": "Herstel",
-  "TextSortBy.Text": "Sorteer volgens"
+  "TextSortBy.Text": "Sorteer volgens",
+  "ReleaseChannel.Header": "Vrystellingskanaal",
+  "ReleaseChannelStable.Content": "Stabiel",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "ar-AE": {
   "TextAll.Text": "الكل",
@@ -15,7 +18,10 @@
   "TextMinimize.Text": "تصغير",
   "TextMaximize.Text": "تكبير",
   "TextRestoreWindow.Text": "استعادة",
-  "TextSortBy.Text": "فرز حسب"
+  "TextSortBy.Text": "فرز حسب",
+  "ReleaseChannel.Header": "قناة الإصدار",
+  "ReleaseChannelStable.Content": "مستقر",
+  "ReleaseChannelBeta.Content": "تجريبي"
  },
  "az-Latn": {
   "TextAll.Text": "Hamısı",
@@ -24,7 +30,10 @@
   "TextMinimize.Text": "Kiçilt",
   "TextMaximize.Text": "Böyüt",
   "TextRestoreWindow.Text": "Bərpa et",
-  "TextSortBy.Text": "Sırala"
+  "TextSortBy.Text": "Sırala",
+  "ReleaseChannel.Header": "Buraxılış kanalı",
+  "ReleaseChannelStable.Content": "Sabit",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "be-BY": {
   "TextAll.Text": "Усе",
@@ -33,7 +42,10 @@
   "TextMinimize.Text": "Згарнуць",
   "TextMaximize.Text": "Разгарнуць",
   "TextRestoreWindow.Text": "Аднавіць",
-  "TextSortBy.Text": "Сартаваць па"
+  "TextSortBy.Text": "Сартаваць па",
+  "ReleaseChannel.Header": "Канал выпускаў",
+  "ReleaseChannelStable.Content": "Стабільны",
+  "ReleaseChannelBeta.Content": "Бэта"
  },
  "bg-BG": {
   "TextAll.Text": "Всички",
@@ -42,7 +54,10 @@
   "TextMinimize.Text": "Минимизиране",
   "TextMaximize.Text": "Максимизиране",
   "TextRestoreWindow.Text": "Възстановяване",
-  "TextSortBy.Text": "Сортиране по"
+  "TextSortBy.Text": "Сортиране по",
+  "ReleaseChannel.Header": "Канал за издания",
+  "ReleaseChannelStable.Content": "Стабилен",
+  "ReleaseChannelBeta.Content": "Бета"
  },
  "bn-BD": {
   "TextAll.Text": "সব",
@@ -51,7 +66,10 @@
   "TextMinimize.Text": "ছোট করুন",
   "TextMaximize.Text": "বড় করুন",
   "TextRestoreWindow.Text": "পুনরুদ্ধার করুন",
-  "TextSortBy.Text": "সাজান"
+  "TextSortBy.Text": "সাজান",
+  "ReleaseChannel.Header": "রিলিজ চ্যানেল",
+  "ReleaseChannelStable.Content": "স্থিতিশীল",
+  "ReleaseChannelBeta.Content": "বিটা"
  },
  "ca-ES": {
   "TextAll.Text": "Tots",
@@ -60,7 +78,10 @@
   "TextMinimize.Text": "Minimitza",
   "TextMaximize.Text": "Maximitza",
   "TextRestoreWindow.Text": "Restaura",
-  "TextSortBy.Text": "Ordena per"
+  "TextSortBy.Text": "Ordena per",
+  "ReleaseChannel.Header": "Canal de versions",
+  "ReleaseChannelStable.Content": "Estable",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "cs-CZ": {
   "TextAll.Text": "Vše",
@@ -69,7 +90,10 @@
   "TextMinimize.Text": "Minimalizovat",
   "TextMaximize.Text": "Maximalizovat",
   "TextRestoreWindow.Text": "Obnovit",
-  "TextSortBy.Text": "Seřadit podle"
+  "TextSortBy.Text": "Seřadit podle",
+  "ReleaseChannel.Header": "Kanál vydání",
+  "ReleaseChannelStable.Content": "Stabilní",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "da-DK": {
   "TextAll.Text": "Alle",
@@ -78,7 +102,10 @@
   "TextMinimize.Text": "Minimer",
   "TextMaximize.Text": "Maksimer",
   "TextRestoreWindow.Text": "Gendan",
-  "TextSortBy.Text": "Sortér efter"
+  "TextSortBy.Text": "Sortér efter",
+  "ReleaseChannel.Header": "Udgivelseskanal",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "de-DE": {
   "TextAll.Text": "Alle",
@@ -87,7 +114,10 @@
   "TextMinimize.Text": "Minimieren",
   "TextMaximize.Text": "Maximieren",
   "TextRestoreWindow.Text": "Wiederherstellen",
-  "TextSortBy.Text": "Sortieren nach"
+  "TextSortBy.Text": "Sortieren nach",
+  "ReleaseChannel.Header": "Veröffentlichungskanal",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "el-GR": {
   "TextAll.Text": "Όλα",
@@ -96,7 +126,10 @@
   "TextMinimize.Text": "Ελαχιστοποίηση",
   "TextMaximize.Text": "Μεγιστοποίηση",
   "TextRestoreWindow.Text": "Επαναφορά",
-  "TextSortBy.Text": "Ταξινόμηση κατά"
+  "TextSortBy.Text": "Ταξινόμηση κατά",
+  "ReleaseChannel.Header": "Κανάλι εκδόσεων",
+  "ReleaseChannelStable.Content": "Σταθερή",
+  "ReleaseChannelBeta.Content": "Δοκιμαστική"
  },
  "en-US": {
   "TextAll.Text": "All",
@@ -105,7 +138,10 @@
   "TextMinimize.Text": "Minimize",
   "TextMaximize.Text": "Maximize",
   "TextRestoreWindow.Text": "Restore",
-  "TextSortBy.Text": "Sort by"
+  "TextSortBy.Text": "Sort by",
+  "ReleaseChannel.Header": "Release channel",
+  "ReleaseChannelStable.Content": "Stable",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "es-ES": {
   "TextAll.Text": "Todos",
@@ -114,7 +150,10 @@
   "TextMinimize.Text": "Minimizar",
   "TextMaximize.Text": "Maximizar",
   "TextRestoreWindow.Text": "Restaurar",
-  "TextSortBy.Text": "Ordenar por"
+  "TextSortBy.Text": "Ordenar por",
+  "ReleaseChannel.Header": "Canal de versiones",
+  "ReleaseChannelStable.Content": "Estable",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "es-MX": {
   "TextAll.Text": "Todos",
@@ -123,7 +162,10 @@
   "TextMinimize.Text": "Minimizar",
   "TextMaximize.Text": "Maximizar",
   "TextRestoreWindow.Text": "Restaurar",
-  "TextSortBy.Text": "Ordenar por"
+  "TextSortBy.Text": "Ordenar por",
+  "ReleaseChannel.Header": "Canal de versiones",
+  "ReleaseChannelStable.Content": "Estable",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "fa-IR": {
   "TextAll.Text": "همه",
@@ -132,7 +174,10 @@
   "TextMinimize.Text": "کوچک کردن",
   "TextMaximize.Text": "بزرگ کردن",
   "TextRestoreWindow.Text": "بازیابی",
-  "TextSortBy.Text": "مرتب‌سازی بر اساس"
+  "TextSortBy.Text": "مرتب‌سازی بر اساس",
+  "ReleaseChannel.Header": "کانال انتشار",
+  "ReleaseChannelStable.Content": "پایدار",
+  "ReleaseChannelBeta.Content": "بتا"
  },
  "fi-FI": {
   "TextAll.Text": "Kaikki",
@@ -141,7 +186,10 @@
   "TextMinimize.Text": "Pienennä",
   "TextMaximize.Text": "Suurenna",
   "TextRestoreWindow.Text": "Palauta",
-  "TextSortBy.Text": "Lajitteluperuste"
+  "TextSortBy.Text": "Lajitteluperuste",
+  "ReleaseChannel.Header": "Julkaisukanava",
+  "ReleaseChannelStable.Content": "Vakaa",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "fil-PH": {
   "TextAll.Text": "Lahat",
@@ -150,7 +198,10 @@
   "TextMinimize.Text": "I-minimize",
   "TextMaximize.Text": "I-maximize",
   "TextRestoreWindow.Text": "I-restore",
-  "TextSortBy.Text": "Pagbukud-bukurin ayon sa"
+  "TextSortBy.Text": "Pagbukud-bukurin ayon sa",
+  "ReleaseChannel.Header": "Release channel",
+  "ReleaseChannelStable.Content": "Stable",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "fr-FR": {
   "TextAll.Text": "Tous",
@@ -159,7 +210,10 @@
   "TextMinimize.Text": "Réduire",
   "TextMaximize.Text": "Agrandir",
   "TextRestoreWindow.Text": "Restaurer",
-  "TextSortBy.Text": "Trier par"
+  "TextSortBy.Text": "Trier par",
+  "ReleaseChannel.Header": "Canal de diffusion",
+  "ReleaseChannelStable.Content": "Stable",
+  "ReleaseChannelBeta.Content": "Bêta"
  },
  "ga-IE": {
   "TextAll.Text": "Uile",
@@ -168,7 +222,10 @@
   "TextMinimize.Text": "Íoslaghdaigh",
   "TextMaximize.Text": "Uasmhéadaigh",
   "TextRestoreWindow.Text": "Athchóirigh",
-  "TextSortBy.Text": "Sórtáil de réir"
+  "TextSortBy.Text": "Sórtáil de réir",
+  "ReleaseChannel.Header": "Cainéal eisiúna",
+  "ReleaseChannelStable.Content": "Cobhsaí",
+  "ReleaseChannelBeta.Content": "Béite"
  },
  "gl-ES": {
   "TextAll.Text": "Todos",
@@ -177,7 +234,10 @@
   "TextMinimize.Text": "Minimizar",
   "TextMaximize.Text": "Maximizar",
   "TextRestoreWindow.Text": "Restaurar",
-  "TextSortBy.Text": "Ordenar por"
+  "TextSortBy.Text": "Ordenar por",
+  "ReleaseChannel.Header": "Canle de versións",
+  "ReleaseChannelStable.Content": "Estable",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "he-IL": {
   "TextAll.Text": "הכל",
@@ -186,7 +246,10 @@
   "TextMinimize.Text": "מזער",
   "TextMaximize.Text": "הגדל",
   "TextRestoreWindow.Text": "שחזר",
-  "TextSortBy.Text": "מיין לפי"
+  "TextSortBy.Text": "מיין לפי",
+  "ReleaseChannel.Header": "ערוץ הפצה",
+  "ReleaseChannelStable.Content": "יציב",
+  "ReleaseChannelBeta.Content": "בטא"
  },
  "hi-IN": {
   "TextAll.Text": "सभी",
@@ -195,7 +258,10 @@
   "TextMinimize.Text": "छोटा करें",
   "TextMaximize.Text": "बड़ा करें",
   "TextRestoreWindow.Text": "पुनर्स्थापित करें",
-  "TextSortBy.Text": "क्रमबद्ध करें"
+  "TextSortBy.Text": "क्रमबद्ध करें",
+  "ReleaseChannel.Header": "रिलीज़ चैनल",
+  "ReleaseChannelStable.Content": "स्थिर",
+  "ReleaseChannelBeta.Content": "बीटा"
  },
  "hu-HU": {
   "TextAll.Text": "Összes",
@@ -204,7 +270,10 @@
   "TextMinimize.Text": "Kis méret",
   "TextMaximize.Text": "Teljes méret",
   "TextRestoreWindow.Text": "Előző méret",
-  "TextSortBy.Text": "Rendezés"
+  "TextSortBy.Text": "Rendezés",
+  "ReleaseChannel.Header": "Kiadási csatorna",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Béta"
  },
  "id-ID": {
   "TextAll.Text": "Semua",
@@ -213,7 +282,10 @@
   "TextMinimize.Text": "Perkecil",
   "TextMaximize.Text": "Perbesar",
   "TextRestoreWindow.Text": "Pulihkan",
-  "TextSortBy.Text": "Urutkan menurut"
+  "TextSortBy.Text": "Urutkan menurut",
+  "ReleaseChannel.Header": "Saluran rilis",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "it-IT": {
   "TextAll.Text": "Tutti",
@@ -222,7 +294,10 @@
   "TextMinimize.Text": "Riduci a icona",
   "TextMaximize.Text": "Ingrandisci",
   "TextRestoreWindow.Text": "Ripristina",
-  "TextSortBy.Text": "Ordina per"
+  "TextSortBy.Text": "Ordina per",
+  "ReleaseChannel.Header": "Canale di rilascio",
+  "ReleaseChannelStable.Content": "Stabile",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "ja-JP": {
   "TextAll.Text": "すべて",
@@ -231,7 +306,10 @@
   "TextMinimize.Text": "最小化",
   "TextMaximize.Text": "最大化",
   "TextRestoreWindow.Text": "元に戻す",
-  "TextSortBy.Text": "並べ替え"
+  "TextSortBy.Text": "並べ替え",
+  "ReleaseChannel.Header": "リリース チャネル",
+  "ReleaseChannelStable.Content": "安定版",
+  "ReleaseChannelBeta.Content": "試用版"
  },
  "kk-KZ": {
   "TextAll.Text": "Барлығы",
@@ -240,7 +318,10 @@
   "TextMinimize.Text": "Кішірейту",
   "TextMaximize.Text": "Үлкейту",
   "TextRestoreWindow.Text": "Қалпына келтіру",
-  "TextSortBy.Text": "Сұрыптау"
+  "TextSortBy.Text": "Сұрыптау",
+  "ReleaseChannel.Header": "Шығарылым арнасы",
+  "ReleaseChannelStable.Content": "Тұрақты",
+  "ReleaseChannelBeta.Content": "Бета"
  },
  "ko-KR": {
   "TextAll.Text": "모두",
@@ -249,7 +330,10 @@
   "TextMinimize.Text": "최소화",
   "TextMaximize.Text": "최대화",
   "TextRestoreWindow.Text": "이전 크기로 복원",
-  "TextSortBy.Text": "정렬 기준"
+  "TextSortBy.Text": "정렬 기준",
+  "ReleaseChannel.Header": "릴리스 채널",
+  "ReleaseChannelStable.Content": "안정",
+  "ReleaseChannelBeta.Content": "베타"
  },
  "lt-LT": {
   "TextAll.Text": "Visi",
@@ -258,7 +342,10 @@
   "TextMinimize.Text": "Sumažinti",
   "TextMaximize.Text": "Padidinti",
   "TextRestoreWindow.Text": "Atkurti",
-  "TextSortBy.Text": "Rikiuoti pagal"
+  "TextSortBy.Text": "Rikiuoti pagal",
+  "ReleaseChannel.Header": "Leidimų kanalas",
+  "ReleaseChannelStable.Content": "Stabilus",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "ms-MY": {
   "TextAll.Text": "Semua",
@@ -267,7 +354,10 @@
   "TextMinimize.Text": "Minimumkan",
   "TextMaximize.Text": "Maksimumkan",
   "TextRestoreWindow.Text": "Pulihkan",
-  "TextSortBy.Text": "Isih mengikut"
+  "TextSortBy.Text": "Isih mengikut",
+  "ReleaseChannel.Header": "Saluran keluaran",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "my-MM": {
   "TextAll.Text": "အားလုံး",
@@ -276,7 +366,10 @@
   "TextMinimize.Text": "ချုံ့ရန်",
   "TextMaximize.Text": "ချဲ့ရန်",
   "TextRestoreWindow.Text": "မူလအတိုင်း ပြန်ထားရန်",
-  "TextSortBy.Text": "စီရန်"
+  "TextSortBy.Text": "စီရန်",
+  "ReleaseChannel.Header": "ထုတ်ဝေမှု ချန်နယ်",
+  "ReleaseChannelStable.Content": "တည်ငြိမ်",
+  "ReleaseChannelBeta.Content": "ဘီတာ"
  },
  "nb-NO": {
   "TextAll.Text": "Alle",
@@ -285,7 +378,10 @@
   "TextMinimize.Text": "Minimer",
   "TextMaximize.Text": "Maksimer",
   "TextRestoreWindow.Text": "Gjenopprett",
-  "TextSortBy.Text": "Sorter etter"
+  "TextSortBy.Text": "Sorter etter",
+  "ReleaseChannel.Header": "Utgivelseskanal",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "nl-NL": {
   "TextAll.Text": "Alle",
@@ -294,7 +390,10 @@
   "TextMinimize.Text": "Minimaliseren",
   "TextMaximize.Text": "Maximaliseren",
   "TextRestoreWindow.Text": "Vorig formaat",
-  "TextSortBy.Text": "Sorteren op"
+  "TextSortBy.Text": "Sorteren op",
+  "ReleaseChannel.Header": "Releasekanaal",
+  "ReleaseChannelStable.Content": "Stabiel",
+  "ReleaseChannelBeta.Content": "Bèta"
  },
  "pl-PL": {
   "TextAll.Text": "Wszystkie",
@@ -303,7 +402,10 @@
   "TextMinimize.Text": "Minimalizuj",
   "TextMaximize.Text": "Maksymalizuj",
   "TextRestoreWindow.Text": "Przywróć",
-  "TextSortBy.Text": "Sortuj według"
+  "TextSortBy.Text": "Sortuj według",
+  "ReleaseChannel.Header": "Kanał wydań",
+  "ReleaseChannelStable.Content": "Stabilny",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "pt-BR": {
   "TextAll.Text": "Todos",
@@ -312,7 +414,10 @@
   "TextMinimize.Text": "Minimizar",
   "TextMaximize.Text": "Maximizar",
   "TextRestoreWindow.Text": "Restaurar",
-  "TextSortBy.Text": "Classificar por"
+  "TextSortBy.Text": "Classificar por",
+  "ReleaseChannel.Header": "Canal de lançamento",
+  "ReleaseChannelStable.Content": "Estável",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "pt-PT": {
   "TextAll.Text": "Todos",
@@ -321,7 +426,10 @@
   "TextMinimize.Text": "Minimizar",
   "TextMaximize.Text": "Maximizar",
   "TextRestoreWindow.Text": "Restaurar",
-  "TextSortBy.Text": "Ordenar por"
+  "TextSortBy.Text": "Ordenar por",
+  "ReleaseChannel.Header": "Canal de lançamento",
+  "ReleaseChannelStable.Content": "Estável",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "ro-RO": {
   "TextAll.Text": "Toate",
@@ -330,7 +438,10 @@
   "TextMinimize.Text": "Minimizare",
   "TextMaximize.Text": "Maximizare",
   "TextRestoreWindow.Text": "Restabilire",
-  "TextSortBy.Text": "Sortare după"
+  "TextSortBy.Text": "Sortare după",
+  "ReleaseChannel.Header": "Canal de lansare",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "ru-RU": {
   "TextAll.Text": "Все",
@@ -339,7 +450,10 @@
   "TextMinimize.Text": "Свернуть",
   "TextMaximize.Text": "Развернуть",
   "TextRestoreWindow.Text": "Восстановить",
-  "TextSortBy.Text": "Сортировать по"
+  "TextSortBy.Text": "Сортировать по",
+  "ReleaseChannel.Header": "Канал обновлений",
+  "ReleaseChannelStable.Content": "Стабильный",
+  "ReleaseChannelBeta.Content": "Бета"
  },
  "sk-SK": {
   "TextAll.Text": "Všetky",
@@ -348,7 +462,10 @@
   "TextMinimize.Text": "Minimalizovať",
   "TextMaximize.Text": "Maximalizovať",
   "TextRestoreWindow.Text": "Obnoviť",
-  "TextSortBy.Text": "Zoradiť podľa"
+  "TextSortBy.Text": "Zoradiť podľa",
+  "ReleaseChannel.Header": "Kanál vydaní",
+  "ReleaseChannelStable.Content": "Stabilný",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "sr-Cyrl": {
   "TextAll.Text": "Све",
@@ -357,7 +474,10 @@
   "TextMinimize.Text": "Умањи",
   "TextMaximize.Text": "Увећај",
   "TextRestoreWindow.Text": "Врати",
-  "TextSortBy.Text": "Сортирај по"
+  "TextSortBy.Text": "Сортирај по",
+  "ReleaseChannel.Header": "Канал издања",
+  "ReleaseChannelStable.Content": "Стабилно",
+  "ReleaseChannelBeta.Content": "Бета"
  },
  "sr-Latn": {
   "TextAll.Text": "Sve",
@@ -366,7 +486,10 @@
   "TextMinimize.Text": "Umanji",
   "TextMaximize.Text": "Uvećaj",
   "TextRestoreWindow.Text": "Vrati",
-  "TextSortBy.Text": "Sortiraj po"
+  "TextSortBy.Text": "Sortiraj po",
+  "ReleaseChannel.Header": "Kanal izdanja",
+  "ReleaseChannelStable.Content": "Stabilno",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "sv-SE": {
   "TextAll.Text": "Alla",
@@ -375,7 +498,10 @@
   "TextMinimize.Text": "Minimera",
   "TextMaximize.Text": "Maximera",
   "TextRestoreWindow.Text": "Återställ",
-  "TextSortBy.Text": "Sortera efter"
+  "TextSortBy.Text": "Sortera efter",
+  "ReleaseChannel.Header": "Utgivningskanal",
+  "ReleaseChannelStable.Content": "Stabil",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "tr-TR": {
   "TextAll.Text": "Tümü",
@@ -384,7 +510,10 @@
   "TextMinimize.Text": "Simge durumuna küçült",
   "TextMaximize.Text": "Ekranı kapla",
   "TextRestoreWindow.Text": "Önceki boyut",
-  "TextSortBy.Text": "Sıralama ölçütü"
+  "TextSortBy.Text": "Sıralama ölçütü",
+  "ReleaseChannel.Header": "Sürüm kanalı",
+  "ReleaseChannelStable.Content": "Kararlı",
+  "ReleaseChannelBeta.Content": "Beta"
  },
  "uk-UA": {
   "TextAll.Text": "Усі",
@@ -393,7 +522,10 @@
   "TextMinimize.Text": "Згорнути",
   "TextMaximize.Text": "Розгорнути",
   "TextRestoreWindow.Text": "Відновити",
-  "TextSortBy.Text": "Сортувати за"
+  "TextSortBy.Text": "Сортувати за",
+  "ReleaseChannel.Header": "Канал випусків",
+  "ReleaseChannelStable.Content": "Стабільний",
+  "ReleaseChannelBeta.Content": "Бета"
  },
  "vi-VN": {
   "TextAll.Text": "Tất cả",
@@ -402,7 +534,10 @@
   "TextMinimize.Text": "Thu nhỏ",
   "TextMaximize.Text": "Phóng to",
   "TextRestoreWindow.Text": "Khôi phục",
-  "TextSortBy.Text": "Sắp xếp theo"
+  "TextSortBy.Text": "Sắp xếp theo",
+  "ReleaseChannel.Header": "Kênh phát hành",
+  "ReleaseChannelStable.Content": "Ổn định",
+  "ReleaseChannelBeta.Content": "Thử nghiệm"
  },
  "zh-CN": {
   "TextAll.Text": "全部",
@@ -411,7 +546,10 @@
   "TextMinimize.Text": "最小化",
   "TextMaximize.Text": "最大化",
   "TextRestoreWindow.Text": "还原",
-  "TextSortBy.Text": "排序方式"
+  "TextSortBy.Text": "排序方式",
+  "ReleaseChannel.Header": "发布通道",
+  "ReleaseChannelStable.Content": "稳定版",
+  "ReleaseChannelBeta.Content": "测试版"
  },
  "zh-Hant": {
   "TextAll.Text": "全部",
@@ -420,6 +558,9 @@
   "TextMinimize.Text": "最小化",
   "TextMaximize.Text": "最大化",
   "TextRestoreWindow.Text": "還原",
-  "TextSortBy.Text": "排序方式"
+  "TextSortBy.Text": "排序方式",
+  "ReleaseChannel.Header": "發佈頻道",
+  "ReleaseChannelStable.Content": "穩定版",
+  "ReleaseChannelBeta.Content": "測試版"
  }
 }

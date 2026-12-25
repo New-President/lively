@@ -15,7 +15,8 @@ component TipText inherits Rectangle {
         y: 6px;
         width: min(self.preferred-width, 320px);
         text: root.text;
-        font-size: 12px;
+        // `Look.small`, which needs this file.
+        font-size: 13px;
         wrap: word-wrap;
         color: Palette.foreground;
     }

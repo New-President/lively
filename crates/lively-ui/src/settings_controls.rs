@@ -1,5 +1,5 @@
 //! Typed presentation and edits for the five upstream settings pages, following
-//! `Lively.UI.WinUI/Views/Pages/Settings/*.xaml` group by group.
+//! `Lively.UI.WinUI/Views/Pages/Settings/*.xaml` group by group, and for the Updates page.
 //! This module has no I/O. Selection indices never leak into persisted values.
 use crate::{Resources, UiError, themes::Theme};
 use lively_common::localization::LANGUAGES;
@@ -78,13 +78,18 @@ pub fn volume_glyph(volume: i32) -> char {
     GLYPHS[((GLYPHS.len() - 1) * volume).div_ceil(100)]
 }
 
-pub const PAGES: [&str; 5] = [
+pub const PAGES: [&str; 6] = [
     "General",
     "Performance",
     "Wallpaper",
     "Screensaver",
     "System",
+    "Updates",
 ];
+
+/// The row that switches between the stable and the beta builds. It is not a setting: another
+/// choice installs the other build.
+pub const RELEASE_CHANNEL: &str = "ReleaseChannel";
 
 /// `ScreensaverIdleTime` values in the order upstream lists them.
 pub const IDLE_MINUTES: [i32; 13] = [0, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120];
@@ -256,6 +261,7 @@ pub fn controls(
         "Wallpaper" => wallpaper(&mut b, settings, context),
         "Screensaver" => screensaver(&mut b, settings),
         "System" => system(&mut b, settings, context),
+        "Updates" => updates(&mut b, context),
         _ => {}
     }
     b.rows
@@ -709,19 +715,43 @@ fn system(b: &mut Builder, s: &SettingsModel, context: &Context) {
     b.header("DeveloperGroup.Text");
     b.action("debug:show", "Debug.Header", "TextOpen.Content");
     b.action("debug:export", "ExportLogs.Header", "TextSave.Content");
-    if !context.packaged {
-        let branch = if context.beta_build {
-            "SwitchReleaseBranchStable"
-        } else {
-            "SwitchReleaseBranchBeta"
-        };
-        b.action(
-            "release:switch",
-            &format!("{branch}.Header"),
-            "TextOpen.Content",
-        );
-        let description = b.text(&format!("{branch}.Description"));
-        b.rows.last_mut().expect("release row").description = description;
+}
+
+/// Upstream has a button for this on its System page.
+fn updates(b: &mut Builder, context: &Context) {
+    if context.packaged {
+        return;
+    }
+    let choices = [
+        ("ReleaseChannelStable.Content", false),
+        ("ReleaseChannelBeta.Content", true),
+    ]
+    .map(|(label, beta)| Choice {
+        label: b.text(label),
+        value: json!(beta),
+    });
+    let label = b.text("ReleaseChannel.Header");
+    // The text is about the release that can be changed to, so it starts with its name.
+    let description = format!(
+        "{}: {}",
+        choices[usize::from(!context.beta_build)].label,
+        b.text(&format!("{}.Description", other_release(context)))
+    );
+    b.choice(
+        RELEASE_CHANNEL,
+        label,
+        description,
+        choices.into(),
+        &json!(context.beta_build),
+    );
+}
+
+/// The texts about the build that this one can be switched to: `.Header` and `.Description`.
+pub fn other_release(context: &Context) -> &'static str {
+    if context.beta_build {
+        "SwitchReleaseBranchStable"
+    } else {
+        "SwitchReleaseBranchBeta"
     }
 }
 
@@ -736,7 +766,7 @@ pub fn edit(
 ) -> Result<SettingsModel, UiError> {
     let mut data = serde_json::to_value(settings)?;
     let invalid = || UiError(format!("Invalid value for {key}: {input}"));
-    // Settings edited outside the five pages (control panel, library, window).
+    // Settings edited outside the pages (control panel, library, window).
     let extra = match key {
         "WallpaperArrangement" | "ScreensaverArragement" => Some((0..=2, false)),
         "ScreensaverType" => Some((0..=1, false)),
@@ -773,7 +803,7 @@ pub fn edit(
     let row = PAGES
         .iter()
         .flat_map(|page| controls(settings, page, resources, context))
-        .find(|row| row.key == key)
+        .find(|row| row.key == key && key != RELEASE_CHANNEL)
         .ok_or_else(|| UiError(format!("Setting has no editable control: {key}")))?;
     if !row.enabled {
         return Err(UiError(format!(

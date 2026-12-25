@@ -1,7 +1,7 @@
 // The control panel: the wallpaper and the screensaver of every display (UI-27, UI-29, UI-32,
 // SCR-28, SCR-32). Shown on a sheet over the library.
-import { CheckBox, Palette } from "std-widgets.slint";
-import { Look, Glyph, Note, IconButton, TabButton, Segmented } from "parts.slint";
+import { Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, IconButton, TabButton, Segmented, CheckLine } from "parts.slint";
 import { DisplayTile, DisplaySelector } from "screensaver.slint";
 import { UiText } from "text.slint";
 
@@ -77,7 +77,7 @@ export component ControlPanelPage inherits VerticalLayout {
                 alignment: start;
                 Segmented { items: root.arrangements; index: root.arrangement; enabled: !root.busy; selected(index) => { root.edit("WallpaperArrangement", "" + index); } }
             }
-            CheckBox { text: root.text.pick-screen; checked: root.pick-screen; enabled: !root.busy; toggled => { root.edit("RememberSelectedScreen", self.checked ? "false" : "true"); } }
+            CheckLine { text: root.text.pick-screen; checked: root.pick-screen; enabled: !root.busy; toggled => { root.edit("RememberSelectedScreen", self.checked ? "false" : "true"); } }
         }
     }
 

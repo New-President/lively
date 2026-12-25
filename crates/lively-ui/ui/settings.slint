@@ -1,8 +1,8 @@
 // The typed cards of the five settings pages. `kind` follows
 // settings_controls::Kind: 0 toggle, 1 choice, 2 slider, 3 folder, 4 check,
 // 5 action, 6 info, 7 group header, 8 theme pictures.
-import { Button, CheckBox, ComboBox, Slider, Switch, ScrollView, Palette } from "std-widgets.slint";
-import { Look, Glyph, Note, Pressable, IconButton, Segmented } from "parts.slint";
+import { Button, ComboBox, Slider, Switch, ScrollView, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, Pressable, IconButton, Segmented, CheckLine } from "parts.slint";
 import { UiText } from "text.slint";
 
 export struct SettingRow {
@@ -37,11 +37,14 @@ export component Card inherits Rectangle {
 component Caption inherits VerticalLayout {
     in property <string> title;
     in property <string> description;
+    // A folder: it may have no space where its line could break.
+    in property <string> path;
     horizontal-stretch: 1;
     alignment: center;
     spacing: 3px;
     Text { text: root.title; wrap: word-wrap; }
     if root.description != "": Note { text: root.description; }
+    if root.path != "": Note { text: root.path; wrap: char-wrap; }
 }
 
 component ThemeTile inherits Pressable {
@@ -67,12 +70,14 @@ component ThemeTile inherits Pressable {
         if root.picture.width > 0: Image { source: root.picture; image-fit: cover; width: 100%; height: 100%; }
         Rectangle { border-radius: 4px; border-width: root.checked ? 2px : 1px; border-color: root.checked ? Palette.accent-background : Look.stroke; }
     }
-    Text { x: 6px; y: 73px; width: 112px; text: root.text; font-size: 12px; overflow: elide; horizontal-alignment: center; accessible-role: none; }
+    Text { x: 6px; y: 73px; width: 112px; text: root.text; font-size: Look.small; overflow: elide; horizontal-alignment: center; accessible-role: none; }
 }
 
 export component SettingCard inherits Card {
     in property <SettingRow> setting;
     in property <bool> busy;
+    // In a narrow window, lists and sliders leave more room for long words.
+    in property <bool> narrow;
     callback edit(string, string);
     callback activate(string);
     property <bool> usable: root.setting.enabled && !root.busy;
@@ -85,20 +90,17 @@ export component SettingCard inherits Card {
             // A plain number here would replace the height that longer texts need.
             min-height: max(root.setting.nested ? 48px : 62px, self.preferred-height);
             if root.setting.icon != "" && !root.setting.nested: Glyph { text: root.setting.icon; width: 18px; font-size: 18px; }
-            if root.setting.kind == 4: VerticalLayout {
-                alignment: center;
+            if root.setting.kind == 4: CheckLine {
                 horizontal-stretch: 1;
-                CheckBox {
-                    text: root.setting.label;
-                    checked: root.setting.checked;
-                    enabled: root.usable;
-                    accessible-label: root.setting.label;
-                    toggled => { root.edit(root.setting.key, self.checked ? "true" : "false"); }
-                }
+                text: root.setting.label;
+                checked: root.setting.checked;
+                enabled: root.usable;
+                toggled => { root.edit(root.setting.key, self.checked ? "true" : "false"); }
             }
             if root.setting.kind != 4: Caption {
                 title: root.setting.label;
-                description: root.setting.kind == 3 && root.setting.value != "" ? root.setting.description + "\n" + root.setting.value : root.setting.description;
+                description: root.setting.description;
+                path: root.setting.kind == 3 ? root.setting.value : "";
             }
             if root.setting.kind == 0: VerticalLayout {
                 alignment: center;
@@ -122,7 +124,7 @@ export component SettingCard inherits Card {
             if root.setting.kind == 1 && !root.setting.segmented: VerticalLayout {
                 alignment: center;
                 ComboBox {
-                    width: 240px;
+                    width: root.narrow ? 180px : 240px;
                     model: root.setting.items;
                     current-index: root.setting.index;
                     enabled: root.usable;
@@ -131,7 +133,7 @@ export component SettingCard inherits Card {
                 }
             }
             if root.setting.kind == 2: HorizontalLayout {
-                width: 240px;
+                width: root.narrow ? 180px : 240px;
                 spacing: 8px;
                 if root.setting.glyph != "": Glyph {
                     text: slider.value == 0 ? "\u{E74F}" : slider.value <= 25 ? "\u{E992}" : slider.value <= 50 ? "\u{E993}" : slider.value <= 75 ? "\u{E994}" : "\u{E995}";
@@ -218,6 +220,7 @@ export component SettingCard inherits Card {
 export component SettingList inherits ScrollView {
     in property <[SettingRow]> rows;
     in property <bool> busy;
+    in property <bool> narrow;
     in property <string> page;
     in property <UiText> text;
     // Each page starts at its top; edits keep the position.
@@ -241,6 +244,7 @@ export component SettingList inherits ScrollView {
             if row.kind != 7: SettingCard {
                 setting: row;
                 busy: root.busy;
+                narrow: root.narrow;
                 edit(key, value) => { root.edit(key, value); }
                 activate(key) => { root.activate(key); }
             }

@@ -1,6 +1,6 @@
 // The parts every page is made of: icons, quiet buttons, tabs, segmented choices, info bars and
 // the sheet a dialog is shown on. They follow Windows 11 and use the colours of `Palette`.
-import { ScrollView, Palette } from "std-widgets.slint";
+import { ScrollView, CheckBox, Palette } from "std-widgets.slint";
 import { HoverTip } from "tip.slint";
 
 export global Look {
@@ -8,6 +8,11 @@ export global Look {
     in property <string> icon-font: "Segoe Fluent Icons";
     // Off: nothing moves (`UIMode` lite, or animations are off in Windows).
     in property <bool> motion: true;
+    // The sizes of texts: notes and small labels, everything else, headings, page titles.
+    out property <length> small: 13px;
+    out property <length> body: 15px;
+    out property <length> heading: 18px;
+    out property <length> title: 28px;
     out property <bool> dark: Palette.foreground == #ffffff;
     // Translucent, so that Mica or the picture behind the page shows through.
     out property <color> card: self.dark ? #ffffff0d : #ffffffb3;
@@ -30,8 +35,43 @@ export component Glyph inherits Text {
 
 export component Note inherits Text {
     wrap: word-wrap;
-    font-size: 12px;
+    font-size: Look.small;
     opacity: 0.75;
+}
+
+// A check box whose text wraps: the text of a plain one makes the page wider than the window.
+export component CheckLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled();
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        box := CheckBox {
+            width: 18px;
+            checked <=> root.checked;
+            enabled: root.enabled;
+            accessible-label: root.text;
+            toggled => { root.toggled(); }
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        opacity: root.enabled ? 1 : 0.5;
+        accessible-role: none;
+        TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                box.focus();
+                root.checked = !root.checked;
+                root.toggled();
+            }
+        }
+    }
 }
 
 // What every button here has in common: press, keys, focus ring, tooltip and accessibility.
@@ -291,7 +331,7 @@ export component Sheet inherits Rectangle {
             width: parent.width - 80px;
             height: 56px;
             text: root.title;
-            font-size: 20px;
+            font-size: 22px;
             font-weight: 600;
             vertical-alignment: center;
             overflow: elide;

@@ -71,10 +71,10 @@ the behaviour the rewrite should have and the defect is listed under
 | TASK | Taskbar theming | 15 |
 | L10N | Localisation | 9 |
 | UI | Windows, pages and dialogs | 68 |
-| LOOK | Interface improvements | 14 |
+| LOOK | Interface improvements | 15 |
 | PKG | Packaged (MSIX) build | 10 |
 | INST | Installer | 16 |
-| | **Total** | **803** |
+| | **Total** | **804** |
 
 ## Startup, single instance, lifecycle and crash handling (START)
 
@@ -1040,7 +1040,7 @@ Settings effects are in SET rows, library actions in LIB rows and property contr
 | UI-50 | The Screensaver page offers idle wait (Off, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120 minutes), lock on resume, fade-in, volume and a button that opens the Windows screensaver settings. | `Lively.UI.WinUI/Views/Pages/Settings/SettingsScreensaverView.xaml` `Lively.UI.Shared/ViewModels/Settings/SettingsScreensaverViewModel.cs:96-110` | lively-ui | UI test: verify Screensaver idle wait choices (Off, 1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 120 min), lock, fade-in, volume persistence and Windows screensaver launcher call. | verified |
 | UI-51 | The System page "Debug" button opens the core's log viewer. | `Lively.UI.WinUI/Views/Pages/Settings/SettingsSystemView.xaml:101-126` `Lively.UI.Shared/ViewModels/Settings/SettingsSystemViewModel.cs` | lively-ui, lively-ipc | UI test: press System > Debug against isolated core; assert RPC open-log-viewer command is sent and log viewer opens. | verified |
 | UI-52 | "Export logs" saves `lively_log_yyyyMMdd_HHmmss.zip` to a chosen place. | `Lively.UI.Shared/ViewModels/Settings/SettingsSystemViewModel.cs:117-132` | lively-ui, lively-common | UI test: trigger Export logs to a temp folder; assert archive matches `lively_log_yyyyMMdd_HHmmss.zip` and extracts valid logs. | verified |
-| UI-53 | The System page can switch between stable and beta releases behind a cancellable progress dialog; the Store build hides it. | `Lively.UI.Shared/ViewModels/Settings/SettingsSystemViewModel.cs:75-115` | lively-ui | Unit test: channel switch with a fake updater. | verified |
+| UI-53 | The Updates page has the list "Release channel" (Stable or Beta). A choice asks first, then runs behind a cancellable progress dialog; the Store build hides it. Upstream has a button on the System page. | `Lively.UI.Shared/ViewModels/Settings/SettingsSystemViewModel.cs:75-115` | lively-ui | Unit test: channel switch with a fake updater. | verified |
 | UI-54 | The Updates page shows the version ("(b)" for beta, a Store suffix for the Store build) with check, download and install buttons and download progress. | `Lively.UI.WinUI/Views/Pages/AppUpdateView.xaml:29-207` `Lively.UI.Shared/ViewModels/AppUpdateViewModel.cs:63-190` | lively-ui | UI test: point Updates page at loopback fake release feed (current, available, error, slow download); assert version/channel suffix, states, progress and Install action. | verified |
 | UI-55 | The Updates page embeds the online changelog for the channel, themed to match, with context menu and developer tools off and popups opened in the default browser. | `Lively.UI.WinUI/Views/Pages/AppUpdateView.xaml.cs:31-93` | lively-ui, lively-player-web | UI test: open Updates changelog against local test server; assert theme/channel URL, context menu and DevTools disabled, and `target=_blank` routed to URL opener. | verified |
 | UI-56 | Without WebView2 the Updates page shows a fallback message with an install button. | `Lively.UI.WinUI/Views/Pages/AppUpdateView.xaml.cs:31-93` | lively-ui | VM/Sandbox automated: on VM without WebView2 Runtime, open Updates page; assert fallback message and install-runtime button render. | verified |
@@ -1078,7 +1078,8 @@ promotion parts of the Store version are left out.
 | LOOK-11 | A message disappears after 8 seconds, but not while the pointer is on it. | Stays until it is closed: `Lively.UI.WinUI/Views/MainWindow.xaml:325` | lively-ui | UI test with a fake clock: assert when the message goes. | verified |
 | LOOK-12 | Files held over the library or the Add wallpaper dialog are answered with a sign that they can be dropped; other pages do not take them. | The library's sign: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` (`AddFilePanel`) | lively-ui | UI test: assert the sign and the pages that take files. | verified |
 | LOOK-13 | An empty library offers to add a wallpaper. | An empty page: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` | lively-ui | UI test: click the button of the empty library. | verified |
-| LOOK-14 | In the smallest window (700 wide) every button of the top bar stays inside, in languages with long words too. | `Lively.UI.WinUI/Views/MainWindow.xaml:21` | lively-ui | UI test: 700 pixels wide in German, Greek and Russian; click the last button. | verified |
+| LOOK-14 | In the smallest window (700 wide) every button of the top bar and every card of the settings stays inside, in every language. | `Lively.UI.WinUI/Views/MainWindow.xaml:21` | lively-ui | UI test: 700 pixels wide; click the last button in German, Greek and Russian; every settings page in all 47 languages. | verified |
+| LOOK-15 | The settings use the whole width of the window, and texts are larger than upstream's (15 pixels instead of 14). | `Lively.UI.WinUI/Views/Pages/Settings/SettingsGeneralView.xaml` | lively-ui | UI test: a window 1920 wide; the cards of each settings page reach its right edge. | verified |
 
 ## Packaged (MSIX) build (PKG)
 

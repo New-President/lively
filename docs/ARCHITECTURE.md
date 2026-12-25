@@ -317,7 +317,7 @@ repeat them, except to give a missing reason.
 | A video that has been paused for ten seconds is closed and opened again later. | A covered wallpaper then needs neither the graphics card nor its memory. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
-| The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-14` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
+| The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-15` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
 | Updates, Help, About and the themes are in the list of the settings, not in the navigation and an overflow menu. The update badge is on the settings button. | One place instead of three. The top bar keeps what is used daily. |
 | The window draws its own caption buttons from Windows 11 on. Windows still handles the presses, so snap layouts work. | The search box and the buttons share one bar of 48 pixels, and the buttons follow the app's theme. |
 | Subscription and promotion parts of the Store version are left out. | Everything in the app is free. |

@@ -1,7 +1,7 @@
 // The properties of a running wallpaper: on a sheet over the library, or alone in the window
 // of the tray widget (PROP-37).
-import { Button, CheckBox, ComboBox, Slider, TextEdit, ScrollView, Palette } from "std-widgets.slint";
-import { Look, Glyph, Note, IconButton, Bar } from "parts.slint";
+import { Button, ComboBox, Slider, TextEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Look, Glyph, Note, IconButton, Bar, CheckLine } from "parts.slint";
 import { ColorButton } from "color.slint";
 import { UiText } from "text.slint";
 import { HoverTip } from "tip.slint";
@@ -39,7 +39,7 @@ component PropertyControl inherits VerticalLayout {
         slider := Slider { minimum: root.control.minimum; maximum: root.control.maximum; step: root.control.step; value: root.control.number; accessible-label: root.control.label; changed(value) => { root.live("" + value); } released(value) => { root.done("" + value); } }
         Text { text: round(slider.value * 100) / 100; width: 48px; horizontal-alignment: right; vertical-alignment: center; }
     }
-    if root.kind == "checkbox": CheckBox { text: root.control.label; checked: root.control.checked; accessible-label: root.control.label; toggled => { root.done(self.checked ? "true" : "false"); } }
+    if root.kind == "checkbox": CheckLine { text: root.control.label; checked: root.control.checked; toggled => { root.done(self.checked ? "true" : "false"); } }
     if root.kind == "button": HorizontalLayout { alignment: start; Button { text: root.control.value; clicked => { root.done("null"); } } }
     if root.kind == "dropdown" || root.kind == "scalerDropdown": ComboBox { model: root.control.items; current-index: root.control.index; accessible-label: root.control.label; selected => { root.done("" + self.current-index); } }
     if root.kind == "textbox": TextEdit { height: 68px; text: root.control.value; wrap: word-wrap; accessible-label: root.control.label; edited(text) => { root.done(text); } }

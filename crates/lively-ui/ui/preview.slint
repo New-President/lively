@@ -1,7 +1,7 @@
 // The page of a new or edited wallpaper: a live view of the core's preview
 // window, its metadata and the decision.
-import { Button, LineEdit, ScrollView, CheckBox, TextEdit, ProgressIndicator, Palette } from "std-widgets.slint";
-import { Look, Note } from "parts.slint";
+import { Button, LineEdit, ScrollView, TextEdit, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Look, Note, CheckLine } from "parts.slint";
 import { Card } from "settings.slint";
 import { UiText } from "text.slint";
 
@@ -48,8 +48,8 @@ export component LibraryPreviewPage inherits VerticalLayout {
                     spacing: 6px;
                     Text { text: root.text.all-files; font-weight: 600; wrap: word-wrap; }
                     Text { text: root.source-folder; wrap: word-wrap; }
-                    for line in root.source-tree: Text { text: line; font-size: 12px; overflow: elide; }
-                    CheckBox { text: root.text.project-confirm; checked <=> root.project-confirmed; enabled: !root.pending; }
+                    for line in root.source-tree: Text { text: line; font-size: Look.small; overflow: elide; }
+                    CheckLine { text: root.text.project-confirm; checked <=> root.project-confirmed; enabled: !root.pending; }
                 }
             }
             Text { text: root.text.metadata-title; }

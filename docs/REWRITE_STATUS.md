@@ -8,7 +8,7 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - All programs exist and work together: core, interface, command line, media and web players,
   watchdog and screensaver. [ARCHITECTURE.md](ARCHITECTURE.md) describes them.
 - The interface was redesigned from upstream's. What it does better is in the rows `LOOK-01` to
-  `LOOK-14`, each with a test that uses the window.
+  `LOOK-15`, each with a test that uses the window.
 - Every row of PARITY.md is verified, except `DESK-06` (Windows 7), which was dropped. The checks
   in virtual machines need no person: [RUST_BUILD.md](RUST_BUILD.md) lists them.
 - Three official wallpapers are installed. The library offers the other nine, each with a

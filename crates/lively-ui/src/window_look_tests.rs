@@ -21,7 +21,7 @@ impl Picture {
         bounds((0..self.0.len()).filter(|i| self.at(i % WIDTH, i / WIDTH) == color))
     }
 
-    fn changed_on_page(&self, other: &Self) -> Option<[usize; 4]> {
+    pub(super) fn changed_on_page(&self, other: &Self) -> Option<[usize; 4]> {
         bounds((0..self.0.len()).filter(|&i| i % WIDTH > 224 && self.0[i] != other.0[i]))
     }
 }

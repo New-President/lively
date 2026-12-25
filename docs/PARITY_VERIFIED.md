@@ -312,7 +312,8 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | LOOK-11 | `ui/src/window_page_tests.rs`: `messages_go_by_themselves` | |
 | LOOK-12 | `ui/src/window_page_tests.rs`: `dropped_files_are_expected` | |
 | LOOK-13 | `ui/src/window_page_tests.rs`: `an_empty_library_offers_a_start` | |
-| LOOK-14 | `ui/src/window_page_tests.rs`: `the_top_bar_fits_the_smallest_window` | |
+| LOOK-14 | `ui/src/window_page_tests.rs`: `the_top_bar_fits_the_smallest_window`, `the_settings_fit_the_smallest_window_in_every_language` | |
+| LOOK-15 | `ui/src/window_page_tests.rs`: `settings_use_the_whole_width` | |
 | LVLC-01 | `player-media/tests/native_players.rs`: `libvlc_real_playback_loops_properties_snapshot_reload_pause_and_close`\*, `libvlc_volume_and_mute_reach_the_native_audio_session`\* | |
 | LVLC-02 | `player-media/tests/native_players.rs`: `libvlc_property_messages_change_what_is_shown`\* | |
 | LVLC-03 | `player-media/tests/native_players.rs`: `libvlc_without_hardware_decoding_leaves_the_filters_off`\* | |
@@ -750,7 +751,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | UI-50 | `ui/src/main.rs`: `settings_pages_persistence_links_and_taskbar_modes` | |
 | UI-51 | `ui/src/main.rs`: `updates_store_link_debug_audio_devices_and_app_picker` | |
 | UI-52 | `ui/tests/settings_rpc.rs`: `debugger_and_log_export` | |
-| UI-53 | `ui/src/main.rs`: `release_switch_progress_can_complete_fail_or_be_cancelled` | |
+| UI-53 | `ui/src/main.rs`: `release_switch_progress_can_complete_fail_or_be_cancelled`; `ui/src/window_page_tests.rs`: `the_release_channel_is_chosen_from_a_list`; `ui/tests/settings_controls.rs`: `the_release_channel_is_on_the_updates_page_and_hidden_in_store` | |
 | UI-54 | `ui/src/main.rs`: `updates_store_link_debug_audio_devices_and_app_picker` | |
 | UI-55 | `ui/src/main.rs`: `ui55_updates_page_loads_embedded_changelog_and_routes_links` | |
 | UI-56 | `scripts/sandbox-verify-part2-d2.ps1`: `UI-56` | |

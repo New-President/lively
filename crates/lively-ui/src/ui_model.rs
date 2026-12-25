@@ -174,6 +174,7 @@ pub fn nav_labels(resources: &lively_ui::Resources) -> slint::ModelRc<slint::Sha
 
 /// The icon of a setting (Segoe Fluent Icons).
 fn setting_icon(key: &str) -> &'static str {
+    use lively_ui::settings_controls::RELEASE_CHANNEL;
     match key {
         "Startup" => "\u{E7E8}",
         "SysTrayIcon" => "\u{E90D}",
@@ -205,7 +206,7 @@ fn setting_icon(key: &str) -> &'static str {
         "SystemTaskbarTheme" => "\u{E90E}",
         "debug:show" => "\u{EBE8}",
         "debug:export" => "\u{E74E}",
-        "release:switch" => "\u{E895}",
+        RELEASE_CHANNEL => "\u{E895}",
         _ if key.starts_with("link:") => "\u{E897}",
         _ => "\u{E946}",
     }
@@ -242,7 +243,7 @@ pub fn setting_rows(
     context: &lively_ui::settings_controls::Context,
     picture: impl Fn(&str) -> slint::Image,
 ) -> slint::ModelRc<SettingRow> {
-    use lively_ui::settings_controls::{Kind, PAGES, controls, header};
+    use lively_ui::settings_controls::{Kind, PAGES, RELEASE_CHANNEL, controls, header};
     let query = query.trim().to_lowercase();
     let mut rows = Vec::new();
     if query.is_empty() || !PAGES.contains(&page) {
@@ -295,7 +296,12 @@ pub fn setting_rows(
                 SettingRow {
                     icon: setting_icon(&row.key).into(),
                     nested: query.is_empty() && nested(&row.key),
-                    segmented: row.kind == Kind::Choice && row.choices.len() <= 3 && letters <= 36,
+                    segmented: row.kind == Kind::Choice
+                        && row.choices.len() <= 3
+                        // What fits beside a long word in the smallest window; each choice also
+                        // has a margin of 24 pixels.
+                        && letters <= [30, 30, 30, 20][row.choices.len()]
+                        && row.key != RELEASE_CHANNEL,
                     pictures: slint::ModelRc::new(slint::VecModel::from(pictures)),
                     kind: if themes { PICTURES } else { row.kind as i32 },
                     action: if themes {

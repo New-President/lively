@@ -43,7 +43,7 @@ component AppCard inherits Rectangle {
                 alignment: center;
                 spacing: 2px;
                 Text { text: root.app.name; overflow: elide; }
-                if root.app.path != "": Text { text: root.app.path; overflow: elide; font-size: 12px; opacity: 0.75; }
+                if root.app.path != "": Text { text: root.app.path; overflow: elide; font-size: Look.small; opacity: 0.75; }
             }
             VerticalLayout {
                 alignment: center;
@@ -172,7 +172,7 @@ export component AppPickerPage inherits VerticalLayout {
                         alignment: center;
                         spacing: 2px;
                         Text { text: app.name; overflow: elide; }
-                        Text { text: app.path; overflow: elide; font-size: 12px; opacity: 0.75; }
+                        Text { text: app.path; overflow: elide; font-size: Look.small; opacity: 0.75; }
                     }
                 }
             }

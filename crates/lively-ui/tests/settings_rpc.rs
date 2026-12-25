@@ -85,6 +85,10 @@ fn every_page_control_saves_and_reads_back() {
         for row in
             settings_controls::controls(&first.settings, page, &first.resources, &first.context)
         {
+            // Installs another build instead of saving a value; the window asks first.
+            if row.key == settings_controls::RELEASE_CHANNEL {
+                continue;
+            }
             let input = match row.kind {
                 Kind::Toggle | Kind::Check => (!row.checked).to_string(),
                 Kind::Choice => ((row.index as usize + 1) % row.choices.len()).to_string(),

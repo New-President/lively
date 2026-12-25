@@ -41,7 +41,7 @@ component Chip inherits Rectangle {
         padding-right: 6px;
         spacing: 4px;
         if root.glyph != "": Glyph { text: root.glyph; font-size: 11px; color: root.ink; }
-        if root.text != "": Text { text: root.text; font-size: 11px; font-weight: 600; color: root.ink; vertical-alignment: center; }
+        if root.text != "": Text { text: root.text; font-size: 12px; font-weight: 600; color: root.ink; vertical-alignment: center; }
     }
 }
 
@@ -162,8 +162,8 @@ component Tile inherits Rectangle {
                     alignment: center;
                     spacing: 2px;
                     Text { text: root.title; font-weight: 600; overflow: elide; }
-                    if root.ready && root.note != "": Text { text: root.note; font-size: 12px; opacity: 0.7; overflow: elide; }
-                    if !root.ready: Text { text: root.progress; font-size: 12px; opacity: 0.75; overflow: elide; }
+                    if root.ready && root.note != "": Text { text: root.note; font-size: Look.small; opacity: 0.7; overflow: elide; }
+                    if !root.ready: Text { text: root.progress; font-size: Look.small; opacity: 0.75; overflow: elide; }
                 }
                 if root.ready && !root.picking && root.customisable: VerticalLayout {
                     alignment: center;
@@ -215,7 +215,7 @@ component FilterChip inherits Pressable {
         padding-right: 14px;
         spacing: 8px;
         Text { text: root.text; color: root.checked ? Palette.accent-foreground : Palette.foreground; vertical-alignment: center; accessible-role: none; }
-        Text { text: root.count; color: root.checked ? Palette.accent-foreground : Palette.foreground; opacity: 0.65; font-size: 12px; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.count; color: root.checked ? Palette.accent-foreground : Palette.foreground; opacity: 0.65; font-size: Look.small; vertical-alignment: center; accessible-role: none; }
     }
 }
 
@@ -337,7 +337,7 @@ export component LibraryPage inherits Rectangle {
                 alignment: center;
                 spacing: 12px;
                 Glyph { text: root.query != "" ? "\u{E721}" : "\u{E8B9}"; font-size: 40px; opacity: 0.5; }
-                Text { text: root.text.no-results; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                Text { text: root.text.no-results; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
                 if root.query == "": Note { text: root.text.drop-here; horizontal-alignment: center; }
                 if root.query == "" && !root.picking: HorizontalLayout {
                     alignment: center;
@@ -377,7 +377,7 @@ export component LibraryPage inherits Rectangle {
             alignment: center;
             spacing: 12px;
             Glyph { text: "\u{E8C8}"; font-size: 40px; color: Palette.accent-background; }
-            Text { text: root.text.add-wallpaper; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+            Text { text: root.text.add-wallpaper; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
         }
     }
 }
@@ -401,7 +401,7 @@ export component DetailsPage inherits VerticalLayout {
     in property <string> size;
     callback activate(string);
     spacing: 12px;
-    Text { text: root.heading; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+    Text { text: root.heading; font-size: Look.heading; font-weight: 600; wrap: word-wrap; }
     if root.description != "": Text { text: root.description; wrap: word-wrap; }
     Rectangle { height: 1px; background: Look.stroke; }
     Fact { name: root.text.type; value: root.kind; }

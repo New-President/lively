@@ -1,5 +1,5 @@
 //! The parts of the window that upstream does not have or that work better here (LOOK-01
-//! to LOOK-14), used with real clicks and keys. Included by the tests of the window binary.
+//! to LOOK-15), used with real clicks and keys. Included by the tests of the window binary.
 use super::*;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
@@ -336,6 +336,82 @@ fn the_settings_are_one_list() {
     assert_eq!(h.window.get_page(), "Library");
     h.click(145., TOP);
     assert_eq!(h.window.get_page(), "Gallery");
+}
+
+// UI-53: the release channel is a list on the Updates page. A click on the other entry asks first;
+// Escape and Cancel leave everything as it was.
+#[cfg(windows)]
+#[test]
+fn the_release_channel_is_chosen_from_a_list() {
+    if !in_own_process("pages::the_release_channel_is_chosen_from_a_list") {
+        return;
+    }
+    let h = Harness::new(|_| {});
+    h.app.send(Command::SettingsUi);
+    h.until("settings", || h.app.state().ready);
+    h.window.set_theme(1);
+    h.click(SETTINGS, TOP);
+    h.click(100., 113. + 20. + 5. * 42. + 15.);
+    assert_eq!(h.window.get_page(), "Updates");
+    for leave in ["Escape", "Cancel"] {
+        let page = h.draw();
+        // The list opens over the box, with entries 40 pixels high and a shadow below them.
+        h.click(740., 200.);
+        let open = h.draw();
+        let [_, top, _, bottom] = page.changed_on_page(&open).expect("the list");
+        assert!(bottom - top > 80, "{top} to {bottom}");
+        h.click(740., 252.);
+        assert_eq!(h.window.get_release_question(), "Join the Beta release");
+        h.draw();
+        if leave == "Escape" {
+            h.press(Key::Escape);
+        } else {
+            h.window.invoke_activate("release:cancel".into());
+        }
+        assert_eq!(h.window.get_release_question(), "", "{leave}");
+        assert_eq!(h.window.get_settings().row_data(0).unwrap().index, 0);
+    }
+    assert!(
+        h.rig
+            .core()
+            .log
+            .iter()
+            .all(|line| !line.starts_with("switch-channel"))
+    );
+}
+
+// LOOK-15: in a wide window the cards of the settings reach the right edge.
+#[cfg(windows)]
+#[test]
+fn settings_use_the_whole_width() {
+    if !in_own_process("pages::settings_use_the_whole_width") {
+        return;
+    }
+    let h = Harness::new(|_| {});
+    h.app.send(Command::SettingsUi);
+    h.until("settings", || h.app.state().ready);
+    h.window.set_theme(1);
+    let (width, height) = (1920usize, 1000usize);
+    for page in ["General", "System", "Updates", "About", "Help"] {
+        h.window.set_page(page.into());
+        h.window.invoke_navigate(page.into());
+        h.software
+            .set_size(slint::PhysicalSize::new(width as u32, height as u32));
+        h.window.show().unwrap();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); width * height];
+        for _ in 0..2 {
+            slint::platform::update_timers_and_animations();
+            h.window.window().request_redraw();
+            h.software.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width);
+            });
+        }
+        // The last column of the cards, and the free one beside them.
+        let differ =
+            |x: usize| (160..320).any(|y| pixels[y * width + x] != pixels[990 * width + 230]);
+        assert!(differ(width - 30), "{page}: the cards end too early");
+        assert!(!differ(width - 10), "{page}: no margin");
+    }
 }
 
 // LOOK-07: the search box of the settings looks through all their pages, and a card found there
@@ -712,6 +788,49 @@ fn the_top_bar_fits_the_smallest_window() {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
         assert_eq!(h.window.get_page(), "General", "{language}");
     }
+}
+
+// LOOK-14: in the smallest window no text makes a page of the settings wider than the window.
+#[cfg(windows)]
+#[test]
+fn the_settings_fit_the_smallest_window_in_every_language() {
+    if !in_own_process("pages::the_settings_fit_the_smallest_window_in_every_language") {
+        return;
+    }
+    let h = Harness::new(|_| {});
+    h.app.send(Command::SettingsUi);
+    h.until("settings", || h.app.state().ready);
+    h.window.set_theme(1);
+    // All cards of a page are equally wide, so the first ones are enough.
+    let (width, height) = (700usize, 420usize);
+    let mut pixels = vec![slint::Rgb8Pixel::default(); width * height];
+    let mut wide = Vec::new();
+    for (_, language) in lively_common::localization::LANGUAGES {
+        let resources = lively_ui::Resources::load(language).unwrap();
+        h.window.set_text(ui_model::ui_text(&resources));
+        h.window.set_nav_labels(ui_model::nav_labels(&resources));
+        h.app.state().resources = Some(resources);
+        let pages = lively_ui::settings_controls::PAGES;
+        for page in pages.into_iter().chain(["About", "Help"]) {
+            h.window.set_page(page.into());
+            refresh_settings(&h.window, &h.app.state(), page);
+            h.software
+                .set_size(slint::PhysicalSize::new(width as u32, height as u32));
+            h.window.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            h.window.window().request_redraw();
+            h.software.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width);
+            });
+            // The cards end 20 pixels before the edge; the scroll bar is further to the right.
+            let at = |x: usize, y: usize| pixels[y * width + x];
+            assert!((113..height).any(|y| at(660, y) != at(686, y)), "{page}");
+            if (113..height).any(|y| at(686, y) != at(686, 112)) {
+                wide.push(format!("{language} {page}"));
+            }
+        }
+    }
+    assert!(wide.is_empty(), "wider than the window: {wide:?}");
 }
 
 // UI-02: Windows never draws its own caption buttons; the page's follow the pointer, and a press
