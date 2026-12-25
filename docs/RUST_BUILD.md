@@ -194,6 +194,10 @@ pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -RpcTo
 pwsh -File scripts/run-sandbox-tests.ps1 -PackageDirectory '<staged-dir>' -Plan
 ```
 
+The pictures of the README come from the real app. `-VerifyScript sandbox-screenshots.ps1` takes them in
+Windows Sandbox; the staged package needs a `packs` folder with the archives of
+`scripts/build-wallpaper-packs.py`. They are cut and saved as WebP in `docs/images/`.
+
 All `scripts/run-sandbox-tests.ps1` parameters: `-PackageDirectory`, `-InstallerPath`, `-WebView2Path`, `-RpcToolPath`, `-OutputDirectory`, `-VerifyScript` (default `sandbox-verify.ps1`; also `sandbox-verify-part2.ps1`, `sandbox-verify-part2-b.ps1`, `sandbox-verify-part2-c.ps1`, `sandbox-verify-part2-d.ps1`, `sandbox-verify-part2-d2.ps1`, `sandbox-verify-win11.ps1`, `sandbox-verify-gsmtc.ps1`), `-Only`, `-ExpectedRows`, `-TimeoutSeconds` (default `300`), and `-Plan`.
 
 ### Disposable VM checks

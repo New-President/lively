@@ -1,76 +1,174 @@
 <p align="center">
-  <img alt="Lively Wallpaper" src="resources/figma_promo_16x9.jpg" width="480" />
+  <img src="assets/icons/icon-lively-300.png" width="112" alt="">
 </p>
 
-<h1 align="center">Lively Wallpaper (<code>lively-rs</code>)</h1>
+<h1 align="center">Lively Wallpaper</h1>
 
-Lively Wallpaper (`lively-rs`) is a Windows x64 Rust rewrite of Lively Wallpaper 2.2.1.0. It runs animated and interactive desktop wallpapers on Windows 10 1903 or later without the .NET or WindowsAppSDK runtimes, using Rust 2024 and Slint under [GPL-3.0](LICENSE).
+<p align="center">
+  <b>Animated and interactive wallpapers for Windows, rewritten in Rust.</b><br>
+  Everything the original does. It starts in 0.04 seconds and takes up less than 1 MiB of memory while idle.
+</p>
 
-## Status
+<p align="center">
+  <a href="https://github.com/New-President/lively/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/New-President/lively/ci.yml?branch=lively-rs&style=flat-square&label=tests" alt="State of the tests"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Rust-2024-b7410e?style=flat-square" alt="Rust 2024">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3da639?style=flat-square" alt="GPL-3.0"></a>
+</p>
 
-- **Parity:** all 802 rows that apply were verified. What is open is in [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md).
-- **Performance:** Against upstream Lively 2.2.1.0, the start takes 0.04 s instead of 2.50 s, an idle Lively holds 0.6 MiB instead of 26 MiB in RAM, and the installer has 14 MiB instead of 208 MiB. A paused wallpaper needs about 96 % less processor time. A playing web wallpaper gains little, because WebView2 does nearly all of its work in both apps. Every value, also the worse ones: [bench/RESULTS.md](bench/RESULTS.md).
-- **Branches:** `lively-rs` is the active rewrite; `old-lively` preserves upstream C# 2.2.1.0 (`core-separation`). The C# source in `src/` stays as the reference until the remaining checks pass.
+<p align="center">
+  <a href="#wallpapers">Wallpapers</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#faster-and-smaller">Speed</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/library-light.webp">
+    <img src="docs/images/library-dark.webp" width="100%" alt="The library of Lively over a running wallpaper on Windows 11">
+  </picture>
+</p>
+
+## Wallpapers
+
+<p align="center">
+  <img src="docs/images/wallpapers.webp" width="100%" alt="Five of the wallpapers in motion">
+</p>
+
+Videos, GIFs, pictures, web pages, shaders and whole games can live behind your desktop icons. All twelve
+official wallpapers are here. Three come with the installer, and the library downloads the others with one click.
+
+<table>
+  <tr>
+    <td width="25%"><img src="docs/images/fluids.webp" alt=""><br><b>Fluids</b><br><sub>PavelDoGreat</sub></td>
+    <td width="25%"><img src="docs/images/living-room.webp" alt=""><br><b>Living Room</b><br><sub>rocksdanister</sub></td>
+    <td width="25%"><img src="docs/images/matrix-rain.webp" alt=""><br><b>Matrix Rain</b><br><sub>parambirs, khuong</sub></td>
+    <td width="25%"><img src="docs/images/medusae.webp" alt=""><br><b>Medusae</b><br><sub>Jay Weeks</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/music-tunnel.webp" alt=""><br><b>Music Tunnel</b><br><sub>rocksdanister</sub></td>
+    <td><img src="docs/images/music-tv.webp" alt=""><br><b>Music TV</b><br><sub>rocksdanister</sub></td>
+    <td><img src="docs/images/parallax.webp" alt=""><br><b>Parallax.js</b><br><sub>Matthew Wagerfield</sub></td>
+    <td><img src="docs/images/periodic-table.webp" alt=""><br><b>Periodic Table</b><br><sub>Mike Golus</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/rain.webp" alt=""><br><b>Rain</b><br><sub>rocksdanister</sub></td>
+    <td><img src="docs/images/simple-system.webp" alt=""><br><b>Simple System</b><br><sub>rocksdanister</sub></td>
+    <td><img src="docs/images/the-hill.webp" alt=""><br><b>The Hill</b><br><sub>Yoichi Kobayashi</sub></td>
+    <td><img src="docs/images/triangles.webp" alt=""><br><b>Triangles &amp; Light</b><br><sub>Maksim Surguy</sub></td>
+  </tr>
+</table>
 
 ## Features
 
-- **Wallpaper types:** Video, GIF, pictures (Lively's own player, Media Foundation, the Windows desktop picture API, mpv downloaded when a wallpaper needs it, optional VLC/libVLC), HTML/WebGL/WebAudio pages, URLs, YouTube and Shadertoy embeds, and apps or games (Unity, Godot, BizHawk).
-- **Playback and displays:** Multi-monitor Per Display, Span, and Duplicate layouts; pause rules for fullscreen apps, per-app rules, battery, power saver, and Remote Desktop; screensaver stub; CPU depth-map wallpapers; animated WebP to H.264 `.mp4` conversion; hardware, audio, and now-playing feeds when a wallpaper subscribes.
-- **Built-in wallpapers and gallery:** Three small wallpapers ship in the installer. The library offers the other nine with their picture and size, and downloads one when you click it. Upstream's gallery server no longer resolves, so the gallery is empty in both builds.
-- **Upstream compatibility:** Reads and writes upstream config files, layouts, and `.zip` packages while preserving unknown JSON fields, and supports upstream `Livelycu.exe` commands and wallpaper JavaScript callbacks.
+- **Any kind of wallpaper:** video, GIF and pictures, web pages with WebGL and sound, YouTube and Shadertoy links, Unity and Godot games, and other programs
+- **Make it yours:** change colours, speed and text of a wallpaper with its own controls, and save them for each screen
+- **Several screens:** a wallpaper for each screen, one across all of them, or the same on every screen
+- **Steps aside:** pauses for full-screen apps and games, on battery, in Remote Desktop, or by your own rule for each app
+- **Reacts to your PC:** wallpapers can show the sound that plays, the current song, and the load of the processor, graphics card and memory
+- **Screensaver:** every wallpaper also works as a Windows screensaver
+- **Depth pictures:** turns a photo into a 3D wallpaper that follows the mouse, computed on your own PC
+- **Automation:** control everything from the command line with `Livelycu.exe`
 
-## Install and upgrade
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/customise.webp" alt="The controls of a wallpaper"><br><sub>Every wallpaper can bring its own controls</sub></td>
+    <td width="50%"><img src="docs/images/control-panel.webp" alt="The control panel"><br><sub>Choose what runs on which screen</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/performance.webp" alt="The rules for pausing"><br><sub>Decide when wallpapers pause</sub></td>
+    <td><img src="docs/images/offers.webp" alt="The library after the first start"><br><sub>Get the other official wallpapers with one click</sub></td>
+  </tr>
+</table>
 
-Requires Windows 10 version 1903 (build 18362) or later on x64. Setup checks for Evergreen WebView2 Runtime and downloads and runs Microsoft's bootstrapper only if missing, before touching any older installation. No separate .NET, WindowsAppSDK, or Visual C++ runtime install is needed. Setup defaults to per-user, lets you choose all-users on startup, and adds a current-user Windows startup entry.
+## Faster and smaller
 
-[installer/lively.iss](installer/lively.iss) builds two identities:
+Measured against Lively Wallpaper 2.2.1.0 in fresh Windows Sandboxes on the same PC:
 
-- **Side-by-side (`/DSideBySide`):** Installs as `Lively Wallpaper Rust` with its own data folder (`%LOCALAPPDATA%\Lively Wallpaper Rust`) and startup entry (`LivelyRust`). Existing upstream Lively, its settings, and its wallpapers are untouched.
-- **Upgrade (`/DRelease`):** Installs as `Lively Wallpaper` and replaces an installed upstream Lively. Setup asks you to close any running Lively, silently uninstalls the previous program files, and keeps your existing settings and wallpapers in `%LOCALAPPDATA%\Lively Wallpaper`. Wallpapers already in your library are not redownloaded.
-- **Uninstall:** Offers to close the running app, removes program files and the startup entry, and asks whether to delete the data folder (defaulting to No).
-- **VLC:** Left out of default packages, matching upstream releases. Place VLC in `<app>\plugins\vlc` (or stage with `-IncludeVlc`) to enable the VLC players.
+| What | Original | This rewrite | Saved |
+|---|---:|---:|---:|
+| Start | 2.50 s | **0.04 s** | 98 % |
+| Open the library | 1.53 s | **0.07 s** | 96 % |
+| Memory while idle | 26.1 MiB | **0.6 MiB** | 98 % |
+| Memory with a playing video | 86.6 MiB | **9.3 MiB** | 89 % |
+| Processor with a playing video | 0.62 % | **0.22 %** | 65 % |
+| Processor with a paused web page | 1.09 % | **0.05 %** | 96 % |
+| Installer | 208 MiB | **14 MiB** | 93 % |
+| Installed files | 396 MiB | **39 MiB** | 90 % |
 
-## Programs
+A **playing web wallpaper** gains little: 10 % less processor time and half the memory. Nearly all of that work
+happens inside Microsoft's WebView2, which both apps use. All values, also the few that are worse, are in
+[bench/RESULTS.md](bench/RESULTS.md), and [bench/WHOLE_APP.md](bench/WHOLE_APP.md) explains how they are measured.
 
-| Binary | Crate | Role |
-|---|---|---|
-| `Lively.exe` | `lively-core` | Core service, desktop wallpaper layer, pause rules, tray, telemetry |
-| `Lively.UI.exe` | `lively-ui` | Settings, library, customise panel, and preview window |
-| `Lively.Player.Web.exe` | `lively-player-web` | Shared WebView2 host for web, URL, Shadertoy, and YouTube wallpapers |
-| `Lively.Player.Media.exe` | `lively-player-media` | Media Foundation, WIC, and libVLC video, GIF, and picture player |
-| `Lively.Watchdog.exe` | `lively-watchdog` | Crash cleanup watchdog |
-| `Livelycu.exe` | `lively-cli` | Command-line client (`app`, `setwp`, `setprop`, `closewp`, `screensaver`, `seekwp`, `screenshot`) |
-| `Lively.scr` | `lively-screensaver` | Windows screensaver stub |
+## Install
 
-## Building and testing
+> [!NOTE]
+> There is no release to download yet. The app is complete, and the last checks by hand are still open.
+> Until then you can [build](#build) the installer yourself.
 
-See [docs/RUST_BUILD.md](docs/RUST_BUILD.md) for prerequisites, runtime files, installer and MSIX builds, opt-in tests, and Sandbox/VM checks. Never run a development build against `%LOCALAPPDATA%\Lively Wallpaper`.
+You need Windows 10 version 1903 or later, 64-bit. Nothing else has to be installed first: no .NET, no Windows
+App SDK. Setup only fetches Microsoft's WebView2 if your PC does not have it.
+
+- **Coming from the original?** Setup replaces it and keeps your wallpapers and settings.
+- **Want to try it first?** The side-by-side edition installs next to the original with its own settings and leaves the original alone.
+- **Uninstalling** asks before it deletes your wallpapers and settings. The default is to keep them.
+
+Existing settings, layouts, `.zip` wallpapers, `Livelycu` commands and the wallpaper API work as before.
+The online gallery is empty in both apps, because the server of the original no longer answers.
+
+## Build
+
+You need Rust, the Visual Studio C++ build tools and PowerShell 7. [docs/RUST_BUILD.md](docs/RUST_BUILD.md) has the
+details, the runtime files, the installer and the checks in virtual machines.
 
 ```powershell
 pwsh -File scripts/build-release.ps1
 pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory '<runtime-dir>'
 pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi
+```
 
+`run-isolated.ps1` uses a data folder of its own, so an installed Lively is not touched. Before a pull request:
+
+```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-python -m unittest discover -s bench -p "test_*.py" -v
-python -m unittest discover -s installer/tests -p "test_*.py" -v
 ```
+
+<details>
+<summary><b>Which program does what</b></summary>
+<br>
+
+| Program | Crate | Job |
+|---|---|---|
+| `Lively.exe` | `lively-core` | Runs in the background: wallpapers, pause rules, tray icon |
+| `Lively.UI.exe` | `lively-ui` | The window with library and settings, only running while it is open |
+| `Lively.Player.Web.exe` | `lively-player-web` | Web pages, Shadertoy and YouTube through WebView2 |
+| `Lively.Player.Media.exe` | `lively-player-media` | Videos, GIFs and pictures |
+| `Lively.Watchdog.exe` | `lively-watchdog` | Cleans up if the app crashes |
+| `Livelycu.exe` | `lively-cli` | The command line |
+| `Lively.scr` | `lively-screensaver` | The Windows screensaver |
+
+</details>
 
 ## Documentation
 
-- [docs/RUST_BUILD.md](docs/RUST_BUILD.md): Build, staging, installer, MSIX, isolated runs, and tests
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Process model, crates, IPC, and differences from upstream
-- [docs/REWRITE_STATUS.md](docs/REWRITE_STATUS.md): Done, open items, and known limits
-- [docs/PARITY.md](docs/PARITY.md) and [docs/PARITY_VERIFIED.md](docs/PARITY_VERIFIED.md): Every behaviour of the original with its state, and the evidence
-- [docs/MANUAL_CHECKS.md](docs/MANUAL_CHECKS.md): A short tour for what only a person can judge
-- [bench/RESULTS.md](bench/RESULTS.md) and [bench/WHOLE_APP.md](bench/WHOLE_APP.md): Every measured value against upstream, and how it is measured
-- [installer/SIZE_REPORT.md](installer/SIZE_REPORT.md) and [installer/THIRD_PARTY.md](installer/THIRD_PARTY.md): Installer sizes and third-party notices
-- [CONTRIBUTING.md](CONTRIBUTING.md): Contribution rules and pre-PR checks
+- [Architecture](docs/ARCHITECTURE.md): how the programs work together, and what differs from the original
+- [Build guide](docs/RUST_BUILD.md): building, packaging and testing
+- [State of the rewrite](docs/REWRITE_STATUS.md): what is done, what is open, and known limits
+- [Parity](docs/PARITY.md) and [evidence](docs/PARITY_VERIFIED.md): all 802 behaviours of the original that apply here, and the check of each
+- [Results](bench/RESULTS.md): every measured value
+- [Sizes](installer/SIZE_REPORT.md) and [third-party notices](installer/THIRD_PARTY.md): what is in the installer
+- [Contributing](CONTRIBUTING.md): how to help
 
-## License and credits
+## Credits
 
-Licensed under [GPL-3.0](LICENSE).
+Lively Wallpaper was created by [Dani John (rocksdanister)](https://github.com/rocksdanister/lively). This
+repository is an independent rewrite of version 2.2.1.0. The original C# source is kept on the
+[`old-lively`](https://github.com/New-President/lively/tree/old-lively) branch. If you like Lively, please
+[support the original project](https://github.com/rocksdanister/lively). The wallpapers belong to the authors named above.
 
-Based on upstream Lively Wallpaper by Dani John (`rocksdanister/lively`, preserved in this repository on the `old-lively` branch). Not affiliated with Unity Technologies, Godot, Shadertoy, or Microsoft.
+Licensed under the [GPL-3.0](LICENSE). Not affiliated with Microsoft, Unity Technologies, Godot or Shadertoy.
