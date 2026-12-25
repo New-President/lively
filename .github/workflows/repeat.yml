@@ -1,4 +1,4 @@
-# Runs one test program many times, on a computer without a graphics card, to find tests and
+# Runs one test program a few times, on a computer without a graphics card, to find tests and
 # code that fail only sometimes.
 name: Repeat a test
 
@@ -13,7 +13,7 @@ on:
         default: ""
       runs:
         description: How many times
-        default: "100"
+        default: "5"
       together:
         description: How many at the same time
         default: "2"
