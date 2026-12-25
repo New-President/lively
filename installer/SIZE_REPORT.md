@@ -1,15 +1,15 @@
 # Size of the installer
 
-Version 3.0.0, built on 2026-12-26, against Lively Wallpaper 2.2.1.0. All values are bytes, read from the files themselves.
+Version 3.0.1, built on 2026-12-26, against Lively Wallpaper 2.2.1.0. All values are bytes, read from the files themselves.
 The installed files are the package plus the 4,421,536 bytes that a real setup added to it.
 
 | | Original | Rewrite | % better |
 |---|---:|---:|---:|
-| Installer | 218,063,717 | 14,652,163 | 93.3 |
-| Installed files | 415,600,140 | 40,993,678 | 90.1 |
+| Installer | 218,063,717 | 14,654,202 | 93.3 |
+| Installed files | 415,600,140 | 41,169,146 | 90.1 |
 
 The goal is 90 %: at most 21,806,371 for the installer and 41,560,014 for the installed files. Both are met, the
-installed files by 566,336 bytes.
+installed files by 390,868 bytes.
 
 ## What it consists of
 
@@ -18,16 +18,16 @@ installer compresses everything as one block, so the parts do not add up exactly
 
 | Part | Installed | In the installer |
 |---|---:|---:|
-| `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,354,240 | 6,110,578 |
+| `Lively.UI.exe`, the interface with all languages and the depth model's runtime | 17,353,728 | 6,110,578 |
 | `lively-ffmpeg.dll`, the video decoders | 8,035,328 | 2,533,892 |
-| `Lively.exe`, the core | 5,230,592 | 1,975,955 |
+| `Lively.exe`, the core | 5,230,080 | 1,975,955 |
 | `Lively.Player.Web.exe` | 1,504,768 | 625,701 |
 | Themes | 1,369,818 | 1,369,459 |
 | `Lively.Player.Media.exe` | 978,944 | 420,035 |
 | Three wallpapers, and the list and pictures of the nine that can be downloaded | 923,420 | 916,853 |
 | `Livelycu.exe`, the command line | 732,672 | 300,640 |
 | `Lively.Watchdog.exe` | 277,504 | 120,144 |
-| Licences, screen saver, the download list for mpv | 164,856 | 37,069 |
+| Licences, screen saver, the download list for mpv | 341,348 | 42,175 |
 
 Setup's own program and uninstall data are the rest: 4,421,536 installed.
 

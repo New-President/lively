@@ -69,7 +69,7 @@ Other parts are WebView2, and mpv or VLC where a wallpaper uses them; this proje
 | Import a picture, s | 0.26 | 0.03 | 89.5 | — | — |
 | Command line call, s | 0.33 | 0.02 | 92.5 | — | — |
 | Installer, MiB | 208.0 | 14.0 | 93.3 | — | — |
-| Installed files, MiB | 396.3 | 39.1 | 90.1 | 39.1 | 0.0 |
+| Installed files, MiB | 396.3 | 39.3 | 90.1 | 39.3 | 0.0 |
 | App data after the first start, MiB | 43.3 | 2.7 | 93.8 | — | — |
 
 GPU and video memory are measured from outside for the whole Sandbox, because it cannot see them itself.
