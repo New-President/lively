@@ -7,38 +7,209 @@ on:
     branches: [lively-rs]
   workflow_dispatch:
 
+permissions:
+  actions: read
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+  # Every run starts from the cache, and nobody debugs these programs.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  check-and-test:
+  # scripts/ci.py says which tests are in which group. A computer builds only what its group needs.
+  check:
+    name: ${{ matrix.group }}${{ matrix.part && format(' {0}', matrix.part) }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: lint
+          - group: units
+          - group: window
+            part: 1/2
+          - group: window
+            part: 2/2
+          - group: interface-1
+          - group: interface-2
+          - group: parity
+            part: 1/2
+          - group: parity
+            part: 2/2
+          - group: media
+          - group: core
+          - group: examples
+          - group: scripts
     steps:
+      # The same as actions/checkout for a public repository, but that takes twice as long on Windows.
       - name: Checkout repository
-        uses: actions/checkout@v7
+        shell: bash
+        env:
+          # A download that stands still for ten seconds starts again.
+          GIT_HTTP_LOW_SPEED_LIMIT: 1000
+          GIT_HTTP_LOW_SPEED_TIME: 10
+        run: |
+          git init --quiet
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          for _ in 1 2 3 4; do
+            if git fetch --quiet --depth 1 --no-tags origin "$GITHUB_SHA"; then break; fi
+            sleep 5
+          done
+          git checkout --quiet --detach "$GITHUB_SHA"
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # Files are written several times faster on the drive of the workspace than on C:, so Rust,
+      # the sources of the dependencies and all temporary files go there.
+      #
+      # Rust is installed while the next step restores the cache. The `parallel` and `background`
+      # steps of GitHub are no choice for this: when two steps start at once, now and then one of
+      # them fails because the other still reads the runner's event.json.
+      - name: Prepare
+        id: rust
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(rustup check | grep ^stable || true)
+          echo "$state"
+          version=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$state" | tail -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          fast=$(cygpath -w "$(dirname "$PWD")/fast")
+          mkdir -p "$fast/temp"
+          printf '%s\n' "RUSTUP_HOME=$fast\\rustup" "CARGO_HOME=$fast\\cargo" "TEMP=$fast\\temp" "TMP=$fast\\temp" | tee -a "$GITHUB_ENV"
+          export RUSTUP_HOME="$fast\\rustup" CARGO_HOME="$fast\\cargo"
+          cat > "$fast/rust.sh" <<'END'
+          rustup toolchain install stable --profile minimal ${{ matrix.group == 'lint' && '--component rustfmt,clippy' || '' }} --no-self-update &&
+            rustup default stable
+          END
+          (bash "$fast/rust.sh"; echo "exit code $?") > "$fast/rust.txt" 2>&1 < /dev/null &
+          # A push that changes no source of the programs, such as one of the documents, runs all
+          # tests again, but with the programs that an earlier run has built. Runs of forks do not
+          # count.
+          cat > "$fast/programs.sh" <<'END'
+          set -e
+          name="tests-${{ matrix.group }}-$1-$(python scripts/ci.py inputs)"
+          run=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" --jq '
+            [.artifacts[] | select(.expired | not) | .workflow_run
+              | select(.head_repository_id == .repository_id)][0].id // empty') || run=
+          printf '%s\n' "programs=$name" "run=$run"
+          END
+          case ${{ matrix.group }} in lint | scripts) exit;; esac
+          (
+            bash "$fast/programs.sh" "$version" > "$fast/programs.new"
+            mv "$fast/programs.new" "$fast/programs.txt"
+          ) > "$fast/programs.log" 2>&1 < /dev/null &
+
+      - name: Restore the dependencies
+        id: dependencies
+        uses: actions/cache/restore@v6
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
         with:
-          components: rustfmt, clippy
+          path: |
+            target
+            ${{ env.CARGO_HOME }}/registry
+          key: ci-${{ matrix.group == 'lint' && 'lint' || 'tests' }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/*/Cargo.toml', 'third_party/**', '.cargo/config.toml') }}
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+      - name: Install Rust
+        id: ready
+        shell: bash
+        run: |
+          fast=$(dirname "$PWD")/fast
+          for _ in {1..600}; do
+            if grep -q '^exit code' "$fast/rust.txt"; then break; fi
+            sleep 0.2
+          done
+          cat "$fast/rust.txt"
+          # Once more if the download was disturbed.
+          grep -q '^exit code 0$' "$fast/rust.txt" || bash "$fast/rust.sh"
+          rustc --version --verbose
+          case ${{ matrix.group }} in lint | scripts) exit;; esac
+          for _ in {1..150}; do
+            if [ -e "$fast/programs.txt" ]; then break; fi
+            sleep 0.2
+          done
+          cat "$fast/programs.log"
+          # Without a name, the steps below would leave the tests out.
+          grep -qE '^programs=tests-.+-[0-9a-f]{64}$' "$fast/programs.txt"
+          tee -a "$GITHUB_OUTPUT" < "$fast/programs.txt"
+
+      - name: Fetch the programs
+        id: fetch
+        if: steps.ready.outputs.run
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.ready.outputs.programs }}
+          run-id: ${{ steps.ready.outputs.run }}
+          github-token: ${{ github.token }}
 
       - name: Format check
+        if: matrix.group == 'lint'
         run: cargo fmt --all -- --check
 
       - name: Strict Clippy check
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: matrix.group == 'lint' && !cancelled()
+        run: python scripts/ci.py cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Workspace tests
-        run: cargo test --workspace --locked --no-fail-fast
+      - name: Build the tests
+        if: steps.ready.outputs.programs && steps.fetch.outcome != 'success'
+        run: python scripts/ci.py build ${{ matrix.group }}
+
+      - name: Unpack the programs
+        if: steps.fetch.outcome == 'success'
+        shell: bash
+        run: tar --use-compress-program zstd -xf programs.tzst
+
+      - name: Run the tests
+        if: steps.ready.outputs.programs && matrix.group != 'examples'
+        run: python scripts/ci.py run ${{ matrix.group }} --part ${{ matrix.part || '1/1' }}
+
+      - name: Pack the programs
+        if: steps.ready.outputs.programs && !steps.ready.outputs.run && matrix.part != '1/2'
+        shell: bash
+        run: |
+          python scripts/ci.py pack > programs.txt
+          tar --use-compress-program 'zstd -T0' -cf programs.tzst -T programs.txt
+      - name: Keep the programs
+        if: steps.ready.outputs.programs && !steps.ready.outputs.run && matrix.part != '1/2'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ready.outputs.programs }}
+          path: programs.tzst
+          compression-level: 0
+          retention-days: 7
+
+      - name: Doc tests
+        if: matrix.group == 'scripts'
+        run: python scripts/ci.py cargo test --workspace --locked --no-fail-fast --doc
 
       - name: Benchmark harness unit tests
-        if: success() || failure()
+        if: matrix.group == 'scripts' && !cancelled()
         run: python -m unittest discover -s bench -p "test_*.py" -v
 
       - name: Installer & packaging unit tests
-        if: success() || failure()
+        if: matrix.group == 'scripts' && !cancelled()
         run: python -m unittest discover -s installer/tests -p "test_*.py" -v
+
+      # Clippy needs all dependencies in a form of its own. The other groups build only a part of
+      # theirs, so one of them builds the rest when the cache has none.
+      - name: Fill the cache
+        id: fill
+        if: contains(fromJSON('["lint", "scripts"]'), matrix.group) && steps.dependencies.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          if [ ${{ matrix.group }} = scripts ]; then cargo test --workspace --locked --no-run; fi
+          python scripts/ci.py forget
+          echo "save=true" >> "$GITHUB_OUTPUT"
+      - name: Save the dependencies
+        if: steps.fill.outputs.save
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target
+            ${{ env.CARGO_HOME }}/registry
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}

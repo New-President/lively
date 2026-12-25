@@ -138,7 +138,7 @@ $env:LIVELY_UI_TEST_PIPE = '<printed-pipe-name>'
 
 ### Normal host checks
 
-These match `.github/workflows/ci.yml` and do not touch an installed Lively or the real desktop:
+These check the same as `.github/workflows/ci.yml` and do not touch an installed Lively or the real desktop:
 
 ```powershell
 cargo fmt --all -- --check
@@ -147,6 +147,8 @@ cargo test --workspace --locked
 python -m unittest discover -s bench -p "test_*.py" -v
 python -m unittest discover -s installer/tests -p "test_*.py" -v
 ```
+
+The CI runs them on twelve computers at once. `scripts/ci.py` puts every test program into a group by itself, so a new test needs no change there, and each computer builds only what its group needs. The programs have no debug information. The CI keeps the built dependencies in the cache, and runs the tests with the programs of an earlier run when a push changes nothing that they are built from.
 
 ### Opt-in tests
 
