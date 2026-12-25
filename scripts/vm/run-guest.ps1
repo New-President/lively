@@ -66,12 +66,15 @@ function Start-GuestScript {
         }
     }
 }
+# VMware notes the values of a blue screen in its log.
+function Get-CrashCount {
+    @(Select-String -LiteralPath (Join-Path (Split-Path $Vmx) 'vmware.log') -SimpleMatch 'Synthetic MSR[0x40000100]' -ErrorAction SilentlyContinue).Count
+}
 function Wait-GuestDesktop {
     param([string]$Failure, [int]$Crashes = [int]::MaxValue)
     $desktopDeadline = [DateTime]::UtcNow.AddMinutes(6)
     while (-not ((Invoke-Vmrun listProcessesInGuest, $Vmx -AllowFailure) -match 'explorer\.exe')) {
-        # VMware notes the values of a blue screen in its log.
-        $crashed = @(Select-String -LiteralPath (Join-Path (Split-Path $Vmx) 'vmware.log') -SimpleMatch 'Synthetic MSR[0x40000100]' -ErrorAction SilentlyContinue).Count
+        $crashed = Get-CrashCount
         if ($crashed -ge $Crashes) { throw "$Failure`: $crashed blue screens" }
         if ([DateTime]::UtcNow -gt $desktopDeadline) { throw $Failure }
         Start-Sleep -Seconds 5
@@ -142,6 +145,7 @@ try {
                 'reboot' {
                     if ($rebooted) { throw 'The guest requested a second reboot' }
                     $rebooted = $true
+                    $known = Get-CrashCount
                     # The guest schedules shutdown after the reply and leaves resume.txt with its boot time.
                     $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.reply, $number
                     $gone = [DateTime]::UtcNow.AddMinutes(2)
@@ -150,7 +154,16 @@ try {
                         if ([DateTime]::UtcNow -gt $gone) { throw 'The guest did not leave its desktop for reboot' }
                         Start-Sleep -Seconds 2
                     }
-                    Wait-GuestDesktop 'The guest did not return to its desktop after reboot'
+                    # Windows can crash in this start too, and then stand still. The files it needs are on its disk.
+                    for ($try = 1; $true; $try++) {
+                        try { Wait-GuestDesktop 'The guest did not return to its desktop after reboot' -Crashes ($known + 1); break }
+                        catch {
+                            if ($try -eq 3 -or (Get-CrashCount) -le $known) { throw }
+                            Write-Host "$_. Resetting it."
+                            $known = Get-CrashCount
+                            $null = Invoke-Vmrun reset, $Vmx, hard
+                        }
+                    }
                     $null = Invoke-Vmrun writeVariable, $Vmx, guestVar, lively.request, '-'
                     Start-GuestScript
                     $answered = '-'
