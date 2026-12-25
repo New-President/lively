@@ -735,7 +735,8 @@ fn messages_go_by_themselves() {
     }
     h.window.set_notification("Completed!".into());
     h.draw();
-    let on = slint::LogicalPosition::new(437., 875. - 20. - 22.);
+    // In the bottom right corner, beside its cross.
+    let on = slint::LogicalPosition::new(875. - 20. - 80., 875. - 20. - 22.);
     let window = h.window.window();
     window.dispatch_event(WindowEvent::PointerMoved { position: on });
     h.draw();
@@ -744,6 +745,16 @@ fn messages_go_by_themselves() {
     window.dispatch_event(WindowEvent::PointerExited);
     h.draw();
     advance(9);
+    assert_eq!(h.window.get_notification(), "");
+    // The cross at its right end closes it.
+    h.window.set_notification("Completed!".into());
+    h.draw();
+    let position = slint::LogicalPosition::new(875. - 20. - 22., 875. - 20. - 22.);
+    let button = slint::platform::PointerEventButton::Left;
+    let window = h.window.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
     assert_eq!(h.window.get_notification(), "");
 }
 

@@ -52,7 +52,7 @@ component Actions inherits HorizontalLayout {
     alignment: end;
 }
 
-// What just happened, at the bottom of the window. It goes after a while, stays under the
+// What just happened, in the bottom right corner of the window. It goes after a while, stays under the
 // pointer, and can be closed.
 component Toast inherits Rectangle {
     in property <string> text;
@@ -1045,7 +1045,7 @@ export component MainWindow inherits Window {
 
         Toast {
             room: parent.width;
-            x: (parent.width - self.width) / 2;
+            x: parent.width - self.width - 20px;
             y: parent.height - self.height - 20px;
             text: root.notification;
             close: root.text.close;

@@ -279,6 +279,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Windows' own title bar, before Windows 11.
         ("Library", 875, 760, "-native"),
         ("Library", 875, 760, "-empty"),
+        // What just happened.
+        ("Library", 875, 760, "-message"),
+        ("General", 875, 760, "-message"),
         // The first close.
         ("Library", 1100, 760, "-closing"),
         ("Library", 700, 700, "-closing-small"),
@@ -406,6 +409,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window.set_details_website("https://example.com/wallpaper".into());
             window.set_details_size("12.40 MB".into());
             window.set_delete_external(suffix == "-external");
+            if suffix == "-message" {
+                window.set_notification(resources.get("TextCompleted").into());
+            }
             if suffix.starts_with("-closing") {
                 window.set_closing_notice(resources.get("MinimizedTray.Text").into());
             }
