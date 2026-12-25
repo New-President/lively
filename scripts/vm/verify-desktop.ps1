@@ -227,6 +227,8 @@ try {
         $null = $core.Handle # keeps the exit code
         $null = Wait-Cond 'its interface' { Get-Ui } -Seconds 40
         $null = Wait-Cond 'the wallpaper behind the icons' { @(Get-Wallpapers).Count -eq 1 } -Seconds 40
+        # Right of the interface, where the desktop is free.
+        $null = Wait-Cond 'its colour on the desktop' { Test-Near (Get-Color 1240 300) @(200, 30, 30) } -Seconds 30
         $icon = Wait-Cond 'the tray icon' { $r = [Desk]::IconRect((Get-Shell), 1); if ($r.Right -gt $r.Left) { "$r" } } -Seconds 15
         Save-Screen 'separate'
         [Guest]::PostMessageW((Get-Ui), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
@@ -240,7 +242,7 @@ try {
         if ($core.ExitCode) { throw "It exited with $($core.ExitCode)" }
         if (@(Get-Process -Name 'Lively', 'Lively.*' -ErrorAction SilentlyContinue).Count) { throw 'A program of Lively still runs' }
         if ((Get-ItemProperty $run | ConvertTo-Json) -ne $before) { throw 'The startup entries changed' }
-        "Wallpaper behind the icons, tray icon at $icon; the interface closed, opened again from the tray, and Exit ended every program; startup entries unchanged"
+        "Wallpaper seen behind the icons, tray icon at $icon; the interface closed, opened again from the tray, and Exit ended every program; startup entries unchanged"
     }
 
     Invoke-Check 'TRAY-22' {
