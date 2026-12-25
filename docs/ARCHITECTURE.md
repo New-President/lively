@@ -1,7 +1,7 @@
 # Lively in Rust: architecture
 
-The C# code in `src/` is the reference for behaviour. `crates/` replaces it.
-`src/` stays until every row of [PARITY.md](PARITY.md) is verified.
+`crates/` replaces the C# code of Lively Wallpaper 2.2.1.0, which is the reference for behaviour.
+That code is on the branch [`old-lively`](https://github.com/New-President/lively/tree/old-lively).
 To build, test or contribute, see [RUST_BUILD.md](RUST_BUILD.md).
 
 ## Processes

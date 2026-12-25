@@ -1,11 +1,11 @@
 # Feature parity checklist
 
-The rewrite reaches parity when every row below is verified. The C# in `src/`
-defines the behaviour; `docs/ARCHITECTURE.md` defines the target layout.
+The rewrite reaches parity when every row below is verified. The C# source
+on the branch `old-lively` defines the behaviour; `docs/ARCHITECTURE.md` defines the target layout.
 
 How to read a row:
 
-- **Upstream source** paths are relative to `src/Lively/` unless they start with
+- **Upstream source** paths are on that branch, relative to `src/Lively/` unless they start with
   `src/`. The line number points at the start of the relevant code.
 - **Target crate** is where the behaviour belongs. "installer (no crate)" means
   packaging work that no Rust crate owns yet.
@@ -1075,7 +1075,7 @@ promotion parts of the Store version are left out.
 | LOOK-08 | Themes are chosen by their pictures on the General page; the last tile adds one. | In a dialog of their own: `Lively.UI.WinUI/Views/Pages/AppThemeView.xaml` | lively-ui | UI test: click a theme's picture and the last tile; assert the stored theme and the command. | verified |
 | LOOK-09 | Every dialog has a cross in the same corner, and Escape closes it. The library stays visible behind it but cannot be used. | The way out is a button at the bottom: `Lively.UI.WinUI/Services/DialogService.cs` | lively-ui | UI test: click behind a dialog, then its cross and Escape; assert the page. | verified |
 | LOOK-10 | The control panel shows the arrangements side by side, one press each, and returns to the tab it was left at. | `Lively.UI.WinUI/Views/Pages/ControlPanel/ControlPanelView.xaml` | lively-ui | UI test: click the tabs, the arrangements and Customise; assert the stored value and the tab. | verified |
-| LOOK-11 | A message disappears after 8 seconds, but not while the pointer is on it. | Stays until it is closed: `Lively.UI.WinUI/Views/MainWindow.xaml:325` | lively-ui | UI test with a fake clock: assert when the message goes. | verified |
+| LOOK-11 | A message stands in the bottom right corner and disappears after 8 seconds, but not while the pointer is on it. | Stays until it is closed: `Lively.UI.WinUI/Views/MainWindow.xaml:325` | lively-ui | UI test with a fake clock: assert when the message goes. | verified |
 | LOOK-12 | Files held over the library or the Add wallpaper dialog are answered with a sign that they can be dropped; other pages do not take them. | The library's sign: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` (`AddFilePanel`) | lively-ui | UI test: assert the sign and the pages that take files. | verified |
 | LOOK-13 | An empty library offers to add a wallpaper. | An empty page: `Lively.UI.WinUI/Views/Pages/LibraryView.xaml` | lively-ui | UI test: click the button of the empty library. | verified |
 | LOOK-14 | In the smallest window (700 wide) every button of the top bar and every card of the settings stays inside, in every language. | `Lively.UI.WinUI/Views/MainWindow.xaml:21` | lively-ui | UI test: 700 pixels wide; click the last button in German, Greek and Russian; every settings page in all 47 languages. | verified |

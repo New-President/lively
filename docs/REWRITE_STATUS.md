@@ -20,12 +20,13 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 - The installer is 93 % and the installed files are 90 % smaller than upstream's:
   [SIZE_REPORT.md](../installer/SIZE_REPORT.md).
 - `scripts/package-msix.ps1` builds an MSIX package.
+- The owner did the tour of [MANUAL_CHECKS.md](MANUAL_CHECKS.md) on 2026-12-26, and what they
+  reported is fixed. Touch and pen were not tried: there was no such screen.
+- The C# source was removed from this branch. It is on `old-lively`.
 
 ## Open
 
-- The owner is going through [MANUAL_CHECKS.md](MANUAL_CHECKS.md). What they report is fixed as it comes.
-- Removing the C# source, new pictures for the README, the last full run of all checks and the
-  release.
+- New pictures for the README, the last full run of all checks, and the release.
 
 ## Performance
 
@@ -64,10 +65,9 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 ## Next steps
 
-1. Do the tour in MANUAL_CHECKS.md and fix what it shows.
-2. Remove `src/`, the C# source. It stays on the `old-lively` branch.
-3. Run all scripts in `scripts/vm/`, all Sandbox scripts and the tests that are ignored by default
+1. Take the pictures of the README again: they show the interface before its last changes.
+2. Run all scripts in `scripts/vm/`, all Sandbox scripts and the tests that are ignored by default
    on the build that will be released, then release it.
-4. After the release: decode a video once when several monitors show it, Windows' power-saving
+3. After the release: decode a video once when several monitors show it, Windows' power-saving
    hint for the player, a safer mode after repeated crashes of a graphics driver, and a fade
    between wallpapers that can be turned off.
