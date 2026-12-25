@@ -167,10 +167,21 @@ public static class Guest {
 # Messages of Windows and OneDrive take the clicks that are meant for Lively, even around what is seen of them.
 if ($env:COMPUTERNAME -eq 'LIVELYTEST') {
     $toasts = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
-    if (-not (Test-Path $toasts)) { $null = New-Item $toasts }
+    $center = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings'
+    foreach ($key in $toasts, $center) { if (-not (Test-Path $key)) { $null = New-Item $key -Force } }
     Set-ItemProperty $toasts ToastEnabled 0
-    # The second one shows the messages. Windows starts it again without those that are there already.
-    Get-Process -Name OneDrive, ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty $center NOC_GLOBAL_SETTING_TOASTS_ENABLED 0
+    # OneDrive comes back by itself while its programs are there, and its messages ignore the settings.
+    $drive = Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive'
+    foreach ($i in 1..5) {
+        Get-Process -Name OneDrive, OneDriveStandaloneUpdater, OneDriveSetup, FileCoAuth -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $left = @(Get-ChildItem $drive -Filter *.exe -Recurse -ErrorAction SilentlyContinue)
+        if (-not $left) { break }
+        $left | Remove-Item -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500
+    }
+    if ($left) { Write-Host "OneDrive is still there: $($left.Name -join ', ')" }
+    # This one shows the messages. Windows starts it again without those that are there already.
+    Get-Process -Name ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 $script:Results = [Collections.Generic.List[object]]::new()
