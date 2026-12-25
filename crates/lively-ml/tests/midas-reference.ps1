@@ -12,7 +12,7 @@ foreach ($assembly in $assemblies) {
     $null = [Reflection.Assembly]::LoadFrom($assembly)
 }
 $references = @((Get-ChildItem -LiteralPath (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName) + $assemblies
-$sourceDirectory = Join-Path $PSScriptRoot '../../../src/Lively/Lively.ML/DepthEstimate'
+$sourceDirectory = Join-Path $env:LIVELY_ORIGINAL 'src/Lively/Lively.ML/DepthEstimate'
 $source = @((Get-ChildItem -LiteralPath $sourceDirectory -Filter '*.cs').FullName)
 # Reproduce the implicit System import from the upstream SDK project.
 $globalUsing = Join-Path $Fixtures 'GlobalUsings.cs'

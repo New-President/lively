@@ -50,11 +50,10 @@ class Msix(unittest.TestCase):
 
     def test_store_publisher_id(self):
         manifest = ET.parse(ROOT / "installer/AppxManifest.xml")
-        upstream = ET.parse(ROOT / "src/Lively/Lively.UI.WinUI/Package.appxmanifest")
         identity = manifest.find("appx:Identity", NS)
-        original_identity = upstream.find("appx:Identity", NS)
-        self.assertEqual(identity.attrib["Publisher"], original_identity.attrib["Publisher"])
-        self.assertEqual(identity.attrib["Name"], original_identity.attrib["Name"])
+        # The values of upstream's Package.appxmanifest.
+        self.assertEqual(identity.attrib["Publisher"], "CN=D80CB9E2-21E6-4D9B-8533-660C768F3C5B")
+        self.assertEqual(identity.attrib["Name"], "12030rocksdanister.LivelyWallpaper")
         self.assertEqual(publisher_id(identity.attrib["Publisher"]), "97hta09mmv6hy")
 
     def test_plan_and_refuse_side_by_side_stage(self):

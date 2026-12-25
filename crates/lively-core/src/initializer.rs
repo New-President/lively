@@ -252,13 +252,11 @@ pub fn seed_player_defaults(paths: &CommonPaths, overwrite: bool) -> anyhow::Res
     let assets: [(&str, &[u8]); 2] = [
         (
             "LivelyProperties.json",
-            include_bytes!("../../../src/Lively/Lively/Assets/Plugins/Mpv/LivelyProperties.json"),
+            include_bytes!("../assets/LivelyProperties.json"),
         ),
         (
             "LivelyProperties.loc.json",
-            include_bytes!(
-                "../../../src/Lively/Lively/Assets/Plugins/Mpv/LivelyProperties.loc.json"
-            ),
+            include_bytes!("../assets/LivelyProperties.loc.json"),
         ),
     ];
     for (name, bytes) in assets {

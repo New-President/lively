@@ -214,11 +214,9 @@ mod tests {
                 add_code(&source, &mut code);
             }
         }
-        let upstream = crates.join("../src/Lively/Lively/Properties/Resources.resx");
-        let upstream = std::fs::read_to_string(upstream).unwrap();
         let built_in = built_in("en-US").unwrap();
-        for key in upstream.split("<data name=\"").skip(1) {
-            let key = key.split('"').next().unwrap();
+        // The names of all texts in upstream's Resources.resx.
+        for key in include_str!("../tests/upstream_texts.txt").lines() {
             assert!(
                 built_in.contains_key(key) || !code.contains(&format!("\"{key}\"")),
                 "{key} is missing: run scripts/convert_resources.py"

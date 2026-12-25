@@ -778,7 +778,7 @@ fn converting_absolute_packages_copies_media_projects_and_keeps_urls() {
 #[test]
 fn shipped_media_controls_match_upstream_defaults() {
     let properties: LivelyProperties = lively_models::from_slice(include_bytes!(
-        "../../../src/Lively/Lively/Assets/Plugins/Mpv/LivelyProperties.json"
+        "../../lively-core/assets/LivelyProperties.json"
     ))
     .unwrap();
     let saved = serde_json::to_value(properties).unwrap();

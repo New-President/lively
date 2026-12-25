@@ -99,7 +99,7 @@ fn runs_a_non_square_model() {
 }
 
 #[test]
-#[ignore = r#"Windows x64, pwsh 7.4+; with $midas set to a fresh folder, fetch with `pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination $midas`, then run `$env:LIVELY_MIDAS_MODEL = Join-Path $midas 'model.onnx'; cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1`"#]
+#[ignore = r#"Windows x64, pwsh 7.4+; with $midas set to a fresh folder, fetch with `pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination $midas`, then run `$env:LIVELY_ORIGINAL = <checkout of old-lively>; $env:LIVELY_MIDAS_MODEL = Join-Path $midas 'model.onnx'; cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1`"#]
 fn midas_depth_matches_upstream() {
     // The original runtime's files lie beside the model.
     let model_path = std::env::var_os("LIVELY_MIDAS_MODEL").unwrap();

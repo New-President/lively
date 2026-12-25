@@ -71,7 +71,7 @@ PrivilegesRequired=lowest
 ; Ask user which PrivilegesRequired on startup.
 PrivilegesRequiredOverridesAllowed=dialog
 OutputBaseFilename=lively_installer
-SetupIconFile=..\src\installer\Icons\appicon_96.ico
+SetupIconFile=assets\appicon_96.ico
 Compression=lzma2/ultra64
 LZMADictionarySize=65536
 LZMANumFastBytes=273
@@ -88,14 +88,14 @@ AppMutex=LIVELY:DESKTOPWALLPAPERSYSTEM
 ;https://jrsoftware.org/ishelp/index.php?topic=winvernotes
 ;Win10 1903 or above
 MinVersion=10.0.18362
-WizardSmallImageFile=..\src\installer\Theme\wizard_small.bmp
-WizardImageFile=..\src\installer\Theme\wizard_large.bmp
+WizardSmallImageFile=assets\wizard_small.bmp
+WizardImageFile=assets\wizard_large.bmp
 ;Default is hide the welcome page, ms guidelines
 DisableWelcomePage=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "..\src\installer\License\License.txt";
+Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "..\LICENSE";
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl";
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl";
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl";
@@ -115,16 +115,16 @@ Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl";
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl";
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl";
 Name: "portuguese"; MessagesFile: "compiler:Languages\Portuguese.isl";
-Name: "chinese"; MessagesFile: "..\src\installer\Languages\ChineseSimplified.isl";
-Name: "traditionalchinese"; MessagesFile: "..\src\installer\Languages\ChineseTraditional.isl";
-Name: "arabic"; MessagesFile: "..\src\installer\Languages\Arabic.isl";
-Name: "vietnamese"; MessagesFile: "..\src\installer\Languages\Vietnamese.isl";
-Name: "greek"; MessagesFile: "..\src\installer\Languages\Greek.isl";
-Name: "indonesian"; MessagesFile: "..\src\installer\Languages\Indonesian.isl";
-Name: "korean"; MessagesFile: "..\src\installer\Languages\Korean.isl";
-Name: "swedish"; MessagesFile: "..\src\installer\Languages\Swedish.isl";
-Name: "serbiancyrillic"; MessagesFile: "..\src\installer\Languages\SerbianCyrillic.isl";
-Name: "serbianlatin"; MessagesFile: "..\src\installer\Languages\SerbianLatin.isl";
+Name: "chinese"; MessagesFile: "assets\languages\ChineseSimplified.isl";
+Name: "traditionalchinese"; MessagesFile: "assets\languages\ChineseTraditional.isl";
+Name: "arabic"; MessagesFile: "assets\languages\Arabic.isl";
+Name: "vietnamese"; MessagesFile: "assets\languages\Vietnamese.isl";
+Name: "greek"; MessagesFile: "assets\languages\Greek.isl";
+Name: "indonesian"; MessagesFile: "assets\languages\Indonesian.isl";
+Name: "korean"; MessagesFile: "assets\languages\Korean.isl";
+Name: "swedish"; MessagesFile: "assets\languages\Swedish.isl";
+Name: "serbiancyrillic"; MessagesFile: "assets\languages\SerbianCyrillic.isl";
+Name: "serbianlatin"; MessagesFile: "assets\languages\SerbianLatin.isl";
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}";

@@ -40,7 +40,7 @@ if ($PfxPath) { $PfxPath = [IO.Path]::GetFullPath($PfxPath) }
 # With no Inno installation, it then uses the App AUMID when the core is running.
 $rootFiles = @('Lively.UI.exe', 'Lively.scr', 'Lively.identity')
 $assetNames = @('StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen')
-$assets = Join-Path $repo 'src/Lively/Lively.UI.WinUI/Assets'
+$assets = Join-Path $repo 'installer/assets/msix'
 if ($Plan) {
     [pscustomobject]@{
         Stage = $PackageDirectory
@@ -101,7 +101,7 @@ $files = @(foreach ($file in Get-ChildItem -LiteralPath $PackageDirectory -File 
 # Pre-CRT staging (including older release candidates) needs the import scan after remapping.
 if (-not $crtStaged) { $files += @(Get-AppLocalCrtFiles $files) }
 foreach ($name in $assetNames) {
-    $files += [pscustomobject]@{ Source = Join-Path $assets "$name.scale-100.png"; Destination = "Assets\$name.png" }
+    $files += [pscustomobject]@{ Source = Join-Path $assets "$name.png"; Destination = "Assets\$name.png" }
 }
 
 $outputDirectory = Split-Path -Parent $OutputPath

@@ -519,26 +519,37 @@ async fn missing_core_is_bounded() {
 }
 #[test]
 fn upstream_schemas_are_unchanged() {
-    assert_eq!(
-        include_bytes!("../proto/commands.proto").as_slice(),
-        include_bytes!("../../../src/Lively/Lively.Grpc.Common/Proto/commands.proto").as_slice()
-    );
-    assert_eq!(
-        include_bytes!("../proto/display.proto").as_slice(),
-        include_bytes!("../../../src/Lively/Lively.Grpc.Common/Proto/display.proto").as_slice()
-    );
-    assert_eq!(
-        include_bytes!("../proto/settings.proto").as_slice(),
-        include_bytes!("../../../src/Lively/Lively.Grpc.Common/Proto/settings.proto").as_slice()
-    );
-    assert_eq!(
-        include_bytes!("../proto/update.proto").as_slice(),
-        include_bytes!("../../../src/Lively/Lively.Grpc.Common/Proto/update.proto").as_slice()
-    );
-    assert_eq!(
-        include_bytes!("../proto/wallpaper.proto").as_slice(),
-        include_bytes!("../../../src/Lively/Lively.Grpc.Common/Proto/wallpaper.proto").as_slice()
-    );
+    // FNV-1a of upstream's files with plain line feeds.
+    for (schema, expected) in [
+        (
+            include_str!("../proto/commands.proto"),
+            0x27e7_8376_3d60_240f_u64,
+        ),
+        (
+            include_str!("../proto/display.proto"),
+            0x7192_46a7_b06d_db80_u64,
+        ),
+        (
+            include_str!("../proto/settings.proto"),
+            0xbc58_2609_e3d6_d470_u64,
+        ),
+        (
+            include_str!("../proto/update.proto"),
+            0x2eb9_6c12_c654_63fe_u64,
+        ),
+        (
+            include_str!("../proto/wallpaper.proto"),
+            0xd64f_e165_0fea_bfb2_u64,
+        ),
+    ] {
+        let hash = schema
+            .bytes()
+            .filter(|byte| *byte != b'\r')
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        assert_eq!(hash, expected, "{schema}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

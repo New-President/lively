@@ -101,7 +101,7 @@ Pass `/DAppVersion='<version>'` to override the default version (`3.0.0-alpha.1`
 
 ## Build the MSIX
 
-`scripts/package-msix.ps1` packs a release staged with `scripts/package.ps1 -Profile release -Identity Upstream` using `installer/AppxManifest.xml`, icons from `src/Lively/Lively.UI.WinUI/Assets`, and the Windows SDK's `makeappx.exe` (plus `signtool.exe` when signing). It does not install or register packages or certificates.
+`scripts/package-msix.ps1` packs a release staged with `scripts/package.ps1 -Profile release -Identity Upstream` using `installer/AppxManifest.xml`, icons from `installer/assets/msix`, and the Windows SDK's `makeappx.exe` (plus `signtool.exe` when signing). It does not install or register packages or certificates.
 
 ```powershell
 # Build an unsigned MSIX
@@ -170,13 +170,28 @@ cargo test -p lively-core --locked --test windows wallpaper_preview_centers_on_u
 cargo test -p lively-core --locked --test windows debug_log_viewer_single_instance_cap_and_live_append -- --ignored
 cargo test -p lively-core --locked --test screensaver preview_in_the_screensaver_dialog -- --ignored
 
-# MiDaS depth model parity against upstream reference files
+# MiDaS depth model parity against upstream reference files (needs LIVELY_ORIGINAL, see below)
 pwsh -File crates/lively-ml/tests/fetch-midas-reference.ps1 -Destination '<midas-dir>'
 $env:LIVELY_MIDAS_MODEL = Join-Path '<midas-dir>' 'model.onnx'
 cargo test -p lively-ml --locked --test inference midas_depth_matches_upstream -- --ignored --exact --test-threads=1
 ```
 
 Additional opt-in suites and their environment variables are listed in [ARCHITECTURE.md](ARCHITECTURE.md#opt-in-tests) (`lively-core` `web_real`, `web_e2e`, `web_close`, `web_input`, `native_media`; `lively-player-media` `native_players`; `lively-common` `upstream_metadata`; `lively-sysinfo` `hardware` and `audio`; and `lively-desktop` `supervised_create_real_workerw` for disposable Windows sessions only).
+
+### Comparing with the original source
+
+A few scripts read the C# source of the original. They take it from a checkout of the branch
+`old-lively`, whose folder is in `LIVELY_ORIGINAL`:
+
+```powershell
+git worktree add ../lively-original old-lively
+$env:LIVELY_ORIGINAL = Resolve-Path ../lively-original
+python crates/lively-ui/scripts/test_resources.py
+```
+
+They are `scripts/convert_resources.py` of `lively-core` and `lively-ui`, which make the language
+files, `test_resources.py` of `lively-ui`, and the references of the tests of the command line
+(`regenerate.ps1`) and the depth model (`midas-reference.ps1`).
 
 ### Windows Sandbox checks
 

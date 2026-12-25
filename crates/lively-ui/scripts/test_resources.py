@@ -4,10 +4,9 @@ from pathlib import Path
 import unittest
 import xml.etree.ElementTree as ET
 
-from convert_resources import LEFT_OUT, OWN
+from convert_resources import LEFT_OUT, OWN, SOURCE
 
 CRATE = Path(__file__).resolve().parents[1]
-SOURCE = CRATE.parents[1] / "src/Lively/Lively.UI.WinUI/Strings"
 
 class ResourceParity(unittest.TestCase):
     # L10N-01: compare every retained key and value, in all 47 cultures.

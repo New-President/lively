@@ -9,7 +9,7 @@ class Packaging(unittest.TestCase):
   def languages(p):
    s=p.read_text(encoding='utf-8-sig').split('[Languages]')[1].split('[Tasks]')[0]
    return re.findall(r'Name: "([^"]+)"; MessagesFile: "([^"]+)"',s)
-  current=languages(ROOT/'installer/lively.iss');upstream=languages(ROOT/'src/installer/Script_x64.iss')
+  current=languages(ROOT/'installer/lively.iss');upstream=languages(ROOT/'installer/tests/upstream/Script_x64.iss')
   self.assertEqual(len(current),30)
   self.assertEqual([name for name,_ in current],[name for name,_ in upstream])
   for (name,message),(_,original) in zip(current,upstream):
@@ -17,11 +17,9 @@ class Packaging(unittest.TestCase):
     if original.startswith('compiler:'):
      self.assertEqual(message,original)
     else:
-     # Compile the very same custom translation files, including upstream Arabic.
-     source=(ROOT/'src/installer'/original.replace('\\','/')).resolve()
-     shipped=(ROOT/'installer'/message.replace('\\','/')).resolve()
-     self.assertEqual(shipped,source)
-     self.assertTrue(source.is_file())
+     # Translations of upstream's own, in installer/assets/languages.
+     self.assertEqual(message,'assets\\languages\\'+original.rsplit('\\',1)[1])
+     self.assertTrue((ROOT/'installer'/message.replace('\\','/')).is_file())
  def test_core_layout(self):
   script=SCRIPT.read_text()
   for source,name in [('runner.rs','Lively.UI.exe'),('host.rs','Lively.Player.Web.exe'),('watchdog.rs','Lively.Watchdog.exe')]:
@@ -83,7 +81,8 @@ class Packaging(unittest.TestCase):
    self.assertNotEqual(r.returncode,0);self.assertFalse((t/'bad').exists())
  def test_assets(self):
   s=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig')
-  for path in re.findall(r'(\.\.\\src\\installer\\[^";\n]+)',s):
+  paths=re.findall(r'((?:assets|\.\.)\\[^";\n]+)',s);self.assertEqual(len(paths),14)
+  for path in paths:
    self.assertTrue((ROOT/'installer'/path.replace('\\','/')).is_file(),path)
  def test_release_bundle(self):
   self.assertIn('join("bundle").join(kind)',(ROOT/'crates/lively-core/src/initializer.rs').read_text())
@@ -181,7 +180,7 @@ def preprocess(path,defines):
  return out
 
 class Installer(unittest.TestCase):
- upstream=preprocess(ROOT/'src/installer/Script_x64.iss',[])
+ upstream=preprocess(ROOT/'installer/tests/upstream/Script_x64.iss',[])
  release=preprocess(ROOT/'installer/lively.iss',['Release','PackageDir'])
  side=preprocess(ROOT/'installer/lively.iss',['SideBySide','PackageDir'])
  def setting(self,lines,name):
@@ -268,7 +267,7 @@ class Installer(unittest.TestCase):
    # Prove this exact offset is TSetupHeader.MinVersion by compiling a temporary copy with 10.0.19041.
    mutated=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig').replace('MinVersion=10.0.18362','MinVersion=10.0.19041')
    tmp_iss=t/'mutated.iss'
-   tmp_iss.write_text(mutated.replace('..\\src\\installer\\',str(ROOT/'src/installer')+'\\'),encoding='utf-8-sig')
+   tmp_iss.write_text(mutated.replace('assets\\',str(ROOT/'installer/assets')+'\\').replace('..\\LICENSE',str(ROOT/'LICENSE')),encoding='utf-8-sig')
    r2=subprocess.run([compiler,'/Q','/O'+str(out2),'/DRelease',
     '/DPackageDir='+str(stage),str(tmp_iss)],
     capture_output=True,text=True,timeout=60)
@@ -374,17 +373,16 @@ class Installer(unittest.TestCase):
  def test_screensaver_stub_looks_for_the_key_setup_writes(self):
   """SCR2-07, INST-04: Inno names the uninstall key after the AppId, unescaping only the opening brace pair."""
   src=(ROOT/'crates/lively-screensaver/src/lib.rs').read_text(encoding='utf-8')
-  stub=(ROOT/'src/Lively/Lively.Utility.Screensaver/Program.cs').read_text(encoding='utf-8-sig')
   for lines,const in [(self.release,'APP_ID'),(self.side,'RUST_APP_ID')]:
    app_id=self.setting(lines,'AppId')[0]
    self.assertTrue(app_id.startswith('{{') and app_id.endswith('}}'),app_id)
    guid='{'+app_id[2:-2]+'}'
    self.assertRegex(src,const+r': &str = "'+re.escape(guid)+'"')
-   if const=='APP_ID':self.assertIn('var installerGuid = "'+guid+'";',stub)
+   # The one that upstream's Lively.Utility.Screensaver/Program.cs looks for.
+   if const=='APP_ID':self.assertEqual(guid,'{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}')
   self.assertIn('"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"',src)
   self.assertIn('key.push("_is1")',src)
   self.assertIn('(RUST_APP_ID, "}"),',src);self.assertIn('(APP_ID, "}"),',src)
-  self.assertIn('Uninstall\\{appId}}}_is1',stub)
  def test_third_party_lists_every_locked_crate(self):
   lock=tomllib.loads((ROOT/'Cargo.lock').read_text(encoding='utf-8'))
   # A changed copy in third_party still has its authors and their licence.

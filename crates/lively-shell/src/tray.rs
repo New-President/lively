@@ -509,8 +509,8 @@ mod tests {
     }
 
     #[test]
-    fn every_text_key_exists_in_upstream_resources() {
-        let resx = include_str!("../../../src/Lively/Lively/Properties/Resources.resx");
+    fn every_text_key_exists_in_the_language_files() {
+        let texts = include_str!("../../lively-core/resources/en-US.json");
         let mut menu = Menu::new(false);
         let mut keys = vec!["TextError"];
         for status in 0..5 {
@@ -519,7 +519,7 @@ mod tests {
         }
         for key in keys {
             if !key.is_empty() && key != NEWER_VERSION_LABEL {
-                assert!(resx.contains(&format!("name=\"{key}\"")), "{key}");
+                assert!(texts.contains(&format!("\"{key}\":")), "{key}");
             }
         }
     }

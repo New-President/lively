@@ -276,7 +276,7 @@ When a row becomes `verified`, add its line here, sorted by row ID.
 | LIB-31 | `common/tests/compatibility.rs`: `link_parsers_match_upstream_forms_including_legacy_and_repeated_queries`; `ui/tests/settings_rpc.rs`: `added_address_is_saved_and_typed` | |
 | LIB-32 | `ui/tests/imports.rs`: `bulk_converts_animated_webp_and_keeps_still_webp_as_picture`; `ui/src/main.rs`: `library_menu_events_and_drops` | Difference: the result is H.264 `.mp4`, not `.webm`. |
 | LIB-33 | `ui/tests/imports.rs`: `bulk_with_a_broken_file_cancels_halfway_and_reports_percentages` | |
-| LIB-34 | `common/tests/compatibility.rs`: `thumbnails_save_jpeg_with_requested_dimensions`, `media_package_has_a_shell_thumbnail_and_a_copy_of_the_file` | |
+| LIB-34 | `common/tests/compatibility.rs`: `thumbnails_save_jpeg_with_requested_dimensions`, `media_package_has_a_thumbnail_and_a_copy_of_the_file` | |
 | LIB-35 | `core/tests/preview.rs`: `create_accept_cancel_and_edit_are_pending_until_final_publication`\* | |
 | LIB-36 | `core/tests/preview.rs`: `accepted_preview_records_sixty_gif_frames`\* | |
 | LIB-37 | `core/src/preview.rs`: `accepting_program_copies_the_whole_project`, `create_is_private_until_atomic_accept_and_copies_source` | |

@@ -278,18 +278,16 @@ fn spun_icon(angle: f32, size: i32) -> Vec<u8> {
         return pixels;
     };
     if icon.as_ref().is_none_or(|icon| icon.width() != size as u32) {
-        *icon = image::load_from_memory(include_bytes!(
-            "../../../src/Lively/Lively/Resources/appicon_96.png"
-        ))
-        .ok()
-        .map(|icon| {
-            image::imageops::resize(
-                &icon.into_rgba8(),
-                size as u32,
-                size as u32,
-                image::imageops::FilterType::Triangle,
-            )
-        });
+        *icon = image::load_from_memory(include_bytes!("../assets/appicon_96.png"))
+            .ok()
+            .map(|icon| {
+                image::imageops::resize(
+                    &icon.into_rgba8(),
+                    size as u32,
+                    size as u32,
+                    image::imageops::FilterType::Triangle,
+                )
+            });
     }
     let Some(icon) = icon.as_ref() else {
         return pixels;

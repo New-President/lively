@@ -1,10 +1,12 @@
-"""Convert the upstream RESX strings that the programs around the core use. Python stdlib only."""
+"""Convert the upstream RESX strings that the programs around the core use. Python stdlib only.
+LIVELY_ORIGINAL names a checkout of the branch old-lively."""
 from pathlib import Path
 import json
+import os
 import re
 import xml.etree.ElementTree as ET
 crate=Path(__file__).resolve().parents[1]
-source=crate.parents[1]/'src/Lively/Lively/Properties'
+source=Path(os.environ['LIVELY_ORIGINAL'])/'src/Lively/Lively/Properties'
 destination=crate/'resources'
 destination.mkdir(exist_ok=True)
 # The interface has its own, complete files; the core would only carry the rest along.
