@@ -7,6 +7,12 @@ The installer is not signed, so Windows may warn you: choose *More info*, then *
 - An installed original from GitHub is replaced. Your wallpapers and settings stay.
 - The Microsoft Store version is a separate app. Close it and turn off its start with Windows before you use this one.
 
+**New in 3.0.1**
+
+- The licence texts of all libraries are installed with the app.
+- *License* and *Privacy* on the About page lead to this project.
+- If the list of changes cannot be shown, the log says why.
+
 **New compared to the original**
 
 - A redesigned interface with a search box in the top bar and all settings in one place

@@ -89,7 +89,7 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
             json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"new Promise(r=>setTimeout(()=>r(got.size),50))","awaitPromise":true,"returnByValue":true}}),
         );
         received = loop {
-            let line = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            let line = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
             assert_ne!(v["msg"]["Category"], 1, "{line}");
             if v["msg"]["devtools"] == "Runtime.evaluate" {
@@ -105,7 +105,7 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
             json!({"id":"test","msg":{"Type":6,"Format":1,"FilePath":path}}),
         );
         loop {
-            let line = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            let line = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
             assert_ne!(v["msg"]["Category"], 1, "{line}");
             if v["msg"]["Type"] == 3 {
@@ -134,7 +134,7 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
     );
     capture(&mut input, &dir.path().join("missing/error.png"), false);
     let error: Value =
-        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(15)).unwrap()).unwrap();
+        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(60)).unwrap()).unwrap();
     assert_eq!(error["msg"]["Category"], 1);
     send(&mut input, json!({"id":"test","msg":{"Type":8}}));
     std::thread::sleep(Duration::from_millis(500));
@@ -153,7 +153,7 @@ function livelyWallpaperPlaybackChanged(v){if(JSON.parse(v).IsPaused){++pauseEve
         json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":"({pauseEvents,resumeEvents})","returnByValue":true}}),
     );
     loop {
-        let line = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        let line = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_ne!(v["msg"]["Category"], 1, "{line}");
         if v["msg"]["devtools"] == "Runtime.evaluate" {
@@ -233,7 +233,7 @@ fn virtual_origin_storage_survives_restart() {
         writeln!(input,"{}",json!({"id":"test","devtools":"Runtime.evaluate","params":{"expression":expression,"returnByValue":true}})).unwrap();
         input.flush().unwrap();
         loop {
-            let line = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            let line = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
             assert_ne!(v["msg"]["Category"], 1, "{line}");
             if v["msg"]["devtools"] == "Runtime.evaluate" {

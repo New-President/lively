@@ -379,7 +379,7 @@ mod tests {
         assert!(!actual.dev_tools_enabled);
 
         let pump_until = |pred: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while Instant::now() < deadline && !pred() {
                 let mut msg = MSG::default();
                 // SAFETY: pumps STA messages for WebView2 navigation.

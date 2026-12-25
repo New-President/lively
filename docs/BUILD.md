@@ -55,7 +55,7 @@ The first package installs beside the original, as "Lively Wallpaper Rust" with 
 original and uses its data; this is what releases are made of. [IDENTITY.md](../crates/lively-common/IDENTITY.md) has the
 details. `-Profile debug` takes a debug build and needs no runtime folder.
 
-The runtime folder of the releases is `runtime-2.zip` in the release
+The runtime folder of the releases is `runtime-3.zip` in the release
 [`benchmark-inputs-1`](https://github.com/New-President/lively/releases/tag/benchmark-inputs-1). It holds:
 
 | Entry | What it is |

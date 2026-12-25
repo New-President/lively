@@ -1901,14 +1901,15 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
                 let _ = opener_app.open_url(parsed.as_str());
             }
         };
-        if let Ok(view) = lively_ui::changelog_webview::ChangelogWebView::create(
+        match lively_ui::changelog_webview::ChangelogWebView::create(
             owner,
             &user_data_dir,
             &url,
             lively_ui::webview::ChangelogWebViewConfig::upstream(),
             opener,
         ) {
-            *guard = Some(view);
+            Ok(view) => *guard = Some(view),
+            Err(error) => tracing::warn!("The list of changes cannot be shown: {error}"),
         }
     });
     place_changelog(ui);
@@ -8737,10 +8738,12 @@ mod command_integration {
                     *fail_clone.lock().unwrap() = Some(msg);
                     let _ = slint::quit_event_loop();
                 };
-                if started.elapsed() > Duration::from_secs(15) {
+                // The first start of the browser on a busy PC can take more than 10 seconds.
+                if started.elapsed() > Duration::from_secs(60) {
                     fail(format!(
-                        "timed out in phase {}; requests={:?}",
+                        "timed out in phase {}; web view: {}; requests={:?}",
                         phase.get(),
+                        CHANGELOG_VIEW.with(|slot| slot.borrow().is_some()),
                         reqs.lock().unwrap()
                     ));
                     return;

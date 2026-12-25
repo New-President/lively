@@ -2818,7 +2818,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lively-cli"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "async-stream",
  "lively-ipc",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "lively-common"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "image-webp",
  "indexmap",
@@ -2850,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "lively-core"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "lively-desktop"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "lively-common",
  "lively-models",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "lively-gallery"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "chrono",
  "lively-common",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "lively-ipc"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "async-stream",
  "hyper-util",
@@ -2929,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "lively-ml"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "image",
  "rten",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "lively-models"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "indexmap",
  "serde",
@@ -2952,7 +2952,7 @@ dependencies = [
 
 [[package]]
 name = "lively-player-media"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "lively-common",
  "lively-models",
@@ -2967,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "lively-player-web"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2985,7 +2985,7 @@ dependencies = [
 
 [[package]]
 name = "lively-screensaver"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "lively-cli",
  "lively-common",
@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "lively-shell"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "image",
  "lively-common",
@@ -3008,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "lively-sysinfo"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "lively-ui"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "async-stream",
  "flate2",
@@ -3051,7 +3051,7 @@ dependencies = [
 
 [[package]]
 name = "lively-watchdog"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "tempfile",
  "windows",

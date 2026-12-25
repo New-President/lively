@@ -27,7 +27,7 @@
   #endif
 #endif
 #ifndef AppVersion
-  #define AppVersion "3.0.0"
+  #define AppVersion "3.0.1"
 #endif
 #ifdef Release
   #define MyAppName "Lively Wallpaper"
