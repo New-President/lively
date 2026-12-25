@@ -73,11 +73,24 @@ function Wait-GuestCondition {
 }
 
 function Start-GuestScreensaver {
-    Invoke-GuestCli @('screensaver', '--show', 'true', '--fadeIn', 'false')
-    Wait-GuestCondition 'the owned screensaver cover' {
-        [SandboxWin32]::WindowsOwnedBy([uint32]$coreProc.Id, 'LivelyRust.Screensaver.Cover') |
-            Where-Object { [SandboxWin32]::IsWindowVisible($_) } | Select-Object -First 1
-    } -Seconds 10
+    # Any input ends the screensaver, also a pointer that crosses the Sandbox window on the host.
+    # Only a start that such input disturbed is repeated.
+    foreach ($try in 1..3) {
+        $before = [SandboxWin32]::LastInputTime()
+        Invoke-GuestCli @('screensaver', '--show', 'true', '--fadeIn', 'false')
+        try {
+            $cover = Wait-GuestCondition 'the owned screensaver cover' {
+                [SandboxWin32]::WindowsOwnedBy([uint32]$coreProc.Id, 'LivelyRust.Screensaver.Cover') |
+                    Where-Object { [SandboxWin32]::IsWindowVisible($_) } | Select-Object -First 1
+            } -Seconds 10
+            Write-Host "Screensaver start $try`: cover shown, other input: $([SandboxWin32]::LastInputTime() -ne $before)"
+            return $cover
+        } catch {
+            $disturbed = [SandboxWin32]::LastInputTime() -ne $before
+            Write-Host "Screensaver start $try`: no cover, other input: $disturbed"
+            if (-not $disturbed -or $try -eq 3) { throw }
+        }
+    }
 }
 
 function Test-ScreensaverDismissal {
@@ -169,6 +182,14 @@ public static class SandboxWin32 {
             }
         }
         return false;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInput { public uint Size, Time; }
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput info);
+    public static uint LastInputTime() {
+        var info = new LastInput { Size = (uint)Marshal.SizeOf(typeof(LastInput)) };
+        return GetLastInputInfo(ref info) ? info.Time : 0;
     }
 
     public static void SendScreensaverInput(string action) {
