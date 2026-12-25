@@ -64,4 +64,8 @@ The rewrite is measured against upstream Lively Wallpaper 2.2.1.0. The state of 
 
 1. Do the tour in MANUAL_CHECKS.md and fix what it shows.
 2. Remove `src/`, the C# source. It stays on the `old-lively` branch.
-3. Run all scripts in `scripts/vm/` on the build that will be released, then release it.
+3. Run all scripts in `scripts/vm/`, all Sandbox scripts and the tests that are ignored by default
+   on the build that will be released, then release it.
+4. After the release: decode a video once when several monitors show it, Windows' power-saving
+   hint for the player, a safer mode after repeated crashes of a graphics driver, and a fade
+   between wallpapers that can be turned off.
