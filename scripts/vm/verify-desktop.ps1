@@ -669,6 +669,9 @@ try {
         $full = @($after | Where-Object Level -GT 250)
         if (-not $full.Count) { throw 'The screensaver did not appear behind the black layer' }
         $out = $full[0].T - $black[-1].T
+        # A busy VM reads a colour only twice a second. The fade then lasted anything from the readings
+        # inside it to the readings around it.
+        $outInside = @($points | Where-Object { $_.T -lt $full[0].T })[-1].T - $after[0].T
         $middle = @($points | Where-Object { $_.T -gt $fadeStart -and $_.T -lt $black[0].T })
         # The fade never loses more than 40 a second. The VM can stop for a moment while a colour is read,
         # so the time counts from the end of the reading before the last one.
@@ -676,8 +679,8 @@ try {
             $allowed = [Math]::Max(30, 45 * ($middle[$i].T - $middle[$i - 2].T))
             if ($middle[$i - 1].Level - $middle[$i].Level -gt $allowed) { throw "A jump from $($middle[$i - 1].Level) to $($middle[$i].Level) at $($middle[$i].T) s" }
         }
-        $text = "idle fade began $fadeStart s after the last input, black after $([Math]::Round($in, 2)) s in $($middle.Count) steps, the saver shown after a fade of $([Math]::Round($out, 2)) s"
-        if ($in -lt 9 -or $in -gt 11 -or $out -lt 0.25 -or $out -gt 0.9 -or -not $saver) { throw $text }
+        $text = "idle fade began $fadeStart s after the last input, black after $([Math]::Round($in, 2)) s in $($middle.Count) steps, the saver shown after a fade of $([Math]::Round([Math]::Max(0, $outInside), 2)) to $([Math]::Round($out, 2)) s"
+        if ($in -lt 9 -or $in -gt 11 -or $out -lt 0.25 -or $outInside -gt 0.9 -or -not $saver) { throw $text }
         $text
     }
 } catch {
