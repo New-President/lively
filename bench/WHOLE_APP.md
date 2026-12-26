@@ -33,8 +33,9 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 | Sizes | Setup program, installed files and everything written for the user, less the benchmark's own wallpapers. The wallpapers that the rewrite downloads when they are asked for are not in it; RESULTS.md names their size. |
 | Frames per second | Counted by the page and read from the screen, so that a slower picture cannot pass as a saving. |
 
-States: no wallpaper, web wallpaper playing and paused, video playing and paused, interface open over a
-playing web wallpaper. Both apps use the same WebView2, the same settings and the same wallpapers.
+States: no wallpaper, web wallpaper playing and paused, video playing and paused, picture wallpaper,
+interface open over a playing web wallpaper. Both apps use the same WebView2, the same settings and the
+same wallpapers.
 Each value of the rewrite is split into our code and the parts this project does not control (WebView2, mpv).
 A process with an unknown name counts as our code.
 

@@ -92,16 +92,17 @@ Measured against Lively Wallpaper 2.2.1.0 in fresh Windows Sandboxes on the same
 
 | What | Original | Rustly | Saved |
 |---|---:|---:|---:|
-| Start | 2.50 s | **0.04 s** | 98 % |
-| Open the library | 1.53 s | **0.07 s** | 96 % |
-| Memory while idle | 26.1 MiB | **0.6 MiB** | 98 % |
-| Memory with a playing video | 86.6 MiB | **9.3 MiB** | 89 % |
-| Processor with a playing video | 0.62 % | **0.22 %** | 65 % |
-| Processor with a paused web page | 1.09 % | **0.05 %** | 96 % |
+| Start | 2.16 s | **0.04 s** | 98 % |
+| Open the library | 1.52 s | **0.09 s** | 94 % |
+| Memory while idle | 26.5 MiB | **0.6 MiB** | 98 % |
+| Memory with a picture wallpaper | 64.7 MiB | **1.1 MiB** | 98 % |
+| Memory with a playing video | 86.1 MiB | **9.3 MiB** | 89 % |
+| Processor with a playing video | 0.60 % | **0.23 %** | 62 % |
+| Processor with a paused web page | 1.28 % | **0.05 %** | 96 % |
 | Installer | 208 MiB | **14 MiB** | 93 % |
 | Installed files | 396 MiB | **39 MiB** | 90 % |
 
-A **playing web wallpaper** gains little: 10 % less processor time and half the memory. Nearly all of that work
+A **playing web wallpaper** gains less: 22 % less processor time and half the memory. Nearly all of that work
 happens inside Microsoft's WebView2, which both apps use. All values, also the few that are worse, are in
 [bench/RESULTS.md](bench/RESULTS.md), and [bench/WHOLE_APP.md](bench/WHOLE_APP.md) explains how they are measured.
 

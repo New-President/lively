@@ -20,18 +20,19 @@ its check. Only Windows 7 was dropped.
 
 The goal was to be at least 90 % better than the original in every measured value ([RESULTS.md](../bench/RESULTS.md)).
 
-- **Reached:** processor, memory and wake-ups while idle; processor and wake-ups while paused; start, opening the interface,
-  commands; the size of the installer, the installed files and the app data.
-- **Nearly reached (89 %):** the memory of a playing video, importing a picture.
-- **Not reached:** a playing video (50 to 80 %) and switching to one (80 %); web wallpapers while they play, where WebView2
-  alone is above the limit; the numbers of threads, handles and processes.
-- **Not known:** with a playing web wallpaper the PC drew 38 W with the rewrite and 34 W with the original. Three runs per
-  app are too few to tell whether that is chance.
+- **Reached:** processor, memory and wake-ups while idle and with a picture wallpaper; processor and wake-ups while
+  paused; start, opening the interface, importing a picture, commands; the size of the installer, the installed files
+  and the app data.
+- **Nearly reached (89 %):** the memory of a playing video.
+- **Not reached:** a playing video (46 to 81 %) and switching to one (80 %); web wallpapers while they play (22 % less
+  processor time, 49 % less memory), where WebView2 alone is above the limit; the numbers of threads, handles and
+  processes.
+- **Power:** with a paused web wallpaper the PC drew 26 W with the rewrite versus 43 W with the original. While a web
+  wallpaper plays (42 W vs 43 W) or a video plays (45 W vs 45 W), the difference stays inside the run-to-run noise of
+  the whole PC.
 
 ## Ideas for later
 
-- Decode a video once when several screens show it
-- Tell Windows that the player may run on the processor's economical cores
 - Start more carefully after the graphics driver has crashed several times
 - A fade between wallpapers that can be turned off
 - A gallery of its own
