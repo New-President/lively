@@ -194,18 +194,30 @@ impl Player {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    /// The processes of the player. Now and then Windows lists one that is starting or ending
-    /// without its command line, so then it is asked again.
+    /// The processes of a player that shows a page, so its browser must be among them. Now and
+    /// then Windows leaves out a process, or the command line of one that is starting or ending,
+    /// so then it is asked again.
     fn descendants(&self) -> Vec<(u32, String)> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let processes = descendants(self.child.id());
-            let complete = processes.iter().all(|(_, line)| !line.is_empty());
-            if complete || Instant::now() > deadline {
+            let complete = processes.iter().all(|(_, line)| !line.is_empty())
+                && processes.iter().any(|(_, line)| is_browser(line));
+            if complete {
                 return processes;
             }
+            assert!(
+                Instant::now() < deadline,
+                "no complete list of processes: {processes:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// The browser itself, not one of the helper processes that it starts.
+fn is_browser(line: &str) -> bool {
+    line.contains("msedgewebview2.exe") && !line.contains("--type=")
 }
 
 /// Process tree below `root`, with command lines. Windows PowerShell is always present. A process
@@ -1375,10 +1387,7 @@ fn browser_disables_hardware_media_keys_with_extra_features() {
     let page = player.file("index.html", "<!doctype html><p>wallpaper</p>");
     player.create("a", &page, json!({}));
     let processes = player.descendants();
-    let browser = processes
-        .iter()
-        .find(|(_, line)| line.contains("msedgewebview2.exe") && !line.contains("--type="))
-        .unwrap_or_else(|| panic!("no WebView2 browser process in {processes:?}"));
+    let browser = processes.iter().find(|(_, line)| is_browser(line)).unwrap();
     let flags = browser
         .1
         .split_whitespace()
