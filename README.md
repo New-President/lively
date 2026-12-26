@@ -107,7 +107,7 @@ happens inside Microsoft's WebView2, which both apps use. All values, also the f
 
 ## Install
 
-**[Download the installer](https://github.com/New-President/Rustly/releases/latest/download/lively_installer.exe)**
+**[Download the installer](https://github.com/New-President/Rustly/releases/latest/download/rustly_installer.exe)**
 (14 MiB) and run it. It is not signed, so Windows may warn you: choose *More info*, then *Run anyway*.
 What is new is on the page of the [release](https://github.com/New-President/Rustly/releases/latest).
 
