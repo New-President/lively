@@ -32,6 +32,7 @@ Every run must have the same screen size, so leave the size of the Sandbox windo
 | Times | From starting the command until the result is seen on the screen, or in the library folder for an import. The time of a command that does nothing is taken off, because people click. Both apps get the same command through a second `Lively.exe`. Compiled code looks for the result again and again; a look at the screen takes about 30 ms, the others a few. The library is filled when both cards show their pictures. |
 | Sizes | Setup program, installed files and everything written for the user, less the benchmark's own wallpapers. The wallpapers that the rewrite downloads when they are asked for are not in it; RESULTS.md names their size. |
 | Frames per second | Counted by the page and read from the screen, so that a slower picture cannot pass as a saving. |
+| Picture visibility | The solid `#1D7393` (RGB 29, 115, 147) test picture is verified on the live desktop across 70 inner-screen sample points (avoiding icons and the taskbar) within ±12 per channel, requiring at least 60/70 matches before and after the measurement window; `whole_app.py` re-checks `picture.png` before accepting any run. |
 
 States: no wallpaper, web wallpaper playing and paused, video playing and paused, picture wallpaper,
 interface open over a playing web wallpaper. Both apps use the same WebView2, the same settings and the
