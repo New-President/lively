@@ -355,7 +355,7 @@ fn table() -> Vec<Spec> {
         (
             "VideoPlayer",
             vec![
-                ("Lively", json!(5)),
+                ("Rustly", json!(5)),
                 ("wmf", json!(0)),
                 ("libVlc", json!(2)),
                 ("vlc", json!(6)),
