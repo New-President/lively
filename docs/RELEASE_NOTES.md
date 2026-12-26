@@ -7,11 +7,13 @@ The installer is not signed, so Windows may warn you: choose *More info*, then *
 - An installed original from GitHub is replaced. Your wallpapers and settings stay.
 - The Microsoft Store version is a separate app. Close it and turn off its start with Windows before you use this one.
 
-**New in 3.1.0**
+**New in 3.1.1**
 
-- The app is now called Rustly and has a new logo. An installed Lively 3.0 becomes Rustly with its next update and keeps
-  its wallpapers and settings.
-- The Updates page shows what is new in this app. Before, it showed the list of changes of the original.
+- Duplicate native video wallpapers now decode once and share one swap chain across matching displays, lowering CPU, GPU and memory use on multi-monitor setups.
+- Background media and web players request Windows EcoQoS so Windows can schedule wallpaper playback on efficiency cores.
+- Local web wallpapers using a temporary profile disable unnecessary WebView2 background networking, sync and first-run work (cutting playing web wallpaper CPU by 22 % vs original).
+- Download progress now updates only the active tile instead of rebuilding the whole library, and hovering over offered wallpapers no longer triggers background prefetch requests.
+- Reliability fixes: temporary file-access errors no longer overwrite settings, update checks run off the core's main thread, cancelling a release-channel switch stops it end-to-end, moving the wallpaper folder migrates screensaver and disconnected-monitor layouts, closing the window checks active downloads first, and web wallpaper resume only restarts media that was playing before pause.
 
 **New compared to the original**
 
