@@ -1315,3 +1315,69 @@ fn nothing_is_dark_between_the_first_picture_and_the_video() {
         player.close();
     }
 }
+
+/// One player process with `--outputs 2` decodes once and shows the video on both windows,
+/// including when the two windows have different sizes.
+#[test]
+fn one_decoder_drives_two_duplicate_windows() {
+    dpi_aware();
+    let media = Media::new();
+    let path = media.video(60, Pattern::Ring);
+    let args: Vec<String> = [
+        "--player",
+        "native",
+        "--path",
+        path.to_str().unwrap(),
+        "--volume",
+        "0",
+        "--stretch",
+        "3",
+        "--outputs",
+        "2",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let binary = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
+    let mut process = PlayerProcess::start_with(binary, &args, None, &[]);
+    let first = process.window();
+    let second = process.window();
+    assert_ne!(first, second, "expected two distinct output windows");
+    place(first, -9999, 0, SIZE.0, SIZE.1);
+    place(second, -9999, SIZE.1 + 10, SIZE.0, SIZE.1);
+    assert!(process.loaded(), "{:?}", process.seen);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let a = capture(first).pixel(SIZE.0 / 2, SIZE.1 / 2);
+        let b = capture(second).pixel(SIZE.0 / 2, SIZE.1 / 2);
+        if a[0] > 24 && b[0] > 24 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "windows stayed dark: {a:?} {b:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Resize the second window to a different size and confirm both windows keep rendering.
+    let small = (320, 180);
+    place(second, -9999, SIZE.1 + 10, small.0, small.1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let a = capture(first).pixel(SIZE.0 / 2, SIZE.1 / 2);
+        let b = capture(second).pixel(small.0 / 2, small.1 / 2);
+        if a[0] > 24 && b[0] > 24 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "windows stayed dark after resize: {a:?} {b:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    process.send(&IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
+    assert_eq!(process.exit_code(Duration::from_secs(15)), Some(0));
+}

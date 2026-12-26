@@ -48,6 +48,8 @@ pub struct NativeArgs {
     pub subtitles_by_mpv: bool,
     /// Whether to use a bordered preview window.
     pub windowed: bool,
+    /// `--outputs`: how many duplicate windows share one decoder (default 1).
+    pub outputs: usize,
     /// `--property`: the wallpaper's `LivelyProperties.json` copy.
     pub property: Option<PathBuf>,
     /// `--verbose-log`: also report how playback went when the player closes.
@@ -204,6 +206,7 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
         colour_space: TargetColorspaceHintMode::target,
         subtitles_by_mpv: false,
         windowed: false,
+        outputs: 1,
         property: None,
         verbose_log: false,
     };
@@ -214,6 +217,17 @@ fn parse_native(mut options: Options) -> Result<NativeArgs, ArgError> {
             "volume" => result.volume = number(&name, options.value(&name, attached)?)?,
             "hardware-decoding" => result.hardware_decoding = options.flag(&name, attached)?,
             "windowed" => result.windowed = options.flag(&name, attached)?,
+            "outputs" => {
+                let raw = options.value(&name, attached)?;
+                let count = number(&name, raw.clone())?;
+                if count < 1 {
+                    return Err(ArgError::BadValue {
+                        option: format!("--{name}"),
+                        value: raw,
+                    });
+                }
+                result.outputs = count as usize;
+            }
             "colour-space" => {
                 let mode = number(&name, options.value(&name, attached)?)?;
                 result.colour_space = TargetColorspaceHintMode(mode);

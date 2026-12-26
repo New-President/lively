@@ -83,6 +83,7 @@ pub enum Launch {
     Mpv(MpvOptions, lively_models::WallpaperScaler),
 }
 
+#[derive(Debug)]
 pub enum Command {
     Launch {
         id: String,

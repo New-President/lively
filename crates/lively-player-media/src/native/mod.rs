@@ -50,7 +50,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use surface::Surface;
-use video::{Early, Look, Source, Video};
+use video::{Early, Look, Source, Target, Video};
 use view::View;
 
 /// mpv fills what the picture leaves free with black.
@@ -178,10 +178,11 @@ enum Content {
 
 struct Player<'a> {
     host: &'a HostWindow,
+    extras: &'a [HostWindow],
     options: &'a NativeArgs,
     path: &'a Path,
-    /// Not for a picture, which the window itself draws.
-    surface: Option<Surface>,
+    /// Empty for a picture, which the window itself draws; one per output window otherwise.
+    surfaces: Vec<Surface>,
     content: Content,
     look: Look,
     speed: f64,
@@ -192,8 +193,8 @@ struct Player<'a> {
     paused: bool,
     /// The first picture is there.
     shown: bool,
-    /// Has the picture of a video while no graphics card is there.
-    hidden: Option<Hidden>,
+    /// Has the picture of a video while no graphics card is there, one per output window.
+    hidden: Vec<Option<Hidden>>,
     /// When the next frame of an animation is due.
     due: Instant,
     /// How long a paused animation has to show its frame yet.
@@ -201,23 +202,34 @@ struct Player<'a> {
 }
 
 impl<'a> Player<'a> {
-    fn new(host: &'a HostWindow, options: &'a NativeArgs, early: Option<Early>) -> Result<Self> {
+    fn new(
+        host: &'a HostWindow,
+        extras: &'a [HostWindow],
+        options: &'a NativeArgs,
+        early: Option<Early>,
+    ) -> Result<Self> {
         let path = Path::new(&options.path);
+        let targets: Vec<Target> = std::iter::once(host)
+            .chain(extras.iter())
+            .map(|window| Target {
+                window: window.size(),
+                output: Output::Normal,
+            })
+            .collect();
         let look = Look {
             colour: Colour::default(),
             detail: Detail::default(),
-            output: Output::Normal,
             view: View::new(scaler_of(options.stretch)),
-            window: host.size(),
+            targets,
         };
-        let (content, surface) = match kind(options) {
-            WallpaperType::picture => (Content::Picture, None),
+        let (content, surfaces) = match kind(options) {
+            WallpaperType::picture => (Content::Picture, Vec::new()),
             WallpaperType::gif => {
                 let gif = Gif::open(path)?;
                 clock::hurry();
                 let mut surface = Surface::new(host.hwnd())?;
                 surface.draw_with(&device(false)?)?;
-                (Content::Animation(Box::new(gif)), Some(surface))
+                (Content::Animation(Box::new(gif)), vec![surface])
             }
             _ => {
                 let source = Source {
@@ -225,16 +237,21 @@ impl<'a> Player<'a> {
                     hardware: options.hardware_decoding,
                     subtitles_by_mpv: options.subtitles_by_mpv,
                 };
-                let video = Video::new(host.queue(), &source, look, early)?;
-                let surface = Surface::new(host.hwnd())?;
-                (Content::Video { video, sound: None }, Some(surface))
+                let video = Video::new(host.queue(), &source, look.clone(), early)?;
+                let mut surfaces = Vec::with_capacity(1 + extras.len());
+                for window in std::iter::once(host).chain(extras.iter()) {
+                    surfaces.push(Surface::new(window.hwnd())?);
+                }
+                (Content::Video { video, sound: None }, surfaces)
             }
         };
+        let hidden = (0..surfaces.len()).map(|_| None).collect();
         let mut player = Self {
             host,
+            extras,
             options,
             path,
-            surface,
+            surfaces,
             content,
             look,
             speed: 1.0,
@@ -243,7 +260,7 @@ impl<'a> Player<'a> {
             sound_delay: 0,
             paused: false,
             shown: false,
-            hidden: None,
+            hidden,
             due: Instant::now(),
             left: Duration::ZERO,
         };
@@ -254,6 +271,10 @@ impl<'a> Player<'a> {
             Content::Picture => player.place()?,
         }
         Ok(player)
+    }
+
+    fn all_hosts(&self) -> impl Iterator<Item = &HostWindow> {
+        std::iter::once(self.host).chain(self.extras.iter())
     }
 
     /// Start or end the sound of a video. It exists only while it can be heard.
@@ -287,7 +308,7 @@ impl<'a> Player<'a> {
     fn apply_look(&mut self) -> Result<()> {
         match &self.content {
             Content::Video { video, .. } => {
-                video.look(self.look);
+                video.look(self.look.clone());
                 Ok(())
             }
             Content::Animation(_) => self.draw_frame(false),
@@ -303,11 +324,11 @@ impl<'a> Player<'a> {
             Content::Video { .. } => return self.apply_look(),
             Content::Picture => return self.paint(),
         };
-        let window = self.look.window;
+        let window = self.look.targets[0].window;
         let Some(placed) = self.look.view.place(size, size, window) else {
             return Ok(());
         };
-        let surface = self.surface.as_mut().ok_or(E_POINTER)?;
+        let surface = self.surfaces.first_mut().ok_or(E_POINTER)?;
         surface.black((!placed.covers).then_some(window))?;
         surface.place(&placed, size)
     }
@@ -362,7 +383,7 @@ impl<'a> Player<'a> {
             return Ok(());
         };
         let changed = follows.then_some(gif.take_changed());
-        let surface = self.surface.as_mut().ok_or(E_POINTER)?;
+        let surface = self.surfaces.first_mut().ok_or(E_POINTER)?;
         if self.look.colour.is_default() {
             return surface.draw(gif.canvas(), changed);
         }
@@ -600,10 +621,21 @@ impl<'a> Player<'a> {
         match event {
             Event::Input(ipc::Input::Message(message)) => self.message(message),
             // A window that draws itself does so again.
-            Event::Resized if self.host.size() != self.look.window && self.surface.is_some() => {
-                self.look.window = self.host.size();
-                self.check_screen()?;
-                self.place()
+            Event::Resized if !self.surfaces.is_empty() => {
+                let sizes: Vec<_> = self.all_hosts().map(HostWindow::size).collect();
+                let mut resized = false;
+                for (target, size) in self.look.targets.iter_mut().zip(sizes) {
+                    if target.window != size {
+                        target.window = size;
+                        resized = true;
+                    }
+                }
+                if resized {
+                    self.check_screen()?;
+                    self.place()
+                } else {
+                    Ok(())
+                }
             }
             // One from before a pause or a seek does not count.
             Event::Tick if !self.paused => {
@@ -647,14 +679,20 @@ impl<'a> Player<'a> {
         let Content::Video { video, .. } = &self.content else {
             return Ok(());
         };
-        if let Some(picture) = video.still() {
-            let surface = self.surface.as_mut().ok_or(E_POINTER)?;
-            let hidden = Hidden::new(&picture)?;
-            if follows {
-                hidden.wait();
+        if let Some(pictures) = video.still() {
+            for (index, picture) in pictures.into_iter().enumerate() {
+                let (Some(picture), Some(surface)) = (picture, self.surfaces.get_mut(index)) else {
+                    continue;
+                };
+                let hidden = Hidden::new(&picture)?;
+                if follows {
+                    hidden.wait();
+                }
+                surface.show_window(&hidden)?;
+                if let Some(slot) = self.hidden.get_mut(index) {
+                    *slot = Some(hidden);
+                }
             }
-            surface.show_window(&hidden)?;
-            self.hidden = Some(hidden);
         }
         Ok(())
     }
@@ -664,18 +702,20 @@ impl<'a> Player<'a> {
         let Content::Video { video, .. } = &self.content else {
             return Ok(());
         };
-        let chain = video.shown().and_then(|shown| shown.chain);
-        match (&mut self.surface, chain) {
-            (Some(surface), Some(chain)) => {
-                surface.show(&chain)?;
-                if let Some(hidden) = self.hidden.take() {
-                    surface.wait();
-                    drop(hidden);
-                }
-                Ok(())
+        let Some(chains) = video.shown().map(|shown| shown.chains) else {
+            return Ok(());
+        };
+        for (index, chain) in chains.into_iter().enumerate() {
+            let (Some(chain), Some(surface)) = (chain, self.surfaces.get_mut(index)) else {
+                continue;
+            };
+            surface.show(&chain)?;
+            if let Some(hidden) = self.hidden.get_mut(index).and_then(Option::take) {
+                surface.wait();
+                drop(hidden);
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 
     /// A video with a high dynamic range looks different on a screen that has one.
@@ -687,8 +727,14 @@ impl<'a> Player<'a> {
             .shown()
             .is_some_and(|shown| shown.timeline.kind().hdr.is_some())
         {
-            self.look.output = screen(self.host.hwnd(), self.options.colour_space);
-            video.look(self.look);
+            let outputs: Vec<_> = self
+                .all_hosts()
+                .map(|window| screen(window.hwnd(), self.options.colour_space))
+                .collect();
+            for (target, output) in self.look.targets.iter_mut().zip(outputs) {
+                target.output = output;
+            }
+            video.look(self.look.clone());
         }
         Ok(())
     }
@@ -723,15 +769,28 @@ pub fn run(options: NativeArgs) -> ! {
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .and_then(|()| {
-            let create = if kind(&options) == WallpaperType::picture {
+            let is_picture = kind(&options) == WallpaperType::picture;
+            let create = if is_picture {
                 HostWindow::painted
             } else {
                 HostWindow::composed
             };
-            create("MediaPlayer", window::screen_size(), options.windowed)
+            let host = create("MediaPlayer", window::screen_size(), options.windowed)?;
+            let mut extras = Vec::new();
+            if !is_picture && kind(&options) != WallpaperType::gif && options.outputs > 1 {
+                for _ in 1..options.outputs {
+                    extras.push(HostWindow::composed_extra(
+                        "MediaPlayer",
+                        window::screen_size(),
+                        options.windowed,
+                        host.queue(),
+                    )?);
+                }
+            }
+            Ok((host, extras))
         });
-    let host = match started {
-        Ok(host) => host,
+    let (host, extras) = match started {
+        Ok(windows) => windows,
         Err(error) => {
             console(
                 ConsoleMessageType::error,
@@ -742,12 +801,16 @@ pub fn run(options: NativeArgs) -> ! {
     };
     host.show();
     ipc::send_to_parent(&ipc::hwnd(host.hwnd().0 as isize));
+    for extra in &extras {
+        extra.show();
+        ipc::send_to_parent(&ipc::hwnd(extra.hwnd().0 as isize));
+    }
     host.queue().read_stdin();
 
     let path = Path::new(&options.path);
     let mut code = 0;
     let mut announced = false;
-    let mut player = Player::new(&host, &options, early)
+    let mut player = Player::new(&host, &extras, &options, early)
         .inspect_err(|error| report_load_error(path, &error.to_string()))
         .ok();
     if let Some(player) = &player
@@ -809,9 +872,12 @@ pub fn run(options: NativeArgs) -> ! {
         }
     }
     // Before the window and the video are taken apart, which can wait for the driver as well.
-    // SAFETY: the window of this thread.
+    // SAFETY: the windows of this thread.
     unsafe {
         let _ = ShowWindow(host.hwnd(), SW_HIDE);
+        for extra in &extras {
+            let _ = ShowWindow(extra.hwnd(), SW_HIDE);
+        }
     }
     lively_common::platform::orphan::finish();
     leave(code)

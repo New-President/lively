@@ -331,4 +331,73 @@ mod tests {
         surface.wait();
         assert_eq!(references(&device), alone);
     }
+
+    #[test]
+    fn one_swap_chain_shows_on_two_windows() {
+        use windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+            DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory2,
+        };
+
+        let size = (160, 120);
+        let first = HostWindow::composed("first", size, false).unwrap();
+        let second = HostWindow::composed("second", size, false).unwrap();
+        first.show();
+        second.show();
+
+        let device = crate::native::device(false).unwrap();
+        // SAFETY: local D3D11/DXGI objects created and used on this thread for the test.
+        let chain = unsafe {
+            let context = device.GetImmediateContext().unwrap();
+            let adapter = device.cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap();
+            let factory: IDXGIFactory2 = adapter.GetParent().unwrap();
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.0 as u32,
+                Height: size.1 as u32,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                ..Default::default()
+            };
+            let chain = factory
+                .CreateSwapChainForComposition(&device, &desc, None)
+                .unwrap();
+            let back: ID3D11Texture2D = chain.GetBuffer(0).unwrap();
+            let mut rtv: Option<ID3D11RenderTargetView> = None;
+            device
+                .CreateRenderTargetView(&back, None, Some(&mut rtv))
+                .unwrap();
+            let rtv = rtv.unwrap();
+            // RGBA = (0x32, 0x64, 0xC8, 0xFF) -> COLORREF 0x00C86432
+            context.ClearRenderTargetView(&rtv, &[50.0 / 255.0, 100.0 / 255.0, 200.0 / 255.0, 1.0]);
+            chain.Present(0, DXGI_PRESENT(0)).ok().unwrap();
+            chain
+        };
+
+        let mut surface_a = Surface::new(first.hwnd()).unwrap();
+        let mut surface_b = Surface::new(second.hwnd()).unwrap();
+        surface_a.show(&chain).unwrap();
+        surface_b.show(&chain).unwrap();
+        surface_a.wait();
+        surface_b.wait();
+
+        let expected = [0x00C8_6432, 0x00C8_6432];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (points(first.hwnd(), size) != expected || points(second.hwnd(), size) != expected)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(points(first.hwnd(), size), expected);
+        assert_eq!(points(second.hwnd(), size), expected);
+    }
 }

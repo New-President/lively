@@ -172,6 +172,18 @@ impl HostWindow {
         Self::player(title, size, windowed, WS_EX_NOREDIRECTIONBITMAP)
     }
 
+    /// An additional DirectComposition window whose events wake `queue`.
+    pub fn composed_extra(
+        title: &str,
+        size: (i32, i32),
+        windowed: bool,
+        queue: Queue,
+    ) -> windows::core::Result<Self> {
+        let host = Self::composed(title, size, windowed)?;
+        *host.state.queue.borrow_mut() = Some(queue);
+        Ok(host)
+    }
+
     /// Like `new`, with a frame if it is `windowed`.
     pub fn painted(title: &str, size: (i32, i32), windowed: bool) -> windows::core::Result<Self> {
         Self::player(title, size, windowed, WINDOW_EX_STYLE(0))

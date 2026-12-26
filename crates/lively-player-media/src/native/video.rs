@@ -70,14 +70,20 @@ pub struct Source<'a> {
     pub subtitles_by_mpv: bool,
 }
 
-/// What the pictures look like, and where they are in a window of this size.
+/// One output window's size and HDR target.
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Target {
+    pub window: (i32, i32),
+    pub output: Output,
+}
+
+/// What the pictures look like, and where they are in each output window.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub colour: Colour,
     pub detail: Detail,
-    pub output: Output,
     pub view: View,
-    pub window: (i32, i32),
+    pub targets: Vec<Target>,
 }
 
 enum Command {
@@ -97,8 +103,8 @@ enum Command {
 #[derive(Clone)]
 pub struct Shown {
     pub timeline: Arc<Timeline>,
-    /// Missing while the video rests.
-    pub chain: Option<IDXGISwapChain1>,
+    /// One entry per output window; `None` while the video rests.
+    pub chains: Vec<Option<IDXGISwapChain1>>,
 }
 // SAFETY: a swap chain can be shown from any thread; its device is protected.
 unsafe impl Send for Shown {}
@@ -191,8 +197,8 @@ impl Video {
         self.shown.lock().unwrap().clone()
     }
 
-    /// The picture to show without the graphics card.
-    pub fn still(&self) -> Option<Bitmap> {
+    /// The picture to show without the graphics card, one per output window.
+    pub fn still(&self) -> Option<Vec<Option<Bitmap>>> {
         self.still.lock().unwrap().take()
     }
 
@@ -251,13 +257,14 @@ struct Card {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     filter: Option<Filter>,
-    chain: Option<Chain>,
+    /// One swap chain per unique `(size, output)` across all duplicate windows.
+    chains: Vec<Chain>,
     /// How many pictures it has shown.
     shown: u32,
 }
 
 type Reader = Box<dyn Pictures>;
-type Still = Arc<Mutex<Option<Bitmap>>>;
+type Still = Arc<Mutex<Option<Vec<Option<Bitmap>>>>>;
 
 struct Player {
     queue: Queue,
@@ -336,21 +343,33 @@ impl Player {
     /// Returns where to go on then.
     fn preview(&mut self, timeline: &Arc<Timeline>, mut target: i64) -> Result<Next> {
         // What goes wrong here goes wrong with the card as well, or does not matter.
-        let mut still = None;
+        let mut stills = Vec::new();
         if let Ok(picture) = self.decode(timeline)
             && let Pixels::Memory { stride, rows } = picture.pixels
         {
             self.first = Some((stride, rows));
-            let window = (self.look.window.0.max(1), self.look.window.1.max(1));
             let stream = timeline.kind();
-            let placed = self.look.view.place(stream.size, stream.shape(), window);
-            still = placed.and_then(|at| self.calculate(stream, &at, window));
+            let mut rendered: Vec<((i32, i32), Option<Bitmap>)> = Vec::new();
+            for target in &self.look.targets {
+                let window = (target.window.0.max(1), target.window.1.max(1));
+                let bitmap = if let Some((_, existing)) =
+                    rendered.iter().find(|(size, _)| *size == window)
+                {
+                    existing.clone()
+                } else {
+                    let placed = self.look.view.place(stream.size, stream.shape(), window);
+                    let computed = placed.and_then(|at| self.calculate(stream, &at, window));
+                    rendered.push((window, computed.clone()));
+                    computed
+                };
+                stills.push(bitmap);
+            }
         }
         if self.take_card(timeline)? {
             return Ok(Next::Seek(target));
         }
-        if let Some(picture) = still {
-            *self.still.lock().unwrap() = Some(picture);
+        if stills.iter().any(Option::is_some) {
+            *self.still.lock().unwrap() = Some(stills);
             self.queue.push(Event::Video(VideoEvent::First));
         }
         while !self.take_card(timeline)? {
@@ -463,11 +482,11 @@ impl Player {
                 Err(TryRecvError::Disconnected) => return Ok(Next::Close),
             };
             let place = |clock: &SharedClock| timeline.local(clock.get().now());
-            if let Command::Look(look) = command {
-                if look == self.look {
+            if let Command::Look(ref look) = command {
+                if *look == self.look {
                     continue;
                 }
-                self.look = look;
+                self.look = look.clone();
                 if self.shown.lock().unwrap().is_none() {
                     continue;
                 }
@@ -512,7 +531,7 @@ impl Player {
                     self.tell(timeline)?;
                 }
                 Command::Screenshot(reply) => {
-                    let look = self.look;
+                    let look = self.look.clone();
                     let _ = reply.send(self.card()?.bitmap(kind, &look));
                 }
             }
@@ -602,11 +621,16 @@ impl Player {
     fn rest(&mut self, timeline: &Timeline) -> Result<()> {
         self.reader = None;
         // A copy would lose the brightness only a screen in HDR mode shows.
-        if self.look.output == Output::Normal {
-            let picture = self.card()?.still()?;
-            *self.still.lock().unwrap() = Some(picture);
+        if self
+            .look
+            .targets
+            .iter()
+            .all(|target| target.output == Output::Normal)
+        {
+            let pictures = self.card.as_ref().ok_or(E_POINTER)?.still(&self.look)?;
+            *self.still.lock().unwrap() = Some(pictures);
             if let Some(shown) = self.shown.lock().unwrap().as_mut() {
-                shown.chain = None;
+                shown.chains = vec![None; self.look.targets.len()];
             }
             self.card = None;
             timeline.device(None)?;
@@ -627,22 +651,45 @@ impl Player {
         self.tell(timeline)
     }
 
-    /// Tell the window's thread of a new swap chain.
+    /// Tell the window's thread of any new or reassigned swap chain.
     fn tell(&mut self, timeline: &Arc<Timeline>) -> Result<()> {
-        let card = self.card()?;
-        let chain = card.chain.as_mut().ok_or(E_POINTER)?;
-        if !std::mem::replace(&mut chain.known, true) {
-            // The window would be black until the picture is drawn.
-            let drawn = Handle::event()?;
-            drawn.set_by(&card.device)?;
-            wait(&[&drawn], Some(DRAWN));
-            let chain = Some(chain.chain.clone());
-            let timeline = timeline.clone();
-            let old = self
+        let targets = self.look.targets.clone();
+        let card = self.card.as_mut().ok_or(E_POINTER)?;
+        let mut any_new = false;
+        for chain in &mut card.chains {
+            if !std::mem::replace(&mut chain.known, true) {
+                any_new = true;
+            }
+        }
+        let mapped: Vec<Option<IDXGISwapChain1>> = targets
+            .iter()
+            .map(|target| {
+                let size = (target.window.0.max(1), target.window.1.max(1));
+                card.chains
+                    .iter()
+                    .find(|chain| chain.size == size && chain.output == target.output)
+                    .map(|chain| chain.chain.clone())
+            })
+            .collect();
+        let changed = any_new
+            || self
                 .shown
                 .lock()
                 .unwrap()
-                .replace(Shown { timeline, chain });
+                .as_ref()
+                .is_none_or(|shown| shown.chains != mapped);
+        if changed {
+            if any_new {
+                // The window would be black until the picture is drawn.
+                let drawn = Handle::event()?;
+                drawn.set_by(&card.device)?;
+                wait(&[&drawn], Some(DRAWN));
+            }
+            let timeline = timeline.clone();
+            let old = self.shown.lock().unwrap().replace(Shown {
+                timeline,
+                chains: mapped,
+            });
             if old.is_some() {
                 self.queue.push(Event::Video(VideoEvent::Changed));
             }
@@ -658,7 +705,7 @@ impl Card {
             context: unsafe { device.GetImmediateContext()? },
             device,
             filter: None,
-            chain: None,
+            chains: Vec::new(),
             shown: 0,
         })
     }
@@ -674,13 +721,27 @@ impl Card {
         self.filter()?.bitmap(stream, &look.colour, &look.detail)
     }
 
-    /// What the window shows.
-    fn still(&self) -> Result<Bitmap> {
-        let chain = self.chain.as_ref().ok_or(E_POINTER)?;
-        // SAFETY: the last buffer is the one that is on the screen, and is only read.
-        let front: ID3D11Texture2D = unsafe { chain.chain.GetBuffer(1)? };
-        let shape = describe(chain.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0));
-        read(&self.context, &front, shape)
+    /// What each window shows.
+    fn still(&self, look: &Look) -> Result<Vec<Option<Bitmap>>> {
+        let mut by_chain: Vec<((i32, i32), Output, Bitmap)> = Vec::new();
+        for chain in &self.chains {
+            // SAFETY: the last buffer is the one that is on the screen, and is only read.
+            let front: ID3D11Texture2D = unsafe { chain.chain.GetBuffer(1)? };
+            let shape = describe(chain.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0));
+            let bitmap = read(&self.context, &front, shape)?;
+            by_chain.push((chain.size, chain.output, bitmap));
+        }
+        Ok(look
+            .targets
+            .iter()
+            .map(|target| {
+                let size = (target.window.0.max(1), target.window.1.max(1));
+                by_chain
+                    .iter()
+                    .find(|(s, o, _)| *s == size && *o == target.output)
+                    .map(|(_, _, bitmap)| bitmap.clone())
+            })
+            .collect())
     }
 
     fn holds(&self) -> bool {
@@ -710,38 +771,51 @@ impl Card {
         Ok(())
     }
 
-    /// Draw the held picture.
+    /// Draw the held picture into one swap chain per unique `(size, output)`.
     fn refresh(&mut self, stream: &Stream, look: &Look) -> Result<()> {
-        let window = (look.window.0.max(1), look.window.1.max(1));
-        let placed = look.view.place(stream.size, stream.shape(), window);
-        let target = self.target(window, look.output)?;
-        let filter = self.filter()?;
-        let placed = placed.unwrap_or(Placed::WHOLE);
-        filter.place((placed, stream.size, window), stream.format)?;
-        filter.draw(&target, stream, &look.colour, &look.detail, look.output)?;
-        self.present()
-    }
-
-    /// The texture for the next picture.
-    fn target(&mut self, size: (i32, i32), output: Output) -> Result<ID3D11Texture2D> {
-        let fits = |chain: &Chain| (chain.size, chain.output) == (size, output);
-        if !self.chain.as_ref().is_some_and(fits) {
-            self.chain = Some(Chain {
-                chain: swap_chain(&self.device, size, output)?,
-                output,
-                size,
-                known: false,
-            });
+        let mut needed: Vec<((i32, i32), Output)> = Vec::new();
+        for target in &look.targets {
+            let key = (
+                (target.window.0.max(1), target.window.1.max(1)),
+                target.output,
+            );
+            if !needed.contains(&key) {
+                needed.push(key);
+            }
         }
-        let chain = &self.chain.as_ref().ok_or(E_POINTER)?.chain;
-        // SAFETY: a live swap chain.
-        unsafe { chain.GetBuffer(0) }
-    }
-
-    fn present(&self) -> Result<()> {
-        let chain = &self.chain.as_ref().ok_or(E_POINTER)?.chain;
-        // SAFETY: a live swap chain.
-        unsafe { chain.Present(0, DXGI_PRESENT(0)).ok() }
+        self.chains
+            .retain(|chain| needed.contains(&(chain.size, chain.output)));
+        for (size, output) in needed {
+            if !self
+                .chains
+                .iter()
+                .any(|chain| chain.size == size && chain.output == output)
+            {
+                self.chains.push(Chain {
+                    chain: swap_chain(&self.device, size, output)?,
+                    output,
+                    size,
+                    known: false,
+                });
+            }
+        }
+        if self.filter.is_none() {
+            self.filter = Some(Filter::new(&self.device)?);
+        }
+        let filter = self.filter.as_mut().ok_or(E_POINTER)?;
+        for chain in &self.chains {
+            let placed = look
+                .view
+                .place(stream.size, stream.shape(), chain.size)
+                .unwrap_or(Placed::WHOLE);
+            // SAFETY: a live swap chain.
+            let target: ID3D11Texture2D = unsafe { chain.chain.GetBuffer(0)? };
+            filter.place((placed, stream.size, chain.size), stream.format)?;
+            filter.draw(&target, stream, &look.colour, &look.detail, chain.output)?;
+            // SAFETY: a live swap chain.
+            unsafe { chain.chain.Present(0, DXGI_PRESENT(0)).ok()? };
+        }
+        Ok(())
     }
 }
 

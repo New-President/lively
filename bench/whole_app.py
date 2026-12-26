@@ -77,7 +77,9 @@ def better_percent(original, rewrite):
 SANDBOX_ORDER = ("upstream", "rewrite", "rewrite", "upstream", "upstream", "rewrite")
 SMOKE_ORDER = ("upstream", "rewrite")
 SANDBOX_STATES = {"idle": "Idle", "web": "Web wallpaper playing", "paused": "Web wallpaper paused",
-                  "video": "Video playing", "pausedVideo": "Video paused", "interface": "Interface open"}
+                  "video": "Video playing", "pausedVideo": "Video paused", "picture": "Picture wallpaper",
+                  "interface": "Interface open"}
+SANDBOX_OPTIONAL_STATES = {"picture"}
 SANDBOX_METRICS = {
     "cyclePercent": "CPU from processor cycles (%)", "cpuPercent": "CPU from process times, steps of 15.6 ms (%)",
     "privateMiB": "Private working set (MiB)", "commitMiB": "Commit (MiB)",
@@ -165,7 +167,10 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
             and proof["video"][0] != proof["video"][1], "video frames did not change")
     require(all(proof[f"import{i}"] for i in range(1, env["repeats"] + 1)), "missing imported packages")
     screenshots = {}
-    for name in ("web", "paused-a", "paused-b", "video-a", "video-b", "library"):
+    screenshot_names = ["web", "paused-a", "paused-b", "video-a", "video-b", "library"]
+    if "picture" in report["states"]:
+        screenshot_names.append("picture")
+    for name in screenshot_names:
         path = directory / f"{name}.png"
         with path.open("rb") as image:
             header = image.read(24)
@@ -174,7 +179,9 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
         screenshots[name] = fingerprint(path)
     require(screenshots["video-a"] != screenshots["video-b"], "duplicate video screenshots")
 
-    require(set(report["states"]) == set(SANDBOX_STATES), "missing benchmark states")
+    required_states = set(SANDBOX_STATES) - SANDBOX_OPTIONAL_STATES
+    actual_states = set(report["states"])
+    require(required_states <= actual_states <= set(SANDBOX_STATES), "missing benchmark states")
     for key, state in report["states"].items():
         require(number(state["elapsed"], f"{key} elapsed") >= env["seconds"] * 0.9, f"{key}: short window")
         require(state["samples"] >= 2 and state["jobStartProcesses"] >= 1, f"{key}: missing process samples")
@@ -187,7 +194,7 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
         # The players of the rewrite end by themselves when the core is gone. Upstream needs a watchdog.
         watched = any("watchdog" in name for name in names)
         if report["app"] == "upstream":
-            require(watched or key == "idle", f"{key}: missing watchdog during playback")
+            require(watched or key in ("idle", "picture"), f"{key}: missing watchdog during playback")
         else:
             require(not watched, f"{key}: a watchdog runs for a player of our own")
         if key in ("web", "interface", "paused"):
@@ -315,6 +322,8 @@ def sandbox_compare(runs, smoke=False):
     table += ["| Metric | Original median (range) | Rewrite median (range) | % better | Rewrite process split, median |",
              "|---|---:|---:|---:|---|"]
     for key, label in SANDBOX_STATES.items():
+        if not all(key in run["states"] for run, _ in original + rewrite):
+            continue
         for metric, description in SANDBOX_METRICS.items():
             old = [sandbox_value(run["states"][key], metric) for run, _ in original]
             new = [sandbox_value(run["states"][key], metric) for run, _ in rewrite]
@@ -460,11 +469,13 @@ def results_page(sizes, offers, runs=None):
         for state in states:
             old = new = None
             parts = (None, None)
-            if runs:
+            if runs and all(state in run["states"] for run, _ in original + rewrite):
                 old = [report_metric(run, state, fields)[0] for run, _ in original]
                 new, *parts = zip(*(report_metric(run, state, fields) for run, _ in rewrite))
                 old, new = list(old), list(new)
                 parts = [None if None in part else part for part in parts]
+            elif runs and state in SANDBOX_OPTIONAL_STATES:
+                continue
             lines.append(report_row(f"{heading}: {SANDBOX_STATES[state].lower()}", old, new, decimals, parts))
     for key, label in REPORT_TIMES.items():
         old, new = ([sandbox_time(run, key) for run, _ in group] if runs else None for group in (original, rewrite))

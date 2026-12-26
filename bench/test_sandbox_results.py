@@ -66,7 +66,7 @@ class SandboxResultsTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.directory = pathlib.Path(temp.name)
-        for index, name in enumerate(("web", "paused-a", "paused-b", "video-a", "video-b", "library")):
+        for index, name in enumerate(("web", "paused-a", "paused-b", "video-a", "video-b", "library", "picture")):
             write_solid_png(self.directory / f"{name}.png", 160, 90, (index, 64, 128))
 
     def test_valid_run_and_frame_rate(self):
@@ -234,6 +234,19 @@ class SandboxResultsTests(unittest.TestCase):
         for original, rewrite in ((0, 1), (None, 1), (10, None), (-1, 1), (10, -1), ("a", 1)):
             with self.subTest(original=original, rewrite=rewrite):
                 self.assertIsNone(better_percent(original, rewrite))
+
+    def test_picture_state_is_optional_and_validated_when_present(self):
+        runs = [(sample_run(i), self.directory) for i in range(1, 7)]
+        table_with = sandbox_compare(runs)
+        self.assertIn("Picture wallpaper · CPU from processor cycles (%)", table_with)
+
+        legacy_runs = [(copy.deepcopy(r), d) for r, d in runs]
+        for run, _ in legacy_runs:
+            del run["states"]["picture"]
+        table_without = sandbox_compare(legacy_runs)
+        self.assertNotIn("Picture wallpaper", table_without)
+        report_without = results_page((legacy_runs[0][0], legacy_runs[1][0]), (10, 1024), legacy_runs)
+        self.assertNotIn("picture wallpaper", report_without)
 
 
 if __name__ == "__main__":

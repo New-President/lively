@@ -601,6 +601,11 @@ public static class BenchScreen {
         $report.times.import += [BenchScreen]::WaitImport($clock, 30, "$library\SaveData\wptmp", $source) - $start
         $imported = Wait-Value 'valid import' { Import-Visible $source }
         $report.proof["import$r"] = $imported
+        if ($r -eq 1) {
+            Write-Host 'Measuring picture wallpaper'
+            $report.states.picture = Measure-BenchState 'picture'
+            Screen-Shot 'picture.png'
+        }
         Invoke-Cli 'closewp --monitor -1'
         Stop-Core
     }

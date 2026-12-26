@@ -37,6 +37,14 @@ pub struct Running {
     pub input: std::cell::Cell<InputTarget>,
     /// What a web view was created with; `None` for any other player.
     pub(crate) created: Option<CreatedView>,
+    /// Shared native player actor id when multiple duplicate displays share one decoder.
+    pub(crate) shared_actor: Option<String>,
+}
+
+impl Running {
+    pub(crate) fn actor_id<'a>(&'a self, own_id: &'a str) -> &'a str {
+        self.shared_actor.as_deref().unwrap_or(own_id)
+    }
 }
 
 /// The size a web view was created at and whether moving it can change the page's scale.
@@ -339,6 +347,12 @@ impl Wallpapers {
         if settings.wallpaper_arrangement != WallpaperArrangement::per {
             self.close_all()?;
         }
+        let share_native = settings.wallpaper_arrangement == WallpaperArrangement::duplicate
+            && backend == Backend::Native
+            && targets.len() > 1
+            && !matches!(info.kind, WallpaperType::picture | WallpaperType::gif);
+        let target_count = targets.len();
+        let mut shared_leader: Option<String> = None;
         for display in targets {
             let old: Vec<_> = self
                 .running
@@ -458,8 +472,10 @@ impl Wallpapers {
                 self.send(json!({"id":id,"create":options}))?;
             } else if backend == Backend::PictureApi {
                 crate::native_factory::set_picture(&display, &model, settings)?;
+            } else if share_native && shared_leader.is_some() {
+                // Reuses the shared native video process already launched for the first display.
             } else {
-                let launch = crate::native_factory::launch(
+                let mut launch = crate::native_factory::launch(
                     backend,
                     &model,
                     settings,
@@ -468,6 +484,23 @@ impl Wallpapers {
                     bounds,
                     no_desktop,
                 )?;
+                if share_native
+                    && let crate::native_players::Launch::Process(ref mut process) = launch
+                    && process
+                        .native
+                        .as_ref()
+                        .is_some_and(|policy| policy.skipped.is_empty())
+                {
+                    process
+                        .args
+                        .retain(|arg| arg != lively_player_media::launch::SUBTITLES_BY_MPV);
+                    if let Some(policy) = process.native.as_mut() {
+                        policy.fallback = None;
+                    }
+                    process.args.push("--outputs".into());
+                    process.args.push(target_count.to_string());
+                    shared_leader = Some(id.clone());
+                }
                 self.native_sender
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("native manager stopped"))?
@@ -509,14 +542,25 @@ impl Wallpapers {
                         size: (bounds.width, bounds.height),
                         fixed_scale: options.wallpaper_scale.is_some() || self.displays.len() <= 1,
                     }),
+                    shared_actor: shared_leader.clone(),
                 },
             );
         }
         self.together.on = settings.wallpaper_arrangement == WallpaperArrangement::duplicate;
         self.together
             .update(Instant::now(), self.running.values().any(|r| !r.paused));
-        self.sync_pending = self.together.on && self.running.len() > 1;
+        self.sync_pending = self.together.on && self.running.len() > 1 && shared_leader.is_none();
         Ok(())
+    }
+    fn group_ids(&self, actor_id: &str) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .running
+            .iter()
+            .filter(|(k, r)| r.actor_id(k) == actor_id)
+            .map(|(k, r)| (r.id, k.clone()))
+            .collect();
+        ids.sort_by_key(|(wid, _)| *wid);
+        ids.into_iter().map(|(_, k)| k).collect()
     }
     /// Tell one wallpaper to close. It leaves the running list at once; its window stays
     /// attached until the player confirms that it is gone.
@@ -524,19 +568,36 @@ impl Wallpapers {
         let Some(running) = self.running.get(id) else {
             return Ok(());
         };
+        let actor = running.actor_id(id).to_owned();
+        let surface = running.id;
+        let has_siblings = self
+            .running
+            .iter()
+            .any(|(k, r)| k != id && r.actor_id(k) == actor);
+        if has_siblings {
+            self.layer.detach(surface);
+            self.running.remove(id);
+            return Ok(());
+        }
         let entry = Closing {
-            surface: running.id,
+            surface,
             backend: running.backend,
             device_id: running.display.device_id.clone(),
             folder: running.model.lively_info_folder_path.clone(),
             category: running.category().0,
             failed: false,
         };
-        self.dispatch(id, json!({"Type":5}))?;
+        dispatch(
+            &self.sender,
+            self.native_sender.as_ref(),
+            entry.backend,
+            &actor,
+            json!({"Type":5}),
+        )?;
         if entry.backend == Backend::PictureApi {
             self.layer.detach(entry.surface);
         } else {
-            self.closing.insert(id.into(), entry);
+            self.closing.insert(actor, entry);
         }
         self.running.remove(id);
         Ok(())
@@ -600,9 +661,14 @@ impl Wallpapers {
             self.requested.insert(id);
         }
         for id in ids {
+            let actor = self
+                .running
+                .get(&id)
+                .map(|r| r.actor_id(&id).to_owned())
+                .unwrap_or_else(|| id.clone());
             self.close(&id)?;
-            if self.closing.contains_key(&id) {
-                self.requested.insert(id);
+            if self.closing.contains_key(&actor) {
+                self.requested.insert(actor);
             }
         }
         Ok(())
@@ -621,6 +687,7 @@ impl Wallpapers {
     /// Seek in percent. Web and libVLC wallpapers can only start over.
     pub fn seek(&mut self, ids: &[String], position: f32, relative: bool) -> anyhow::Result<()> {
         let played = self.together.played(Instant::now());
+        let mut sent_actors = BTreeSet::new();
         for id in ids {
             // A place in the file is the same one for every copy from now on.
             if !relative
@@ -632,20 +699,24 @@ impl Wallpapers {
             let Some(running) = self.running.get(id) else {
                 continue;
             };
+            let actor = running.actor_id(id).to_owned();
+            if !sent_actors.insert(actor.clone()) {
+                continue;
+            }
             match running.backend {
                 Backend::Mpv | Backend::Native if running.category() != WallpaperType::picture => {
                     self.native_sender
                         .as_ref()
                         .ok_or_else(|| anyhow::anyhow!("native manager stopped"))?
                         .send(crate::native_players::Command::Seek {
-                            id: id.clone(),
+                            id: actor,
                             position,
                             relative,
                         })
                         .map_err(|_| anyhow::anyhow!("native manager stopped"))?;
                 }
                 Backend::Web | Backend::LibVlc if position == 0.0 && !relative => {
-                    self.dispatch(id, json!({"Type":4}))?;
+                    self.dispatch(&actor, json!({"Type":4}))?;
                 }
                 _ => {}
             }
@@ -686,8 +757,16 @@ impl Wallpapers {
                 .is_none_or(|r| r.backend != Backend::PictureApi),
             "the system picture wallpaper has no window to capture"
         );
-        self.dispatch(
-            id,
+        let running = self
+            .running
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("wallpaper not found"))?;
+        let actor = running.actor_id(id);
+        dispatch(
+            &self.sender,
+            self.native_sender.as_ref(),
+            running.backend,
+            actor,
             json!({"Type":6,"Format":format,"FilePath":path,"Delay":0}),
         )
     }
@@ -695,6 +774,7 @@ impl Wallpapers {
         let sender = self.sender.clone();
         let native = self.native_sender.clone();
         let mut persisted = std::collections::BTreeSet::new();
+        let mut shared_touched = BTreeMap::new();
         let now = Instant::now();
         let played = self.together.played(now);
         for (id, running) in &mut self.running {
@@ -725,6 +805,10 @@ impl Wallpapers {
                     Some(9) => running.volume = msg["Volume"].as_i64().unwrap_or(0) as i32,
                     _ => {}
                 }
+                if let Some(actor) = running.shared_actor.clone() {
+                    shared_touched.insert(actor, running.backend);
+                    continue;
+                }
                 if msg["Type"].as_i64() == Some(9) {
                     msg["Volume"] = running.audible(running.volume).into();
                 }
@@ -733,6 +817,41 @@ impl Wallpapers {
                 }
                 dispatch(&sender, native.as_ref(), running.backend, id, msg)?;
             }
+        }
+        for (actor, backend) in shared_touched {
+            let members = self.group_ids(&actor);
+            let any_ready = members
+                .iter()
+                .filter_map(|m| self.running.get(m))
+                .any(|r| r.ready);
+            let mut out = msg.clone();
+            match out["Type"].as_i64() {
+                Some(7 | 8) => {
+                    if !any_ready {
+                        continue;
+                    }
+                    let all_paused = members
+                        .iter()
+                        .filter_map(|m| self.running.get(m))
+                        .all(|r| r.paused);
+                    out = if all_paused {
+                        json!({"Type": 7})
+                    } else {
+                        json!({"Type": 8})
+                    };
+                }
+                Some(9) => {
+                    let volume = members
+                        .iter()
+                        .filter_map(|m| self.running.get(m))
+                        .map(|r| r.audible(r.volume))
+                        .max()
+                        .unwrap_or(0);
+                    out["Volume"] = volume.into();
+                }
+                _ => {}
+            }
+            dispatch(&sender, native.as_ref(), backend, &actor, out)?;
         }
         let one_plays = self.running.values().any(|r| !r.paused);
         self.together.update(now, one_plays);
@@ -782,14 +901,20 @@ impl Wallpapers {
                 return Ok(false);
             }
             if event["gave_up"].as_bool() == Some(true) {
-                let Some(running) = self.running.get(id) else {
+                let members = self.group_ids(id);
+                if members.is_empty() {
                     return Ok(false);
-                };
-                self.layer.detach(running.id);
-                // DESK-15: as upstream, a desktop wallpaper that had been shown stays listed, so
-                // that the layout keeps it and the next unlock starts it again.
-                if !self.primary || !running.exited {
-                    self.running.remove(id);
+                }
+                for member_id in members {
+                    let Some(running) = self.running.get(&member_id) else {
+                        continue;
+                    };
+                    self.layer.detach(running.id);
+                    // DESK-15: as upstream, a desktop wallpaper that had been shown stays listed,
+                    // so that the layout keeps it and the next unlock starts it again.
+                    if !self.primary || !running.exited {
+                        self.running.remove(&member_id);
+                    }
                 }
                 return Ok(true);
             }
@@ -810,8 +935,10 @@ impl Wallpapers {
         }
         if let Some(pid) = event["player_started"].as_u64() {
             if let Some(id) = event["id"].as_str() {
-                if let Some(r) = self.running.get_mut(id) {
-                    r.pid = Some(pid as u32);
+                for member_id in self.group_ids(id) {
+                    if let Some(r) = self.running.get_mut(&member_id) {
+                        r.pid = Some(pid as u32);
+                    }
                 }
             } else {
                 self.web_pid = Some(pid as u32);
@@ -833,20 +960,46 @@ impl Wallpapers {
             return Ok(false);
         };
         let owned = self.owns(id);
-        let Some(running) = self.running.get_mut(id) else {
+        let group = self.group_ids(id);
+        if group.is_empty() {
             if owned && event.pointer("/msg/Type").and_then(Value::as_i64) == Some(1) {
                 log_console_message(id, &event);
             }
             return Ok(false);
-        };
+        }
         if event["instance_exit"].as_bool() == Some(true) {
-            running.exited |= running.ready;
-            running.ready = false;
-            running.window = None;
-            running.input.set(InputTarget::default());
-            running.pid = None;
+            for member_id in group {
+                if let Some(running) = self.running.get_mut(&member_id) {
+                    running.exited |= running.ready;
+                    running.ready = false;
+                    running.window = None;
+                    running.input.set(InputTarget::default());
+                    running.pid = None;
+                }
+            }
             return Ok(true);
         }
+        let target_id = if event.pointer("/msg/Type").and_then(Value::as_i64) == Some(0) {
+            group
+                .iter()
+                .find(|member_id| {
+                    self.running
+                        .get(*member_id)
+                        .is_some_and(|r| r.window.is_none())
+                })
+                .unwrap_or(&group[0])
+                .clone()
+        } else {
+            group[0].clone()
+        };
+        let is_shared = group.len() > 1
+            || self
+                .running
+                .get(&target_id)
+                .is_some_and(|r| r.shared_actor.is_some());
+        let Some(running) = self.running.get_mut(&target_id) else {
+            return Ok(false);
+        };
         match event.pointer("/msg/Type").and_then(Value::as_i64) {
             Some(0) => {
                 let handle = event
@@ -911,6 +1064,30 @@ impl Wallpapers {
                     event.pointer("/msg/Success").and_then(Value::as_bool) != Some(false),
                     "PlayerLoadFailed: native player could not load wallpaper"
                 );
+                if is_shared {
+                    let backend = running.backend;
+                    let mut volume = 0;
+                    let mut all_paused = true;
+                    for member_id in &group {
+                        if let Some(member) = self.running.get_mut(member_id) {
+                            member.ready = true;
+                            member.exited = false;
+                            volume = volume.max(member.audible(member.volume));
+                            all_paused &= member.paused;
+                        }
+                    }
+                    dispatch(
+                        &sender,
+                        native.as_ref(),
+                        backend,
+                        id,
+                        json!({"Type":9,"Volume":volume}),
+                    )?;
+                    if all_paused {
+                        dispatch(&sender, native.as_ref(), backend, id, json!({"Type":7}))?;
+                    }
+                    return Ok(true);
+                }
                 // Upstream raises `Loaded` once (`WebWebView2.cs:301`). A page that loads again
                 // after the reload that follows attaching (DESK-20) is not a new wallpaper.
                 let loaded_before = running.ready && running.backend == Backend::Web;
@@ -3058,5 +3235,147 @@ mod tests {
                 "{line} ({id:?}) must be logged exactly once:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn duplicate_native_video_launches_single_shared_player() {
+        let root = tempfile::tempdir().unwrap();
+        let fake_player = root.path().join("Lively.Player.Media.exe");
+        std::fs::write(&fake_player, "stand-in").unwrap();
+        let _guard =
+            crate::native_factory::TestEnvGuard::set(&[("LIVELY_MEDIA_PLAYER", &fake_player)]);
+
+        let folder = root.path().join("clip");
+        std::fs::create_dir(&folder).unwrap();
+        lively_common::JsonStorage::store(
+            folder.join("LivelyInfo.json"),
+            &json!({"Type": WallpaperType::video.0, "FileName": "clip.mp4"}),
+        )
+        .unwrap();
+        std::fs::write(folder.join("clip.mp4"), "stand-in").unwrap();
+
+        let paths = lively_common::CommonPaths::new(root.path(), root.path());
+        let settings = SettingsModel {
+            wallpaper_dir: Some(root.path().join("Library").to_string_lossy().into_owned()),
+            wallpaper_arrangement: WallpaperArrangement::duplicate,
+            video_player: LivelyMediaPlayer::mpv,
+            audio_volume_global: 60,
+            ..Default::default()
+        };
+        let (web_tx, _web_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (native_tx, mut native_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut d1 = display(1);
+        d1.is_primary = true;
+        let mut d2 = display(2);
+        d2.is_primary = false;
+        let mut wallpapers = Wallpapers::new(vec![d1, d2], Box::new(Layer::default()), web_tx);
+        wallpapers.native_sender = Some(native_tx);
+        wallpapers
+            .set(&paths, &settings, &folder, "test-1", true)
+            .unwrap();
+
+        assert_eq!(wallpapers.running.len(), 2);
+        let cmd = native_rx.try_recv().expect("expected one launch");
+        assert!(
+            native_rx.try_recv().is_err(),
+            "duplicate native video must launch only one player process"
+        );
+        let leader_id = match cmd {
+            crate::native_players::Command::Launch {
+                id,
+                launch: crate::native_players::Launch::Process(process),
+            } => {
+                let pos = process
+                    .args
+                    .iter()
+                    .position(|a| a == "--outputs")
+                    .expect("--outputs arg");
+                assert_eq!(process.args.get(pos + 1).map(String::as_str), Some("2"));
+                id
+            }
+            other => panic!("unexpected launch command: {other:?}"),
+        };
+
+        // Two Hwnd messages attach to both displays.
+        assert!(
+            !wallpapers
+                .event(
+                    json!({"id": &leader_id, "msg": {"Type": 0, "Hwnd": 1001}}),
+                    WallpaperArrangement::duplicate,
+                )
+                .unwrap()
+        );
+        assert!(
+            !wallpapers
+                .event(
+                    json!({"id": &leader_id, "msg": {"Type": 0, "Hwnd": 1002}}),
+                    WallpaperArrangement::duplicate,
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            wallpapers
+                .running
+                .values()
+                .filter(|r| r.window.is_some())
+                .count(),
+            2
+        );
+
+        // One WallpaperLoaded marks both displays ready and sends audible volume once.
+        assert!(
+            wallpapers
+                .event(
+                    json!({"id": &leader_id, "msg": {"Type": 2, "Success": true}}),
+                    WallpaperArrangement::duplicate,
+                )
+                .unwrap()
+        );
+        assert!(wallpapers.running.values().all(|r| r.ready));
+        match native_rx.try_recv().unwrap() {
+            crate::native_players::Command::Message {
+                id,
+                message: IpcMessage::LivelyVolumeCmd(v),
+            } => {
+                assert_eq!(id, leader_id);
+                assert_eq!(v.volume, 60);
+            }
+            other => panic!("expected volume message, got {other:?}"),
+        }
+
+        // Pausing only display 1 keeps the shared decoder running (Resume / stays active).
+        wallpapers
+            .message("test-1", "", json!({"Type": 7}))
+            .unwrap();
+        match native_rx.try_recv().unwrap() {
+            crate::native_players::Command::Message {
+                id,
+                message: IpcMessage::LivelyResumeCmd(_),
+            } => assert_eq!(id, leader_id),
+            other => panic!("expected shared decoder to stay active, got {other:?}"),
+        }
+
+        // Pausing display 2 as well suspends the shared decoder.
+        wallpapers
+            .message("test-2", "", json!({"Type": 7}))
+            .unwrap();
+        match native_rx.try_recv().unwrap() {
+            crate::native_players::Command::Message {
+                id,
+                message: IpcMessage::LivelySuspendCmd(_),
+            } => assert_eq!(id, leader_id),
+            other => panic!("expected shared decoder to suspend, got {other:?}"),
+        }
+
+        // Closing all sends exactly one LivelyCloseCmd to the leader.
+        wallpapers.close_all().unwrap();
+        match native_rx.try_recv().unwrap() {
+            crate::native_players::Command::Message {
+                id,
+                message: IpcMessage::LivelyCloseCmd(_),
+            } => assert_eq!(id, leader_id),
+            other => panic!("expected single close command, got {other:?}"),
+        }
+        assert!(native_rx.try_recv().is_err());
     }
 }
