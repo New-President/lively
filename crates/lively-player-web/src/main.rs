@@ -22,6 +22,7 @@ fn report(multi: bool, message: String) {
 }
 fn main() {
     lively_common::platform::system::refuse_foreign_dlls();
+    let _ = lively_common::platform::system::set_eco_qos(true);
     let args = match lively_player_web::StartArgs::try_parse() {
         Ok(a) => a,
         Err(e) => {

@@ -119,7 +119,10 @@ fn apply(app: &App, ui: &MainWindow, id: &str, size: u64, event: Event) {
     if let Event::Progress(downloaded) = event {
         if let Some(running) = state.offers.running.get_mut(id) {
             running.progress = progress_text(downloaded, size);
-            if ui.get_page() == "Library" && !ui.window().is_minimized() {
+            if ui.get_page() == "Library"
+                && !ui.window().is_minimized()
+                && !update_tile_progress(ui, id, &running.progress)
+            {
                 refresh_library(ui, &state);
             }
         }

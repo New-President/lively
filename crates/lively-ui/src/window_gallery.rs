@@ -211,6 +211,7 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
     );
     // Only the progress text is throttled; the end of a download always shows.
     let progress_only = matches!(update, g::Update::Download { .. });
+    let mut progress_tile: Option<(String, String)> = None;
     match update {
         g::Update::Session(g::Session::SignedIn { name }) => {
             let welcome = state.text("GalleryWelcomeMessage.Text");
@@ -302,6 +303,7 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
             state.gallery.restore_open = !state.gallery.restore.is_empty();
         }
         g::Update::Download { id, text, percent } => {
+            progress_tile = Some((format!("gallery:{id}"), text.clone()));
             state.gallery.progress.insert(id, (text, percent));
         }
         g::Update::Installed { id, folder } => {
@@ -348,6 +350,14 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
     library_changed(ui, &state);
     render(ui, &state);
     if placeholders_changed {
+        if let Some((tile_id, text)) = progress_tile
+            && progress_only
+            && ui.get_page() == "Library"
+            && !ui.window().is_minimized()
+            && update_tile_progress(ui, &tile_id, &text)
+        {
+            return;
+        }
         refresh_placeholders(ui, &mut state, !progress_only);
     }
 }

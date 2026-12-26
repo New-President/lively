@@ -28,6 +28,31 @@ pub fn refuse_foreign_dlls() {
         )
     };
 }
+/// Opt the current process into (or out of) Windows EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`)
+/// so background wallpaper players prefer efficiency cores and lower clock speeds.
+/// Returns `true` when Windows accepts the request; silently no-ops on older builds.
+pub fn set_eco_qos(enabled: bool) -> bool {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if enabled {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    // SAFETY: `state` is a valid, properly sized `PROCESS_POWER_THROTTLING_STATE`
+    // for the current process pseudo-handle.
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        )
+        .is_ok()
+    }
+}
 /// Query power without replacing API failures with fabricated AC/battery values.
 pub fn power_status() -> Result<SYSTEM_POWER_STATUS> {
     let mut status = SYSTEM_POWER_STATUS::default();
@@ -459,5 +484,11 @@ mod tests {
                 "packaged={packaged}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn eco_qos_toggles_cleanly() {
+        assert!(set_eco_qos(true));
+        assert!(set_eco_qos(false));
     }
 }

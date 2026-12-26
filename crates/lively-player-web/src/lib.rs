@@ -207,9 +207,10 @@ pub fn console_entry(event: &serde_json::Value) -> (String, String) {
 ///
 /// - The network code runs in the browser process: one process less. Its own process has no sandbox
 ///   on Windows, so the page gains no rights.
-/// - No component downloads: a new profile fetches and unpacks all of them again at every start.
+/// - No component downloads, background networking, sync, default apps, or first-run tasks: a new
+///   profile would otherwise trigger background work on every start.
 /// - No shader cache on disk: it would be thrown away with the profile.
-const LOCAL_PAGES: &str = "--enable-features=NetworkServiceInProcess2 --disable-component-update --disable-gpu-shader-disk-cache";
+const LOCAL_PAGES: &str = "--enable-features=NetworkServiceInProcess2 --disable-component-update --disable-gpu-shader-disk-cache --disable-background-networking --disable-sync --disable-default-apps --no-first-run";
 pub fn browser_arguments(extra: &str) -> String {
     let mut disabled = vec!["HardwareMediaKeyHandling"];
     let mut enabled = Vec::new();
@@ -657,5 +658,19 @@ mod tests {
         assert!(MEDIA_RESUME_SCRIPT.contains("e.dataset.livelyPaused==='1'"));
         assert!(MEDIA_RESUME_SCRIPT.contains("delete e.dataset.livelyPaused"));
         assert!(MEDIA_RESUME_SCRIPT.contains("e.play()"));
+    }
+
+    #[test]
+    fn local_pages_disable_background_networking_and_sync() {
+        let args = StartArgs {
+            wallpaper_type: "local".into(),
+            wallpaper_temporary_profile: true,
+            ..Default::default()
+        };
+        let flags = browser_arguments(&args.flags());
+        assert!(flags.contains("--disable-background-networking"), "{flags}");
+        assert!(flags.contains("--disable-sync"), "{flags}");
+        assert!(flags.contains("--disable-default-apps"), "{flags}");
+        assert!(flags.contains("--no-first-run"), "{flags}");
     }
 }

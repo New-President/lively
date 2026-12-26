@@ -8,6 +8,7 @@ fn main() {
     use lively_player_media::{args, ipc, launch, native, vlc, wmf};
 
     lively_common::platform::system::refuse_foreign_dlls();
+    let _ = lively_common::platform::system::set_eco_qos(true);
     ipc::report_panics();
     if let Err(error) = orphan::follow_core() {
         ipc::send_to_parent(&ipc::console(

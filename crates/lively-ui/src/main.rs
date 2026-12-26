@@ -2979,6 +2979,28 @@ fn refresh_library(ui: &MainWindow, state: &State) {
     )));
 }
 
+/// Update only one tile's progress text in place instead of rebuilding the entire library list.
+/// Returns `false` when the tile is not currently present in the rendered rows.
+fn update_tile_progress(ui: &MainWindow, id: &str, text: &str) -> bool {
+    let rows = ui.get_tiles();
+    for row_index in 0..rows.row_count() {
+        let Some(row) = rows.row_data(row_index) else {
+            continue;
+        };
+        for col_index in 0..row.ids.row_count() {
+            if row
+                .ids
+                .row_data(col_index)
+                .is_some_and(|tile_id| tile_id.as_str() == id)
+            {
+                row.progress.set_row_data(col_index, text.into());
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The kinds of wallpaper to choose from, with "all" first. One kind alone is no choice.
 fn refresh_filters(ui: &MainWindow, state: &State) {
     let found = state.library.categories();
@@ -9175,5 +9197,41 @@ mod command_integration {
         assert!(h.window.window().is_visible());
         assert_eq!(h.window.get_page(), "Confirm close download");
         assert!(h.app.state().settings.is_updated_notify);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_tile_progress_updates_single_tile_in_place() {
+        if !in_own_process("update_tile_progress_updates_single_tile_in_place") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.is_first_run = false);
+        let root = h.rig.data.path().join("Library").join("wallpapers");
+        crate::common::wallpaper(&root.join("alpha"), "Alpha");
+        crate::common::wallpaper(&root.join("beta"), "Beta");
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h.app.send(Command::Library {
+            root: h
+                .rig
+                .data
+                .path()
+                .join("Library")
+                .to_string_lossy()
+                .into_owned(),
+        });
+        h.until("tiles loaded", || h.window.get_tiles().row_count() > 0);
+
+        let rows = h.window.get_tiles();
+        let row0 = rows.row_data(0).unwrap();
+        assert!(row0.ids.row_count() >= 2);
+        let first_id: String = row0.ids.row_data(0).unwrap().into();
+        let second_id: String = row0.ids.row_data(1).unwrap().into();
+
+        assert!(update_tile_progress(&h.window, &second_id, "4.2/10 MB"));
+        assert_eq!(row0.progress.row_data(0).unwrap().as_str(), "");
+        assert_eq!(row0.progress.row_data(1).unwrap().as_str(), "4.2/10 MB");
+        assert!(!update_tile_progress(&h.window, "missing-id", "1/2 MB"));
+        assert_eq!(row0.ids.row_data(0).unwrap().as_str(), first_id);
     }
 }
