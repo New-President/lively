@@ -1346,8 +1346,15 @@ fn activate(app: &App, key: &str) {
             Ok(())
         }
         "WallpaperDir:change" => {
-            launch_picker(app, PickerRequest::WallpaperDir);
-            Ok(())
+            if app.state().active_downloads() {
+                Err(lively_ui::UiError(
+                    "Wait for active downloads to finish before moving the wallpaper folder."
+                        .into(),
+                ))
+            } else {
+                launch_picker(app, PickerRequest::WallpaperDir);
+                Ok(())
+            }
         }
         _ => {
             let target = lively_ui::shell::open_target(key, &app.state().settings);
@@ -2175,6 +2182,14 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
     if !state.ready || state.closing {
         return slint::CloseRequestResponse::HideWindow;
     }
+    if state.active_downloads() {
+        // UI-17, LIB-56: prompt before closing during an active wallpaper or update download.
+        if let Some(ui) = app.window.upgrade() {
+            state.close_return_page = ui.get_page().into();
+            ui.set_page("Confirm close download".into());
+        }
+        return slint::CloseRequestResponse::KeepWindowShown;
+    }
     if state.settings.is_first_run {
         state.closing = true;
         let hint = state.text("MinimizedTray.Text");
@@ -2202,13 +2217,6 @@ fn close_requested(app: &App) -> slint::CloseRequestResponse {
         drop(state);
         // The worker finishes queued commands before the process exits.
         app.edit("IsUpdatedNotify", "false");
-    } else if state.active_downloads() {
-        // UI-17, LIB-56: prompt before closing during an active wallpaper or update download.
-        if let Some(ui) = app.window.upgrade() {
-            state.close_return_page = ui.get_page().into();
-            ui.set_page("Confirm close download".into());
-        }
-        return slint::CloseRequestResponse::KeepWindowShown;
     }
     slint::CloseRequestResponse::HideWindow
 }
@@ -2251,7 +2259,6 @@ fn load_thumbnails(app: &App, ui: &MainWindow, all: bool) {
 /// Upstream plays every visible preview; this UI plays the one under the
 /// pointer, which keeps the software renderer idle otherwise.
 fn tile_hover(app: &App, ui: &MainWindow, id: &str, hovered: bool) {
-    window_offers::hover(app, id, hovered);
     let mut state = app.state();
     if !hovered {
         if state.hover.as_deref() == Some(id) {
@@ -2808,9 +2815,19 @@ fn start_picker(app: &App, ui: &MainWindow, job: PickerJob) {
                     Ok(Picked::Folder(name, sources)) if !sources.is_empty() => {
                         handle.send(Command::ImportPropertyFiles { name, sources });
                     }
-                    Ok(Picked::Command(
-                        command @ (Command::AddTheme { .. } | Command::MoveWallpaperDir { .. }),
-                    )) => handle.save(command),
+                    Ok(Picked::Command(command @ Command::AddTheme { .. })) => {
+                        handle.save(command);
+                    }
+                    Ok(Picked::Command(command @ Command::MoveWallpaperDir { .. })) => {
+                        if handle.state().active_downloads() {
+                            ui.set_notification(
+                                "Wait for active downloads to finish before moving the wallpaper folder."
+                                    .into(),
+                            );
+                        } else {
+                            handle.save(command);
+                        }
+                    }
                     Ok(Picked::Command(Command::Export {
                         wallpaper,
                         destination,
@@ -9097,5 +9114,66 @@ mod command_integration {
         assert_eq!(clamped.height, 150);
         assert_eq!(clamped.x, 0);
         assert_eq!(clamped.y, 50);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wallpaper_dir_change_blocked_while_downloads_active() {
+        if !in_own_process("wallpaper_dir_change_blocked_while_downloads_active") {
+            return;
+        }
+        let h = Harness::new(|settings| settings.is_first_run = false);
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+
+        h.app.state().update_downloading = true;
+        h.window.invoke_activate("WallpaperDir:change".into());
+        assert!(
+            h.window
+                .get_notification()
+                .as_str()
+                .contains("active downloads"),
+            "expected active download notification, got {:?}",
+            h.window.get_notification()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn close_with_active_download_prompts_before_first_run_and_updated_notify() {
+        if !in_own_process("close_with_active_download_prompts_before_first_run_and_updated_notify")
+        {
+            return;
+        }
+        let h = Harness::new(|settings| {
+            settings.is_first_run = true;
+            settings.is_updated_notify = true;
+        });
+        h.app.send(Command::SettingsUi);
+        h.until("settings", || h.app.state().ready);
+        h.window.set_page("Library".into());
+        h.window.show().unwrap();
+        h.app.state().update_downloading = true;
+
+        // With is_first_run = true and active download, closing must prompt first.
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(h.window.window().is_visible());
+        assert_eq!(h.window.get_page(), "Confirm close download");
+        assert!(!h.app.state().closing);
+        assert!(h.app.state().settings.is_first_run);
+
+        // Return to Library, clear is_first_run, keep is_updated_notify = true: must still prompt.
+        h.window
+            .invoke_action("close-download-wait".into(), "".into());
+        assert_eq!(h.window.get_page(), "Library");
+        h.app.state().settings.is_first_run = false;
+        h.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert!(h.window.window().is_visible());
+        assert_eq!(h.window.get_page(), "Confirm close download");
+        assert!(h.app.state().settings.is_updated_notify);
     }
 }

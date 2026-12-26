@@ -978,10 +978,7 @@ impl Player {
         self.show_controller(false)?;
         self.mute(true)?;
         if self.args.pauses_media() {
-            eval(
-                &self.web,
-                "document.querySelectorAll('video,audio').forEach(e=>e.pause())",
-            )?;
+            eval(&self.web, crate::MEDIA_PAUSE_SCRIPT)?;
         }
         if self.args.wallpaper_pause_event {
             eval(&self.web, &playback_script(true))?;
@@ -1069,10 +1066,7 @@ impl Player {
             eval(&self.web, &code)?;
         }
         if self.args.pauses_media() {
-            eval(
-                &self.web,
-                "document.querySelectorAll('video,audio').forEach(e=>e.play().catch(()=>{}))",
-            )?;
+            eval(&self.web, crate::MEDIA_RESUME_SCRIPT)?;
         }
         if self.args.wallpaper_pause_event {
             eval(&self.web, &playback_script(false))?;

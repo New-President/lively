@@ -38,21 +38,31 @@ pub struct State {
     /// Whether the desktop layer initialized (`WinDesktopCore.DesktopWorkerW != IntPtr.Zero`).
     pub core_initialized: bool,
 }
-/// `LoadOrInitialize`: a missing file is created, an unreadable one is replaced by the
-/// default. Unlike upstream its content is kept beside it.
+/// `LoadOrInitialize`: a missing file is created; invalid JSON is backed up beside it before
+/// being replaced by defaults. Temporary file-access errors or failed backups are returned
+/// instead of overwriting existing data.
 fn load_or_create<T: serde::Serialize + serde::de::DeserializeOwned>(
     path: &Path,
     default: impl FnOnce() -> T,
 ) -> anyhow::Result<T> {
-    if path.exists() {
-        match JsonStorage::load(path) {
+    match std::fs::read(path) {
+        Ok(bytes) => match lively_models::from_slice(&bytes) {
             Ok(value) => return Ok(value),
             Err(error) => {
-                tracing::error!(%error, "cannot read {}, using defaults", path.display());
-                if let Err(error) = std::fs::copy(path, path.with_extension("json.corrupt")) {
-                    tracing::warn!(%error, "cannot keep the unreadable file");
-                }
+                tracing::error!(%error, "invalid JSON in {}, backing up and using defaults", path.display());
+                let backup = path.with_extension("json.corrupt");
+                std::fs::copy(path, &backup).map_err(|copy_err| {
+                    anyhow::anyhow!(
+                        "refusing to reset {}: cannot back up to {}: {copy_err}",
+                        path.display(),
+                        backup.display()
+                    )
+                })?;
             }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(anyhow::anyhow!("cannot read {}: {error}", path.display()));
         }
     }
     let value = default();
@@ -313,5 +323,50 @@ mod tests {
         let upstream = Profile::resolve_with(None, Identity::Upstream, &environment).unwrap();
         assert_eq!(upstream.data_dir, tmp.path().join("Lively Wallpaper"));
         assert_eq!(upstream.identity.run_value(), "Lively");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn io_error_does_not_overwrite_settings() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_path = tmp.path().join("Settings.json");
+        std::fs::write(&settings_path, br#"{"AudioVolumeGlobal":42}"#).unwrap();
+        // Hold a handle without read sharing (allowing delete/rename, like an external writer
+        // or scanner) so reading fails with a sharing violation while rename would still succeed.
+        const FILE_SHARE_DELETE: u32 = 4;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(&settings_path)
+            .unwrap();
+        let result = State::open(tmp.path(), true);
+        drop(lock);
+        assert!(
+            result.is_err(),
+            "transient I/O error must not reset settings"
+        );
+        assert!(
+            !settings_path.with_extension("json.corrupt").exists(),
+            "I/O error must not create a .corrupt backup"
+        );
+        let reloaded = State::open(tmp.path(), true).unwrap();
+        assert_eq!(reloaded.settings.audio_volume_global, 42);
+    }
+
+    #[test]
+    fn corrupt_settings_not_overwritten_when_backup_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_path = tmp.path().join("Settings.json");
+        std::fs::write(&settings_path, b"{").unwrap();
+        // Blocking the backup destination with a directory forces std::fs::copy to fail.
+        std::fs::create_dir(settings_path.with_extension("json.corrupt")).unwrap();
+        let result = State::open(tmp.path(), true);
+        assert!(
+            result.is_err(),
+            "must refuse to overwrite corrupt settings when backup fails"
+        );
+        assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), "{");
     }
 }

@@ -90,6 +90,60 @@ impl Installer for SystemInstaller {
         Ok(())
     }
 }
+/// Runs periodic update checks off the core's main thread so a slow network cannot stall
+/// message-loop or IPC handling.
+#[derive(Default)]
+pub struct BackgroundCheck {
+    receiver: Option<std::sync::mpsc::Receiver<Updater>>,
+}
+
+impl BackgroundCheck {
+    /// Start a background update check if one is not already in flight.
+    pub fn start(
+        &mut self,
+        mut updater: Updater,
+        current: String,
+        transport: impl Transport + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+    ) {
+        if self.receiver.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.receiver = Some(rx);
+        std::thread::spawn(move || {
+            if let Err(error) = updater.check(&transport, &current) {
+                tracing::warn!(%error, "update check failed");
+            }
+            let _ = tx.send(updater);
+            wake();
+        });
+    }
+
+    /// Apply a completed background check if ready. Returns `true` when `target` was updated.
+    pub fn poll(&mut self, target: &mut Updater) -> bool {
+        let Some(rx) = self.receiver.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(checked) => {
+                self.receiver = None;
+                if checked.channel == target.channel {
+                    *target = checked;
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.receiver = None;
+                false
+            }
+        }
+    }
+}
+
 /// `GithubUtil.GetVersion`: the tag without letters, as a four part number.
 pub fn tag_version(tag: &str) -> Option<[u32; 4]> {
     let digits: String = tag
@@ -768,5 +822,112 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{args:?}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn background_check_runs_off_calling_thread_and_updates_state() {
+        struct GateTransport {
+            entered: std::sync::mpsc::Sender<()>,
+            release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+            releases: Vec<Release>,
+        }
+        impl Transport for GateTransport {
+            fn releases(&self, _repository: &str) -> anyhow::Result<Vec<Release>> {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+                Ok(self.releases.clone())
+            }
+            fn download(&self, _url: &str, _destination: &Path) -> anyhow::Result<()> {
+                unreachable!()
+            }
+        }
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let releases: Vec<Release> = serde_json::from_value(serde_json::json!([{
+            "tag_name": "v9.0.0.0",
+            "assets": [{
+                "name": "lively_setup_x64_full.exe",
+                "browser_download_url": "https://example.invalid/rustly_setup.exe",
+                "digest": format!("sha256:{}", "a".repeat(64))
+            }]
+        }]))
+        .unwrap();
+        let transport = GateTransport {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+            releases,
+        };
+        let mut updater = Updater::new(Repositories {
+            stable: Some("fork/rustly".into()),
+            beta: None,
+        });
+        let mut bg = BackgroundCheck::default();
+        bg.start(updater.clone(), "3.1.0.0".into(), transport, move || {
+            let _ = wake_tx.send(());
+        });
+        // Calling thread was not blocked: worker entered the transport while we continued.
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker thread should have started network request");
+        assert!(!bg.poll(&mut updater));
+        release_tx.send(()).unwrap();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker thread should wake main loop");
+        assert!(bg.poll(&mut updater));
+        assert_eq!(updater.status, 1);
+        assert_eq!(
+            updater
+                .candidate
+                .as_ref()
+                .map(|c| c.release.tag_name.as_str()),
+            Some("v9.0.0.0")
+        );
+    }
+
+    #[test]
+    fn background_check_ignores_stale_channel_result() {
+        struct ImmediateTransport(Vec<Release>);
+        impl Transport for ImmediateTransport {
+            fn releases(&self, _repository: &str) -> anyhow::Result<Vec<Release>> {
+                Ok(self.0.clone())
+            }
+            fn download(&self, _url: &str, _destination: &Path) -> anyhow::Result<()> {
+                unreachable!()
+            }
+        }
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let mut updater = Updater::new(Repositories {
+            stable: Some("fork/rustly".into()),
+            beta: Some("fork/rustly-beta".into()),
+        });
+        let mut bg = BackgroundCheck::default();
+        let releases: Vec<Release> = serde_json::from_value(serde_json::json!([{
+            "tag_name": "v9.0.0.0",
+            "assets": [{
+                "name": "lively_setup_x64_full.exe",
+                "browser_download_url": "https://example.invalid/rustly_setup.exe",
+                "digest": format!("sha256:{}", "a".repeat(64))
+            }]
+        }]))
+        .unwrap();
+        bg.start(
+            updater.clone(),
+            "3.1.0.0".into(),
+            ImmediateTransport(releases),
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        // Channel switched before background result arrived.
+        updater.switch(Channel::Beta);
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert!(!bg.poll(&mut updater));
+        assert_eq!(updater.channel, Channel::Beta);
+        assert!(updater.candidate.is_none());
     }
 }

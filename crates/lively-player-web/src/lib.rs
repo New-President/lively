@@ -385,6 +385,13 @@ pub fn message_script(msg: &IpcMessage, root: &std::path::Path) -> anyhow::Resul
         _ => None,
     })
 }
+/// Pauses currently playing `<video>` and `<audio>` elements and marks only those
+/// elements so `MEDIA_RESUME_SCRIPT` does not start media that was already paused.
+pub const MEDIA_PAUSE_SCRIPT: &str = "document.querySelectorAll('video,audio').forEach(e=>{if(!e.paused&&!e.ended){e.dataset.livelyPaused='1';e.pause();}})";
+
+/// Resumes only `<video>` and `<audio>` elements previously paused by `MEDIA_PAUSE_SCRIPT`.
+pub const MEDIA_RESUME_SCRIPT: &str = "document.querySelectorAll('video,audio').forEach(e=>{if(e.dataset.livelyPaused==='1'){delete e.dataset.livelyPaused;e.play().catch(()=>{});}})";
+
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]
@@ -640,5 +647,15 @@ mod tests {
                 .request,
             Request::Audio { .. }
         ));
+    }
+
+    #[test]
+    fn media_pause_and_resume_scripts_remember_playing_elements() {
+        assert!(MEDIA_PAUSE_SCRIPT.contains("!e.paused"));
+        assert!(MEDIA_PAUSE_SCRIPT.contains("e.dataset.livelyPaused='1'"));
+        assert!(MEDIA_PAUSE_SCRIPT.contains("e.pause()"));
+        assert!(MEDIA_RESUME_SCRIPT.contains("e.dataset.livelyPaused==='1'"));
+        assert!(MEDIA_RESUME_SCRIPT.contains("delete e.dataset.livelyPaused"));
+        assert!(MEDIA_RESUME_SCRIPT.contains("e.play()"));
     }
 }

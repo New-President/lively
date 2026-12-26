@@ -5,13 +5,6 @@ use lively_ui::offers::{self, Downloads, Event};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 
-/// The pointer rests on a tile for this long before its address is looked up.
-const RESTS: std::time::Duration = std::time::Duration::from_millis(120);
-
-thread_local! {
-    static HOVER: slint::Timer = slint::Timer::default();
-}
-
 #[derive(Default)]
 pub struct OfferState {
     downloads: Option<Downloads>,
@@ -54,30 +47,6 @@ fn downloads(state: &mut State) -> Result<&Downloads, lively_ui::UiError> {
         state.offers.downloads = Some(Downloads::start(client)?);
     }
     Ok(state.offers.downloads.as_ref().expect("just started"))
-}
-
-/// The pointer came to a tile or left it.
-pub fn hover(app: &App, id: &str, hovered: bool) {
-    if offers::folder_name(id).is_none() {
-        return;
-    }
-    let (app, id) = (app.clone(), id.to_owned());
-    HOVER.with(|timer| {
-        if !hovered {
-            return timer.stop();
-        }
-        timer.start(slint::TimerMode::SingleShot, RESTS, move || {
-            let mut state = app.state();
-            if state.offers.running.contains_key(&id) {
-                return;
-            }
-            if let Some(offer) = offer(&state, &id)
-                && let Ok(downloads) = downloads(&mut state)
-            {
-                downloads.prepare(&offer);
-            }
-        });
-    });
 }
 
 /// The actions of a tile that is only offered. `false`: not one of them.
