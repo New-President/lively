@@ -14,7 +14,6 @@ its check. Only Windows 7 was dropped.
 - Depth wallpapers are calculated on the processor. The graphics card gave results that differ too much from the original's.
 - The two VLC players are offered only while a VLC is in the folder `plugins/vlc`, as in the original's releases.
 - Only upstream's publisher can sign an MSIX package that updates the app of the Microsoft Store.
-- The Updates page shows the original's list of changes, not this project's.
 - Touch and pen were never tried on a real screen.
 
 ## Speed

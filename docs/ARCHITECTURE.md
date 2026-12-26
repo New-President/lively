@@ -338,6 +338,7 @@ The rewrite differs from upstream on purpose in these points. Faults of upstream
 | The app has its own data folder, pipe and Run value by default. | The rewrite and an installed upstream can run side by side. |
 | The link to the source code, and the publisher and links of the installer, lead to this project. | Its bugs must not be reported to upstream. Wiki and discussions stay upstream's. |
 | Updates come from this project's repository. | A build of this project must never install upstream over itself. |
+| The Updates page shows the notes of this project's releases, fetched from GitHub, on a page without scripts. | Upstream's page lists the changes of another app. |
 | Animated WebP becomes `.mp4`. Upstream makes `.webm`. | Windows can encode H.264, so no ffmpeg program is needed. |
 | `WebBrowser=cef` runs on WebView2. | One web engine and one host process serve all pages. |
 | The network reading uses the adapter with the best route. | .NET orders the adapters differently at each start, so upstream may show an idle one. |

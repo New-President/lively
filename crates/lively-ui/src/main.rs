@@ -180,6 +180,9 @@ thread_local! {
     static CHANGELOG_VIEW: std::cell::RefCell<Option<lively_ui::changelog_webview::ChangelogWebView>> = const { std::cell::RefCell::new(None) };
     /// Left, top, width and height of the preview area, in logical pixels.
     static PREVIEW_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
+    /// The releases that the Updates page has fetched last.
+    #[cfg(windows)]
+    static CHANGELOG_RELEASES: std::cell::RefCell<Option<Vec<lively_ui::changelog::Release>>> = const { std::cell::RefCell::new(None) };
     /// The same of the changelog on the Updates page.
     static CHANGELOG_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
     static ANIMATOR: slint::Timer = slint::Timer::default();
@@ -1859,11 +1862,12 @@ fn refresh_updates(ui: &MainWindow, state: &State) {
     }
 }
 
-/// UI-55: host the embedded WebView2 changelog on the Updates page with upstream restrictions
-/// (context menu, browser accelerator keys, and DevTools disabled) and `target=_blank` routed
-/// to the default browser.
+/// UI-55: show what is new on the Updates page, in a WebView2 with upstream's restrictions
+/// (context menu, browser accelerator keys, and DevTools disabled) whose links open in the
+/// default browser. The releases that were fetched last are shown until the new ones arrive.
 #[cfg(windows)]
 fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
+    use lively_ui::changelog;
     let available = lively_ui::changelog_webview::runtime_available();
     ui.set_changelog_webview_missing(!available);
     if !available {
@@ -1874,24 +1878,20 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
     if owner == 0 {
         return;
     }
-    // Only the window test sets this.
-    let override_url = cfg!(debug_assertions)
-        .then(|| std::env::var("LIVELY_CHANGELOG_URL").ok())
-        .flatten();
-    let url = lively_ui::webview::changelog_url(
-        state.context.beta_build,
-        state.settings.application_theme,
-        "0078d4",
-        "60cdff",
-        override_url.as_deref(),
-    );
+    let beta = state.context.beta_build;
+    let html = CHANGELOG_RELEASES.with(|slot| {
+        slot.borrow().as_ref().map_or_else(
+            || changelog::empty_page(ui.get_dark()),
+            |releases| changelog::releases_page(releases, beta, ui.get_dark()),
+        )
+    });
     let user_data_dir = lively_ui::profile_paths(app.data_root.as_deref())
         .map(|p| p.temp_dir.join("changelog-webview"))
         .unwrap_or_else(|_| std::env::temp_dir().join("lively-changelog-webview"));
     CHANGELOG_VIEW.with(|slot| {
         let mut guard = slot.borrow_mut();
         if let Some(view) = guard.as_ref() {
-            let _ = view.navigate(&url);
+            let _ = view.show(&html);
             let _ = view.set_visible(true);
             return;
         }
@@ -1904,7 +1904,7 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
         match lively_ui::changelog_webview::ChangelogWebView::create(
             owner,
             &user_data_dir,
-            &url,
+            &html,
             lively_ui::webview::ChangelogWebViewConfig::upstream(),
             opener,
         ) {
@@ -1913,6 +1913,36 @@ fn sync_changelog_webview(ui: &MainWindow, state: &State, app: &App) {
         }
     });
     place_changelog(ui);
+    // Only the window test sets this.
+    let url = cfg!(debug_assertions)
+        .then(|| std::env::var("LIVELY_CHANGELOG_URL").ok())
+        .flatten()
+        .unwrap_or_else(|| changelog::RELEASES_URL.into());
+    let message = state.text("TextError");
+    let window = app.window.clone();
+    std::thread::spawn(move || {
+        let fetched = changelog::fetch(&url);
+        let _ = window.upgrade_in_event_loop(move |ui| {
+            let html = CHANGELOG_RELEASES.with(|slot| match fetched {
+                Ok(releases) => {
+                    let html = changelog::releases_page(&releases, beta, ui.get_dark());
+                    *slot.borrow_mut() = Some(releases);
+                    Some(html)
+                }
+                Err(error) => {
+                    tracing::warn!("The list of changes was not fetched: {}", error.0);
+                    let nothing = slot.borrow().is_none();
+                    nothing.then(|| changelog::error_page(&message, ui.get_dark()))
+                }
+            });
+            // The page may have been left meanwhile.
+            CHANGELOG_VIEW.with(|slot| {
+                if let (Some(view), Some(html)) = (slot.borrow().as_ref(), html) {
+                    let _ = view.show(&html);
+                }
+            });
+        });
+    });
 }
 
 /// Lay the changelog over the area the page keeps free for it.
@@ -8654,10 +8684,7 @@ mod command_integration {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
         let server = std::thread::spawn(move || {
-            let body = "<!doctype html><html><body>\
-                <a id='ext' href='https://rocksdanister.com/lively' target='_blank'>External</a>\
-                <script>window.open('https://example.invalid/auto-popup','_blank');</script>\
-                </body></html>";
+            let body = r#"[{"tag_name":"v9.8.7","published_at":"2026-12-26T00:00:00Z","body_html":"<p>news</p>"}]"#;
             while !stop_clone.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -8674,7 +8701,7 @@ mod command_integration {
                             req_clone.lock().unwrap().push(first.to_owned());
                         }
                         let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             body
                         );
@@ -8761,9 +8788,7 @@ mod command_integration {
                         phase.set(1);
                     }
                     1 => {
-                        if !reqs.lock().unwrap().iter().any(|r| {
-                            r.contains("/changelog?source=app&theme=light&colorLight=0078d4&colorDark=60cdff")
-                        }) {
+                        if CHANGELOG_RELEASES.with(|slot| slot.borrow().is_none()) {
                             return;
                         }
                         let snap = CHANGELOG_VIEW.with(|slot| {
@@ -8782,14 +8807,22 @@ mod command_integration {
                             fail(format!("unexpected WebView2 settings: {snap:?}"));
                             return;
                         }
-                        app_clone.state().settings.application_theme = lively_models::AppTheme::Dark;
+                        app_clone.state().settings.application_theme =
+                            lively_models::AppTheme::Dark;
                         ui.invoke_navigate("Updates".into());
                         phase.set(2);
                     }
                     2 => {
-                        if !reqs.lock().unwrap().iter().any(|r| {
-                            r.contains("/changelog?source=app&theme=dark&colorLight=0078d4&colorDark=60cdff")
-                        }) {
+                        let requests = reqs.lock().unwrap().clone();
+                        if requests.len() < 2 {
+                            return;
+                        }
+                        let version = CHANGELOG_RELEASES
+                            .with(|slot| slot.borrow().as_ref().unwrap()[0].tag_name.clone());
+                        if version != "v9.8.7"
+                            || requests.iter().any(|r| r != "GET /changelog HTTP/1.1")
+                        {
+                            fail(format!("{version} from {requests:?}"));
                             return;
                         }
                         if !opened_check.lock().unwrap().is_empty() {

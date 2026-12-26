@@ -7,10 +7,6 @@ use std::path::Path;
 /// Microsoft's evergreen bootstrapper, and the page that offers it to a person.
 pub const DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
-/// Upstream changelog URLs (`AppUpdateView.xaml.cs:31-93`, `UI-55`).
-pub const CHANGELOG_STABLE_URL: &str = "https://www.livelywallpaper.net/changelog/";
-pub const CHANGELOG_BETA_URL: &str = "https://www.livelywallpaper.net/changelog/beta.html";
-
 /// WebView2 restrictions for the Updates changelog view (`UI-55`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangelogWebViewConfig {
@@ -28,30 +24,6 @@ impl ChangelogWebViewConfig {
             dev_tools_enabled: false,
         }
     }
-}
-
-/// Build the themed, channel-specific changelog URL (`AppUpdateView.xaml.cs:40-56`, `UI-55`).
-pub fn changelog_url(
-    beta: bool,
-    theme: lively_models::AppTheme,
-    color_light_hex: &str,
-    color_dark_hex: &str,
-    base_override: Option<&str>,
-) -> String {
-    let page_theme = match theme {
-        lively_models::AppTheme::Light => "light",
-        lively_models::AppTheme::Dark => "dark",
-        _ => "auto",
-    };
-    let light = color_light_hex.trim_start_matches('#');
-    let dark = color_dark_hex.trim_start_matches('#');
-    let base = match base_override {
-        Some(url) if !url.is_empty() => url,
-        _ if beta => CHANGELOG_BETA_URL,
-        _ => CHANGELOG_STABLE_URL,
-    };
-    let sep = if base.contains('?') { '&' } else { '?' };
-    format!("{base}{sep}source=app&theme={page_theme}&colorLight={light}&colorDark={dark}")
 }
 
 /// `AppUpdateView.xaml.cs` `NewWindowRequested` handler (`UI-55`):

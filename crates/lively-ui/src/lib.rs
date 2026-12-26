@@ -1,6 +1,7 @@
 //! UI-independent state and commands. No Slint types cross this boundary.
 pub mod app_rules;
 pub mod apps;
+pub mod changelog;
 pub mod changelog_webview;
 pub mod core_commands;
 pub mod events;

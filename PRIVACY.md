@@ -11,7 +11,7 @@ report, look through it first: it can contain names of files and programs.
 | When | Where |
 |---|---|
 | Every 12 hours, to look for a new version | GitHub |
-| When you open the Updates page, for the list of changes | livelywallpaper.net |
+| When you open the Updates page, for the list of changes | GitHub |
 | When you update, or download a wallpaper or the depth model | GitHub |
 | For the first wallpaper that needs mpv | GitHub and Microsoft |
 | When you open the gallery | api.livelywallpaper.net, which no longer answers |

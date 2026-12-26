@@ -45,7 +45,7 @@ mod native {
         pub fn create(
             parent_hwnd: isize,
             user_data_dir: &Path,
-            url: &str,
+            html: &str,
             config: ChangelogWebViewConfig,
             open_external: impl Fn(&str) + 'static,
         ) -> Result<Self, UiError> {
@@ -147,7 +147,7 @@ mod native {
                     )
                     .map_err(|e| UiError(e.to_string()))?;
                 webview
-                    .Navigate(&wide(url))
+                    .NavigateToString(&wide(html))
                     .map_err(|e| UiError(e.to_string()))?;
                 controller
                     .SetIsVisible(true)
@@ -195,24 +195,47 @@ mod native {
             }
         }
 
-        pub fn navigate(&self, url: &str) -> Result<(), UiError> {
-            // SAFETY: navigates the STA-owned WebView2 instance.
+        /// Show another page.
+        pub fn show(&self, html: &str) -> Result<(), UiError> {
+            // SAFETY: changes the page of the STA-owned WebView2 instance.
             unsafe {
                 self.webview
-                    .Navigate(&wide(url))
+                    .NavigateToString(&wide(html))
                     .map_err(|e| UiError(e.to_string()))
             }
         }
 
-        pub fn source(&self) -> Result<String, UiError> {
-            let mut raw = PWSTR::null();
-            // SAFETY: reads current URI from STA-owned WebView2 instance.
-            unsafe {
-                self.webview
-                    .Source(&mut raw)
-                    .map_err(|e| UiError(e.to_string()))?;
-            }
-            Ok(CoTaskMemPWSTR::from(raw).to_string())
+        /// Run `expression` in the page as if the user had clicked, and return its JSON value.
+        #[cfg(test)]
+        pub fn evaluate(&self, expression: &str) -> serde_json::Value {
+            let webview = self.webview.clone();
+            let parameters = wide(
+                &serde_json::json!({"expression": expression, "userGesture": true, "returnByValue": true})
+                    .to_string(),
+            );
+            let (tx, rx) = mpsc::channel();
+            CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+                Box::new(move |handler| {
+                    // SAFETY: valid strings and completion handler on the UI STA thread.
+                    unsafe {
+                        webview
+                            .CallDevToolsProtocolMethod(
+                                &wide("Runtime.evaluate"),
+                                &parameters,
+                                &handler,
+                            )
+                            .map_err(Into::into)
+                    }
+                }),
+                Box::new(move |hr, reply| {
+                    hr?;
+                    let _ = tx.send(reply);
+                    Ok(())
+                }),
+            )
+            .unwrap();
+            let reply: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+            reply["result"]["value"].clone()
         }
 
         pub fn set_bounds(
@@ -261,55 +284,17 @@ pub use native::{ChangelogWebView, runtime_available};
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use crate::changelog;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    /// UI-55: the real WebView2 shows the notes, runs none of their scripts, has no context menu,
+    /// accelerators or DevTools, and sends a clicked link to the browser.
     #[test]
-    // UI-55: verify real WebView2 changelog view against a loopback HTTP server checks stable/beta
-    // themed URLs, disables context menu/accelerators/DevTools, and routes target=_blank popups.
-    fn changelog_webview_loopback_urls_restrictions_and_popup_routing() {
+    fn the_notes_are_shown_and_their_links_leave_the_app() {
         if !runtime_available() {
             return;
         }
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        listener.set_nonblocking(true).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
-        let reqs_bg = requests.clone();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop_bg = stop.clone();
-
-        let server = std::thread::spawn(move || {
-            while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                        let mut buf = [0u8; 2048];
-                        if let Ok(n) = stream.read(&mut buf)
-                            && n > 0
-                        {
-                            let req = String::from_utf8_lossy(&buf[..n]);
-                            if let Some(line) = req.lines().next() {
-                                reqs_bg.lock().unwrap().push(line.to_owned());
-                            }
-                            let body = "<!doctype html><html><body><a id='ext' href='http://example.invalid/' target='_blank'>Open</a></body></html>";
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
-                            let _ = stream.write_all(resp.as_bytes());
-                        }
-                    }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
             TranslateMessage, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
@@ -344,28 +329,23 @@ mod tests {
             .expect("create parent window")
         };
 
-        let stable_url = crate::webview::changelog_url(
-            false,
-            lively_models::AppTheme::Light,
-            "0078d4",
-            "60cdff",
-            Some(&format!("http://{addr}/stable")),
-        );
-        let beta_url = crate::webview::changelog_url(
-            true,
-            lively_models::AppTheme::Dark,
-            "0078d4",
-            "60cdff",
-            Some(&format!("http://{addr}/beta")),
-        );
-
+        let releases = [changelog::Release {
+            tag_name: "v9.8.7".into(),
+            prerelease: false,
+            published_at: Some("2026-12-26T00:00:00Z".into()),
+            body_html: Some(
+                "<p>Good news</p><a href='https://example.invalid/more'>More</a>\
+                <script>document.title='ran'</script><img src='x' onerror=\"document.title='ran'\">"
+                    .into(),
+            ),
+        }];
         let user_data = tempfile::tempdir().unwrap();
         let opened = Arc::new(Mutex::new(Vec::<String>::new()));
         let opened_cb = opened.clone();
         let view = ChangelogWebView::create(
             hwnd.0 as isize,
             user_data.path(),
-            &stable_url,
+            &changelog::empty_page(false),
             ChangelogWebViewConfig::upstream(),
             move |uri| opened_cb.lock().unwrap().push(uri.to_owned()),
         )
@@ -374,13 +354,11 @@ mod tests {
         // Check actual ICoreWebView2Settings readback.
         let actual = view.settings_snapshot().expect("settings snapshot");
         assert_eq!(actual, ChangelogWebViewConfig::upstream());
-        assert!(!actual.context_menu_enabled);
-        assert!(!actual.accelerator_keys_enabled);
-        assert!(!actual.dev_tools_enabled);
 
-        let pump_until = |pred: &dyn Fn() -> bool| {
+        let pump_until = |what: &str, done: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(60);
-            while Instant::now() < deadline && !pred() {
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out: {what}");
                 let mut msg = MSG::default();
                 // SAFETY: pumps STA messages for WebView2 navigation.
                 unsafe {
@@ -392,58 +370,36 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
+        for (dark, colour) in [(false, "rgb(250, 250, 250)"), (true, "rgb(28, 28, 28)")] {
+            view.show(&changelog::releases_page(&releases, false, dark))
+                .unwrap();
+            pump_until("the page and its colour", &|| {
+                view.evaluate(
+                    "document.readyState=='complete'&&getComputedStyle(document.body).backgroundColor",
+                ) == colour
+            });
+            let text = view.evaluate("document.body.innerText");
+            let text = text.as_str().unwrap();
+            assert!(
+                text.contains("9.8.7") && text.contains("2026-12-26") && text.contains("Good news"),
+                "{text}"
+            );
+            assert_eq!(view.evaluate("document.title"), "", "a script ran");
+        }
 
-        pump_until(&|| {
-            requests.lock().unwrap().iter().any(|r| {
-                r.contains("/stable?source=app&theme=light&colorLight=0078d4&colorDark=60cdff")
-            })
-        });
-        assert!(
-            requests
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|r| r
-                    .contains("/stable?source=app&theme=light&colorLight=0078d4&colorDark=60cdff")),
-            "stable request missing: {:?}",
-            requests.lock().unwrap()
-        );
+        assert!(opened.lock().unwrap().is_empty());
+        view.evaluate("document.links[0].click()");
+        pump_until("the clicked link", &|| !opened.lock().unwrap().is_empty());
+        assert_eq!(*opened.lock().unwrap(), ["https://example.invalid/more"]);
 
-        view.navigate(&beta_url).expect("navigate beta");
-        pump_until(&|| {
-            requests.lock().unwrap().iter().any(|r| {
-                r.contains("/beta?source=app&theme=dark&colorLight=0078d4&colorDark=60cdff")
-            })
-        });
-        assert!(
-            requests
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|r| r
-                    .contains("/beta?source=app&theme=dark&colorLight=0078d4&colorDark=60cdff")),
-            "beta request missing: {:?}",
-            requests.lock().unwrap()
-        );
-
-        // Verify handle_new_window blocks non-user popups and routes user-initiated target=_blank.
+        // A window that no click asked for is not opened.
         let mut routed = Vec::new();
         assert!(!handle_new_window(
             "https://example.invalid/auto",
             false,
-            &mut |u| {
-                routed.push(u.to_owned());
-            }
+            &mut |u| routed.push(u.to_owned())
         ));
         assert!(routed.is_empty());
-        assert!(handle_new_window(
-            "https://example.invalid/user",
-            true,
-            &mut |u| {
-                routed.push(u.to_owned());
-            }
-        ));
-        assert_eq!(routed, vec!["https://example.invalid/user".to_owned()]);
 
         drop(view);
         // SAFETY: destroys the temporary parent window.
@@ -456,7 +412,5 @@ mod tests {
                 windows::Win32::System::Com::CoUninitialize();
             }
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = server.join();
     }
 }
