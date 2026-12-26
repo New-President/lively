@@ -46,6 +46,9 @@ function Assert-RewriteOnly {
     $extra = @($present | Where-Object { $_ -notin $listed -and $_ -notlike "$own.*" -and $_ -ne 'package.json' })
     $missing = @($listed | Where-Object { $_ -notin $present })
     if ($extra.Count -or $missing.Count) { throw "Left over: $($extra -join ', '); missing: $($missing -join ', ')" }
+    # One entry in the Start menu: an upgrade leaves none under the old name.
+    $script:Links = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*.lnk' | Where-Object Name -Match '^(Lively|Rustly)' | ForEach-Object Name)
+    if ($script:Links.Count -ne 1) { throw "Start menu: $($script:Links -join ', ')" }
     $script:Core = Join-Path $app 'Lively.exe'
     $script:Cli = Join-Path $app 'Livelycu.exe'
     return $present.Count
@@ -128,6 +131,7 @@ try {
             $null = Assert-RewriteOnly
             $now = (Get-Item -LiteralPath $script:Core).VersionInfo.ProductVersion
             if ($now -ne $new) { throw "Still $now after the upgrade to $new" }
+            if ($script:Links[0] -ne 'Rustly Wallpaper.lnk') { throw "Start menu: $($script:Links[0])" }
             $null = Assert-Usable
             Stop-Lively
             $lines += "from $previous to ${now}: the same"

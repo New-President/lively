@@ -15,7 +15,7 @@ pub const EXIT_NOT_RUNNING: u8 = 2;
 pub const EXIT_IPC: u8 = 3;
 
 /// Upstream's message, word for word.
-pub const NOT_RUNNING_WARNING: &str = "\nWARNING: Lively core is currently not running!";
+pub const NOT_RUNNING_WARNING: &str = "\nWARNING: Rustly core is currently not running!";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 // Longer than the core waits for a player to start, so that its own answer arrives.

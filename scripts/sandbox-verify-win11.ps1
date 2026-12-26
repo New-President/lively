@@ -144,7 +144,7 @@ try {
         $start = [Guest]::RectOf($w)
         $strip = $start.Top + 14
         # The page draws the strip: the app's name is part of the page, not a caption above it.
-        $title = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'Lively*' -and $_.Rect.Y -lt $start.Top + 40 }).Count
+        $title = @(Get-LivelyUiaNodes -Hwnd $w | Where-Object { $_.Name -like 'Rustly*' -and $_.Rect.Y -lt $start.Top + 40 }).Count
         [Look]::Drag($start.Left + 700, $strip, 120, 60)
         $null = Wait-Cond 'the window to follow the title bar' { $r = [Guest]::RectOf($w); [Math]::Abs($r.Left - $start.Left - 120) -le 4 -and [Math]::Abs($r.Top - $start.Top - 60) -le 4 } -Seconds 15
         # Left to right: minimise, maximise, close.

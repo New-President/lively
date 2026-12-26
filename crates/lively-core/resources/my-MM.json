@@ -1,10 +1,10 @@
 {
-  "DescExplorerCrash": "Lively သည် ဆိုးရွားသော အမှားတစ်ခုနှင့် ကြုံတွေ့ခဲ့ရသည်။\n\nWindows Explorer သည် ပြီးခဲ့သည့် 30 စက္ကန့်အတွင်း နှစ်ကြိမ် ပြန်လည်စတင်ခဲ့သည်။ ၎င်းသည် Lively နှင့် အခြားသော desktop စိတ်ကြိုက်ဆော့ဖ်ဝဲ သို့မဟုတ် Windows အကြား ပဋိပက္ခဖြစ်နိုင်သည်။ နောက်ထပ်ပြဿနာများကိုရှောင်ရှားရန်၊ နောက်ခံပုံများအားလုံးကိုရပ်စဲထားသည်။",
-  "LivelyExceptionAppUpdateFail": "အပ်ဒိတ်လုပ်ရန် မအောင်မြင်ပါ။ Installer ကို https://github.com/rocksdanister/lively/releases မှ ဒေါင်းလုဒ်လုပ်ကြည့်ပါ။",
+  "DescExplorerCrash": "Rustly သည် ဆိုးရွားသော အမှားတစ်ခုနှင့် ကြုံတွေ့ခဲ့ရသည်။\n\nWindows Explorer သည် ပြီးခဲ့သည့် 30 စက္ကန့်အတွင်း နှစ်ကြိမ် ပြန်လည်စတင်ခဲ့သည်။ ၎င်းသည် Rustly နှင့် အခြားသော desktop စိတ်ကြိုက်ဆော့ဖ်ဝဲ သို့မဟုတ် Windows အကြား ပဋိပက္ခဖြစ်နိုင်သည်။ နောက်ထပ်ပြဿနာများကိုရှောင်ရှားရန်၊ နောက်ခံပုံများအားလုံးကိုရပ်စဲထားသည်။",
+  "LivelyExceptionAppUpdateFail": "အပ်ဒိတ်လုပ်ရန် မအောင်မြင်ပါ။ Installer ကို https://github.com/New-President/Rustly/releases မှ ဒေါင်းလုဒ်လုပ်ကြည့်ပါ။",
   "TextChangeWallpaper": "နောက်ခံပုံများပြောင်းပါ။",
   "TextError": "အမှား",
   "TextExit": "ထွက်ပါ",
-  "TextOpenLively": "Lively ကိုဖွင့်ပါ",
+  "TextOpenLively": "Rustly ကိုဖွင့်ပါ",
   "TextPauseWallpapers": "နောက်ခံပုံများကို ခဏရပ်ပါ",
   "TextUpdateAvailable": "အပ်ဒိတ် ရနိုင်ပါသည်။",
   "TextupdateCheckFail": "ဆော့ဖ်ဝဲအပ်ဒိတ် စစ်ဆေးမှု မအောင်မြင်ပါ",

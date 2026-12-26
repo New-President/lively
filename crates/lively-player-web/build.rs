@@ -7,8 +7,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon(icon)
-            .set("ProductName", "Lively Wallpaper")
-            .set("FileDescription", "Lively Wallpaper Web Player")
+            .set("ProductName", "Rustly Wallpaper")
+            .set("FileDescription", "Rustly Wallpaper Web Player")
             .compile()
             .expect("compile the icon and version resource");
     }

@@ -1,10 +1,10 @@
-# Testing Lively
+# Testing Rustly
 
 [PARITY.md](PARITY.md) names the check of every behaviour. This page says how to run them.
 
 ## Every change
 
-These are the checks of `.github/workflows/ci.yml`. They touch neither an installed Lively nor the desktop:
+These are the checks of `.github/workflows/ci.yml`. They touch neither an installed Rustly nor the desktop:
 
 ```powershell
 cargo fmt --all -- --check

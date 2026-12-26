@@ -3021,7 +3021,7 @@ mod tests {
         }
         assert_eq!(closes, first_running);
         assert_eq!(boxes.len(), 1);
-        assert_eq!(boxes[0].0, "Lively Wallpaper - Error");
+        assert_eq!(boxes[0].0, "Rustly Wallpaper - Error");
         assert!(boxes[0].1.contains("Windows Explorer restarted twice"));
         assert!(state.wallpapers.as_ref().unwrap().running.is_empty());
         let saved: Vec<lively_models::WallpaperLayoutModel> =

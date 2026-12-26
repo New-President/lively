@@ -122,7 +122,7 @@ impl PipeListener {
     }
 }
 #[derive(Debug, thiserror::Error)]
-#[error("Lively Rust core is not running or could not be reached: {0}")]
+#[error("The core of Rustly is not running or could not be reached: {0}")]
 pub struct CoreUnavailable(#[from] tonic::transport::Error);
 /// Connect eagerly; retries busy/startup races for at most `timeout`.
 /// The connector is retained by tonic so subsequent requests can reconnect.

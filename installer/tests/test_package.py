@@ -191,11 +191,14 @@ class Installer(unittest.TestCase):
   s=(ROOT/'installer/lively.iss').read_text(encoding='utf-8-sig')
   self.assertIn('#if Defined(Release) == Defined(SideBySide)\n  #error',s)
  def test_release_matches_upstream(self):
-  for name in ['AppId','AppName','AppMutex','DefaultDirName','PrivilegesRequired','PrivilegesRequiredOverridesAllowed','OutputBaseFilename','MinVersion','DisableProgramGroupPage','DisableWelcomePage','UninstallDisplayIcon']:
+  for name in ['AppId','AppMutex','PrivilegesRequired','PrivilegesRequiredOverridesAllowed','OutputBaseFilename','MinVersion','DisableProgramGroupPage','DisableWelcomePage','UninstallDisplayIcon']:
    self.assertEqual(self.setting(self.release,name),self.setting(self.upstream,name),name)
    self.assertTrue(self.setting(self.release,name),name)
+  # The app has its own name; everything an upgrade needs is upstream's.
+  self.assertEqual(self.setting(self.release,'AppName'),['Rustly Wallpaper'])
+  self.assertEqual(self.setting(self.release,'DefaultDirName'),['{autopf}\\Rustly Wallpaper'])
   for start in ['Root: HKCU','Name: "{autoprograms}','Name: "{autodesktop}','Name: "desktopicon"']:
-   self.assertEqual(self.rows(self.release,start),self.rows(self.upstream,start),start)
+   self.assertEqual(self.rows(self.release,start),[row.replace('Lively Wallpaper','Rustly Wallpaper') for row in self.rows(self.upstream,start)],start)
   self.assertFalse(any('--data-dir' in l for l in self.release))
   delete=lambda lines:[l.strip() for l in lines if 'DelTree(' in l]
   self.assertEqual(delete(self.release),delete(self.upstream))
@@ -260,7 +263,7 @@ class Installer(unittest.TestCase):
    self.assertEqual(r.returncode,0,r.stdout+r.stderr)
    exe=out/'lively_installer.exe';self.assertTrue(exe.is_file())
    hdr=self._decompress_inno_setup_header(exe.read_bytes())
-   self.assertIn('Lively Wallpaper'.encode('utf-16-le'),hdr)
+   self.assertIn('Rustly Wallpaper'.encode('utf-16-le'),hdr)
    packed_18362=struct.pack('<I',(10<<24)|(0<<16)|18362)
    offset=hdr.find(packed_18362)
    self.assertNotEqual(offset,-1,'packed MinVersion 10.0.18362 missing from compiled header')
@@ -321,8 +324,9 @@ class Installer(unittest.TestCase):
  def test_installer_names_match_the_apps_identity(self):
   """Data folder and Run value written by Setup are what the app itself uses."""
   src=identity_source()
-  for lines,name,run in [(self.side,'Lively Wallpaper Rust','LivelyRust'),(self.release,'Lively Wallpaper','Lively')]:
-   self.assertEqual(self.setting(lines,'AppName'),[name])
+  for lines,shown,name,run in [(self.side,'Rustly Wallpaper Dev','Lively Wallpaper Rust','LivelyRust'),(self.release,'Rustly Wallpaper','Lively Wallpaper','Lively')]:
+   self.assertEqual(self.setting(lines,'AppName'),[shown])
+   self.assertNotIn('{localappdata}\\'+shown,'\n'.join(lines))
    self.assertIn('"'+name+'"',src);self.assertIn('"'+run+'"',src)
    self.assertIn('ValueName: "'+run+'"',self.rows(lines,'Root: HKCU')[0])
    self.assertIn('{localappdata}\\'+name+"'",'\n'.join(lines))
@@ -330,7 +334,7 @@ class Installer(unittest.TestCase):
   self.assertIn('Identity::Rust => "Lively Wallpaper Rust"',src);self.assertIn('Identity::Upstream => "Lively Wallpaper"',src)
  def test_side_by_side_touches_nothing_of_upstream(self):
   self.assertNotEqual(self.setting(self.side,'AppId'),self.setting(self.upstream,'AppId'))
-  self.assertEqual(self.setting(self.side,'AppName'),['Lively Wallpaper Rust'])
+  self.assertEqual(self.setting(self.side,'AppName'),['Rustly Wallpaper Dev'])
   self.assertEqual(self.setting(self.side,'AppMutex'),[])
   self.assertIn('ValueName: "LivelyRust"',self.rows(self.side,'Root: HKCU')[0])
   # Its own identity keeps it away from upstream's data, so it needs no --data-dir, which

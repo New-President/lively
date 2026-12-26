@@ -4,6 +4,7 @@ LIVELY_ORIGINAL names a checkout of the branch old-lively.
 """
 import json
 import os
+import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -13,11 +14,22 @@ LEFT_OUT = {"TextBecomePatreonMember.Content", "TextPatreonMembersThankYou.Text"
 OWN = json.loads(Path(__file__).with_name("own_texts.json").read_text(encoding="utf-8"))
 
 
+# The app has its own name. These texts are about the original, its author and its file format.
+ORIGINAL = {"AboutMe.Text", "Website.Description", "LivelyExceptionNotLivelyZip"}
+
+
+def renamed(key, text):
+    if key in ORIGINAL:
+        return text
+    text = re.sub(r"github\.com/rocksdanister/lively/relea\w+", "github.com/New-President/Rustly/releases", text)
+    return re.sub(r"(?<![A-Za-z0-9/._-])[Ll]l?ively(?!\.zip)", "Rustly", text)
+
+
 def catalogue(resource):
     """All texts of one culture, from its Resources.resw."""
     entries = {node.attrib["name"]: node.findtext("value", "")
                for node in ET.parse(resource).getroot().findall("data")}
-    return {key: text for key, text in entries.items() if key not in LEFT_OUT} | OWN[resource.parent.name]
+    return {key: renamed(key, text) for key, text in entries.items() if key not in LEFT_OUT} | OWN[resource.parent.name]
 
 
 if __name__ == "__main__":

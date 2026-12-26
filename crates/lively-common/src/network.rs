@@ -248,10 +248,12 @@ pub fn installer_asset<'a>(release: &'a Release, arch: &str) -> Option<&'a Relea
         .or_else(|| {
             (arch == "x64")
                 .then(|| {
-                    release
-                        .assets
-                        .iter()
-                        .find(|asset| asset.name.eq_ignore_ascii_case("lively_installer.exe"))
+                    release.assets.iter().find(|asset| {
+                        // Versions up to 3.0.1 know only the old name.
+                        ["rustly_installer.exe", "lively_installer.exe"]
+                            .iter()
+                            .any(|name| asset.name.eq_ignore_ascii_case(name))
+                    })
                 })
                 .flatten()
         })

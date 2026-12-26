@@ -1,4 +1,4 @@
-Lively Wallpaper, rewritten in Rust. It does everything that version 2.2.1.0 of the original does, starts in
+Rustly Wallpaper is a fork of Lively Wallpaper, rewritten in Rust. It does everything that version 2.2.1.0 of the original does, starts in
 0.04 seconds instead of 2.5, and takes up less than 1 MiB of memory while idle.
 
 **Install:** download `lively_installer.exe` below and run it. You need Windows 10 version 1903 or later, 64-bit.
@@ -27,4 +27,4 @@ The installer is not signed, so Windows may warn you: choose *More info*, then *
 - Touch and pen were not tested on a real screen.
 
 All measurements, also the ones that are not better, are in
-[RESULTS.md](https://github.com/New-President/lively/blob/lively-rs/bench/RESULTS.md).
+[RESULTS.md](https://github.com/New-President/Rustly/blob/lively-rs/bench/RESULTS.md).

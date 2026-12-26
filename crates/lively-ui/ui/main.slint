@@ -100,7 +100,7 @@ component ClosingNotice inherits Rectangle {
             spacing: 20px;
             HorizontalLayout {
                 alignment: center;
-                Image { source: @image-url("lively.svg"); width: 72px; height: 72px; }
+                Image { source: @image-url("rustly.svg"); width: 72px; height: 72px; }
             }
             Text {
                 text: root.text;
@@ -156,7 +156,7 @@ component ReleaseDialog inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Lively Wallpaper";
+    title: "Rustly Wallpaper";
     in-out property <int> theme: 0;
     changed theme => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
     init => { Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
@@ -781,11 +781,11 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             padding: 16px;
                                             spacing: 16px;
-                                            VerticalLayout { alignment: start; Image { source: @image-url("lively.svg"); width: 48px; height: 48px; } }
+                                            VerticalLayout { alignment: start; Image { source: @image-url("rustly.svg"); width: 48px; height: 48px; } }
                                             VerticalLayout {
                                                 horizontal-stretch: 1;
                                                 spacing: 4px;
-                                                Text { text: "Lively Wallpaper"; font-size: Look.heading; font-weight: 600; }
+                                                Text { text: "Rustly Wallpaper"; font-size: Look.heading; font-weight: 600; }
                                                 if root.update-version-text != "": Note { text: root.update-version-text; }
                                                 Text { text: root.text.about; wrap: word-wrap; }
                                             }
@@ -793,8 +793,8 @@ export component MainWindow inherits Window {
                                     }
                                     LinkRow { glyph: "\u{E774}"; title: root.text.website; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
                                     LinkRow { glyph: "\u{E716}"; title: root.text.attribution; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net/attribution/"); } }
-                                    LinkRow { glyph: "\u{E8A5}"; title: root.text.license; button: root.text.open; clicked => { root.activate("link:https://github.com/New-President/lively/blob/lively-rs/LICENSE"); } }
-                                    LinkRow { glyph: "\u{E72E}"; title: root.text.privacy; button: root.text.open; clicked => { root.activate("link:https://github.com/New-President/lively/blob/lively-rs/PRIVACY.md"); } }
+                                    LinkRow { glyph: "\u{E8A5}"; title: root.text.license; button: root.text.open; clicked => { root.activate("link:https://github.com/New-President/Rustly/blob/lively-rs/LICENSE"); } }
+                                    LinkRow { glyph: "\u{E72E}"; title: root.text.privacy; button: root.text.open; clicked => { root.activate("link:https://github.com/New-President/Rustly/blob/lively-rs/PRIVACY.md"); } }
                                 }
                             }
                             if root.page == "Help": ScrollView {
@@ -807,7 +807,7 @@ export component MainWindow inherits Window {
                                     LinkRow { glyph: "\u{E774}"; title: root.text.website; description: root.text.website-description; button: root.text.open; clicked => { root.activate("link:https://livelywallpaper.net"); } }
                                     LinkRow { glyph: "\u{E736}"; title: root.text.documentation; description: root.text.documentation-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki"); } }
                                     LinkRow { glyph: "\u{E8F2}"; title: root.text.community; description: root.text.community-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/discussions"); } }
-                                    LinkRow { glyph: "\u{E943}"; title: root.text.source-code; button: root.text.open; clicked => { root.activate("link:https://github.com/New-President/lively"); } }
+                                    LinkRow { glyph: "\u{E943}"; title: root.text.source-code; button: root.text.open; clicked => { root.activate("link:https://github.com/New-President/Rustly"); } }
                                     LinkRow { glyph: "\u{EBE8}"; title: root.text.report-bug; description: root.text.report-bug-description; button: root.text.open; clicked => { root.activate("link:https://github.com/rocksdanister/lively/wiki/Common-Problems"); } }
                                 }
                             }

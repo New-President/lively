@@ -324,7 +324,7 @@ fn create(context: &Context) -> anyhow::Result<HWND> {
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             &class,
-            w!("Lively Diagnostics"),
+            w!("Rustly Diagnostics"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -432,7 +432,7 @@ fn command(window: HWND, id: usize) {
                 let text = HSTRING::from(format!("Failed to generate log report:\n{error}"));
                 // SAFETY: a modal box of this thread's window.
                 unsafe {
-                    MessageBoxW(Some(window), &text, w!("Lively Wallpaper"), MB_ICONERROR);
+                    MessageBoxW(Some(window), &text, w!("Rustly Wallpaper"), MB_ICONERROR);
                 }
             }
         }
@@ -489,7 +489,7 @@ fn open_log_viewer(owner: HWND) {
         let Ok(window) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             &class,
-            w!("Lively Debug Log"),
+            w!("Rustly Debug Log"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

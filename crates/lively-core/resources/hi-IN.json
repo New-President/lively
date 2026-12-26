@@ -1,6 +1,6 @@
 {
   "DescExplorerCrash": "लाइवली को घातक त्रुटि का सामना करना पड़ा है।\n\nविंडोज एक्सप्लोरर पिछले 30 सेकंड में दो बार रीस्टार्ट हुआ! यह लाइवली और अन्य डेस्कटॉप अनुकूलन सॉफ्टवेयर या विंडोज के बीच विरोध हो सकता है। आगे की समस्याओं से बचने के लिए, सभी वॉलपेपर समाप्त कर दिए गए हैं।",
-  "LivelyExceptionAppUpdateFail": "अपडेट नहीं हो सका; कृपया इस इंस्टॉलर को यहाँ से डाउनलोड करने का प्रयास करें:\nhttps://github.com/rocksdanister/lively/releases",
+  "LivelyExceptionAppUpdateFail": "अपडेट नहीं हो सका; कृपया इस इंस्टॉलर को यहाँ से डाउनलोड करने का प्रयास करें:\nhttps://github.com/New-President/Rustly/releases",
   "TextChangeWallpaper": "वॉलपेपर बदलें",
   "TextError": "त्रुटि",
   "TextExit": "प्रस्थान",

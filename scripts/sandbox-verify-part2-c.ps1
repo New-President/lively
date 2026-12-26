@@ -144,8 +144,8 @@ $workRoot = Join-Path $env:TEMP 'lively-part2-c'
 if (Test-Path $workRoot) { Remove-Item -Recurse -Force $workRoot }
 $null = New-Item -ItemType Directory -Path $workRoot -Force
 $dataDir = Join-Path $env:LOCALAPPDATA 'Lively Wallpaper'
-$perUserDir = Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper'
-$allUsersDir = Join-Path $env:ProgramFiles 'Lively Wallpaper'
+$perUserDir = Join-Path $env:LOCALAPPDATA 'Programs\Rustly Wallpaper'
+$allUsersDir = Join-Path $env:ProgramFiles 'Rustly Wallpaper'
 
 function Stop-AllLively {
     Get-Process -Name 'Lively','Lively.UI','Lively.Watchdog','Lively.Player.Web','Lively.Player.Media' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -206,7 +206,7 @@ try {
         throw "InstallerPath is required for Batch C"
     }
 
-    # 1. INST-01: Per-user (/CURRENTUSER) and all-users (/ALLUSERS) install paths end in 'Lively Wallpaper'
+    # 1. INST-01: Per-user (/CURRENTUSER) and all-users (/ALLUSERS) install paths end in 'Rustly Wallpaper'
     Invoke-Check 'INST-01' {
         $pUser = Start-Process -FilePath $InstallerPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOAUTOLAUNCH' -PassThru -Wait
         if ($pUser.ExitCode -ne 0) { throw "Per-user install failed exit=$($pUser.ExitCode)" }

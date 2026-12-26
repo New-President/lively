@@ -300,6 +300,6 @@ mod tests {
         let window = HWND::default();
         let icon = WinIcon::new(window, WM_APP).unwrap();
         let tip = String::from_utf16_lossy(&{ icon.data.szTip });
-        assert_eq!(tip.trim_end_matches('\0'), "Lively Wallpaper");
+        assert_eq!(tip.trim_end_matches('\0'), "Rustly Wallpaper");
     }
 }

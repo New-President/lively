@@ -12,7 +12,7 @@ use lively_common::{CommonPaths, constants, factories::WallpaperLibraryFactory};
 use lively_models::{AppUpdateStatus, WallpaperArrangement};
 
 /// Tooltip of the notification icon.
-pub const TOOLTIP: &str = "Lively Wallpaper";
+pub const TOOLTIP: &str = "Rustly Wallpaper";
 /// Duration of every balloon upstream shows.
 pub const BALLOON_MILLISECONDS: u32 = 4000;
 /// Upstream shows this literal, untranslated, when the build is newer than the
@@ -640,7 +640,7 @@ mod tests {
             .unwrap();
         tray.update_checked(AppUpdateStatus::available, false, "new")
             .unwrap();
-        assert_eq!(fake.take(), ["balloon Lively Wallpaper: new 4000"]);
+        assert_eq!(fake.take(), ["balloon Rustly Wallpaper: new 4000"]);
     }
 
     #[test]

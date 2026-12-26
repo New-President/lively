@@ -1,4 +1,4 @@
-# Building Lively
+# Building Rustly
 
 How to build the programs, the package and the installer, and how to publish a release. [TESTING.md](TESTING.md) covers
 the tests, and [ARCHITECTURE.md](ARCHITECTURE.md) how the programs work.
@@ -29,9 +29,9 @@ $env:LIVELY_UPDATE_REPO = 'owner/repo'         # stable releases
 $env:LIVELY_UPDATE_REPO_BETA = 'owner/repo'    # beta releases
 ```
 
-## Try it beside an installed Lively
+## Try it beside an installed Rustly
 
-Never start a development build with the data of your own Lively. `run-isolated.ps1` gives it a new, empty data folder
+Never start a development build with the data of your own Rustly. `run-isolated.ps1` gives it a new, empty data folder
 and a pipe of its own:
 
 ```powershell
@@ -39,7 +39,7 @@ pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<package>' -ShowUi
 ```
 
 Wallpapers then open as ordinary windows. With `-Desktop` they are behind the icons of the real desktop, and the tray icon
-is there too. Close every other Lively first, and quit this one by its tray icon. The data folder stays, and the script
+is there too. Close every other Rustly first, and quit this one by its tray icon. The data folder stays, and the script
 prints where it is.
 
 ## Make a package
@@ -51,12 +51,12 @@ pwsh -File scripts/package.ps1 -RuntimeDirectory '<runtime>' -OutputDirectory '<
 pwsh -File scripts/package.ps1 -RuntimeDirectory '<runtime>' -OutputDirectory '<package>' -Identity Upstream
 ```
 
-The first package installs beside the original, as "Lively Wallpaper Rust" with its own data. The second replaces the
+The first package installs beside the original, as "Rustly Wallpaper Dev" with its own data. The second replaces the
 original and uses its data; this is what releases are made of. [IDENTITY.md](../crates/lively-common/IDENTITY.md) has the
 details. `-Profile debug` takes a debug build and needs no runtime folder.
 
 The runtime folder of the releases is `runtime-3.zip` in the release
-[`benchmark-inputs-1`](https://github.com/New-President/lively/releases/tag/benchmark-inputs-1). It holds:
+[`benchmark-inputs-1`](https://github.com/New-President/Rustly/releases/tag/benchmark-inputs-1). It holds:
 
 | Entry | What it is |
 |---|---|

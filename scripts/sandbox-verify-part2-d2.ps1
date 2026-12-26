@@ -301,7 +301,7 @@ try {
         $toastWnds = [Part2D2Win32]::FindWindows(0, 'Windows.UI.Core.CoreWindow') | Where-Object { [Part2D2Win32]::IsWindowVisible($_) }
         foreach ($tw in $toastWnds) {
             $tt = (Get-LivelyUiaTexts -Hwnd $tw) -join ' '
-            if ($tt -match 'Error|Lively|Missing') { $toastSeen = $true; break }
+            if ($tt -match 'Error|Rustly|Missing') { $toastSeen = $true; break }
         }
 
         # Case B: Open UI -> missing source must NOT fire tray balloon

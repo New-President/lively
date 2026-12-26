@@ -262,14 +262,14 @@ try {
         Start-Sleep -Milliseconds 400
         $enLabels = Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)
         $enJoin = $enLabels -join ' ; '
-        if ($enJoin -notmatch 'Open Lively' -or $enJoin -notmatch 'Exit') {
+        if ($enJoin -notmatch 'Open Rustly' -or $enJoin -notmatch 'Exit') {
             throw "Expected English tray labels, got: $enJoin"
         }
         Invoke-Rpc @('set-language', 'de-DE') | Out-Null
         Start-Sleep -Milliseconds 500
         $deLabels = Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)
         $deJoin = $deLabels -join ' ; '
-        if ($deJoin -eq $enJoin -or $deJoin -match 'Open Lively') {
+        if ($deJoin -eq $enJoin -or $deJoin -match 'Open Rustly') {
             throw "Tray labels did not re-localise to de-DE: $deJoin"
         }
         return "Tray HMENU updated immediately: en-US ('$($enLabels[0])'..'$($enLabels[-1])') -> de-DE ('$($deLabels[0])'..'$($deLabels[-1])')"
@@ -342,7 +342,7 @@ try {
         $uiNow = Get-Process -Id $uiPid -ErrorAction SilentlyContinue
         if (-not $uiNow -or $uiNow.HasExited) { throw "Lively.UI PID=$uiPid restarted or exited during en-US -> de-DE switch" }
         $deTray = (Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)) -join ' ; '
-        if ($deTray -match 'Open Lively' -or $deTray -notmatch 'Beenden') {
+        if ($deTray -match 'Open Rustly' -or $deTray -notmatch 'Beenden') {
             throw "Tray menu did not switch to de-DE: $deTray"
         }
 
@@ -362,7 +362,7 @@ try {
         $uiNow2 = Get-Process -Id $uiPid -ErrorAction SilentlyContinue
         if (-not $uiNow2 -or $uiNow2.HasExited) { throw "Lively.UI PID=$uiPid restarted or exited during de-DE -> en-US switch" }
         $enTray = (Read-TrayMenuLabels -ShellHwnd $script:shellHwnd -CorePid ([uint32]$script:coreProc.Id)) -join ' ; '
-        if ($enTray -notmatch 'Open Lively' -or $enTray -notmatch 'Exit') {
+        if ($enTray -notmatch 'Open Rustly' -or $enTray -notmatch 'Exit') {
             throw "Tray menu did not revert to en-US: $enTray"
         }
         $savedLang = (Get-Content -LiteralPath (Join-Path $dataDir 'Settings.json') -Raw | ConvertFrom-Json).Language
@@ -500,7 +500,7 @@ report('init');
             } -Seconds 10
             $labels = Read-TrayMenuLabels -ShellHwnd $sh -CorePid ([uint32]$coreProc.Id)
             $joined = $labels -join ' ; '
-            if ($joined -notmatch 'Open Lively' -or $joined -notmatch 'Exit') {
+            if ($joined -notmatch 'Open Rustly' -or $joined -notmatch 'Exit') {
                 throw "Expected Windows UI language (en-US) labels despite LocaleName=fr-FR, got: $joined"
             }
             return "With Language='' and Regional LocaleName='fr-FR', core/tray resolved Windows UI language (en-US): '$($labels[0])'..'$($labels[-1])'"

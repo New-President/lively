@@ -1,6 +1,6 @@
 {
   "DescExplorerCrash": "Апликација је наишла на фаталну грешку.\n\nПретраживач оперативног система се ресетовао два пута у последњих 30 секунди! Ово може бити неподударање између апликације и другог програма или самог оперативног система. Да бисте избегли даље грешке, све позадине су прекинуте.",
-  "LivelyExceptionAppUpdateFail": "Неуспешна надоградња; покушај да скинеш инсталацију са:\nhttps://github.com/rocksdanister/lively/releases",
+  "LivelyExceptionAppUpdateFail": "Неуспешна надоградња; покушај да скинеш инсталацију са:\nhttps://github.com/New-President/Rustly/releases",
   "TextChangeWallpaper": "Мењање постера",
   "TextError": "Грешка",
   "TextExit": "Изађи",

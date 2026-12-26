@@ -1,7 +1,7 @@
 # State of the rewrite
 
-The rewrite does everything that Lively Wallpaper 2.2.1.0 does, and is
-[released](https://github.com/New-President/lively/releases/latest). [PARITY.md](PARITY.md) lists each behaviour with
+Rustly does everything that Lively Wallpaper 2.2.1.0 does, and is
+[released](https://github.com/New-President/Rustly/releases/latest). [PARITY.md](PARITY.md) lists each behaviour with
 its check. Only Windows 7 was dropped.
 
 ## Known limits

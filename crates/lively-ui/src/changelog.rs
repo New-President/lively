@@ -5,9 +5,9 @@ use serde::Deserialize;
 
 /// GitHub's list of the releases, newest first.
 pub const RELEASES_URL: &str =
-    "https://api.github.com/repos/New-President/lively/releases?per_page=30";
+    "https://api.github.com/repos/New-President/Rustly/releases?per_page=30";
 /// The same for a person, for when the list cannot be fetched.
-pub const RELEASES_PAGE: &str = "https://github.com/New-President/lively/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/New-President/Rustly/releases";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Release {

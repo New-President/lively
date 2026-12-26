@@ -213,7 +213,7 @@ try {
         $bare = Join-Path $env:TEMP 'bare.exe'; Add-Type -OutputAssembly $bare -OutputType ConsoleApplication -TypeDefinition 'static class Bare { static void Main() { } }'
         $none = Get-Difference (Get-FileLook $bare) $want 0 0 32 32
         if ($none -lt 15) { throw "Windows' stand-in icon cannot be told from Lively's ($none)" }
-        $link = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Lively*.lnk')[0]
+        $link = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Rustly*.lnk')[0]
         if (-not $link) { throw 'Setup made no Start menu shortcut' }
         $wrong = [Collections.Generic.List[string]]::new()
         $text = foreach ($path in @('Lively.exe', 'Lively.UI.exe', 'Lively.Player.Media.exe', 'Lively.Player.Web.exe' | ForEach-Object { Join-Path $app $_ }) + $link.FullName) {

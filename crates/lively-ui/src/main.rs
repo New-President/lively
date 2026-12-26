@@ -332,7 +332,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("{error}");
         // A test pipe is the test's own: a modal box would hold its process.
         if test_pipe.is_err() {
-            lively_ui::shell::message_box("Lively Wallpaper", window_events::NO_CORE);
+            lively_ui::shell::message_box("Rustly Wallpaper", window_events::NO_CORE);
         } else {
             eprintln!("{}", window_events::NO_CORE);
         }
@@ -7295,7 +7295,7 @@ mod command_integration {
             "https://livelywallpaper.net",
             "https://github.com/rocksdanister/lively/wiki",
             "https://github.com/rocksdanister/lively/discussions",
-            "https://github.com/New-President/lively",
+            "https://github.com/New-President/Rustly",
             "https://github.com/rocksdanister/lively/wiki/Common-Problems",
         ];
         for url in help_urls {
@@ -7513,8 +7513,8 @@ mod command_integration {
         let about_urls = [
             "https://livelywallpaper.net",
             "https://livelywallpaper.net/attribution/",
-            "https://github.com/New-President/lively/blob/lively-rs/LICENSE",
-            "https://github.com/New-President/lively/blob/lively-rs/PRIVACY.md",
+            "https://github.com/New-President/Rustly/blob/lively-rs/LICENSE",
+            "https://github.com/New-President/Rustly/blob/lively-rs/PRIVACY.md",
         ];
         for url in about_urls {
             h.window.invoke_activate(format!("link:{url}").into());

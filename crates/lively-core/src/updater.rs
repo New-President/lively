@@ -113,7 +113,7 @@ pub fn run_installer(
         Err(error) => {
             tracing::error!(%error, "update failed");
             system.error(
-                "Lively Wallpaper",
+                "Rustly Wallpaper",
                 &format!("{message}\n\nException:\n{error:#}"),
             );
             false

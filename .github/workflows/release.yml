@@ -44,5 +44,7 @@ jobs:
           if (!$version) { throw 'The candidate has no release version.' }
           gh run download $env:CANDIDATE --name installer --dir candidate
           Get-FileHash candidate/lively_installer.exe -Algorithm SHA256 | Format-List
+          # Versions up to 3.0.1 look for their update under the old name.
+          Copy-Item candidate/lively_installer.exe candidate/rustly_installer.exe
           $options = $env:DRAFT -eq 'true' ? @('--draft') : @()
-          gh release create "v$version" candidate/lively_installer.exe --target $run.headSha --title "Lively Wallpaper $version" --notes-file docs/RELEASE_NOTES.md @options
+          gh release create "v$version" candidate/rustly_installer.exe candidate/lively_installer.exe --target $run.headSha --title "Rustly Wallpaper $version" --notes-file docs/RELEASE_NOTES.md @options

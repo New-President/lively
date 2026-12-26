@@ -8,7 +8,7 @@
             Publisher="CN=D80CB9E2-21E6-4D9B-8533-660C768F3C5B"
             Version="3.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Lively Wallpaper</DisplayName>
+    <DisplayName>Rustly Wallpaper</DisplayName>
     <PublisherDisplayName>rocksdanister</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -21,12 +21,12 @@
   </Resources>
   <Applications>
     <Application Id="App" Executable="Build\Lively.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Lively Wallpaper"
+      <uap:VisualElements DisplayName="Rustly Wallpaper"
           Description="Free and open-source software that allows users to set animated and interactive desktop wallpapers."
           BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
           Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png"
-                         Square310x310Logo="Assets\LargeTile.png" ShortName="Lively Wallpaper">
+                         Square310x310Logo="Assets\LargeTile.png" ShortName="Rustly Wallpaper">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
             <uap:ShowOn Tile="wide310x150Logo" />
@@ -37,7 +37,7 @@
       </uap:VisualElements>
       <Extensions>
         <desktop:Extension Category="windows.startupTask" Executable="Build\Lively.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="AppStartup" Enabled="false" DisplayName="Lively Wallpaper" />
+          <desktop:StartupTask TaskId="AppStartup" Enabled="false" DisplayName="Rustly Wallpaper" />
         </desktop:Extension>
       </Extensions>
     </Application>

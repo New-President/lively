@@ -1,6 +1,6 @@
 # Privacy
 
-Lively collects nothing about you, has no accounts and no telemetry, and sends no usage data to anyone.
+Rustly collects nothing about you, has no accounts and no telemetry, and sends no usage data to anyone.
 
 **What stays on your PC.** To pause wallpapers, the app looks at the titles, classes and program names of open windows.
 It stores its settings and a log in `%LOCALAPPDATA%\Lively Wallpaper`. The log is sent nowhere. If you attach it to a bug

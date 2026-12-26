@@ -1,6 +1,6 @@
 {
-  "DescExplorerCrash": "Lively با یک خطای مهلک مواجه شده است.\n\nWindows Explorer دو بار در 30 ثانیه گذشته راه‌اندازی مجدد شد! این ممکن است تضاد بین Lively و سایر نرم افزارهای سفارشی‌سازی دسکتاپ یا ویندوز باشد. برای جلوگیری از مشکلات بیشتر، تمام تصاویر زمینه بسته می‌شوند.",
-  "LivelyExceptionAppUpdateFail": "به‌روزرسانی انجام نشد؛ لطفاً نصب‌کننده را از این آدرس دانلود کنید: \nhttps://github.com/rocksdanister/lively/releases",
+  "DescExplorerCrash": "Rustly با یک خطای مهلک مواجه شده است.\n\nWindows Explorer دو بار در 30 ثانیه گذشته راه‌اندازی مجدد شد! این ممکن است تضاد بین Rustly و سایر نرم افزارهای سفارشی‌سازی دسکتاپ یا ویندوز باشد. برای جلوگیری از مشکلات بیشتر، تمام تصاویر زمینه بسته می‌شوند.",
+  "LivelyExceptionAppUpdateFail": "به‌روزرسانی انجام نشد؛ لطفاً نصب‌کننده را از این آدرس دانلود کنید: \nhttps://github.com/New-President/Rustly/releases",
   "TextChangeWallpaper": "تغییر تصویر پس‌زمینه",
   "TextError": "خطا",
   "TextExit": "خروج",

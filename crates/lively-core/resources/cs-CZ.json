@@ -1,10 +1,10 @@
 {
-  "DescExplorerCrash": "V poslední době došlo k fatální chybě s Lively.\n\nPrůzkumník Windows se za posledních 30 sekund restartoval! Může se jednat o konflikt mezi Lively a jiným softwarem pro přizpůsobení plochy nebo Windows. Aby se předešlo dalším problémům, všechny tapety jsou ukončeny.",
-  "LivelyExceptionAppUpdateFail": "Aktualizace se nezdařila; zkuste stáhnout instalační program z:\nhttps://github.com/rocksdanister/lively/releasases",
+  "DescExplorerCrash": "V poslední době došlo k fatální chybě s Rustly.\n\nPrůzkumník Windows se za posledních 30 sekund restartoval! Může se jednat o konflikt mezi Rustly a jiným softwarem pro přizpůsobení plochy nebo Windows. Aby se předešlo dalším problémům, všechny tapety jsou ukončeny.",
+  "LivelyExceptionAppUpdateFail": "Aktualizace se nezdařila; zkuste stáhnout instalační program z:\nhttps://github.com/New-President/Rustly/releases",
   "TextChangeWallpaper": "Změnit tapetu",
   "TextError": "Chyba",
   "TextExit": "Konec",
-  "TextOpenLively": "Otevřít Lively",
+  "TextOpenLively": "Otevřít Rustly",
   "TextPauseWallpapers": "Pozastavit tapetu",
   "TextUpdateAvailable": "K dispozici je aktualizace!",
   "TextupdateCheckFail": "Nepodařilo se zkontrolovat aktualizace softwaru",

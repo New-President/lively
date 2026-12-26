@@ -1,8 +1,8 @@
-# Lively in Rust: architecture
+# Rustly in Rust: architecture
 
 How the programs work together, what each crate does, and where the app differs from upstream. "Upstream" is Lively
 Wallpaper 2.2.1.0, whose C# source is on the branch
-[`old-lively`](https://github.com/New-President/lively/tree/old-lively). See [BUILD.md](BUILD.md) to build the app
+[`old-lively`](https://github.com/New-President/Rustly/tree/old-lively). See [BUILD.md](BUILD.md) to build the app
 and [TESTING.md](TESTING.md) to test it.
 
 ## Processes
@@ -97,7 +97,7 @@ command or a change of a player, `memory.rs` gives back what only that needed. T
 (`build.rs`) asks for the newer heap, which lets go of memory that is no longer used.
 
 - Players run in jobs that end them with the core. The watchdog does not, because
-  it must outlive a crash. Lively's own players share their job: when the core dies they
+  it must outlive a crash. Rustly's own players share their job: when the core dies they
   repaint the desktop and end, and Windows ends one that hangs after three seconds
   (`lively-common/src/platform/orphan.rs`). So they need no watchdog.
 - At session end (`WM_ENDSESSION`), the core asks for an early shutdown order (`0x300`)
@@ -137,13 +137,13 @@ and pipe. `--no-desktop` alone still uses the default data folder, so always add
 no startup entry and shows no message boxes. `--virtual-displays <json>` and `--persistent-web-profile` need
 `--no-desktop`.
 
-Where the settings say mpv (their default, shown as "Lively"), Lively's own player shows videos,
+Where the settings say mpv (their default, shown as "Rustly"), Rustly's own player shows videos,
 GIFs and pictures. `native_factory.rs` gives a wallpaper to mpv only when it has mpv arguments, a
 `portable_config` or a property that the player lacks, when the player cannot load the file, and
 for online videos if the settings send them to a video player.
 mpv is not in the package. `mpv_download.rs` fetches mpv's own release once, and the C++ runtime
 it needs from Microsoft, checks both against the sizes and SHA-256 values in
-`plugins/mpv/download.json` and keeps them in the profile under `plugins/`. Until then Lively's player shows the wallpaper, and mpv takes over when it is there.
+`plugins/mpv/download.json` and keeps them in the profile under `plugins/`. Until then Rustly's player shows the wallpaper, and mpv takes over when it is there.
 
 ### lively-desktop
 
@@ -192,7 +192,7 @@ Video through Media Foundation or libVLC, and pictures through WIC.
 - The hardware decoding setting also reaches libVLC, unlike upstream.
 - Exit codes: 87 bad arguments or libVLC failure, 126 plugin missing, 1 other errors.
 
-Lively's own player (`src/native/`):
+Rustly's own player (`src/native/`):
 
 - **Reading:** `lively-ffmpeg.dll` (`scripts/ffmpeg/`, built by the workflow of that name) reads
   the file and decodes on the graphics card if that knows the format. Without the DLL, Windows'
@@ -312,10 +312,10 @@ The rewrite differs from upstream on purpose in these points. Faults of upstream
 | Difference | Reason |
 |---|---|
 | Three built-in wallpapers come with the installer. The library offers the other nine and downloads each one when it is asked for. | The installer is about 32 MB smaller, nobody stores wallpapers they never use, and an update never carries wallpapers again that the user has. |
-| Lively's own player shows videos, GIFs and pictures. mpv is downloaded when a wallpaper needs it. | It starts faster and needs less memory and processor time, and the installer is about 18 MB smaller. |
+| Rustly's own player shows videos, GIFs and pictures. mpv is downloaded when a wallpaper needs it. | It starts faster and needs less memory and processor time, and the installer is about 18 MB smaller. |
 | A video that has been paused for ten seconds is closed and opened again later. | A covered wallpaper then needs neither the graphics card nor its memory. |
 | In the duplicate layout, "per display" pauses only the covered copy. Upstream pauses all copies. | The setting does what it says, and the screen in use keeps its wallpaper. A video or an animated picture that was paused goes on where the other copies are, so all show the same again. Web pages just go on. |
-| The first time the window closes, a large notice in the middle says for one second where Lively is. Upstream plays an animation of four seconds. | It cannot be missed and does not hold anybody up. |
+| The first time the window closes, a large notice in the middle says for one second where Rustly is. Upstream plays an animation of four seconds. | It cannot be missed and does not hold anybody up. |
 | Customise saves each change at once, not when the panel closes. | A crash loses nothing. |
 | When the uninstaller asks whether to delete the data folder, No is preselected. Upstream preselects Yes, and answers No only when silent. | A quick Enter must not delete the user's wallpapers. |
 | The interface keeps upstream's top bar and improves on it: rows `LOOK-01` to `LOOK-16` of the checklist say in what. | Common actions take fewer presses, and nothing has to be searched for. |
@@ -326,7 +326,7 @@ The rewrite differs from upstream on purpose in these points. Faults of upstream
 | Saving a file waits up to a second while another program has it open. | A virus scanner that reads a settings file at that moment would otherwise lose the change. |
 | Closing the interface during an app update does not ask. | The core does the download, so it goes on. |
 | The core looks at the pause rules when Windows reports a changed window, and at most once per `ProcessTimerInterval`. Upstream looks twice a second all the time. | Nothing wakes the core while nothing changes, and a wallpaper pauses sooner. Every ten seconds the core looks anyway. |
-| The watchdog runs only for wallpapers that are programs of others. Upstream starts it with the first wallpaper. | Lively's own players clean up after a crash themselves, which saves a process. |
+| The watchdog runs only for wallpapers that are programs of others. Upstream starts it with the first wallpaper. | Rustly's own players clean up after a crash themselves, which saves a process. |
 | The core listens to the mouse and the keyboard only while a wallpaper runs that reacts to them. Upstream always does. | Moving the mouse costs nothing while a video or a picture is shown. |
 | The chosen idle delay is stored in minutes. Upstream stores the position in the list. | In upstream, a choice of 10 minutes became 5. |
 | The Windows version check for taskbar themes includes the update revision. | .NET always reports revision 0, so upstream's check for 22621.1343 lets later revisions pass. |
@@ -337,6 +337,7 @@ The rewrite differs from upstream on purpose in these points. Faults of upstream
 | A packaged app keeps temporary WebView2 data in its own `temp\CEF`, not in `%TEMP%`. | Windows 10 does not redirect `%TEMP%`, so uninstalling the package would leave it behind. |
 | The app has its own data folder, pipe and Run value by default. | The rewrite and an installed upstream can run side by side. |
 | The link to the source code, and the publisher and links of the installer, lead to this project. | Its bugs must not be reported to upstream. Wiki and discussions stay upstream's. |
+| The app is called Rustly and has a logo in other colours. Programs, commands, data folder, startup entry and the names in wallpapers stay Lively's. | It is a fork, not the original. With the old names, setup can take over an installed original, and wallpapers, shortcuts and scripts made for Lively work. |
 | Updates come from this project's repository. | A build of this project must never install upstream over itself. |
 | The Updates page shows the notes of this project's releases, fetched from GitHub, on a page without scripts. | Upstream's page lists the changes of another app. |
 | Animated WebP becomes `.mp4`. Upstream makes `.webm`. | Windows can encode H.264, so no ffmpeg program is needed. |
@@ -353,7 +354,7 @@ The rewrite differs from upstream on purpose in these points. Faults of upstream
 | `LIVELY_MPV_DOWNLOAD` | another `download.json` for mpv |
 | `LIVELY_MEDIA_CONVERT_FORCE_CPU` | `1` converts animated pictures without the GPU |
 | `LIVELY_UI_TEST_PIPE` | pipe the UI connects to; the core sets it for its own UI |
-| `LIVELY_PLAYER_GRAPHICS` | `software` keeps Lively's own player off the graphics card |
+| `LIVELY_PLAYER_GRAPHICS` | `software` keeps Rustly's own player off the graphics card |
 | `LIVELY_UPDATE_LOOPBACK_URL` | local update server; needs the feature `test-loopback-updater` |
 
 `LIVELY_WEB_TEST_*` are fault switches that work only in debug builds of the web player.

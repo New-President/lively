@@ -559,7 +559,7 @@ try {
             $all = $RootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
             for ($i = 0; $i -lt $all.Count; $i++) {
                 $n = $all[$i].Current.Name
-                if ($n -and $n -like '*Lively Wallpaper*') { return $n }
+                if ($n -and $n -like '*Rustly Wallpaper*') { return $n }
             }
             return $null
         }
@@ -612,7 +612,7 @@ try {
             }
         }
         if (-not $foundName) {
-            throw "Tray icon registered (Shell_NotifyIconGetRect=OK) but UIA button 'Lively Wallpaper' not found after clicking Show Hidden Icons"
+            throw "Tray icon registered (Shell_NotifyIconGetRect=OK) but UIA button 'Rustly Wallpaper' not found after clicking Show Hidden Icons"
         }
         return "Shell_NotifyIconGetRect=OK, UIA tooltip='$foundName'"
     }

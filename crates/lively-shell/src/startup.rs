@@ -91,7 +91,7 @@ pub fn startup_error(system: &mut impl MessageBox, error: &(impl Display + Debug
 pub fn forwarding_error(system: &mut impl MessageBox, error: &(impl Display + ?Sized)) {
     tracing::error!(%error, "failed to forward to the running core");
     system.error(
-        "Lively Wallpaper",
+        "Rustly Wallpaper",
         &format!("Failed to communicate with Core:\n{error}"),
     );
 }
@@ -437,7 +437,7 @@ mod tests {
         let mut boxes = Boxes::default();
         forwarding_error(&mut boxes, "no pipe");
         startup_error(&mut boxes, &io::Error::other("disk is read-only"));
-        assert_eq!(boxes.0[0].0, "Lively Wallpaper");
+        assert_eq!(boxes.0[0].0, "Rustly Wallpaper");
         assert_eq!(boxes.0[0].1, "Failed to communicate with Core:\nno pipe");
         assert_eq!(boxes.0[1].0, "disk is read-only");
         assert!(boxes.0[1].1.contains("disk is read-only"));

@@ -1,7 +1,7 @@
 # Parts by others
 
-Lively is licensed under the GPL-3.0 (file `LICENSE`). Its source, with all build scripts, is at
-<https://github.com/New-President/lively>. The tag of each release is the exact source of that release.
+Rustly is licensed under the GPL-3.0 (file `LICENSE`). Its source, with all build scripts, is at
+<https://github.com/New-President/Rustly>. The tag of each release is the exact source of that release.
 
 The Rust libraries in the programs and their licence texts are in `THIRD_PARTY_LICENSES.txt`. This file lists the rest.
 
@@ -24,7 +24,7 @@ The colours of HDR videos are calculated with the formulas of libplacebo (LGPL-2
 | Part | Licence | When |
 |---|---|---|
 | Microsoft Edge WebView2 | Microsoft's terms | By Setup, if the PC does not have it |
-| mpv | GPL-2.0-or-later | For the first wallpaper that Lively's own player cannot show |
+| mpv | GPL-2.0-or-later | For the first wallpaper that Rustly's own player cannot show |
 | Microsoft Visual C++ runtime | [Microsoft's terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files) | With mpv, which needs it |
 | MiDaS depth model | Its own | When you make the first depth wallpaper |
 

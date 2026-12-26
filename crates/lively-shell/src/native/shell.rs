@@ -870,7 +870,7 @@ mod tests {
             fixture.log(),
             [
                 "balloon t:TextError: gone",
-                "balloon Lively Wallpaper: t:TextUpdateAvailable",
+                "balloon Rustly Wallpaper: t:TextUpdateAvailable",
                 "balloon neu:TextError: weg"
             ]
         );

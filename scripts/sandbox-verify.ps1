@@ -373,10 +373,10 @@ try {
             if (Get-Process -Name 'Lively' -ErrorAction SilentlyContinue) { throw '/NOAUTOLAUNCH still launched Lively.exe' }
 
             $candidates = @(
-                (Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper Rust'),
-                (Join-Path $env:LOCALAPPDATA 'Programs\Lively Wallpaper'),
-                (Join-Path $env:ProgramFiles 'Lively Wallpaper Rust'),
-                (Join-Path $env:ProgramFiles 'Lively Wallpaper')
+                (Join-Path $env:LOCALAPPDATA 'Programs\Rustly Wallpaper Dev'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\Rustly Wallpaper'),
+                (Join-Path $env:ProgramFiles 'Rustly Wallpaper Dev'),
+                (Join-Path $env:ProgramFiles 'Rustly Wallpaper')
             )
             $installDir = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Lively.exe') } | Select-Object -First 1
             if (-not $installDir) { throw 'Installed Lively.exe not found in expected install paths' }

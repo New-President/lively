@@ -1,19 +1,20 @@
 <p align="center">
-  <img src="assets/icons/icon-lively-300.png" width="112" alt="">
+  <img src="assets/icons/rustly-300.png" width="112" alt="">
 </p>
 
-<h1 align="center">Lively Wallpaper</h1>
+<h1 align="center">Rustly Wallpaper</h1>
 
 <p align="center">
-  <b>Animated and interactive wallpapers for Windows, rewritten in Rust.</b><br>
-  Everything the original does. It starts in 0.04 seconds and takes up less than 1 MiB of memory while idle.
+  <b>Animated and interactive wallpapers for Windows, powered by Rust.</b><br>
+  Forked from <a href="https://github.com/rocksdanister/lively">Lively</a>. Everything the original does.<br>
+  It starts in 0.04 seconds and takes up less than 1 MiB of memory while idle.
 </p>
 
 <p align="center">
-  <a href="https://github.com/New-President/lively/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/New-President/lively/ci.yml?branch=lively-rs&style=flat-square&label=tests" alt="State of the tests"></a>
+  <a href="https://github.com/New-President/Rustly/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/New-President/Rustly/ci.yml?branch=lively-rs&style=flat-square&label=tests" alt="State of the tests"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/Rust-2024-b7410e?style=flat-square" alt="Rust 2024">
-  <a href="https://github.com/New-President/lively/releases/latest"><img src="https://img.shields.io/github/v/release/New-President/lively?style=flat-square&label=download" alt="Newest release"></a>
+  <a href="https://github.com/New-President/Rustly/releases/latest"><img src="https://img.shields.io/github/v/release/New-President/Rustly?style=flat-square&label=download" alt="Newest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3da639?style=flat-square" alt="GPL-3.0"></a>
 </p>
 
@@ -29,7 +30,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/images/library-light.webp">
-    <img src="docs/images/library-dark.webp" width="100%" alt="The library of Lively over a running wallpaper on Windows 11">
+    <img src="docs/images/library-dark.webp" width="100%" alt="The library of Rustly over a running wallpaper on Windows 11">
   </picture>
 </p>
 
@@ -89,7 +90,7 @@ official wallpapers are here. Three come with the installer, and the library dow
 
 Measured against Lively Wallpaper 2.2.1.0 in fresh Windows Sandboxes on the same PC:
 
-| What | Original | This rewrite | Saved |
+| What | Original | Rustly | Saved |
 |---|---:|---:|---:|
 | Start | 2.50 s | **0.04 s** | 98 % |
 | Open the library | 1.53 s | **0.07 s** | 96 % |
@@ -106,9 +107,9 @@ happens inside Microsoft's WebView2, which both apps use. All values, also the f
 
 ## Install
 
-**[Download the installer](https://github.com/New-President/lively/releases/latest/download/lively_installer.exe)**
+**[Download the installer](https://github.com/New-President/Rustly/releases/latest/download/lively_installer.exe)**
 (14 MiB) and run it. It is not signed, so Windows may warn you: choose *More info*, then *Run anyway*.
-What is new is on the page of the [release](https://github.com/New-President/lively/releases/latest).
+What is new is on the page of the [release](https://github.com/New-President/Rustly/releases/latest).
 
 You need Windows 10 version 1903 or later, 64-bit. Nothing else has to be installed first: no .NET, no Windows
 App SDK. Setup only fetches Microsoft's WebView2 if your PC does not have it.
@@ -131,7 +132,7 @@ pwsh -File scripts/package.ps1 -Profile release -RuntimeDirectory '<runtime-dir>
 pwsh -File scripts/run-isolated.ps1 -PackageDirectory '<staged-dir>' -ShowUi
 ```
 
-`run-isolated.ps1` uses a data folder of its own, so an installed Lively is not touched. Before a pull request:
+`run-isolated.ps1` uses a data folder of its own, so an installed Rustly or Lively is not touched. Before a pull request:
 
 ```powershell
 cargo fmt --all -- --check
@@ -169,9 +170,10 @@ cargo test --workspace --locked
 
 ## Credits
 
-Lively Wallpaper was created by [Dani John (rocksdanister)](https://github.com/rocksdanister/lively). This
-repository is an independent rewrite of version 2.2.1.0. The original C# source is kept on the
-[`old-lively`](https://github.com/New-President/lively/tree/old-lively) branch. If you like Lively, please
+Rustly is a fork of [Lively Wallpaper](https://github.com/rocksdanister/lively) by Dani John (rocksdanister), rewritten
+in Rust from version 2.2.1.0. The programs keep their old names, such as `Lively.exe`, so that everything made for
+Lively still works. The original C# source is kept on the
+[`old-lively`](https://github.com/New-President/Rustly/tree/old-lively) branch. If you like Lively, please
 [support the original project](https://github.com/rocksdanister/lively). The wallpapers belong to the authors named above.
 
 Licensed under the [GPL-3.0](LICENSE). Not affiliated with Microsoft, Unity Technologies, Godot or Shadertoy.

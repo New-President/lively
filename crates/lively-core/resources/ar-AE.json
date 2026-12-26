@@ -1,6 +1,6 @@
 {
   "DescExplorerCrash": "لقد واجهنا مشكلة كبيرة.\n\nتم إعادة تشغيل مستكشف الملفات مرتين في آخر 30 ثانية! قد يكون هذا تعارضًا بين التطبيق وبرنامج تخصيص آخر أو النظام نفسه. لتجنب المزيد من المشاكل، سيتم إيقاف جميع الخلفيات حالياً.",
-  "LivelyExceptionAppUpdateFail": "فشل التحديث؛ حاول تحميل البرنامَج من:\nhttps://github.com/rocksdanister/lively/releasases",
+  "LivelyExceptionAppUpdateFail": "فشل التحديث؛ حاول تحميل البرنامَج من:\nhttps://github.com/New-President/Rustly/releases",
   "TextChangeWallpaper": "تغيير الخلفية",
   "TextError": "خطأ",
   "TextExit": "خروج",
@@ -12,7 +12,7 @@
   "TextUpdateUptodate": "البرنامَج مُحدث!",
   "Debug.Description": "عرض قائمة المطور",
   "ExportLogs.Description": "إنشاء مِلف تقرير السجل",
-  "TitleAppName": "Lively Wallpaper",
+  "TitleAppName": "Rustly Wallpaper",
   "PleaseWait.Text": "يرجى الإنتظار",
   "ReportBug.Header": "الإبلاغ عن خطأ",
   "TextCustomiseWallpaper": "تخصيص خلفية",

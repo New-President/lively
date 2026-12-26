@@ -30,17 +30,19 @@
   #define AppVersion "3.0.1"
 #endif
 #ifdef Release
-  #define MyAppName "Lively Wallpaper"
+  #define MyAppName "Rustly Wallpaper"
+  #define DataFolder "Lively Wallpaper"
   #define InstallerAppId "{{E3E43E1B-DEC8-44BF-84A6-243DBA3F2CB1}}"
   #define RunValue "Lively"
 #else
-  #define MyAppName "Lively Wallpaper Rust"
+  #define MyAppName "Rustly Wallpaper Dev"
+  #define DataFolder "Lively Wallpaper Rust"
   #define InstallerAppId "{{A68C1F48-B5AB-4A8E-82B9-4BF076D186F9}}"
   #define RunValue "LivelyRust"
 #endif
 #define MyAppVersion AppVersion
 #define MyAppPublisher "New-President"
-#define MyAppURL "https://github.com/New-President/lively"
+#define MyAppURL "https://github.com/New-President/Rustly"
 #define MyAppExeName "Lively.exe"
 
 [CustomMessages]
@@ -203,13 +205,13 @@ begin
   begin
     // query user to confirm deletion; if user chose "Yes", then...
     // Enter must not delete the user's wallpapers, so No is the default button.
-    if SuppressibleMsgBox(ExpandConstant('{cm:DeleteEverythigMsgBox}')+ ' ' + ExpandConstant('{localappdata}\{#MyAppName}') + ' ?',
+    if SuppressibleMsgBox(ExpandConstant('{cm:DeleteEverythigMsgBox}')+ ' ' + ExpandConstant('{localappdata}\{#DataFolder}') + ' ?',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES
     then
       // deletion confirmed by user.
       begin
         // Delete the data directory and everything inside it
-        DelTree(ExpandConstant('{localappdata}\{#MyAppName}'), True, True, True);
+        DelTree(ExpandConstant('{localappdata}\{#DataFolder}'), True, True, True);
       end;
   end;
 end;

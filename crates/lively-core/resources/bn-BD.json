@@ -1,10 +1,10 @@
 {
   "DescExplorerCrash": "লাইভলি একটি মারাত্মক ত্রুটির সম্মুখীন হয়েছে৷\n\nউইন্ডোজ এক্সপ্লোরার গত ৩০ সেকেন্ডে দুবার রিস্টার্ট হয়েছে! এটি লাইভলি এবং অন্যান্য ডেস্কটপ কাস্টমাইজেশন সফ্টওয়্যার বা উইন্ডোজের মধ্যে একটি দ্বন্দ্ব হতে পারে। আরও সমস্যা এড়াতে, সমস্ত ওয়ালপেপার বন্ধ করা হয়।",
-  "LivelyExceptionAppUpdateFail": "আপডেট করতে ব্যর্থ; ইনস্টলার ডাউনলোড করার চেষ্টা করুন: https://github.com/rocksdanister/lively/releases",
+  "LivelyExceptionAppUpdateFail": "আপডেট করতে ব্যর্থ; ইনস্টলার ডাউনলোড করার চেষ্টা করুন: https://github.com/New-President/Rustly/releases",
   "TextChangeWallpaper": "ওয়ালপেপার পরিবর্তন করুন",
   "TextError": "ত্রুটি",
   "TextExit": "প্রস্থান করুন",
-  "TextOpenLively": "Lively খুলুন",
+  "TextOpenLively": "Rustly খুলুন",
   "TextPauseWallpapers": "ওয়ালপেপার থামান",
   "TextUpdateAvailable": "আপডেট পৌঁছেছে!",
   "TextupdateCheckFail": "সফ্টওয়্যার আপডেট পরীক্ষা করতে ব্যর্থ হয়েছে",

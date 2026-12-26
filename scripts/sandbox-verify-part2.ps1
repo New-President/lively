@@ -384,10 +384,10 @@ try {
         "Pause checked when paused ($($paused -join ',')), cleared when resumed"
     }
 
-    # 8. TRAY-05: Invoke "Open Lively" (pos 0) with UI closed and already open
+    # 8. TRAY-05: Invoke "Open Rustly" (pos 0) with UI closed and already open
     Invoke-Check 'TRAY-05' {
         Click-TrayItem -ShellHwnd $shellHwnd -CorePid ([uint32]$coreProc.Id) -Pos 0
-        $ui = Wait-Cond 'Lively.UI from Open Lively menu' {
+        $ui = Wait-Cond 'Lively.UI from Open Rustly menu' {
             Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue | Select-Object -First 1
         } -Seconds 15
         Start-Sleep -Milliseconds 500
@@ -395,7 +395,7 @@ try {
         Start-Sleep -Milliseconds 400
         $count = @(Get-Process -Name 'Lively.UI' -ErrorAction SilentlyContinue).Count
         if ($count -ne 1) { throw "Expected 1 Lively.UI instance, found $count" }
-        "Open Lively launched and activated single Lively.UI PID=$($ui.Id)"
+        "Open Rustly launched and activated single Lively.UI PID=$($ui.Id)"
     }
 
     # 9. TRAY-20 + UI-59 + DISP-21: Report bug twice -> single ~300x250 diagnostics window, Debug Log, Grid overlay WS_EX_TRANSPARENT

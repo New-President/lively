@@ -1,6 +1,6 @@
 # Contributing
 
-[docs/BUILD.md](docs/BUILD.md) says how to build Lively, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how it works and
+[docs/BUILD.md](docs/BUILD.md) says how to build Rustly, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how it works and
 [docs/TESTING.md](docs/TESTING.md) how to test it.
 
 ## Behaviour
@@ -20,7 +20,7 @@
 
 ## Tests
 
-- A test never touches an installed Lively, its data, the startup entries of Windows or the real desktop. It uses temporary
+- A test never touches an installed Rustly, its data, the startup entries of Windows or the real desktop. It uses temporary
   folders and pipes of its own.
 - A test that needs more is marked `#[ignore = "<reason>"]`.
 - Before a pull request, run the [checks of every change](docs/TESTING.md#every-change).

@@ -5,7 +5,7 @@ process uses. Resolving never writes, migrates or reads an upstream folder.
 
 | | `Identity::Rust` (default) | `Identity::Upstream` (deliberate replacement) |
 |---|---|---|
-| Product name | Lively Wallpaper Rust | Lively Wallpaper |
+| Name that is shown | Rustly Wallpaper Dev | Rustly Wallpaper |
 | Data folder | `%LOCALAPPDATA%\Lively Wallpaper Rust` | `%LOCALAPPDATA%\Lively Wallpaper` |
 | Temp cache | `%TEMP%\Lively Wallpaper Rust` | `%TEMP%\Lively Wallpaper` |
 | Run value | `LivelyRust` | `Lively` |
