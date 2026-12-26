@@ -67,7 +67,8 @@ class SandboxResultsTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.directory = pathlib.Path(temp.name)
         for index, name in enumerate(("web", "paused-a", "paused-b", "video-a", "video-b", "library", "picture")):
-            write_solid_png(self.directory / f"{name}.png", 160, 90, (index, 64, 128))
+            rgb = (29, 115, 147) if name == "picture" else (index, 64, 128)
+            write_solid_png(self.directory / f"{name}.png", 160, 90, rgb)
 
     def test_valid_run_and_frame_rate(self):
         run = sample_run()
@@ -247,6 +248,23 @@ class SandboxResultsTests(unittest.TestCase):
         self.assertNotIn("Picture wallpaper", table_without)
         report_without = results_page((legacy_runs[0][0], legacy_runs[1][0]), (10, 1024), legacy_runs)
         self.assertNotIn("picture wallpaper", report_without)
+
+    def test_picture_validator_rejects_wrong_image_and_accepts_expected_rgb(self):
+        run = sample_run(2)
+        run["proof"]["picture"] = {"beforeMatches": 70, "afterMatches": 70, "totalSamples": 70, "targetRgb": [29, 115, 147]}
+        validate_sandbox(run, self.directory)
+
+        # Wrong desktop background (e.g. default Windows wallpaper or black screen) must fail.
+        for bad_rgb in ((240, 229, 235), (0, 0, 0), (0, 59, 93)):
+            write_solid_png(self.directory / "picture.png", 160, 90, bad_rgb)
+            with self.assertRaisesRegex(Invalid, "picture screenshot does not show expected wallpaper"):
+                validate_sandbox(run, self.directory)
+
+        # Restore valid image, but fail if pre/post measurement proof shows disappearance.
+        write_solid_png(self.directory / "picture.png", 160, 90, (29, 115, 147))
+        run["proof"]["picture"]["afterMatches"] = 12
+        with self.assertRaisesRegex(Invalid, "not visibly applied"):
+            validate_sandbox(run, self.directory)
 
 
 if __name__ == "__main__":

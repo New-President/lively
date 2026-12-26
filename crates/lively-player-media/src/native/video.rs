@@ -70,11 +70,12 @@ pub struct Source<'a> {
     pub subtitles_by_mpv: bool,
 }
 
-/// One output window's size and HDR target.
+/// One output window's size, HDR target, and whether it is actively presenting.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub window: (i32, i32),
     pub output: Output,
+    pub active: bool,
 }
 
 /// What the pictures look like, and where they are in each output window.
@@ -486,6 +487,24 @@ impl Player {
                 if *look == self.look {
                     continue;
                 }
+                let prev_look = self.look.clone();
+                let newly_inactive: Vec<bool> = prev_look
+                    .targets
+                    .iter()
+                    .zip(&look.targets)
+                    .map(|(old, new)| old.active && !new.active && old.output == Output::Normal)
+                    .collect();
+                if newly_inactive.iter().any(|&v| v)
+                    && let Some(card) = self.card.as_ref()
+                    && let Ok(all_stills) = card.still(&prev_look)
+                {
+                    let frozen: Vec<Option<Bitmap>> = all_stills
+                        .into_iter()
+                        .zip(newly_inactive)
+                        .map(|(bmp, freeze)| if freeze { bmp } else { None })
+                        .collect();
+                    *self.still.lock().unwrap() = Some(frozen);
+                }
                 self.look = look.clone();
                 if self.shown.lock().unwrap().is_none() {
                     continue;
@@ -664,6 +683,9 @@ impl Player {
         let mapped: Vec<Option<IDXGISwapChain1>> = targets
             .iter()
             .map(|target| {
+                if !target.active {
+                    return None;
+                }
                 let size = (target.window.0.max(1), target.window.1.max(1));
                 card.chains
                     .iter()
@@ -771,10 +793,13 @@ impl Card {
         Ok(())
     }
 
-    /// Draw the held picture into one swap chain per unique `(size, output)`.
+    /// Draw the held picture into one swap chain per unique active `(size, output)`.
     fn refresh(&mut self, stream: &Stream, look: &Look) -> Result<()> {
         let mut needed: Vec<((i32, i32), Output)> = Vec::new();
         for target in &look.targets {
+            if !target.active {
+                continue;
+            }
             let key = (
                 (target.window.0.max(1), target.window.1.max(1)),
                 target.output,

@@ -391,7 +391,7 @@ pub fn message_script(msg: &IpcMessage, root: &std::path::Path) -> anyhow::Resul
 pub const MEDIA_PAUSE_SCRIPT: &str = "document.querySelectorAll('video,audio').forEach(e=>{if(!e.paused&&!e.ended){e.dataset.livelyPaused='1';e.pause();}})";
 
 /// Resumes only `<video>` and `<audio>` elements previously paused by `MEDIA_PAUSE_SCRIPT`.
-pub const MEDIA_RESUME_SCRIPT: &str = "document.querySelectorAll('video,audio').forEach(e=>{if(e.dataset.livelyPaused==='1'){delete e.dataset.livelyPaused;e.play().catch(()=>{});}})";
+pub const MEDIA_RESUME_SCRIPT: &str = "document.querySelectorAll('video,audio').forEach(e=>{if(e.dataset.livelyPaused==='1'){delete e.dataset.livelyPaused;if(!e.ended)e.play().catch(()=>{});}})";
 
 #[cfg(windows)]
 pub mod host;

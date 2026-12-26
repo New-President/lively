@@ -7327,13 +7327,18 @@ mod command_integration {
         h.window.invoke_activate("theme:colors".into());
         h.window.invoke_activate(translate_key.into());
 
-        // UI-58: Help page links to website, docs, discussions, source code and issue tracker.
+        // UI-58: Help page links to website, docs, community/issues, source code and issue tracker.
         h.window.set_page("Help".into());
         h.window.invoke_navigate("Help".into());
+        assert!(
+            !include_str!("../ui/main.slint")
+                .contains("https://github.com/New-President/Rustly/discussions"),
+            "Help page must not link to disabled GitHub Discussions URL"
+        );
         let help_urls = [
             "https://github.com/New-President/Rustly",
             "https://github.com/New-President/Rustly#readme",
-            "https://github.com/New-President/Rustly/discussions",
+            "https://github.com/New-President/Rustly/issues",
             "https://github.com/New-President/Rustly",
             "https://github.com/New-President/Rustly/issues",
         ];

@@ -45,9 +45,7 @@ use lively_models::{
 use media::SECOND;
 use serde_json::Value;
 use sound::Sound;
-use std::cell::Cell;
 use std::path::Path;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 use surface::Surface;
 use video::{Early, Look, Source, Target, Video};
@@ -181,8 +179,8 @@ struct Player<'a> {
     extras: &'a [HostWindow],
     options: &'a NativeArgs,
     path: &'a Path,
-    /// Empty for a picture, which the window itself draws; one per output window otherwise.
-    surfaces: Vec<Surface>,
+    /// One DirectComposition surface per open output window; `None` once that output is closed.
+    surfaces: Vec<Option<Surface>>,
     content: Content,
     look: Look,
     speed: f64,
@@ -191,6 +189,10 @@ struct Player<'a> {
     /// How much later than the picture the sound comes, in 100 ns.
     sound_delay: i64,
     paused: bool,
+    /// Per-output pause state (independent of whether sibling outputs keep the shared decoder running).
+    paused_outputs: Vec<bool>,
+    /// Per-output close state so closing one display destroys only its surface/window.
+    closed_outputs: Vec<bool>,
     /// The first picture is there.
     shown: bool,
     /// Has the picture of a video while no graphics card is there, one per output window.
@@ -214,6 +216,7 @@ impl<'a> Player<'a> {
             .map(|window| Target {
                 window: window.size(),
                 output: Output::Normal,
+                active: true,
             })
             .collect();
         let look = Look {
@@ -223,13 +226,13 @@ impl<'a> Player<'a> {
             targets,
         };
         let (content, surfaces) = match kind(options) {
-            WallpaperType::picture => (Content::Picture, Vec::new()),
+            WallpaperType::picture => (Content::Picture, vec![Some(Surface::new(host.hwnd())?)]),
             WallpaperType::gif => {
                 let gif = Gif::open(path)?;
                 clock::hurry();
                 let mut surface = Surface::new(host.hwnd())?;
                 surface.draw_with(&device(false)?)?;
-                (Content::Animation(Box::new(gif)), vec![surface])
+                (Content::Animation(Box::new(gif)), vec![Some(surface)])
             }
             _ => {
                 let source = Source {
@@ -240,12 +243,13 @@ impl<'a> Player<'a> {
                 let video = Video::new(host.queue(), &source, look.clone(), early)?;
                 let mut surfaces = Vec::with_capacity(1 + extras.len());
                 for window in std::iter::once(host).chain(extras.iter()) {
-                    surfaces.push(Surface::new(window.hwnd())?);
+                    surfaces.push(Some(Surface::new(window.hwnd())?));
                 }
                 (Content::Video { video, sound: None }, surfaces)
             }
         };
-        let hidden = (0..surfaces.len()).map(|_| None).collect();
+        let count = surfaces.len();
+        let hidden = (0..count).map(|_| None).collect();
         let mut player = Self {
             host,
             extras,
@@ -259,6 +263,8 @@ impl<'a> Player<'a> {
             mute: false,
             sound_delay: 0,
             paused: false,
+            paused_outputs: vec![false; count],
+            closed_outputs: vec![false; count],
             shown: false,
             hidden,
             due: Instant::now(),
@@ -328,32 +334,41 @@ impl<'a> Player<'a> {
         let Some(placed) = self.look.view.place(size, size, window) else {
             return Ok(());
         };
-        let surface = self.surfaces.first_mut().ok_or(E_POINTER)?;
+        let surface = self
+            .surfaces
+            .first_mut()
+            .and_then(Option::as_mut)
+            .ok_or(E_POINTER)?;
         surface.black((!placed.covers).then_some(window))?;
         surface.place(&placed, size)
     }
 
-    /// Draw a picture. Nothing of it is kept: Windows holds what the window shows, and it is read
-    /// again when that is lost or the window gets another size.
-    fn paint(&self) -> Result<()> {
-        let (path, view, colour) = (self.path.to_owned(), self.look.view, self.look.colour);
-        let failed = Rc::new(Cell::new(None));
-        let error = failed.clone();
-        self.host
-            .set_painter(Box::new(move |context, width, height| {
-                let window = (width, height);
-                let place = |size| view.layout(size, window);
-                match picture::render_turned(&path, view.turns(), place, window, BACKGROUND) {
-                    Ok(mut bitmap) => {
-                        colour.apply(BT709, &mut bitmap.pixels);
-                        bitmap.draw(context);
-                    }
-                    Err(problem) => error.set(Some(problem)),
-                }
-                window::give_back_memory();
-            }));
-        self.host.paint();
-        failed.take().map_or(Ok(()), Err)
+    /// Draw a picture onto the DirectComposition surface without a graphics device.
+    /// Using DirectComposition (rather than GDI `WM_PAINT`) ensures the picture remains
+    /// visible when attached as a layered child of `Progman` on Windows 11 24H2+.
+    fn paint(&mut self) -> Result<()> {
+        let window = self.look.targets[0].window;
+        if window.0 <= 0 || window.1 <= 0 {
+            return Ok(());
+        }
+        let place = |size| self.look.view.layout(size, window);
+        let mut bitmap =
+            picture::render_turned(self.path, self.look.view.turns(), place, window, BACKGROUND)?;
+        self.look.colour.apply(BT709, &mut bitmap.pixels);
+        let hidden = Hidden::new(&bitmap)?;
+        hidden.wait();
+        let surface = self
+            .surfaces
+            .first_mut()
+            .and_then(Option::as_mut)
+            .ok_or(E_POINTER)?;
+        surface.show_window(&hidden)?;
+        surface.wait();
+        if let Some(slot) = self.hidden.first_mut() {
+            *slot = Some(hidden);
+        }
+        window::give_back_memory();
+        Ok(())
     }
 
     /// Show the next frame of an animation and ask to be called for the one after it.
@@ -383,13 +398,90 @@ impl<'a> Player<'a> {
             return Ok(());
         };
         let changed = follows.then_some(gif.take_changed());
-        let surface = self.surfaces.first_mut().ok_or(E_POINTER)?;
+        let surface = self
+            .surfaces
+            .first_mut()
+            .and_then(Option::as_mut)
+            .ok_or(E_POINTER)?;
         if self.look.colour.is_default() {
             return surface.draw(gif.canvas(), changed);
         }
         let mut canvas = gif.canvas().clone();
         self.look.colour.apply(BT709, &mut canvas.pixels);
         surface.draw(&canvas, changed)
+    }
+
+    fn all_open_paused(&self) -> bool {
+        self.closed_outputs
+            .iter()
+            .zip(&self.paused_outputs)
+            .all(|(&closed, &paused)| closed || paused)
+    }
+
+    fn pause_output(&mut self, index: usize) -> Result<()> {
+        if index >= self.paused_outputs.len() || self.closed_outputs[index] {
+            return Ok(());
+        }
+        self.paused_outputs[index] = true;
+        if self.all_open_paused() {
+            self.pause()
+        } else {
+            if let Some(target) = self.look.targets.get_mut(index) {
+                target.active = false;
+            }
+            self.apply_look()
+        }
+    }
+
+    fn resume_output(&mut self, index: usize, behind: Duration) -> Result<()> {
+        if index >= self.paused_outputs.len() || self.closed_outputs[index] {
+            return Ok(());
+        }
+        self.paused_outputs[index] = false;
+        for (i, target) in self.look.targets.iter_mut().enumerate() {
+            target.active = !self.paused_outputs[i] && !self.closed_outputs[i];
+        }
+        if self.paused {
+            self.resume(behind)?;
+        }
+        self.apply_look()
+    }
+
+    /// Close a single output window. Returns `true` if all outputs are now closed.
+    fn close_output(&mut self, index: usize) -> Result<bool> {
+        if index >= self.closed_outputs.len() {
+            return Ok(self.closed_outputs.iter().all(|&c| c));
+        }
+        if !std::mem::replace(&mut self.closed_outputs[index], true) {
+            self.paused_outputs[index] = true;
+            if let Some(target) = self.look.targets.get_mut(index) {
+                target.active = false;
+            }
+            if let Some(slot) = self.surfaces.get_mut(index) {
+                *slot = None;
+            }
+            if let Some(slot) = self.hidden.get_mut(index) {
+                *slot = None;
+            }
+            // SAFETY: window owned by this thread.
+            unsafe {
+                if index == 0 {
+                    let _ = ShowWindow(self.host.hwnd(), SW_HIDE);
+                } else if let Some(extra) = self.extras.get(index - 1) {
+                    let _ = ShowWindow(extra.hwnd(), SW_HIDE);
+                    let _ = ::windows::Win32::UI::WindowsAndMessaging::DestroyWindow(extra.hwnd());
+                }
+            }
+        }
+        if self.closed_outputs.iter().all(|&c| c) {
+            return Ok(true);
+        }
+        if self.all_open_paused() {
+            self.pause()?;
+        } else {
+            self.apply_look()?;
+        }
+        Ok(false)
     }
 
     fn pause(&mut self) -> Result<()> {
@@ -579,8 +671,31 @@ impl<'a> Player<'a> {
     fn message(&mut self, message: &IpcMessage) -> Result<()> {
         let name = |name: &Option<String>| name.clone().unwrap_or_default();
         match message {
-            IpcMessage::LivelySuspendCmd(_) => self.pause(),
-            IpcMessage::LivelyResumeCmd(m) => self.resume(ipc::behind(m)),
+            IpcMessage::LivelySuspendCmd(m) => {
+                if let Some(idx) = m.extra.get("Output").and_then(Value::as_u64) {
+                    self.pause_output(idx as usize)
+                } else {
+                    self.paused_outputs.fill(true);
+                    self.pause()
+                }
+            }
+            IpcMessage::LivelyResumeCmd(m) => {
+                let behind = ipc::behind(m);
+                if let Some(idx) = m.extra.get("Output").and_then(Value::as_u64) {
+                    self.resume_output(idx as usize, behind)
+                } else {
+                    for (idx, paused) in self.paused_outputs.iter_mut().enumerate() {
+                        if !self.closed_outputs.get(idx).copied().unwrap_or(false) {
+                            *paused = false;
+                            if let Some(target) = self.look.targets.get_mut(idx) {
+                                target.active = true;
+                            }
+                        }
+                    }
+                    self.resume(behind)?;
+                    self.apply_look()
+                }
+            }
             IpcMessage::LivelyVolumeCmd(m) => {
                 self.volume = m.volume;
                 self.apply_sound()
@@ -622,10 +737,22 @@ impl<'a> Player<'a> {
             Event::Input(ipc::Input::Message(message)) => self.message(message),
             // A window that draws itself does so again.
             Event::Resized if !self.surfaces.is_empty() => {
-                let sizes: Vec<_> = self.all_hosts().map(HostWindow::size).collect();
+                let sizes: Vec<_> = self
+                    .all_hosts()
+                    .enumerate()
+                    .map(|(idx, window)| {
+                        if self.closed_outputs.get(idx).copied().unwrap_or(false) {
+                            (0, 0)
+                        } else {
+                            window.size()
+                        }
+                    })
+                    .collect();
                 let mut resized = false;
-                for (target, size) in self.look.targets.iter_mut().zip(sizes) {
-                    if target.window != size {
+                for (idx, (target, size)) in self.look.targets.iter_mut().zip(sizes).enumerate() {
+                    if !self.closed_outputs.get(idx).copied().unwrap_or(false)
+                        && target.window != size
+                    {
                         target.window = size;
                         resized = true;
                     }
@@ -681,7 +808,11 @@ impl<'a> Player<'a> {
         };
         if let Some(pictures) = video.still() {
             for (index, picture) in pictures.into_iter().enumerate() {
-                let (Some(picture), Some(surface)) = (picture, self.surfaces.get_mut(index)) else {
+                if self.closed_outputs.get(index).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (Some(picture), Some(Some(surface))) = (picture, self.surfaces.get_mut(index))
+                else {
                     continue;
                 };
                 let hidden = Hidden::new(&picture)?;
@@ -699,6 +830,7 @@ impl<'a> Player<'a> {
 
     /// Give the compositor what the video is drawn into.
     fn show(&mut self) -> Result<()> {
+        self.show_still(true)?;
         let Content::Video { video, .. } = &self.content else {
             return Ok(());
         };
@@ -706,7 +838,10 @@ impl<'a> Player<'a> {
             return Ok(());
         };
         for (index, chain) in chains.into_iter().enumerate() {
-            let (Some(chain), Some(surface)) = (chain, self.surfaces.get_mut(index)) else {
+            if self.closed_outputs.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let (Some(chain), Some(Some(surface))) = (chain, self.surfaces.get_mut(index)) else {
                 continue;
             };
             surface.show(&chain)?;
@@ -770,12 +905,8 @@ pub fn run(options: NativeArgs) -> ! {
         .ok()
         .and_then(|()| {
             let is_picture = kind(&options) == WallpaperType::picture;
-            let create = if is_picture {
-                HostWindow::painted
-            } else {
-                HostWindow::composed
-            };
-            let host = create("MediaPlayer", window::screen_size(), options.windowed)?;
+            let host =
+                HostWindow::composed("MediaPlayer", window::screen_size(), options.windowed)?;
             let mut extras = Vec::new();
             if !is_picture && kind(&options) != WallpaperType::gif && options.outputs > 1 {
                 for _ in 1..options.outputs {
@@ -841,6 +972,18 @@ pub fn run(options: NativeArgs) -> ! {
             }
             report_load_error(path, &detail);
             return true;
+        }
+        if let Event::Input(ipc::Input::Message(msg)) = &event
+            && let IpcMessage::LivelyCloseCmd(m) = msg.as_ref()
+            && let Some(idx) = m.extra.get("Output").and_then(Value::as_u64)
+        {
+            return match player.close_output(idx as usize) {
+                Ok(all_closed) => !all_closed,
+                Err(error) => {
+                    playback_error(&error);
+                    false
+                }
+            };
         }
         let result = player.event(&event);
         if let Err(error) = &result {

@@ -75,6 +75,9 @@ pub struct NativePolicy {
     pub(crate) scaler: lively_models::WallpaperScaler,
     /// What only mpv can do for this wallpaper.
     pub(crate) skipped: Vec<String>,
+    /// Number of duplicate output windows served by this native process (> 1 means mpv fallback
+    /// must hand back to the wallpaper engine so each display gets its own mpv player).
+    pub(crate) shared_outputs: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -232,21 +235,29 @@ impl Manager {
     /// Run inside a `LocalSet`.
     pub async fn run(mut self) -> anyhow::Result<()> {
         let mut actors = tokio::task::JoinSet::new();
-        let mut senders = BTreeMap::<String, mpsc::UnboundedSender<Input>>::new();
+        let mut senders = BTreeMap::<String, (u64, mpsc::UnboundedSender<Input>)>::new();
+        let mut generation: u64 = 0;
         loop {
             tokio::select! {
                 command = self.commands.recv() => match command {
                     Some(Command::Launch { id, launch }) => {
+                        generation = generation.wrapping_add(1);
+                        let gen_id = generation;
                         let (sender, receiver) = mpsc::unbounded_channel();
-                        senders.insert(id.clone(), sender);
+                        senders.insert(id.clone(), (gen_id, sender));
                         let emit = self.emit.clone();
                         let session = self.session.clone();
                         actors.spawn_local(async move {
                             match run(&id, launch, receiver, &emit, &session).await {
-                                Some(fault) => (emit)(json!({"id":id,"closed":true,"fault":fault})),
-                                None => (emit)(json!({"id":id,"closed":true})),
+                                ActorExit::Closed(Some(fault)) => {
+                                    (emit)(json!({"id":id,"closed":true,"fault":fault}));
+                                }
+                                ActorExit::Closed(None) => {
+                                    (emit)(json!({"id":id,"closed":true}));
+                                }
+                                ActorExit::HandedOff => {}
                             }
-                            id
+                            (id, gen_id)
                         });
                     }
                     Some(Command::Message { id, message }) => {
@@ -258,7 +269,9 @@ impl Manager {
                     None => break,
                 },
                 done = actors.join_next(), if !actors.is_empty() => {
-                    if let Some(Ok(id)) = done {
+                    if let Some(Ok((id, gen_id))) = done
+                        && senders.get(&id).is_some_and(|(current, _)| *current == gen_id)
+                    {
                         senders.remove(&id);
                     }
                 }
@@ -266,7 +279,7 @@ impl Manager {
             }
         }
         // The core is stopping: every actor closes its player and waits for it.
-        for sender in senders.values() {
+        for (_, sender) in senders.values() {
             let _ = sender.send(Input::Message(Box::new(IpcMessage::LivelyCloseCmd(
                 LivelyCloseCmd::default(),
             ))));
@@ -278,13 +291,13 @@ impl Manager {
 
     fn deliver(
         &self,
-        senders: &BTreeMap<String, mpsc::UnboundedSender<Input>>,
+        senders: &BTreeMap<String, (u64, mpsc::UnboundedSender<Input>)>,
         id: String,
         input: Input,
     ) {
         let closing = is_close(&input);
         let undelivered = match senders.get(&id) {
-            Some(sender) => sender.send(input).err().map(|error| error.0),
+            Some((_, sender)) => sender.send(input).err().map(|error| error.0),
             None => Some(input),
         };
         if let Some(input) = undelivered {
@@ -296,14 +309,20 @@ impl Manager {
     }
 }
 
-/// Returns why a requested close did not go cleanly.
+enum ActorExit {
+    Closed(Option<String>),
+    HandedOff,
+}
+
+/// Returns why a requested close did not go cleanly, or `HandedOff` when a shared multi-output
+/// native actor handed fallback back to the engine to spawn independent mpv players.
 async fn run(
     id: &str,
     mut launch: Launch,
     mut inbox: mpsc::UnboundedReceiver<Input>,
     emit: &Emit,
     session: &session_end::Watch,
-) -> Option<String> {
+) -> ActorExit {
     let mut arrival = None;
     if let Launch::Process(options) = &launch
         && let Some(native) = &options.native
@@ -334,12 +353,12 @@ async fn run(
                         Err(failure) => {
                             error(emit, id, format!("PluginNotFound: mpv: {failure:#}"));
                             (emit)(json!({"id":id,"gave_up":true}));
-                            return None;
+                            return ActorExit::Closed(None);
                         }
                     },
                     input = inbox.recv() => match input {
-                        None => return None,
-                        Some(input) if is_close(&input) => return None,
+                        None => return ActorExit::Closed(None),
+                        Some(input) if is_close(&input) => return ActorExit::Closed(None),
                         Some(input) => refuse(emit, id, &input, "player is starting"),
                     },
                 }
@@ -380,6 +399,10 @@ async fn run(
                 wallpaper = id,
                 "Starting mpv after the native player could not load the wallpaper. {reason}"
             );
+            if native.shared_outputs > 1 {
+                (emit)(json!({"id":id,"fallback_mpv":true,"reason":reason}));
+                return ActorExit::HandedOff;
+            }
             launch = Launch::Mpv(*fallback.clone(), native.scaler);
             arrival = None;
             continue;
@@ -390,7 +413,11 @@ async fn run(
             && let Some(mpv) = &native.fallback
         {
             if close_requested(&mut inbox, emit, id) {
-                return None;
+                return ActorExit::Closed(None);
+            }
+            if native.shared_outputs > 1 {
+                (emit)(json!({"id":id,"fallback_mpv":true,"reason":"mpv arrived"}));
+                return ActorExit::HandedOff;
             }
             // Volume and pause are applied again when mpv has loaded.
             (emit)(json!({"id":id,"instance_exit":true}));
@@ -398,15 +425,15 @@ async fn run(
             continue;
         }
         let reason = match end {
-            End::Closed | End::MpvArrived => return None,
+            End::Closed | End::MpvArrived => return ActorExit::Closed(None),
             End::Faulted(fault) => {
                 error(emit, id, &fault);
-                return Some(fault);
+                return ActorExit::Closed(Some(fault));
             }
             End::LoadFailed(reason) => {
                 error(emit, id, reason);
                 (emit)(json!({"id":id,"gave_up":true}));
-                return None;
+                return ActorExit::Closed(None);
             }
             End::Crashed(reason) => reason,
         };
@@ -425,7 +452,7 @@ async fn run(
                     "PlayerRestartLimit: native player repeatedly exited",
                 );
                 (emit)(json!({"id":id,"gave_up":true}));
-                return None;
+                return ActorExit::Closed(None);
             }
             wait = Duration::from_secs(1 << restarts);
             restarts += 1;
@@ -439,8 +466,8 @@ async fn run(
             tokio::select! {
                 () = &mut restart => break,
                 input = inbox.recv() => match input {
-                    None => return None,
-                    Some(input) if is_close(&input) => return None,
+                    None => return ActorExit::Closed(None),
+                    Some(input) if is_close(&input) => return ActorExit::Closed(None),
                     // Volume and pause are applied again when the new player has loaded.
                     Some(input) => refuse(emit, id, &input, "player is restarting"),
                 },

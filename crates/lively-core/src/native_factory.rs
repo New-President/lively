@@ -210,6 +210,7 @@ pub fn launch(
                     fallback,
                     scaler: settings.wallpaper_scaling,
                     skipped,
+                    shared_outputs: 1,
                 }),
                 mixer_volume: false,
                 window_kind: info.kind,

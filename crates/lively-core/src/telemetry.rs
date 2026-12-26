@@ -302,6 +302,7 @@ mod tests {
                     input: Default::default(),
                     created: None,
                     shared_actor: None,
+                    output_index: None,
                 },
             );
         }
@@ -406,6 +407,7 @@ mod tests {
                 input: Default::default(),
                 created: None,
                 shared_actor: None,
+                output_index: None,
             },
         );
         state.screensaver = Some(screensaver);
@@ -469,6 +471,7 @@ mod tests {
                     input: Default::default(),
                     created: None,
                     shared_actor: None,
+                    output_index: None,
                 },
             );
         }

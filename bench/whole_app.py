@@ -9,9 +9,11 @@ import json
 import math
 import pathlib
 import statistics
+import struct
 import subprocess
 import sys
 import zipfile
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # Our code, by executable name. Helpers are processes our code starts for its own use.
@@ -113,6 +115,86 @@ def sandbox_frame_rate(first, last, environment, field):
     return (last["frames"] - first["frames"]) / ((last["ms"] - first["ms"]) / 1000)
 
 
+PICTURE_TARGET_RGB = (29, 115, 147)
+PICTURE_TOLERANCE = 12
+PICTURE_MIN_MATCHES = 60
+
+
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def decode_png_rgb(path: pathlib.Path) -> tuple[int, int, int, bytearray]:
+    """Decode an 8-bit non-interlaced RGB or RGBA PNG into (width, height, bpp, raw_bytes)."""
+    data = path.read_bytes()
+    require(data[:8] == b"\x89PNG\r\n\x1a\n", f"invalid PNG signature: {path.name}")
+    pos = 8
+    width = height = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    require(width > 0 and height > 0 and bit_depth == 8 and color_type in (2, 6) and interlace == 0,
+            f"unsupported PNG format in {path.name}")
+    bpp = 3 if color_type == 2 else 4
+    stride = width * bpp
+    raw = zlib.decompress(bytes(idat))
+    require(len(raw) == height * (1 + stride), f"corrupt PNG image data in {path.name}")
+    out = bytearray(height * stride)
+    for y in range(height):
+        filt = raw[y * (1 + stride)]
+        src_off = y * (1 + stride) + 1
+        dst_off = y * stride
+        for x in range(stride):
+            val = raw[src_off + x]
+            a = out[dst_off + x - bpp] if x >= bpp else 0
+            b = out[dst_off - stride + x] if y > 0 else 0
+            c = out[dst_off - stride + x - bpp] if (y > 0 and x >= bpp) else 0
+            if filt == 0:
+                out[dst_off + x] = val
+            elif filt == 1:
+                out[dst_off + x] = (val + a) & 0xFF
+            elif filt == 2:
+                out[dst_off + x] = (val + b) & 0xFF
+            elif filt == 3:
+                out[dst_off + x] = (val + ((a + b) >> 1)) & 0xFF
+            elif filt == 4:
+                out[dst_off + x] = (val + _paeth(a, b, c)) & 0xFF
+            else:
+                raise Invalid(f"unsupported PNG filter {filt} in {path.name}")
+    return width, height, bpp, out
+
+
+def picture_match_count(path: pathlib.Path, target=PICTURE_TARGET_RGB, tolerance=PICTURE_TOLERANCE) -> int:
+    """Count how many of 70 inner-screen sample points match target RGB within tolerance."""
+    width, height, bpp, pixels = decode_png_rgb(path)
+    stride = width * bpp
+    tr, tg, tb = target
+    matched = 0
+    for row in range(7):
+        y = int(height * (0.14 + row * 0.11))
+        row_off = y * stride
+        for col in range(10):
+            x = int(width * (0.16 + col * 0.075))
+            off = row_off + x * bpp
+            if (abs(pixels[off] - tr) <= tolerance
+                    and abs(pixels[off + 1] - tg) <= tolerance
+                    and abs(pixels[off + 2] - tb) <= tolerance):
+                matched += 1
+    return matched
+
+
 def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, repeats=None, paths=None, smoke=False):
     """Check one guest result and return its frame rates. ``smoke`` accepts only short trial runs."""
     order = SMOKE_ORDER if smoke else SANDBOX_ORDER
@@ -178,6 +260,16 @@ def validate_sandbox(report, directory, *, app=None, index=None, seconds=None, r
                 env["width"].to_bytes(4, "big") + env["height"].to_bytes(4, "big"), f"invalid screenshot {name}")
         screenshots[name] = fingerprint(path)
     require(screenshots["video-a"] != screenshots["video-b"], "duplicate video screenshots")
+    if "picture" in report["states"]:
+        matched = picture_match_count(directory / "picture.png")
+        require(matched >= PICTURE_MIN_MATCHES,
+                f"picture screenshot does not show expected wallpaper ({matched}/70 matched)")
+        pic_proof = proof.get("picture")
+        if pic_proof is not None:
+            require(isinstance(pic_proof, dict)
+                    and pic_proof.get("beforeMatches", 0) >= PICTURE_MIN_MATCHES
+                    and pic_proof.get("afterMatches", 0) >= PICTURE_MIN_MATCHES,
+                    "picture wallpaper was not visibly applied before and after measurement")
 
     required_states = set(SANDBOX_STATES) - SANDBOX_OPTIONAL_STATES
     actual_states = set(report["states"])

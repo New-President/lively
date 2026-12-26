@@ -313,10 +313,9 @@ impl Updater {
         Ok(Some(other))
     }
 
-    pub fn install(
+    pub fn download_and_verify(
         &self,
         transport: &impl Transport,
-        installer: &impl Installer,
         directory: &Path,
     ) -> anyhow::Result<PathBuf> {
         self.repositories.get(self.channel)?;
@@ -332,9 +331,19 @@ impl Updater {
         std::io::copy(&mut file, &mut hash)?;
         let actual = format!("{:x}", hash.finalize());
         if !actual.eq_ignore_ascii_case(&candidate.checksum) {
-            std::fs::remove_file(&path)?;
+            let _ = std::fs::remove_file(&path);
             anyhow::bail!("installer SHA-256 does not match the published release");
         }
+        Ok(path)
+    }
+
+    pub fn install(
+        &self,
+        transport: &impl Transport,
+        installer: &impl Installer,
+        directory: &Path,
+    ) -> anyhow::Result<PathBuf> {
+        let path = self.download_and_verify(transport, directory)?;
         installer.launch(&path)?;
         Ok(path)
     }

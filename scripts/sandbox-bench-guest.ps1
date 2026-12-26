@@ -308,6 +308,29 @@ public static class BenchScreen {
             return false;
         });
     }
+    // Sample 70 inner-screen points (7x10 grid avoiding edges, icons and taskbar) against the
+    // expected solid-colour picture RGB. Returns matched point count out of 70.
+    public static int PictureMatchCount(int width, int height, int r, int g, int b, int tolerance) {
+        using (Bitmap screen = Capture(0, 0, width, height)) {
+            int matched = 0;
+            for (int row = 0; row < 7; row++) {
+                int y = (int)(height * (0.14 + row * 0.11));
+                for (int col = 0; col < 10; col++) {
+                    int x = (int)(width * (0.16 + col * 0.075));
+                    Color p = screen.GetPixel(x, y);
+                    if (Math.Abs(p.R - r) <= tolerance && Math.Abs(p.G - g) <= tolerance && Math.Abs(p.B - b) <= tolerance) {
+                        matched++;
+                    }
+                }
+            }
+            return matched;
+        }
+    }
+    public static double WaitPicture(Stopwatch clock, double seconds, int width, int height, int r, int g, int b, int tolerance, int minMatches) {
+        return Until(clock, seconds, "visible picture wallpaper on desktop", delegate {
+            return PictureMatchCount(width, height, r, g, b, tolerance) >= minMatches;
+        });
+    }
     public static IntPtr Found;
     public static double WaitWindow(Stopwatch clock, double seconds, string[] programs) {
         Dictionary<uint, bool> known = new Dictionary<uint, bool>();
@@ -602,9 +625,22 @@ public static class BenchScreen {
         $imported = Wait-Value 'valid import' { Import-Visible $source }
         $report.proof["import$r"] = $imported
         if ($r -eq 1) {
+            Write-Host 'Waiting for picture wallpaper on desktop'
+            $null = [BenchScreen]::WaitPicture($clock, 20, $screen.Width, $screen.Height, 29, 115, 147, 12, 60)
+            $beforeMatches = [BenchScreen]::PictureMatchCount($screen.Width, $screen.Height, 29, 115, 147, 12)
             Write-Host 'Measuring picture wallpaper'
             $report.states.picture = Measure-BenchState 'picture'
+            $afterMatches = [BenchScreen]::PictureMatchCount($screen.Width, $screen.Height, 29, 115, 147, 12)
             Screen-Shot 'picture.png'
+            $report.proof.picture = @{
+                beforeMatches = $beforeMatches
+                afterMatches = $afterMatches
+                totalSamples = 70
+                targetRgb = @(29, 115, 147)
+            }
+            if ($afterMatches -lt 60) {
+                throw "Picture wallpaper disappeared during measurement ($afterMatches/70 matched)"
+            }
         }
         Invoke-Cli 'closewp --monitor -1'
         Stop-Core

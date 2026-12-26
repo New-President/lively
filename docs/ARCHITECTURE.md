@@ -348,7 +348,7 @@ The rewrite differs from upstream on purpose in these points. Faults of upstream
 | Forwarded keys carry their real extended-key bit. Upstream marks every key as extended. | Pages would get an empty `KeyboardEvent.code` for letters. |
 | A packaged app keeps temporary WebView2 data in its own `temp\CEF`, not in `%TEMP%`. | Windows 10 does not redirect `%TEMP%`, so uninstalling the package would leave it behind. |
 | The app has its own data folder, pipe and Run value by default. | The rewrite and an installed upstream can run side by side. |
-| The link to the source code, and the publisher and links of the installer, lead to this project. | Its bugs must not be reported to upstream. Wiki and discussions stay upstream's. |
+| The Help, About, source code, and installer links lead to this project's repository (with upstream attribution preserved). | Its bugs and community questions must not be reported to upstream, and disabled repository tabs (such as GitHub Discussions) are avoided in favour of working destinations. |
 | The app is called Rustly and has a logo in other colours. Programs, commands, data folder, startup entry and the names in wallpapers stay Lively's. | It is a fork, not the original. With the old names, setup can take over an installed original, and wallpapers, shortcuts and scripts made for Lively work. |
 | Updates come from this project's repository. | A build of this project must never install upstream over itself. |
 | The Updates page shows the notes of this project's releases, fetched from GitHub, on a page without scripts. | Upstream's page lists the changes of another app. |

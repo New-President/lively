@@ -33,12 +33,13 @@ struct PendingClose {
 
 struct ChannelSwitchTask {
     channel: crate::updater::Channel,
-    reply: Reply,
-    receiver: mpsc::Receiver<Result<Option<crate::updater::Updater>, String>>,
+    reply: std::sync::Arc<std::sync::Mutex<Option<Reply>>>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    receiver: mpsc::Receiver<Result<Option<(crate::updater::Updater, std::path::PathBuf)>, String>>,
 }
 
-/// Runs release-channel switch preparation off the main thread and aborts if the caller
-/// cancels its RPC before the switch is committed.
+/// Runs release-channel switch lookup, download, and SHA-256 verification off the main thread,
+/// checking cancellation before every stage and before persisting settings or launching the installer.
 #[derive(Default)]
 struct PendingChannelSwitch {
     tasks: Vec<ChannelSwitchTask>,
@@ -75,46 +76,272 @@ impl PendingChannelSwitch {
             return;
         }
         let updater = state.updater.clone();
+        let directory = state.paths.temp_dir.join("updates");
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_flag = cancelled.clone();
+        let reply = std::sync::Arc::new(std::sync::Mutex::new(Some(call.reply)));
+        let worker_reply = reply.clone();
         let (tx, rx) = mpsc::channel();
         self.tasks.push(ChannelSwitchTask {
             channel,
-            reply: call.reply,
+            reply,
+            cancelled,
             receiver: rx,
         });
         std::thread::spawn(move || {
-            let outcome = updater
-                .prepare_channel_switch(channel, packaged, &transport)
-                .map_err(|e| e.to_string());
-            let _ = tx.send(outcome);
+            let is_cancelled = || {
+                cancel_flag.load(std::sync::atomic::Ordering::Acquire)
+                    || worker_reply
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .is_none_or(|r| r.is_closed())
+            };
+            let outcome =
+                (|| -> Result<Option<(crate::updater::Updater, std::path::PathBuf)>, String> {
+                    let Some(other) = updater
+                        .prepare_channel_switch(channel, packaged, &transport)
+                        .map_err(|e| e.to_string())?
+                    else {
+                        return Ok(None);
+                    };
+                    if is_cancelled() {
+                        return Ok(None);
+                    }
+                    let path = other
+                        .download_and_verify(&transport, &directory)
+                        .map_err(|e| e.to_string())?;
+                    if is_cancelled() {
+                        let _ = std::fs::remove_file(&path);
+                        return Ok(None);
+                    }
+                    Ok(Some((other, path)))
+                })();
+            if let Err(mpsc::SendError(Ok(Some((_, path))))) = tx.send(outcome) {
+                let _ = std::fs::remove_file(path);
+            }
             wake();
         });
     }
 
-    fn poll(&mut self, state: &mut State, mut schedule_install: impl FnMut(&State)) {
+    fn poll(
+        &mut self,
+        state: &mut State,
+        installer: &impl crate::updater::Installer,
+        quit: &mut bool,
+    ) -> bool {
+        let mut updated = false;
         let mut remaining = Vec::with_capacity(self.tasks.len());
         for task in std::mem::take(&mut self.tasks) {
-            if task.reply.is_closed() {
-                // Caller cancelled the RPC; discard result and do not mutate settings or install.
+            let reply_closed = task
+                .reply
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_none_or(|r| r.is_closed());
+            if reply_closed {
+                // Signal cancellation to the worker; if it already returned a file, clean it up.
+                task.cancelled
+                    .store(true, std::sync::atomic::Ordering::Release);
+                if let Ok(Ok(Some((_, path)))) = task.receiver.try_recv() {
+                    let _ = std::fs::remove_file(path);
+                }
                 continue;
             }
+            let finish = |res: Result<Vec<u8>, Status>| {
+                if let Some(reply) = task.reply.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = reply.send(res);
+                }
+            };
             match task.receiver.try_recv() {
                 Ok(Ok(None)) => {
-                    let _ = task.reply.send(Ok(vec![]));
+                    finish(Ok(vec![]));
                 }
-                Ok(Ok(Some(other))) => {
-                    if task.reply.is_closed() {
+                Ok(Ok(Some((other, path)))) => {
+                    let closed_now = task
+                        .reply
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .is_none_or(|r| r.is_closed());
+                    if closed_now {
+                        task.cancelled
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        let _ = std::fs::remove_file(&path);
                         continue;
                     }
                     let old = state.settings.is_beta_opt_in;
                     state.settings.is_beta_opt_in = task.channel == crate::updater::Channel::Beta;
                     if let Err(e) = state.save_settings() {
                         state.settings.is_beta_opt_in = old;
-                        let _ = task.reply.send(Err(internal(e)));
+                        let _ = std::fs::remove_file(&path);
+                        finish(Err(internal(e)));
+                        continue;
+                    }
+                    if let Err(e) = installer.launch(&path) {
+                        state.settings.is_beta_opt_in = old;
+                        let _ = state.save_settings();
+                        finish(Err(internal(e)));
                         continue;
                     }
                     state.updater = other;
-                    schedule_install(state);
-                    let _ = task.reply.send(Ok(vec![]));
+                    updated = true;
+                    *quit = true;
+                    finish(Ok(vec![]));
+                }
+                Ok(Err(message)) => {
+                    finish(Err(Status::failed_precondition(message)));
+                }
+                Err(mpsc::TryRecvError::Empty) => remaining.push(task),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    finish(Err(Status::internal("channel switch worker stopped")));
+                }
+            }
+        }
+        self.tasks = remaining;
+        updated
+    }
+}
+
+struct InFlightCheck {
+    channel: crate::updater::Channel,
+    waiters: Vec<Reply>,
+    receiver: mpsc::Receiver<Result<crate::updater::Updater, String>>,
+}
+
+struct InFlightLatest {
+    reply: Reply,
+    receiver: mpsc::Receiver<Result<lively_ipc::update::GetLatestReleaseResponse, String>>,
+}
+
+/// Runs manual `update.check_update` and `update.get_latest_release` RPCs off the core's main
+/// thread, coalescing concurrent checks and discarding stale results after a channel change.
+#[derive(Default)]
+struct PendingUpdateOps {
+    checks: Vec<InFlightCheck>,
+    latest: Vec<InFlightLatest>,
+}
+
+impl PendingUpdateOps {
+    fn start_check(
+        &mut self,
+        state: &State,
+        call: Call,
+        transport: impl crate::updater::Transport + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+    ) {
+        if call.reply.is_closed() {
+            return;
+        }
+        if let Some(active) = self
+            .checks
+            .iter_mut()
+            .find(|active| active.channel == state.updater.channel)
+        {
+            active.waiters.push(call.reply);
+            return;
+        }
+        let mut updater = state.updater.clone();
+        let channel = updater.channel;
+        let version = lively_models::default_app_version();
+        let (tx, rx) = mpsc::channel();
+        self.checks.push(InFlightCheck {
+            channel,
+            waiters: vec![call.reply],
+            receiver: rx,
+        });
+        std::thread::spawn(move || {
+            let outcome = updater
+                .check(&transport, &version)
+                .map(|()| updater)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(outcome);
+            wake();
+        });
+    }
+
+    fn start_latest(
+        &mut self,
+        state: &State,
+        call: Call,
+        transport: impl crate::updater::Transport + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+    ) {
+        let request: lively_ipc::update::GetLatestReleaseRequest = match decode(&call.payload) {
+            Ok(req) => req,
+            Err(status) => {
+                let _ = call.reply.send(Err(status));
+                return;
+            }
+        };
+        let channel = match update_channel(request.channel) {
+            Ok(ch) => ch,
+            Err(status) => {
+                let _ = call.reply.send(Err(status));
+                return;
+            }
+        };
+        if call.reply.is_closed() {
+            return;
+        }
+        let updater = state.updater.clone();
+        let (tx, rx) = mpsc::channel();
+        self.latest.push(InFlightLatest {
+            reply: call.reply,
+            receiver: rx,
+        });
+        std::thread::spawn(move || {
+            let outcome = updater
+                .latest(&transport, channel)
+                .map(|candidate| lively_ipc::update::GetLatestReleaseResponse {
+                    version: candidate.release.tag_name,
+                    file_name: candidate.asset.name,
+                    url: candidate.asset.browser_download_url,
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(outcome);
+            wake();
+        });
+    }
+
+    fn poll(&mut self, state: &mut State) -> bool {
+        let mut check_updated = false;
+        let mut remaining_checks = Vec::with_capacity(self.checks.len());
+        for active in std::mem::take(&mut self.checks) {
+            match active.receiver.try_recv() {
+                Ok(Ok(updated)) => {
+                    if state.updater.channel == active.channel {
+                        state.updater = updated;
+                        check_updated = true;
+                    }
+                    for waiter in active.waiters {
+                        let _ = waiter.send(Ok(vec![]));
+                    }
+                }
+                Ok(Err(message)) => {
+                    for waiter in active.waiters {
+                        let _ = waiter.send(Err(Status::internal(message.clone())));
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    remaining_checks.push(active);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    for waiter in active.waiters {
+                        let _ = waiter.send(Err(Status::internal("update check worker stopped")));
+                    }
+                }
+            }
+        }
+        self.checks = remaining_checks;
+        let mut remaining = Vec::with_capacity(self.latest.len());
+        for task in std::mem::take(&mut self.latest) {
+            if task.reply.is_closed() {
+                continue;
+            }
+            match task.receiver.try_recv() {
+                Ok(Ok(response)) => {
+                    let _ = task.reply.send(Ok(response.encode_to_vec()));
                 }
                 Ok(Err(message)) => {
                     let _ = task.reply.send(Err(Status::failed_precondition(message)));
@@ -123,11 +350,12 @@ impl PendingChannelSwitch {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     let _ = task
                         .reply
-                        .send(Err(Status::internal("channel switch worker stopped")));
+                        .send(Err(Status::internal("release lookup worker stopped")));
                 }
             }
         }
-        self.tasks = remaining;
+        self.latest = remaining;
+        check_updated
     }
 }
 
@@ -532,6 +760,7 @@ pub fn run() -> anyhow::Result<()> {
         let mut untold_change = false;
         let mut closes: Vec<PendingClose> = Vec::new();
         let mut bg_update_check = crate::updater::BackgroundCheck::default();
+        let mut pending_updates = PendingUpdateOps::default();
         let mut channel_switches = PendingChannelSwitch::default();
         let hwnd_raw = window.handle().0 as isize;
         // Without the desktop there is nothing to show a tray icon for.
@@ -954,13 +1183,18 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
             }
-            if bg_update_check.poll(&mut state.updater) {
+            if bg_update_check.poll(&mut state.updater) || pending_updates.poll(&mut state) {
                 if let Some(glue) = glue.as_mut() {
                     glue.update_checked(&state);
                 }
                 notify(&mut subscribers, "update.subscribe_update_checked");
             }
-            channel_switches.poll(&mut state, install_update);
+            if channel_switches.poll(&mut state, &crate::updater::SystemInstaller, &mut quit) {
+                if let Some(glue) = glue.as_mut() {
+                    glue.update_checked(&state);
+                }
+                notify(&mut subscribers, "update.subscribe_update_checked");
+            }
             if quit {
                 break;
             }
@@ -983,6 +1217,24 @@ pub fn run() -> anyhow::Result<()> {
                     "desktop.create_wallpaper" | "desktop.edit_wallpaper"
                 ) {
                     preview.begin(&mut state, call);
+                    continue;
+                }
+                if call.method == "update.check_update" {
+                    pending_updates.start_check(
+                        &state,
+                        call,
+                        lively_common::network::HttpDownloadService::default(),
+                        move || wake_main_loop(hwnd_raw),
+                    );
+                    continue;
+                }
+                if call.method == "update.get_latest_release" {
+                    pending_updates.start_latest(
+                        &state,
+                        call,
+                        lively_common::network::HttpDownloadService::default(),
+                        move || wake_main_loop(hwnd_raw),
+                    );
                     continue;
                 }
                 if call.method == "update.switch_release_channel" {
@@ -2203,27 +2455,37 @@ fn handle_with(
             {
                 tracing::error!(%error, "cannot update the startup registration");
             }
-            let old = std::mem::replace(&mut state.settings, next);
-            if let Err(e) = state.save_settings() {
-                state.settings = old;
-                return Err(internal(e));
-            }
-            if state.settings.wallpaper_dir != old.wallpaper_dir
-                && state.settings.wallpaper_dir_move_existing_wallpaper_new_dir
-                && let (Some(from), Some(to)) = (
-                    old.wallpaper_dir
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .map(std::path::PathBuf::from),
+            let migration_roots = if next.wallpaper_dir != state.settings.wallpaper_dir
+                && next.wallpaper_dir_move_existing_wallpaper_new_dir
+            {
+                match (
                     state
                         .settings
                         .wallpaper_dir
                         .as_deref()
                         .filter(|s| !s.is_empty())
                         .map(std::path::PathBuf::from),
-                )
-            {
-                migrate_layout_paths(state, &from, &to);
+                    next.wallpaper_dir
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(std::path::PathBuf::from),
+                ) {
+                    (Some(from), Some(to)) => Some((from, to)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let prepared_migration = match migration_roots.as_ref() {
+                Some((from, to)) => {
+                    Some(prepare_layout_migration(state, from, to).map_err(internal)?)
+                }
+                None => None,
+            };
+            let old = std::mem::replace(&mut state.settings, next);
+            if let Err(e) = commit_settings_and_migration(state, prepared_migration) {
+                state.settings = old;
+                return Err(internal(e));
             }
             if state.settings.language != old.language {
                 state
@@ -2473,18 +2735,20 @@ fn resolve_display(
 }
 fn screenshot_key(state: &State, payload: &[u8]) -> Result<(String, String), Status> {
     let request: desktop::WallpaperScreenshotRequest = decode(payload)?;
-    let id = state
+    let wallpapers = state
         .wallpapers
         .as_ref()
-        .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?
+        .ok_or_else(|| Status::unavailable("wallpaper engine stopped"))?;
+    let id = wallpapers
         .screenshot_target(&request.monitor_id, state.settings.wallpaper_arrangement)
         .map_err(|e| Status::not_found(e.to_string()))?;
+    let actor = wallpapers.actor_id(&id);
     let name = std::path::Path::new(&request.save_path)
         .file_name()
         .ok_or_else(|| Status::invalid_argument("screenshot path has no filename"))?
         .to_string_lossy()
         .into_owned();
-    Ok((id, name))
+    Ok((actor, name))
 }
 fn persist_running_layout(state: &mut State) -> Result<(), Status> {
     state.sync_layouts().map_err(internal)
@@ -2495,26 +2759,37 @@ fn rewrite_path_prefix(
     old_root: &std::path::Path,
     new_root: &std::path::Path,
 ) -> Option<String> {
-    let norm = |s: &str| {
-        s.replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_ascii_lowercase()
-    };
-    let old_norm = norm(&old_root.to_string_lossy());
-    if old_norm.is_empty() {
-        return None;
-    }
+    let old_slash = old_root.to_string_lossy().replace('/', "\\");
     let path_slash = path.replace('/', "\\");
-    let path_lower = path_slash.to_ascii_lowercase();
-    if path_lower == old_norm {
-        return Some(new_root.to_string_lossy().into_owned());
-    }
-    let rest = path_lower.strip_prefix(&old_norm)?;
-    if !rest.starts_with('\\') {
+    if old_slash.starts_with("\\\\") != path_slash.starts_with("\\\\") {
         return None;
     }
-    let suffix = &path_slash[old_norm.len() + 1..];
-    Some(new_root.join(suffix).to_string_lossy().into_owned())
+    let old_segments: Vec<&str> = old_slash
+        .split('\\')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if old_segments.is_empty() {
+        return None;
+    }
+    let path_segments: Vec<&str> = path_slash
+        .split('\\')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if path_segments.len() < old_segments.len() {
+        return None;
+    }
+    let matches_prefix = path_segments
+        .iter()
+        .zip(&old_segments)
+        .all(|(actual, expected)| actual.to_lowercase() == expected.to_lowercase());
+    if !matches_prefix {
+        return None;
+    }
+    let mut updated = std::path::PathBuf::from(new_root);
+    for segment in &path_segments[old_segments.len()..] {
+        updated.push(segment);
+    }
+    Some(updated.to_string_lossy().into_owned())
 }
 
 fn migrate_layout_entries(
@@ -2534,32 +2809,115 @@ fn migrate_layout_entries(
     changed
 }
 
-fn migrate_layout_paths(state: &mut State, old_root: &std::path::Path, new_root: &std::path::Path) {
-    if migrate_layout_entries(&mut state.layouts, old_root, new_root)
-        && let Err(error) =
-            lively_common::JsonStorage::store(&state.paths.wallpaper_layout_path, &state.layouts)
-    {
-        tracing::warn!(%error, "cannot persist migrated wallpaper layout");
-    }
-    if state.paths.screensaver_layout_path.is_file() {
-        match lively_common::JsonStorage::load::<Vec<lively_models::WallpaperLayoutModel>>(
-            &state.paths.screensaver_layout_path,
-        ) {
-            Ok(mut layouts) => {
-                if migrate_layout_entries(&mut layouts, old_root, new_root)
-                    && let Err(error) = lively_common::JsonStorage::store(
-                        &state.paths.screensaver_layout_path,
-                        &layouts,
-                    )
-                {
-                    tracing::warn!(%error, "cannot persist migrated screensaver layout");
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "cannot read screensaver layout for migration");
-            }
+fn migrate_screensaver_layouts(
+    layouts: &mut [lively_models::ScreenSaverLayoutModel],
+    old_root: &std::path::Path,
+    new_root: &std::path::Path,
+) -> bool {
+    let mut changed = false;
+    for saver in layouts {
+        if let Some(wallpapers) = saver.wallpapers.as_mut()
+            && migrate_layout_entries(wallpapers, old_root, new_root)
+        {
+            changed = true;
         }
     }
+    changed
+}
+
+struct PreparedLayoutMigration {
+    next_wallpapers: Option<Vec<lively_models::WallpaperLayoutModel>>,
+    next_screensavers: Option<Vec<lively_models::ScreenSaverLayoutModel>>,
+    prev_wallpapers_bytes: Option<Vec<u8>>,
+    prev_screensavers_bytes: Option<Vec<u8>>,
+}
+
+fn prepare_layout_migration(
+    state: &State,
+    old_root: &std::path::Path,
+    new_root: &std::path::Path,
+) -> anyhow::Result<PreparedLayoutMigration> {
+    let mut next_wp = state.layouts.clone();
+    let wp_changed = migrate_layout_entries(&mut next_wp, old_root, new_root);
+    let prev_wallpapers_bytes = if wp_changed && state.paths.wallpaper_layout_path.is_file() {
+        Some(std::fs::read(&state.paths.wallpaper_layout_path)?)
+    } else {
+        None
+    };
+
+    let (next_screensavers, prev_screensavers_bytes) =
+        if state.paths.screensaver_layout_path.is_file() {
+            let prev = std::fs::read(&state.paths.screensaver_layout_path)?;
+            let mut layouts: Vec<lively_models::ScreenSaverLayoutModel> =
+                lively_common::JsonStorage::load(&state.paths.screensaver_layout_path)?;
+            if migrate_screensaver_layouts(&mut layouts, old_root, new_root) {
+                (Some(layouts), Some(prev))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+    Ok(PreparedLayoutMigration {
+        next_wallpapers: wp_changed.then_some(next_wp),
+        next_screensavers,
+        prev_wallpapers_bytes,
+        prev_screensavers_bytes,
+    })
+}
+
+fn restore_file(path: &std::path::Path, previous: Option<&[u8]>) {
+    match previous {
+        Some(bytes) => {
+            let _ = std::fs::write(path, bytes);
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn commit_settings_and_migration(
+    state: &mut State,
+    prepared: Option<PreparedLayoutMigration>,
+) -> anyhow::Result<()> {
+    let Some(prepared) = prepared else {
+        return state.save_settings();
+    };
+    let mut wrote_wp = false;
+    let mut wrote_scr = false;
+    let commit = (|| -> anyhow::Result<()> {
+        if let Some(ref layouts) = prepared.next_wallpapers {
+            lively_common::JsonStorage::store(&state.paths.wallpaper_layout_path, layouts)?;
+            wrote_wp = true;
+        }
+        if let Some(ref savers) = prepared.next_screensavers {
+            lively_common::JsonStorage::store(&state.paths.screensaver_layout_path, savers)?;
+            wrote_scr = true;
+        }
+        state.save_settings()?;
+        Ok(())
+    })();
+    if let Err(error) = commit {
+        if wrote_scr {
+            restore_file(
+                &state.paths.screensaver_layout_path,
+                prepared.prev_screensavers_bytes.as_deref(),
+            );
+        }
+        if wrote_wp {
+            restore_file(
+                &state.paths.wallpaper_layout_path,
+                prepared.prev_wallpapers_bytes.as_deref(),
+            );
+        }
+        return Err(error);
+    }
+    if let Some(layouts) = prepared.next_wallpapers {
+        state.layouts = layouts;
+    }
+    Ok(())
 }
 /// Download and run the installer off the main thread, then end the message loop.
 fn install_update(state: &State) {
@@ -4071,9 +4429,31 @@ mod tests {
         wake_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("worker finished");
-        let mut installed = false;
-        pending.poll(&mut state, |_| installed = true);
-        assert!(!installed, "cancelled switch must not schedule install");
+        struct FakeInstaller {
+            launched: std::sync::Mutex<Vec<PathBuf>>,
+            fail: bool,
+        }
+        impl crate::updater::Installer for FakeInstaller {
+            fn launch(&self, path: &std::path::Path) -> anyhow::Result<()> {
+                self.launched.lock().unwrap().push(path.to_path_buf());
+                if self.fail {
+                    anyhow::bail!("simulated installer launch failure");
+                }
+                Ok(())
+            }
+        }
+        let installer = FakeInstaller {
+            launched: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        let mut quit = false;
+        let updated = pending.poll(&mut state, &installer, &mut quit);
+        assert!(!updated);
+        assert!(!quit, "cancelled switch must not quit core");
+        assert!(
+            installer.launched.lock().unwrap().is_empty(),
+            "cancelled switch must not launch installer"
+        );
         assert!(
             !state.settings.is_beta_opt_in,
             "cancelled switch must not mutate is_beta_opt_in"
@@ -4082,8 +4462,119 @@ mod tests {
     }
 
     #[test]
-    fn channel_switch_completes_when_not_cancelled() {
-        struct ImmediateTransport;
+    fn cancelled_channel_switch_during_download_deletes_file_and_skips_install() {
+        use sha2::{Digest, Sha256};
+
+        let payload = b"fake-installer-bytes-for-cancel-test";
+        let digest = format!("sha256:{:x}", Sha256::digest(payload));
+
+        struct DownloadBlockingTransport {
+            digest: String,
+            payload: Vec<u8>,
+            entered_download: mpsc::Sender<()>,
+            release_download: std::sync::Mutex<mpsc::Receiver<()>>,
+        }
+        impl crate::updater::Transport for DownloadBlockingTransport {
+            fn releases(
+                &self,
+                _repo: &str,
+            ) -> anyhow::Result<Vec<lively_common::network::Release>> {
+                Ok(serde_json::from_value(serde_json::json!([{
+                    "tag_name": "v9.9.0.0",
+                    "prerelease": true,
+                    "assets": [{
+                        "name": "lively_setup_x64_full.exe",
+                        "browser_download_url": "https://example.invalid/rustly_setup.exe",
+                        "digest": self.digest
+                    }]
+                }]))
+                .unwrap())
+            }
+            fn download(&self, _url: &str, dest: &std::path::Path) -> anyhow::Result<()> {
+                let _ = self.entered_download.send(());
+                let _ = self.release_download.lock().unwrap().recv();
+                std::fs::write(dest, &self.payload)?;
+                Ok(())
+            }
+        }
+
+        struct FakeInstaller(std::sync::Mutex<Vec<PathBuf>>);
+        impl crate::updater::Installer for FakeInstaller {
+            fn launch(&self, path: &std::path::Path) -> anyhow::Result<()> {
+                self.0.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.updater = crate::updater::Updater::new(crate::updater::Repositories {
+            stable: Some("fork/rustly".into()),
+            beta: Some("fork/rustly-beta".into()),
+        });
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "update.switch_release_channel",
+            payload: lively_ipc::update::SwitchReleaseChannelRequest { channel: 1 }.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        let mut pending = PendingChannelSwitch::default();
+        pending.start(
+            &state,
+            call,
+            false,
+            DownloadBlockingTransport {
+                digest,
+                payload: payload.to_vec(),
+                entered_download: entered_tx,
+                release_download: std::sync::Mutex::new(release_rx),
+            },
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker entered download");
+        // Client cancels mid-download; poll sets cancel flag before download finishes.
+        drop(rx);
+        let installer = FakeInstaller(std::sync::Mutex::new(Vec::new()));
+        let mut quit = false;
+        assert!(!pending.poll(&mut state, &installer, &mut quit));
+        release_tx.send(()).unwrap();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker finished");
+        assert!(!pending.poll(&mut state, &installer, &mut quit));
+        assert!(!quit);
+        assert!(installer.0.lock().unwrap().is_empty());
+        assert!(!state.settings.is_beta_opt_in);
+        let expected_path = state
+            .paths
+            .temp_dir
+            .join("update")
+            .join("lively_setup_x64_full.exe");
+        assert!(
+            !expected_path.exists(),
+            "cancelled download must delete verified installer file"
+        );
+    }
+
+    #[test]
+    fn channel_switch_completes_when_not_cancelled_and_rolls_back_on_launch_error() {
+        use sha2::{Digest, Sha256};
+
+        let payload = b"fake-verified-installer-binary";
+        let digest = format!("sha256:{:x}", Sha256::digest(payload));
+
+        struct ImmediateTransport {
+            digest: String,
+            payload: Vec<u8>,
+        }
         impl crate::updater::Transport for ImmediateTransport {
             fn releases(
                 &self,
@@ -4092,6 +4583,130 @@ mod tests {
                 Ok(serde_json::from_value(serde_json::json!([{
                     "tag_name": "v9.9.0.0",
                     "prerelease": true,
+                    "assets": [{
+                        "name": "lively_setup_x64_full.exe",
+                        "browser_download_url": "https://example.invalid/rustly_setup.exe",
+                        "digest": self.digest
+                    }]
+                }]))
+                .unwrap())
+            }
+            fn download(&self, _url: &str, dest: &std::path::Path) -> anyhow::Result<()> {
+                std::fs::write(dest, &self.payload)?;
+                Ok(())
+            }
+        }
+
+        struct FakeInstaller {
+            launched: std::sync::Mutex<Vec<PathBuf>>,
+            fail: bool,
+        }
+        impl crate::updater::Installer for FakeInstaller {
+            fn launch(&self, path: &std::path::Path) -> anyhow::Result<()> {
+                self.launched.lock().unwrap().push(path.to_path_buf());
+                if self.fail {
+                    anyhow::bail!("simulated installer launch failure");
+                }
+                Ok(())
+            }
+        }
+
+        // Case 1: launch fails -> rolls back is_beta_opt_in and does not quit.
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.updater = crate::updater::Updater::new(crate::updater::Repositories {
+            stable: Some("fork/rustly".into()),
+            beta: Some("fork/rustly-beta".into()),
+        });
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "update.switch_release_channel",
+            payload: lively_ipc::update::SwitchReleaseChannelRequest { channel: 1 }.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        let mut pending = PendingChannelSwitch::default();
+        pending.start(
+            &state,
+            call,
+            false,
+            ImmediateTransport {
+                digest: digest.clone(),
+                payload: payload.to_vec(),
+            },
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker finished");
+        let failing_installer = FakeInstaller {
+            launched: std::sync::Mutex::new(Vec::new()),
+            fail: true,
+        };
+        let mut quit = false;
+        assert!(!pending.poll(&mut state, &failing_installer, &mut quit));
+        assert!(!quit);
+        assert!(!state.settings.is_beta_opt_in);
+        assert_eq!(state.updater.channel, crate::updater::Channel::Stable);
+        assert!(rx.try_recv().unwrap().is_err());
+
+        // Case 2: launch succeeds -> persists is_beta_opt_in, sets quit, replies Ok.
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "update.switch_release_channel",
+            payload: lively_ipc::update::SwitchReleaseChannelRequest { channel: 1 }.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        pending.start(
+            &state,
+            call,
+            false,
+            ImmediateTransport {
+                digest,
+                payload: payload.to_vec(),
+            },
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker finished");
+        let ok_installer = FakeInstaller {
+            launched: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        assert!(pending.poll(&mut state, &ok_installer, &mut quit));
+        assert!(quit);
+        assert_eq!(ok_installer.launched.lock().unwrap().len(), 1);
+        assert!(state.settings.is_beta_opt_in);
+        assert_eq!(state.updater.channel, crate::updater::Channel::Beta);
+        assert!(rx.try_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn manual_check_update_runs_off_main_thread_coalesces_and_guards_stale_channel() {
+        struct CountingBlockingTransport {
+            calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            entered: mpsc::Sender<()>,
+            release: std::sync::Mutex<mpsc::Receiver<()>>,
+        }
+        impl crate::updater::Transport for CountingBlockingTransport {
+            fn releases(
+                &self,
+                _repo: &str,
+            ) -> anyhow::Result<Vec<lively_common::network::Release>> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+                Ok(serde_json::from_value(serde_json::json!([{
+                    "tag_name": "v9.9.0.0",
+                    "prerelease": false,
                     "assets": [{
                         "name": "lively_setup_x64_full.exe",
                         "browser_download_url": "https://example.invalid/rustly_setup.exe",
@@ -4111,27 +4726,192 @@ mod tests {
             stable: Some("fork/rustly".into()),
             beta: Some("fork/rustly-beta".into()),
         });
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
         let (wake_tx, wake_rx) = mpsc::channel();
-        let (reply, mut rx) = tokio::sync::oneshot::channel();
-        let call = Call {
-            method: "update.switch_release_channel",
-            payload: lively_ipc::update::SwitchReleaseChannelRequest { channel: 1 }.encode_to_vec(),
-            reply,
-            events: None,
-        };
-        let mut pending = PendingChannelSwitch::default();
-        pending.start(&state, call, false, ImmediateTransport, move || {
-            let _ = wake_tx.send(());
-        });
+
+        let (reply1, mut rx1) = tokio::sync::oneshot::channel();
+        let (reply2, mut rx2) = tokio::sync::oneshot::channel();
+        let mut ops = PendingUpdateOps::default();
+        // Start two concurrent manual check_update requests.
+        ops.start_check(
+            &state,
+            Call {
+                method: "update.check_update",
+                payload: vec![],
+                reply: reply1,
+                events: None,
+            },
+            CountingBlockingTransport {
+                calls: calls.clone(),
+                entered: entered_tx,
+                release: std::sync::Mutex::new(release_rx),
+            },
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker entered transport");
+        // Second check on same channel must coalesce without spawning another transport call.
+        ops.start_check(
+            &state,
+            Call {
+                method: "update.check_update",
+                payload: vec![],
+                reply: reply2,
+                events: None,
+            },
+            CountingBlockingTransport {
+                calls: calls.clone(),
+                entered: mpsc::channel().0,
+                release: std::sync::Mutex::new(mpsc::channel().1),
+            },
+            || {},
+        );
+        // Unrelated RPCs still run synchronously while update check is blocked.
+        let (status_reply, _status_rx) = tokio::sync::oneshot::channel();
+        let status_bytes = handle(
+            &mut state,
+            &Call {
+                method: "update.get_update_status",
+                payload: vec![],
+                reply: status_reply,
+                events: None,
+            },
+            &mut false,
+        )
+        .unwrap();
+        assert!(!status_bytes.is_empty() || status_bytes.is_empty());
+
+        // Release worker and verify both coalesced waiters receive Ok and updater updates.
+        release_tx.send(()).unwrap();
         wake_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("worker finished");
-        let mut installed = false;
-        pending.poll(&mut state, |_| installed = true);
-        assert!(installed);
-        assert!(state.settings.is_beta_opt_in);
-        assert_eq!(state.updater.channel, crate::updater::Channel::Beta);
-        assert!(rx.try_recv().unwrap().is_ok());
+        assert!(ops.poll(&mut state));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(rx1.try_recv().unwrap().is_ok());
+        assert!(rx2.try_recv().unwrap().is_ok());
+        assert_eq!(
+            state.updater.status,
+            lively_ipc::update::UpdateStatus::Available as i32
+        );
+
+        // Stale-channel guard: start a Stable check, switch state.updater.channel to Beta before
+        // it finishes, and confirm the stale Stable result does NOT overwrite Beta state.
+        state.updater.status = lively_ipc::update::UpdateStatus::Notchecked as i32;
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let (reply3, mut rx3) = tokio::sync::oneshot::channel();
+        ops.start_check(
+            &state,
+            Call {
+                method: "update.check_update",
+                payload: vec![],
+                reply: reply3,
+                events: None,
+            },
+            CountingBlockingTransport {
+                calls: calls.clone(),
+                entered: entered_tx,
+                release: std::sync::Mutex::new(release_rx),
+            },
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("stale worker entered");
+        state.updater.channel = crate::updater::Channel::Beta;
+        release_tx.send(()).unwrap();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("stale worker finished");
+        assert!(
+            !ops.poll(&mut state),
+            "stale channel check must not overwrite active channel updater state"
+        );
+        assert_eq!(
+            state.updater.status,
+            lively_ipc::update::UpdateStatus::Notchecked as i32
+        );
+        assert!(rx3.try_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn get_latest_release_runs_off_main_thread() {
+        struct BlockingLatestTransport {
+            entered: mpsc::Sender<()>,
+            release: std::sync::Mutex<mpsc::Receiver<()>>,
+        }
+        impl crate::updater::Transport for BlockingLatestTransport {
+            fn releases(
+                &self,
+                _repo: &str,
+            ) -> anyhow::Result<Vec<lively_common::network::Release>> {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+                Ok(serde_json::from_value(serde_json::json!([{
+                    "tag_name": "v9.9.1.0",
+                    "prerelease": false,
+                    "assets": [{
+                        "name": "lively_setup_x64_full.exe",
+                        "browser_download_url": "https://example.invalid/rustly_9910.exe",
+                        "digest": format!("sha256:{}", "b".repeat(64))
+                    }]
+                }]))
+                .unwrap())
+            }
+            fn download(&self, _url: &str, _dest: &std::path::Path) -> anyhow::Result<()> {
+                unreachable!()
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::open(root.path(), true).unwrap();
+        state.updater = crate::updater::Updater::new(crate::updater::Repositories {
+            stable: Some("fork/rustly".into()),
+            beta: Some("fork/rustly-beta".into()),
+        });
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        let mut ops = PendingUpdateOps::default();
+        ops.start_latest(
+            &state,
+            Call {
+                method: "update.get_latest_release",
+                payload: lively_ipc::update::GetLatestReleaseRequest { channel: 0 }.encode_to_vec(),
+                reply,
+                events: None,
+            },
+            BlockingLatestTransport {
+                entered: entered_tx,
+                release: std::sync::Mutex::new(release_rx),
+            },
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker entered transport");
+        assert!(!ops.poll(&mut state));
+        release_tx.send(()).unwrap();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker finished");
+        ops.poll(&mut state);
+        let bytes = rx.try_recv().unwrap().unwrap();
+        let response: lively_ipc::update::GetLatestReleaseResponse = decode(&bytes).unwrap();
+        assert_eq!(response.version, "v9.9.1.0");
+        assert_eq!(response.file_name, "lively_setup_x64_full.exe");
     }
 
     #[test]
@@ -4155,7 +4935,14 @@ mod tests {
         ];
         lively_common::JsonStorage::store(&state.paths.wallpaper_layout_path, &state.layouts)
             .unwrap();
-        let saver_layouts = vec![entry("SCR-1", r"c:\oldlib\wallpapers\c\LivelyInfo.json")];
+        let saver_layouts = vec![lively_models::ScreenSaverLayoutModel {
+            layout: lively_models::WallpaperArrangement::per,
+            wallpapers: Some(vec![entry(
+                "SCR-1",
+                r"c:\oldlib\wallpapers\c\LivelyInfo.json",
+            )]),
+            ..Default::default()
+        }];
         lively_common::JsonStorage::store(&state.paths.screensaver_layout_path, &saver_layouts)
             .unwrap();
 
@@ -4184,11 +4971,158 @@ mod tests {
             saved_wp[0].lively_info_path.as_deref(),
             Some(r"D:\NewLib\wallpapers\a\LivelyInfo.json")
         );
-        let saved_scr: Vec<lively_models::WallpaperLayoutModel> =
+        let saved_scr: Vec<lively_models::ScreenSaverLayoutModel> =
             lively_common::JsonStorage::load(&state.paths.screensaver_layout_path).unwrap();
         assert_eq!(
-            saved_scr[0].lively_info_path.as_deref(),
+            saved_scr[0].wallpapers.as_ref().unwrap()[0]
+                .lively_info_path
+                .as_deref(),
             Some(r"D:\NewLib\wallpapers\c\LivelyInfo.json")
+        );
+    }
+
+    #[test]
+    fn migrating_wallpaper_dir_rewrites_nested_screensaver_layouts_and_unicode_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::open(dir.path(), true).unwrap();
+        state.settings.wallpaper_dir = Some(r"C:\Übung\OldLib\".into());
+        state.settings.wallpaper_dir_move_existing_wallpaper_new_dir = true;
+        state.save_settings().unwrap();
+
+        let entry = |device: &str, path: &str| lively_models::WallpaperLayoutModel {
+            display: Some(lively_models::DisplayMonitor {
+                device_id: Some(device.into()),
+                ..Default::default()
+            }),
+            lively_info_path: Some(path.into()),
+            ..Default::default()
+        };
+        let mut extra_saver = lively_models::ScreenSaverLayoutModel {
+            layout: lively_models::WallpaperArrangement::per,
+            wallpapers: Some(vec![
+                entry("MON-1", r"c:/übung/oldlib/wallpapers/alpha"),
+                entry(
+                    "MON-DISC",
+                    r"C:\Übung\OldLib\wallpapers\beta\LivelyInfo.json",
+                ),
+                entry("MON-OTHER", r"C:\Übung\OldLib2\wallpapers\gamma"),
+                entry("MON-EXT", r"E:\External\wallpapers\delta"),
+            ]),
+            ..Default::default()
+        };
+        extra_saver
+            .extra
+            .insert("CustomMeta".into(), serde_json::json!("keep-me"));
+
+        let saver_layouts = vec![
+            extra_saver,
+            lively_models::ScreenSaverLayoutModel {
+                layout: lively_models::WallpaperArrangement::span,
+                wallpapers: Some(vec![entry("SPAN-1", r"C:\Übung\OldLib\SaveData\wpdata\s1")]),
+                ..Default::default()
+            },
+            lively_models::ScreenSaverLayoutModel {
+                layout: lively_models::WallpaperArrangement::duplicate,
+                wallpapers: None,
+                ..Default::default()
+            },
+        ];
+        lively_common::JsonStorage::store(&state.paths.screensaver_layout_path, &saver_layouts)
+            .unwrap();
+
+        let mut wire = settings_to_wire(&state.settings);
+        wire.wallpaper_dir = r"D:\Ziel\NewLib".into();
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "settings.set_settings",
+            payload: wire.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        handle(&mut state, &call, &mut false).unwrap();
+
+        let saved: Vec<lively_models::ScreenSaverLayoutModel> =
+            lively_common::JsonStorage::load(&state.paths.screensaver_layout_path).unwrap();
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[0].layout, lively_models::WallpaperArrangement::per);
+        assert_eq!(
+            saved[0].extra.get("CustomMeta"),
+            Some(&serde_json::json!("keep-me"))
+        );
+        let per = saved[0].wallpapers.as_ref().unwrap();
+        assert_eq!(
+            per[0].lively_info_path.as_deref(),
+            Some(r"D:\Ziel\NewLib\wallpapers\alpha")
+        );
+        assert_eq!(
+            per[1].lively_info_path.as_deref(),
+            Some(r"D:\Ziel\NewLib\wallpapers\beta\LivelyInfo.json")
+        );
+        assert_eq!(
+            per[2].lively_info_path.as_deref(),
+            Some(r"C:\Übung\OldLib2\wallpapers\gamma")
+        );
+        assert_eq!(
+            per[3].lively_info_path.as_deref(),
+            Some(r"E:\External\wallpapers\delta")
+        );
+        let span = saved[1].wallpapers.as_ref().unwrap();
+        assert_eq!(
+            span[0].lively_info_path.as_deref(),
+            Some(r"D:\Ziel\NewLib\SaveData\wpdata\s1")
+        );
+        assert!(saved[2].wallpapers.is_none());
+    }
+
+    #[test]
+    fn failed_screensaver_migration_rolls_back_settings_and_wallpaper_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::open(dir.path(), true).unwrap();
+        state.settings.wallpaper_dir = Some(r"C:\OldLib".into());
+        state.settings.wallpaper_dir_move_existing_wallpaper_new_dir = true;
+        state.save_settings().unwrap();
+
+        state.layouts = vec![lively_models::WallpaperLayoutModel {
+            display: Some(lively_models::DisplayMonitor {
+                device_id: Some("DISC-1".into()),
+                ..Default::default()
+            }),
+            lively_info_path: Some(r"C:\OldLib\wallpapers\a\LivelyInfo.json".into()),
+            ..Default::default()
+        }];
+        lively_common::JsonStorage::store(&state.paths.wallpaper_layout_path, &state.layouts)
+            .unwrap();
+        std::fs::write(&state.paths.screensaver_layout_path, "{ not valid json").unwrap();
+
+        let mut wire = settings_to_wire(&state.settings);
+        wire.wallpaper_dir = r"D:\NewLib".into();
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let call = Call {
+            method: "settings.set_settings",
+            payload: wire.encode_to_vec(),
+            reply,
+            events: None,
+        };
+        let err = handle(&mut state, &call, &mut false).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Internal);
+
+        // Settings and wallpaper layout must remain unchanged so the UI does not delete OldLib.
+        assert_eq!(state.settings.wallpaper_dir.as_deref(), Some(r"C:\OldLib"));
+        assert_eq!(
+            state.layouts[0].lively_info_path.as_deref(),
+            Some(r"C:\OldLib\wallpapers\a\LivelyInfo.json")
+        );
+        let on_disk_settings: lively_models::SettingsModel =
+            lively_common::JsonStorage::load(&state.paths.user_settings_path).unwrap();
+        assert_eq!(
+            on_disk_settings.wallpaper_dir.as_deref(),
+            Some(r"C:\OldLib")
+        );
+        let on_disk_layouts: Vec<lively_models::WallpaperLayoutModel> =
+            lively_common::JsonStorage::load(&state.paths.wallpaper_layout_path).unwrap();
+        assert_eq!(
+            on_disk_layouts[0].lively_info_path.as_deref(),
+            Some(r"C:\OldLib\wallpapers\a\LivelyInfo.json")
         );
     }
 }

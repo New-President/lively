@@ -1381,3 +1381,151 @@ fn one_decoder_drives_two_duplicate_windows() {
     process.send(&IpcMessage::LivelyCloseCmd(LivelyCloseCmd::default()));
     assert_eq!(process.exit_code(Duration::from_secs(15)), Some(0));
 }
+
+/// Picture wallpapers must use a DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) window so they
+/// remain visible when parented under Windows 11 24H2+ raised layered `Progman`, and must repaint
+/// cleanly after resize.
+#[test]
+fn native_picture_renders_on_composed_window_and_survives_resize() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongW, WS_EX_NOREDIRECTIONBITMAP,
+    };
+
+    let media = Media::new();
+    let path = media.path("bench-teal.png");
+    let teal = [29, 115, 147];
+    write_png(&path, 320, 180, teal);
+
+    let player = Player::start(&path, &["--stretch", "3"]);
+    // SAFETY: `player.window` is the live HWND reported by the child player process.
+    let ex_style = unsafe { GetWindowLongW(player.window, GWL_EXSTYLE) } as u32;
+    assert_ne!(
+        ex_style & WS_EX_NOREDIRECTIONBITMAP.0,
+        0,
+        "picture host window must use WS_EX_NOREDIRECTIONBITMAP for Windows 11 raised desktop"
+    );
+
+    let left = player.until(SIZE.0 / 4, SIZE.1 / 2, |p| near(p, teal, 6));
+    assert!(near(left, teal, 6), "expected teal {teal:?}, got {left:?}");
+
+    // Resize the window and confirm the composed surface still renders teal.
+    let resized = (480, 270);
+    place(player.window, -9999, 0, resized.0, resized.1);
+    let after = player.until(resized.0 / 4, resized.1 / 2, |p| near(p, teal, 6));
+    assert!(
+        near(after, teal, 6),
+        "expected teal {teal:?} after resize, got {after:?}"
+    );
+    player.close();
+}
+
+/// With `--outputs 2`, pausing one output freezes only that output while the other keeps
+/// advancing, resuming brings it back into motion, closing one output destroys its window while
+/// the other keeps running, and closing the last output exits cleanly.
+#[test]
+fn two_window_per_output_pause_resume_and_partial_close() {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    dpi_aware();
+    let media = Media::new();
+    let path = media.video(60, Pattern::Ring);
+    let args: Vec<String> = [
+        "--player",
+        "native",
+        "--path",
+        path.to_str().unwrap(),
+        "--volume",
+        "0",
+        "--stretch",
+        "3",
+        "--outputs",
+        "2",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let binary = Path::new(env!("CARGO_BIN_EXE_Lively_Player_Media"));
+    let mut process = PlayerProcess::start_with(binary, &args, None, &[]);
+    let first = process.window();
+    let second = process.window();
+    place(first, -9999, 0, SIZE.0, SIZE.1);
+    place(second, -9999, SIZE.1 + 10, SIZE.0, SIZE.1);
+    assert!(process.loaded(), "{:?}", process.seen);
+
+    let count_changes = |hwnd: HWND, time: Duration| {
+        let started = Instant::now();
+        let mut seen = Vec::new();
+        while started.elapsed() < time {
+            let level = capture(hwnd).pixel(SIZE.0 / 2, SIZE.1 / 2)[0];
+            if seen.last().is_none_or(|last| *last != level) {
+                seen.push(level);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        seen.len()
+    };
+
+    // Wait until both windows are actively advancing frames.
+    assert!(
+        count_changes(first, Duration::from_millis(800)) >= 3,
+        "first window must advance before pause"
+    );
+    assert!(
+        count_changes(second, Duration::from_millis(800)) >= 3,
+        "second window must advance before pause"
+    );
+
+    // Pause only output 1 (second window).
+    let mut pause_second = LivelySuspendCmd::default();
+    pause_second.extra.insert("Output".into(), 1.into());
+    process.send(&IpcMessage::LivelySuspendCmd(pause_second));
+    std::thread::sleep(Duration::from_millis(250));
+
+    let second_changes_paused = count_changes(second, Duration::from_millis(700));
+    let first_changes_active = count_changes(first, Duration::from_millis(700));
+    assert_eq!(
+        second_changes_paused, 1,
+        "paused second window must stay frozen, saw {second_changes_paused} values"
+    );
+    assert!(
+        first_changes_active >= 3,
+        "active first window must keep advancing, saw {first_changes_active} values"
+    );
+
+    // Resume output 1 (second window) and confirm it advances again.
+    let mut resume_second = LivelyResumeCmd::default();
+    resume_second.extra.insert("Output".into(), 1.into());
+    process.send(&IpcMessage::LivelyResumeCmd(resume_second));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        count_changes(second, Duration::from_millis(800)) >= 3,
+        "resumed second window must advance again"
+    );
+
+    // Close only output 1 (second window): its HWND must be destroyed while output 0 keeps playing.
+    let mut close_second = LivelyCloseCmd::default();
+    close_second.extra.insert("Output".into(), 1.into());
+    process.send(&IpcMessage::LivelyCloseCmd(close_second));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let is_second_alive = || {
+        // SAFETY: `IsWindow` safely probes whether an HWND still refers to an existing window.
+        unsafe { IsWindow(Some(second)).as_bool() }
+    };
+    while is_second_alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !is_second_alive(),
+        "closing output 1 must destroy its window"
+    );
+    assert!(
+        count_changes(first, Duration::from_millis(700)) >= 3,
+        "first window must keep advancing after second output closes"
+    );
+
+    // Closing the last remaining output (0) must exit the process cleanly.
+    let mut close_first = LivelyCloseCmd::default();
+    close_first.extra.insert("Output".into(), 0.into());
+    process.send(&IpcMessage::LivelyCloseCmd(close_first));
+    assert_eq!(process.exit_code(Duration::from_secs(15)), Some(0));
+}

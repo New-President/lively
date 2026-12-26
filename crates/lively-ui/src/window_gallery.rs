@@ -346,19 +346,26 @@ fn apply(app: &App, ui: &MainWindow, update: g::Update) {
         g::Update::UploadDone => ui.set_notification(state.text("TextCompleted").into()),
         g::Update::UploadFailed(error) => ui.set_notification(error.into()),
     }
+    if progress_only {
+        if !ui.window().is_minimized() {
+            if ui.get_page() == "Gallery" {
+                render(ui, &state);
+            } else if ui.get_page() == "Library" {
+                if let Some((tile_id, text)) = progress_tile
+                    && update_tile_progress(ui, &tile_id, &text)
+                {
+                    return;
+                }
+                refresh_placeholders(ui, &mut state, false);
+            }
+        }
+        return;
+    }
     ui.set_share_upload_enabled(upload_enabled(&state));
     library_changed(ui, &state);
     render(ui, &state);
     if placeholders_changed {
-        if let Some((tile_id, text)) = progress_tile
-            && progress_only
-            && ui.get_page() == "Library"
-            && !ui.window().is_minimized()
-            && update_tile_progress(ui, &tile_id, &text)
-        {
-            return;
-        }
-        refresh_placeholders(ui, &mut state, !progress_only);
+        refresh_placeholders(ui, &mut state, true);
     }
 }
 
