@@ -7,14 +7,14 @@ The installer is not signed, so Windows may warn you: choose *More info*, then *
 - An installed original from GitHub is replaced. Your wallpapers and settings stay.
 - The Microsoft Store version is a separate app. Close it and turn off its start with Windows before you use this one.
 
-**New in 3.1.1**
+**New in 3.1.2**
 
-- Duplicate native video wallpapers now decode once and share one swap chain across matching displays, with per-monitor pause/resume, clean partial close and mpv fallback preserved on multi-monitor setups.
 - Native picture wallpapers now render through a DirectComposition surface so they remain visible on Windows 11 24H2+ raised desktop layers.
-- Background media and web players request Windows EcoQoS so Windows can schedule wallpaper playback on efficiency cores.
-- Local web wallpapers using a temporary profile disable unnecessary WebView2 background networking, sync and first-run work.
-- Download progress now updates only the active tile instead of rebuilding the whole library, and hovering over offered wallpapers no longer triggers background prefetch requests.
-- Reliability fixes: temporary file-access errors no longer overwrite settings, manual update checks run off the core's main thread, cancelling a release-channel switch stops it end-to-end, moving the wallpaper folder transactionally migrates nested screensaver and disconnected-monitor layouts, closing the window checks active downloads first, and web wallpaper resume only restarts media that was playing before pause and has not ended.
+- Moving the wallpaper folder now migrates nested screensaver layouts and disconnected-monitor entries transactionally with rollback on failure.
+- Shared duplicate native video playback now preserves mpv subtitle/fallback handoff across all displays, supports per-monitor pause/resume and partial close, and keeps paused slider adjustments responsive.
+- Manual update checks run off the core's main thread with coalescing, and cancelling a release-channel switch stops it end-to-end across lookup, download, verification and launch.
+- Fixed the Help page Community link to point to GitHub Issues, isolated download-progress updates to the active library tile, and guarded WebView2 media resume against restarting ended media.
+- Re-verified whole-app Windows Sandbox benchmarks with 70-point desktop pixel validation for picture wallpapers.
 
 **New compared to the original**
 
