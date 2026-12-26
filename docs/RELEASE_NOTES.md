@@ -1,17 +1,17 @@
 Rustly Wallpaper is a fork of Lively Wallpaper, rewritten in Rust. It does everything that version 2.2.1.0 of the original does, starts in
 0.04 seconds instead of 2.5, and takes up less than 1 MiB of memory while idle.
 
-**Install:** download `lively_installer.exe` below and run it. You need Windows 10 version 1903 or later, 64-bit.
+**Install:** download `rustly_installer.exe` below and run it. You need Windows 10 version 1903 or later, 64-bit.
 The installer is not signed, so Windows may warn you: choose *More info*, then *Run anyway*.
 
 - An installed original from GitHub is replaced. Your wallpapers and settings stay.
 - The Microsoft Store version is a separate app. Close it and turn off its start with Windows before you use this one.
 
-**New in 3.0.1**
+**New in 3.1.0**
 
-- The licence texts of all libraries are installed with the app.
-- *License* and *Privacy* on the About page lead to this project.
-- If the list of changes cannot be shown, the log says why.
+- The app is now called Rustly and has a new logo. An installed Lively 3.0 becomes Rustly with its next update and keeps
+  its wallpapers and settings.
+- The Updates page shows what is new in this app. Before, it showed the list of changes of the original.
 
 **New compared to the original**
 
