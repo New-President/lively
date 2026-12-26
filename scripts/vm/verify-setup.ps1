@@ -122,13 +122,15 @@ function Get-Pages {
     Stop-Setup
     return , $pages.ToArray()
 }
-# A page's texts without the names that differ on purpose.
+# The original's words with this app's name, which is what this Setup must say.
+function Get-OwnName { param([string]$Text) $Text.Replace('Lively Wallpaper', 'Rustly Wallpaper') }
+# A page's texts without the version numbers.
 function Get-Text { param($Page) (($Page.Texts -join ' | ') -replace '\d+(\.\d+)+(-[A-Za-z0-9.]+)?', '#' -replace '\s+', ' ').Trim() }
 function Compare-Pages {
     param([string]$Language)
     $ours = Get-Pages 'lively_installer.exe' $Language 'candidate'
     $theirs = Get-Pages 'upstream.exe' $Language 'original'
-    $a = @($ours | ForEach-Object { Get-Text $_ }); $b = @($theirs | ForEach-Object { Get-Text $_ })
+    $a = @($ours | ForEach-Object { Get-Text $_ }); $b = @($theirs | ForEach-Object { Get-OwnName (Get-Text $_) })
     "== $Language, candidate ==", $a, "== $Language, original ==", $b | Out-File -Append -Encoding UTF8 (Join-Path $OutputDirectory 'pages.txt')
     return [pscustomobject]@{ Ours = $ours; Theirs = $theirs; OurText = $a; TheirText = $b }
 }
@@ -144,7 +146,7 @@ function Get-Difference {
 
 try {
     Invoke-Check 'INST-06' {
-        $mode = Get-ModeDialog 'lively_installer.exe'; $theirMode = Get-ModeDialog 'upstream.exe'
+        $mode = Get-ModeDialog 'lively_installer.exe'; $theirMode = Get-OwnName (Get-ModeDialog 'upstream.exe')
         if ($mode -ne $theirMode) { throw "The install mode dialog says '$mode', the original's '$theirMode'" }
         $c = Compare-Pages 'english'
         $first = $c.OurText[0]
@@ -157,9 +159,14 @@ try {
         $a = $c.Ours[0].Image; $b = $c.Theirs[0].Image
         if ($a.Width -ne $b.Width -or $a.Height -ne $b.Height) { throw "The wizard is $($a.Width)x$($a.Height), the original's $($b.Width)x$($b.Height)" }
         $large = Get-Difference $a $b 20 60 120 200
-        $small = Get-Difference $c.Ours[2].Image $c.Theirs[2].Image ($a.Width - 60) 36 40 40
-        if ($large -gt 3 -or $small -gt 3) { throw "The pictures differ from the original's: large $large, small $small of 255" }
-        "English: first the original's question for whom to install, then $($c.Ours.Count) pages as in the original, Welcome first, a licence page, no program-group page; the wizard pictures match the original's (difference $large and $small of 255)"
+        if ($large -gt 3) { throw "The large picture differs from the original's by $large of 255" }
+        # The small one is the logo: the original's has blue and green, this app's only the colours of rust.
+        $warm = 0; $cold = 0; $logo = $c.Ours[2].Image
+        for ($x = $a.Width - 60; $x -lt $a.Width - 20; $x += 3) { for ($y = 36; $y -lt 76; $y += 3) {
+            $p = $logo.GetPixel($x, $y); if ($p.R -gt $p.B + 60) { $warm++ } elseif ($p.B -gt $p.R + 30 -or $p.G -gt $p.R + 30) { $cold++ }
+        } }
+        if ($warm -lt 120 -or $cold) { throw "The small picture is not the rust-coloured logo: $warm warm and $cold cold points of 196" }
+        "English: first the original's question for whom to install, then $($c.Ours.Count) pages as in the original, Welcome first, a licence page, no program-group page; the large picture matches the original's (difference $large of 255) and the small one is the rust-coloured logo ($warm of 196 points)"
     }
     Invoke-Check 'INST-07' {
         $lists = foreach ($setup in 'lively_installer.exe', 'upstream.exe') {
